@@ -32,6 +32,12 @@
 #include "store.h"              /* StoreLinkGen, StoreWelcomedThisLink, StoreLinkIsUp */
 #include "config.h"             /* RoleIsSingle */
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlKapiL192;   /* [KAPI] refused */
+static swlogbudget::Gate s_rlMapBadRows;   /* [KAPI] the world */
+
 class Character;
 namespace coop
 {
@@ -189,12 +195,12 @@ namespace
         const bool weaponOk = slot != kapi::kSlotWeapon || kapi::Rules::WeaponInHandAllowedR(rr);
         if (slotOk && weaponOk) return r;
         const LONG64 n = slotOk ? ::InterlockedIncrement64(&g_slotRefusedNoWeapon) : ::InterlockedIncrement64(&g_slotRefused[slot]);
-        if (n <= 5)
+        if (const int sw_qd = QuietLogDecide(&s_rlKapiL192, "[KAPI] refused", 0, 0))
         {
             char l[256];
             _snprintf_s(l, sizeof(l), _TRUNCATE, "[KAPI] refused: race '%s' may not use section '%s' (slot %s, %s)", sid, name,
                         kapi::SlotName(slot), slotOk ? "no_weapon_in_hand" : "block_slot");
-            DebugLog(l);
+            RateLogOut(sw_qd, l);
         }
         return false;
     }
@@ -375,7 +381,7 @@ namespace coop
     {
         if (!kapi::OptionValueOk(key, value))
         {
-            if (++g_mapBadRows <= 5) ErrorLog("[KAPI] the world's options hold a race row this build cannot read ('" + key + "') - left out");
+            if (const int sw_qd = (++g_mapBadRows, QuietLogDecide(&s_rlMapBadRows, "[KAPI] the world", 0, 0))) RateLogErr(sw_qd, "[KAPI] the world's options hold a race row this build cannot read ('" + key + "') - left out");
             return;
         }
         g_mapRows.push_back(std::make_pair(key, value));

@@ -825,7 +825,7 @@ inline std::string PanelScreenTitle(int screen, int profDlg, int hostMode, const
     if (screen == 6) return "GAME OPTIONS: " + optWorld;
     if (screen == 5) return "HOSTING: " + hostWorld;
     if (screen == 4) return profDlg == kWorldDlgReset ? "RESET WORLD?" : profDlg == kWorldDlgStop ? "STOP WORLD?" : "DELETE WORLD?";
-    if (screen == 3) return "NEW WORLD";
+    if (screen == 3) return profDlg == kWorldDlgRename ? "RENAME WORLD" : "NEW WORLD";   /* T-1505: one dialog, two titles */
     if (screen == 2) return "JOIN GAME";
     if (screen == 1) return "HOST GAME";
     return "MULTIPLAYER";
@@ -1100,6 +1100,31 @@ inline std::string ResetWorldBusyText(const std::string& world)  { return "Reset
 inline std::string ResetWorldDoneText(const std::string& world)  { return "\"" + world + "\" was reset."; }
 inline std::string ResetWorldInUseText(const std::string& world) { return "Couldn't reset \"" + world + "\" - its files are in use."; }
 inline std::string ResetWorldFailText(const std::string& world)  { return "Couldn't reset \"" + world + "\"."; }
+/* T-1505: RENAME WORLD's words - NEW WORLD's for a name another world has (without its "It is now selected."), shown in the dialog,
+   and RESET WORLD's files-in-use line with "rename" for "reset", on the status line (the world server's exit
+   swformat::kServerExitWorldLocked: a world server holds the world's lock, or a program has a file in its folder open). */
+inline std::string RenameWorldTakenText(const std::string& name) { return "A world named \"" + name + "\" already exists."; }
+/* T-1505 fold: RENAME WORLD's two status lines - NEW WORDS for the owner's approval, each one constant (<world> = the world's name) */
+const char* const kRenameWorldInUseLine = "Couldn't rename \"<world>\" - its files are in use.";
+const char* const kRenameWorldFailLine  = "Couldn't rename \"<world>\". Nothing was changed.";
+inline std::string RenameWorldLine(const char* line, const std::string& world)
+{
+    std::string s(line);
+    const std::string::size_type at = s.find("<world>");
+    if (at != std::string::npos) s.replace(at, 7, world);
+    return s;
+}
+inline std::string RenameWorldInUseText(const std::string& world) { return RenameWorldLine(kRenameWorldInUseLine, world); }
+inline std::string RenameWorldFailText(const std::string& world)  { return RenameWorldLine(kRenameWorldFailLine, world); }
+/* The rename's status line by the world server's exit code (store_main.cpp KeepRenameWorld): 0 none (the list shows the new name);
+   kServerExitWorldLocked the in-use line; -1 (not started), 1, 2, 6, 7 (refused or failed with nothing changed) the failure line; any
+   other code - swformat::kServerExitRenameHalfway (the list's next read finishes it), a crash code - none: the log says it. */
+inline std::string RenameWorldOutcomeText(const std::string& world, long long exitCode)
+{
+    if (exitCode == swformat::kServerExitWorldLocked) return RenameWorldInUseText(world);
+    if (exitCode == -1 || exitCode == 1 || exitCode == 2 || exitCode == 6 || exitCode == 7) return RenameWorldFailText(world);
+    return std::string();
+}
 /* 0 = the world was split; swformat::kServerExitWorldLocked = a world server holds the world's lock; anything else (a refusal, a
    failed copy or rename, a crash code such as 3221225477 = 0xC0000005, or -1 = no start at all) = the plain failure line. The code
    is a long long: Windows gives a DWORD, and a crash code cast to long would turn negative and read as "not started". */
@@ -1194,8 +1219,8 @@ inline std::string PanelPlayersText(const std::string& me, const std::vector<std
 enum { kOptTabDifficulty = 0, kOptTabWorld = 1, kOptTabCoop = 2, kOptTabMods = 3, kOptTabCount = 4 };   /* T-247 (owner 1679): MODS, the fourth tab */
 /* kOptKindSwitch: a tick box whose values are "on" / "off" (the world server's words); kOptKindAmount: a typing box of digits. */
 enum { kOptKindDifficulty = 0, kOptKindWorld = 1, kOptKindTick = 2, kOptKindPick = 3, kOptKindSwitch = 4, kOptKindAmount = 5 };
-const int kOptCount = 27;   /* T-1392: + MENUS AND BUILDING; ui5: + PROFILES PER PLAYER; T-556: + RESURRECTION, RESURRECTION FEE, FEE GROWTH; T-1096: + the three import rows; T-247: + DIFFERENT MODS */
-const int kOptRowsShown = 11;   /* the most rows one tab has (MULTIPLAYER since T-1096; T-1392: 11 with MENUS AND BUILDING shown) */
+const int kOptCount = 28;   /* T-1550: + LOADING AREAS; T-1392: + MENUS AND BUILDING; ui5: + PROFILES PER PLAYER; T-556: + RESURRECTION, RESURRECTION FEE, FEE GROWTH; T-1096: + the three import rows; T-247: + DIFFERENT MODS */
+const int kOptRowsShown = 12;   /* the most rows one tab has (MULTIPLAYER since T-1096; T-1392: 11 with MENUS AND BUILDING shown; T-1550: 12 with LOADING AREAS too) */
 struct OptDef { int tab; const char* key; const char* label; int kind; const char* dflt; };
 inline const OptDef* OptDefs()
 {
@@ -1221,6 +1246,9 @@ inline const OptDef* OptDefs()
         /* T-1392 (owner 1722 / 1723, the approved page): right under GAME SPEED CONTROL, shown only while it is Slowest wins
            (OptRowShown); the default is coopclock::kMenusPauseAbsent's word (owner 969 / 1724 a) - the suite checks the two agree */
         { kOptTabCoop, "menupause", "MENUS AND BUILDING", kOptKindPick, "run" },
+        /* T-1550 (owner 1989, the approved page): right under MENUS AND BUILDING, shown only while GAME SPEED CONTROL is Slowest wins
+           (OptRowShown); the default is coopclock::kLoadPauseAbsent's word (owner 1989) - the suite checks the two agree */
+        { kOptTabCoop, "loadpause", "LOADING AREAS", kOptKindPick, "run" },
         /* ui5 (approved 2026-09-27): the host option prof1 reads (profiles.h kCapMin..kCapMax, default kCapDefault); the
            world server accepts it from the host (store_main.cpp OptionValueOk "profilecap"). */
         { kOptTabCoop, "profilecap", "PROFILES PER PLAYER", kOptKindPick, "3" },
@@ -1239,7 +1267,7 @@ inline const OptDef* OptDefs()
     return d;
 }
 struct OptChoice { const char* key; const char* wire; const char* shown; };
-const int kOptChoiceCount = 50;   /* T-1392: + MENUS AND BUILDING; ui5: + profilecap 1..16; T-556: + resurrectgrowth; T-1096: + the import rows; + timemode vote and locked */
+const int kOptChoiceCount = 53;   /* T-1550: + LOADING AREAS; T-1392: + MENUS AND BUILDING; ui5: + profilecap 1..16; T-556: + resurrectgrowth; T-1096: + the import rows; + timemode vote and locked; T-1499: + timemode latest */
 inline const OptChoice* OptChoices()
 {
     static const OptChoice c[kOptChoiceCount] = {
@@ -1250,8 +1278,9 @@ inline const OptChoice* OptChoices()
         { "recruitmult", "4", "4" },
         { "basepolicy", "shared", "Everyone" }, { "basepolicy", "owner", "Owner only" }, { "basepolicy", "locked", "Locked" },
         { "timemode", "fixed", "Admin only" }, { "timemode", "consensus", "Slowest wins" },
-        { "timemode", "vote", "Everyone agrees" }, { "timemode", "locked", "Normal speed only" },
+        { "timemode", "vote", "Everyone agrees" }, { "timemode", "latest", "Latest choice wins" }, { "timemode", "locked", "Normal speed only" },
         { "menupause", "run", "Keep running" }, { "menupause", "pause", "Pause everyone" },   /* T-1392 */
+        { "loadpause", "run", "Keep running" }, { "loadpause", "pause", "Pause everyone" },   /* T-1550 */
         { "profilecap", "1", "1" }, { "profilecap", "2", "2" }, { "profilecap", "3", "3" }, { "profilecap", "4", "4" },
         { "profilecap", "5", "5" }, { "profilecap", "6", "6" }, { "profilecap", "7", "7" }, { "profilecap", "8", "8" },
         { "profilecap", "9", "9" }, { "profilecap", "10", "10" }, { "profilecap", "11", "11" }, { "profilecap", "12", "12" },
@@ -1291,11 +1320,13 @@ inline int OptIndexOfKey(const char* key)
     return -1;
 }
 /* T-1392: whether row i is on its tab at all with the screen's values `vals` (indexed like OptDefs) - not greyed, absent: MENUS AND
-   BUILDING only while GAME SPEED CONTROL is Slowest wins. Every other row always is. A hidden row's value is kept. */
+   BUILDING (and T-1550's LOADING AREAS) only while GAME SPEED CONTROL is Slowest wins. Every other row always is. A hidden row's
+   value is kept. */
 inline bool OptRowShown(int i, const std::string* vals)
 {
     if (i < 0 || i >= kOptCount) return false;
-    if (std::string(OptDefs()[i].key) != "menupause") return true;
+    const std::string key = OptDefs()[i].key;
+    if (key != "menupause" && key != "loadpause") return true;
     const int tm = OptIndexOfKey("timemode");
     return vals != 0 && tm >= 0 && vals[tm] == "consensus";
 }
@@ -1320,10 +1351,12 @@ inline int OptRowShownOf(int tab, int i, const std::string* vals)
 }
 /* T-1392 review fix 1: GAME OPTIONS' click codes, as numbers the offline suite can read (ui.cpp UiActionCode holds the same ones and
    checks they agree when it compiles). Rows 0..8 have a code range each for the minus, the plus and the tick box; the tenth row's
-   (T-1096) and the eleventh row's (T-1392) codes are past those ranges. 83..87 are the MODS tab's (T-247, T-1375). */
+   (T-1096), the eleventh row's (T-1392) and the twelfth row's (T-1550) codes are past those ranges. 83..87 are the MODS tab's (T-247,
+   T-1375). */
 enum { kOptActOpen = 20, kOptActTab0 = 21, kOptActDec0 = 24, kOptActInc0 = 33, kOptActTick0 = 42, kOptActDone = 52, kOptActLowRows = 9,
        kOptActDec9 = 75, kOptActInc9 = 76, kOptActTick9 = 77, kOptActTab3 = 83, kOptActModsOrder = 87,
-       kOptActDec10 = 88, kOptActInc10 = 89, kOptActTick10 = 90 };
+       kOptActDec10 = 88, kOptActInc10 = 89, kOptActTick10 = 90,
+       kOptActDec11 = 96, kOptActInc11 = 97, kOptActTick11 = 98 };
 enum { kOptPartDec = 0, kOptPartInc = 1, kOptPartTick = 2 };
 /* The click code of screen row r's minus, plus or tick box (kOptPart*), or -1 for a row past kOptRowsShown. */
 inline int OptRowAct(int part, int r)
@@ -1332,6 +1365,7 @@ inline int OptRowAct(int part, int r)
     if (r < kOptActLowRows) return (part == kOptPartDec ? kOptActDec0 : part == kOptPartInc ? kOptActInc0 : kOptActTick0) + r;
     if (r == 9) return part == kOptPartDec ? kOptActDec9 : part == kOptPartInc ? kOptActInc9 : kOptActTick9;
     if (r == 10) return part == kOptPartDec ? kOptActDec10 : part == kOptPartInc ? kOptActInc10 : kOptActTick10;
+    if (r == 11) return part == kOptPartDec ? kOptActDec11 : part == kOptPartInc ? kOptActInc11 : kOptActTick11;   /* T-1550 */
     return -1;
 }
 /* The screen row a row click code names (and *dir = -1 for a minus, 1 for a plus or a tick box), or -1 for any other code. */
@@ -1502,6 +1536,7 @@ inline std::string OptHoverText(int i, const std::string* vals)
         if (v == "fixed") return "An admin sets the speed. No admin online: normal speed.";
         if (v == "consensus") return "The slowest player's choice is used.\nOne player pausing pauses everyone.";
         if (v == "vote") return "The speed changes only when every player picks it.";
+        if (v == "latest") return "Any player can set the speed for everyone.\nThe latest choice is used.";   /* T-1499 (owner 1927) */
         if (v == "locked") return "Always normal speed. Nobody can pause.";
         return std::string();
     }
@@ -1509,6 +1544,12 @@ inline std::string OptHoverText(int i, const std::string* vals)
     {
         if (v == "run") return "A player's open menu or build mode pauses nobody.\nThe world keeps running for everyone.";
         if (v == "pause") return "A player's open menu or build mode pauses everyone,\nas if they had pressed pause.";
+        return std::string();
+    }
+    if (k == "loadpause")   /* T-1550 (the approved page's words) */
+    {
+        if (v == "run") return "A player's game loading new ground pauses nobody else.\nThe world keeps running for everyone.";
+        if (v == "pause") return "A player's game loading new ground pauses everyone,\nuntil it has finished loading.";
         return std::string();
     }
     if (k == "profilecap") return "Most profiles one player can have here.";

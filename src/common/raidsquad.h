@@ -513,10 +513,15 @@ inline float OutsideBy(const WakeBox& b, float x, float z)
    spot (owner 1684, T-1355 design E: the engine's own spot, the stored squad position its put-away tested - inside such an area, or less
    than kLendGiveBack outside its edge); it is given back only when that spot is kLendGiveBack or more outside every area A holds, or A holds none of them - fold 2: a raid's end is no reason (LentKeepRule at a put-away,
    LentAsleepRule each tick). Measured against the AREA edges A holds, never a wake box.
-   NO LOOP: the placement runs once per lend (its first wake), never at a re-wake of a kept copy, so nothing but the squad's own walk
-   moves it once it is lent; a give-back past the line leaves the squad kLendGiveBack outside the area, and the lender lends it again
-   only when its own travel brings it back into the area - every lend after a give-back costs the squad's own walk of at least
-   kLendDeep + kLendGiveBack (660 u) out and kLendGiveBack back. */
+   NO LOOP: the placement runs once per lend (its first wake), never at a re-wake of a kept copy; a give-back past the line leaves the
+   squad kLendGiveBack outside the area, and the lender lends it again only when its own travel brings it back into the area - every lend
+   after a give-back costs the squad's own walk of at least kLendDeep + kLendGiveBack (660 u) out and kLendGiveBack back.
+   T-1356 (F2343 / F2344): 'this game holds the area' is NOT 'its engine keeps the squad awake': the engine's keep check (1.0.68 0x4FEBD0,
+   cooplo::EngineKeepsAt) puts away any squad whose stored point is within 160 of a side whose neighbour area is not loaded, after a 4 s
+   game-time grace, even inside a held, loaded area - then travels it and wakes it back in (T3204: a loop every ~1.1 s). The mod's hook on
+   that check (zones.cpp detour_SquadKeepCheck, cooplo::KeepCheckSpareLent) keeps a lent copy whose lend is open awake wherever it stands
+   in its own loaded area, so the put-away below (LentKeepRule) is reached for it only when its own area is not loaded (it walked out of
+   this game's loaded areas) or its lend has ended. */
 /* how far (x, z) lies outside area (ax, ay): the larger of the two axes' distances past its edges; 0 inside (the edge counts inside);
    -1 = a NaN spot or an area off the grid */
 inline float AreaOutsideBy(int ax, int ay, float x, float z)
@@ -544,17 +549,26 @@ inline float HeldOutsideBy(const int* held, float x, float z)
         }
     return best;
 }
-/* THE BORROWER AT ITS ENGINE'S PUT-AWAY of a lent copy (owner 1684, T-1355 design E - it supersedes owner 1619 a's people's centre here:
+/* THE BORROWER AT ITS ENGINE'S PUT-AWAY of a lent copy (reached only once its own area is not loaded, or its lend ended - the keep-check
+   hook keeps it awake in its own loaded area, T-1356) (owner 1684, T-1355 design E - it supersedes owner 1619 a's people's centre here:
    haveSpot: the engine's own sleeping spot was read just after the sleep (LentSleepSpotUsable); heldOutside: HeldOutsideBy at that spot;
    fold 2: whether its raid runs is no reason): kSlKeep = kept here asleep where the engine put it, nothing written (this game's own
    off-screen update travels it on, and its engine wakes it if it comes back into the wake box, moving its people by spot minus anchor);
    otherwise given back (RETURN at that spot) with the reason */
-enum { kSlKeep = 0, kSlPastMargin = 1, kSlNotHeld = 2, kSlRaidEnded = 3, kSlNoSpot = 4, kSlCount = 5 };
-inline int LentKeepRule(int haveSpot, float heldOutside)   /* kSlRaidEnded is no longer answered (fold 2) - kept for the REPORT's order */
+/* T-1356 design H (F2366): wakeBox = this game's wake box at the sleeping spot (WakeBoxOf / WakeBoxHas, as the asleep tick's inWakeNow):
+   1 inside, 0 outside a box (the spot's area is loaded here), -1 no box (not loaded here, or not read). A spot INSIDE an area this game
+   holds (heldOutside 0) with a box that does not hold it is in the edge strip of a held, loaded area - put away there at rest (the
+   keep-check hook spares a lent copy only while it moves), where this game's engine never wakes it (T1967) and, kept, it would sleep
+   here for good (F2365: Dust Bandits) - given back (kSlAtRestNoWake): the RETURN is inside the lend's area, so the lender reads it SHORT
+   (LendReturnShort) and lends it again at the lend line (kLendDeep inside) after its short wait. A spot outside the held areas keeps
+   the 250 u rule; no box keeps the old answer. */
+enum { kSlKeep = 0, kSlPastMargin = 1, kSlNotHeld = 2, kSlRaidEnded = 3, kSlNoSpot = 4, kSlAtRestNoWake = 5, kSlCount = 6 };
+inline int LentKeepRule(int haveSpot, float heldOutside, int wakeBox = -1)   /* kSlRaidEnded is no longer answered (fold 2) - kept for the REPORT's order */
 {
     if (haveSpot != 1) return kSlNoSpot;
     if (!(heldOutside >= 0.0f)) return kSlNotHeld;
     if (heldOutside >= kLendGiveBack) return kSlPastMargin;
+    if (heldOutside == 0.0f && wakeBox == 0) return kSlAtRestNoWake;
     return kSlKeep;
 }
 inline const char* LentSleepWhy(int k)
@@ -566,6 +580,7 @@ inline const char* LentSleepWhy(int k)
     case kSlNotHeld:    return "this game holds no area within the give-back line of its sleeping spot (or it lies in an area loaded here that another game holds)";
     case kSlRaidEnded:  return "its raid ended here (not a reason since fold 2)";
     case kSlNoSpot:     return "its engine's sleeping spot was not read after the sleep";
+    case kSlAtRestNoWake: return "put away at rest inside an area this game holds and has loaded, but outside this game's wake box there (the edge strip of a side whose neighbour area is not loaded, where its engine never wakes it) - given back so its lender lends it again further in";
     default:            return "?";
     }
 }
@@ -608,27 +623,47 @@ inline int LentWokeEntry(int placed, int line, int haveEntry)
    AbstractMovementBaseVt row), else kSmOtherClass: the spot (and anchor) written as before, counted apart. kSmMovedStill - moved, but the
    squad stood still (its old destination within kSleepMoveStillU of its old travel position - a fresh or engine-stopped travel object,
    decomp_7ee4a0:53-54, :67): the destination is NOT set again (it would plan a road back to the old spot); stop leaves it at the new one */
-enum { kSmFault = -1, kSmNoSleeping = 0, kSmMoved = 1, kSmSpotOnly = 2, kSmOtherClass = 3, kSmMovedStill = 4, kSmCodes = 6 };
-inline int SleepMovePlan(int sleepingOk, int travelOk, int classOk, int tableOk)
+/* T-1384 design (b) (F2364): plannerOk - the address table's AbstractMovementBase_planRoad row (the engine's road planner, 1.0.65 0x65EEB0 /
+   1.0.68 0x65F940; optional:sleeproad) is present. The engine's set-destination plans a road only for a goal more than 10,000 u away
+   (F2357), and the move's stop has wiped the old road - so after the stop the planner is called with the old destination (it plans a
+   road from the new spot when that is shorter than walking straight, and sets the destination), then set-destination (nothing when the
+   planner set it). kSmMovedNoPlanner - the row missing on this version: moved as before (stop, set-destination only), counted apart */
+enum { kSmFault = -1, kSmNoSleeping = 0, kSmMoved = 1, kSmSpotOnly = 2, kSmOtherClass = 3, kSmMovedStill = 4, kSmMovedNoPlanner = 5, kSmCodes = 7 };
+inline int SleepMovePlan(int sleepingOk, int travelOk, int classOk, int tableOk, int plannerOk)
 {
     if (sleepingOk != 1) return kSmNoSleeping;
     if (travelOk != 1) return kSmSpotOnly;
     if (classOk != 1) return kSmOtherClass;
     if (tableOk != 1) return kSmSpotOnly;
-    return kSmMoved;
+    return plannerOk == 1 ? kSmMoved : kSmMovedNoPlanner;
+}
+/* the travel object is written and stopped (and, walking, given its destination again): kSmMoved and kSmMovedNoPlanner */
+inline int SleepMoveTravelWritten(int plan) { return (plan == kSmMoved || plan == kSmMovedNoPlanner) ? 1 : 0; }
+/* 1 = the road planner is called (then set-destination): a full move with the row present whose squad was walking (again 1) */
+inline int SleepMoveCallsPlanner(int plan, int again) { return (plan == kSmMoved && again == 1) ? 1 : 0; }
+/* the move's code once its travel object was stopped: walking (again 1) keeps the plan's code; standing still is kSmMovedStill */
+inline int SleepMoveDone(int plan, int again) { return again == 1 ? plan : kSmMovedStill; }
+/* the planner's answer for the move line: answer -1 not called, 0 declined (no shorter road found, or roads not used for this squad), 1 a
+   road planned */
+inline const char* SleepMoveRouteWhy(int code, int answer)
+{
+    if (code == kSmMovedNoPlanner) return "no road-planner row for this game version - set-destination only (a road only beyond 10,000 u)";
+    if (code != kSmMoved || answer < 0) return "the road planner not called";
+    return answer == 1 ? "the road planner planned a road from the new spot" : "the road planner declined (no shorter road found, or roads not used for this squad) - set-destination";
 }
 /* the old destination is set again only when it lies more than kSleepMoveStillU from the old travel position (d: destination minus
    position); NaN = not set again. 1 = set again (kSmMoved), 0 = it stood still (kSmMovedStill) */
 const float kSleepMoveStillU = 1.0f;
 inline int SleepMoveDestAgain(float dx, float dy, float dz) { const float d2 = dx * dx + dy * dy + dz * dz; return (d2 == d2 && d2 > kSleepMoveStillU * kSleepMoveStillU) ? 1 : 0; }
 /* 1 = the position was written (the caller's old 'moved' - SetSleepPosPod's 1): every code but a fault */
-inline int SleepMoveWritten(int code) { return (code == kSmMoved || code == kSmMovedStill || code == kSmSpotOnly || code == kSmOtherClass || code == kSmNoSleeping) ? 1 : 0; }
+inline int SleepMoveWritten(int code) { return (code == kSmMoved || code == kSmMovedStill || code == kSmMovedNoPlanner || code == kSmSpotOnly || code == kSmOtherClass || code == kSmNoSleeping) ? 1 : 0; }
 inline const char* SleepMoveWhy(int code)
 {
     switch (code)
     {
-    case kSmMoved: return "moved (spot, travel position, stop, destination set again)";
+    case kSmMoved: return "moved (spot, travel position, stop, road planner, destination set again)";
     case kSmMovedStill: return "moved (spot, travel position, stop; it stood still - no destination set)";
+    case kSmMovedNoPlanner: return "moved (spot, travel position, stop, destination set again; no road-planner row)";
     case kSmSpotOnly: return "spot only (no usable travel object - the next off-screen update may undo it)";
     case kSmOtherClass: return "spot only (its travel object is not AbstractMovementBase for this game version - the next off-screen update may undo it)";
     case kSmNoSleeping: return "platoon position only (no sleeping object)";
@@ -823,11 +858,45 @@ inline int LentAsleepGiveBack(int held, int inWake, int awake, unsigned long sin
    2: a copy that never woke since its build (everWoke 0), inside the wake box (inWake 1), past kLendAsleepMaxMs. */
 const int kAsleepOtherArea = 4;   /* fold 2 (re-check LOW): its spot is in an area this game does not hold that another game holds or has loaded (otherArea 1) -
                                      this game's own off-screen update does not travel it there (LentBandUpdate), so it is given back, never left still unseen */
-inline int LentAsleepRule(float heldOutside, int otherArea, int everWoke, int inWake, unsigned long sinceBuiltMs)
+/* T-1356 review fold 2 (F2365's Dust Bandits: a lent copy KEPT asleep with no campaign, never given back - T3204, T3215): the same
+   give-back as LentKeepRule's kSlAtRestNoWake, each tick. wakeBox: this game's wake box at the sleeping spot (1 inside, 0 outside a box -
+   the spot's area loaded here, -1 no box); travelIdle: its travel object has no destination and no active road (LentTravelIdle; 1 idle,
+   0 travelling, -1 unread). A copy asleep INSIDE an area this game holds (heldOutside 0), outside the wake box, going nowhere, would
+   never wake nor leave - given back (kAsleepAtRestNoWake): the RETURN lies inside the lend's area, so its lender reads it short and
+   lends it again at the lend line. A travelling copy is left to its travel (this game's off-screen update moves it on). */
+const int kAsleepAtRestNoWake = 5;
+/* the travel object (sleeping object +0x58; F459 / F2366: +0xC4 position, +0xDC destination, +0xF8 road follower, its state +0x18 -
+   store.cpp SleepMoveReadPod): read = the sleeping object read; haveMb = a travel object; ddx..ddz = destination minus position; road =
+   the follower's state (-2 none, -3 unreadable). 1 = idle (no travel object, or no destination past kSleepMoveStillU and no active
+   road), 0 = travelling, -1 unread. T-1356 re-check fold 2: haveMb 1 = a valid travel object, 0 = truly none (a null pointer), -1 = a
+   pointer that is set but fails the validity check - unread, never 'going nowhere' */
+inline int LentTravelIdle(int read, int haveMb, float ddx, float ddy, float ddz, int road)
+{
+    if (read != 1) return -1;
+    if (haveMb == 0) return 1;
+    if (haveMb != 1) return -1;
+    if (road == -3) return -1;
+    if (SleepRoadActive(road != -2 ? 1 : 0, road) != 0) return 0;
+    const float d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+    if (d2 != d2) return -1;
+    return SleepMoveDestAgain(ddx, ddy, ddz) != 0 ? 0 : 1;
+}
+/* T-1356 re-check fold 1: one idle reading never gives a copy back - it must read idle on two consecutive asleep checks. seen: the
+   lend's mark (BorrowRow idleSeen); idleNow: LentTravelIdle now (-1 when the at-rest case does not apply). 1 = idle the second time in
+   a row (the mark stays); 0 = the first idle reading (marked) or travelling; -1 unread - anything but idle clears the mark. */
+inline int LentIdleConfirm(int* seen, int idleNow)
+{
+    if (idleNow != 1) { *seen = 0; return idleNow; }
+    const int was = *seen;
+    *seen = 1;
+    return was == 1 ? 1 : 0;
+}
+inline int LentAsleepRule(float heldOutside, int otherArea, int everWoke, int inWake, unsigned long sinceBuiltMs, int wakeBox = -1, int travelIdle = -1)
 {
     if (!(heldOutside >= 0.0f)) return kAsleepNotHeld;
     if (otherArea == 1) return kAsleepOtherArea;
     if (heldOutside >= kLendGiveBack) return kAsleepOutsideWake;
+    if (heldOutside == 0.0f && wakeBox == 0 && travelIdle == 1) return kAsleepAtRestNoWake;
     if (everWoke == 0 && inWake == 1 && sinceBuiltMs > kLendAsleepMaxMs) return kAsleepNeverWoke;
     return kAsleepKeep;
 }

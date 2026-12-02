@@ -25,6 +25,12 @@
 // <NAME> BACK", there is no drop-down, the caption line reads "None of your characters is alive. <name> comes back where your
 // camera is looking." and BRING BACK takes ResurrectBringBackHere on the frame after the confirm, at the point the camera is
 // looking at then. The camera is never moved. A bring-back there shows no message line: the character appearing is the result.
+// REMOVE (T-1492, decision 1920; build/pages/fallen-remove-mockup.html): in the middle of the bottom row, acting on the selected
+// row. It opens the same confirm box with REMOVE's words (swtab::RemoveBoxText; CANCEL left, REMOVE right); its REMOVE asks
+// resurrect.cpp ResurrectRemoveRow, which hides the row until the world server's table drops it. The answer (ResurrectRemoveAnswer,
+// read each frame) goes on the caption line, and - from resurrect.cpp, so with the tab closed or after a load too (fold 1) - on the
+// game's message line: "<name> was removed from the list." or "Couldn't reach the world. <name> is still on the list." (the row shows
+// again). REMOVE is greyed with no row selected, while a bring-back runs and while a remove is unanswered.
 #include "fallentab.h"
 #include "resurrect.h"
 #include "playerstab.h"   /* PlayersTabItemPtr, MgmtTabsFit - the strip PLAYERS and FALLEN share */
@@ -56,6 +62,12 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlRefusedThisWorld;   /* [FALLEN] tab NOT added */
+static swlogbudget::Gate s_rlRemLines;   /* [FALLEN] tab caption line */
+
 namespace {
 
 const char* const kTabsSuffix = "TabsMain";   /* the management window's tab control, after the layout's prefix */
@@ -63,6 +75,7 @@ const unsigned long kLookEveryMs = 1000;      /* how often the widget tree is se
 const unsigned long kReadEveryMs = 1000;      /* the page read again at least this often while it shows (or the box is up) */
 const int kGiveUpAfter = 5;                   /* refused adds in one world, after which the tab control is not looked for again */
 const int kEngine = playerstab::kEngineTabCount;
+const int kRemoveMinW = 80;                   /* T-1492 fold 3: REMOVE is never narrower (its word in the game's button font, with its edges) */
 
 /* our widgets: "SW" names, no '_' (ui.cpp's rule) */
 const char* const kListName    = "SWFallenList";
@@ -72,6 +85,7 @@ const char* const kCaptionName = "SWFallenCaption";
 const char* const kLabelName   = "SWFallenBesideLabel";
 const char* const kPickName    = "SWFallenMatePick";
 const char* const kBtnName     = "SWFallenBringBtn";
+const char* const kRemoveName  = "SWFallenRemoveBtn";   /* T-1492 */
 const char* const kBoxName     = "SWFallenBox";
 const char* const kBoxText     = "SWFallenBoxText";
 const char* const kBoxCancel   = "SWFallenCancelBtn";
@@ -88,6 +102,7 @@ MyGUI::TextBox* g_caption = 0;
 MyGUI::TextBox* g_label = 0;
 MyGUI::ComboBox* g_pick = 0;
 MyGUI::Button* g_btn = 0;
+MyGUI::Button* g_rem = 0;            /* T-1492: REMOVE */
 MyGUI::Widget* g_box = 0;
 bool g_unlinkerOn = false;
 int g_refusedThisWorld = 0;
@@ -116,6 +131,15 @@ long long g_busyPrice = -1;
 std::string g_busyName, g_busyMateName;
 std::string g_shownPrice[swtab::kPriceLines], g_shownCaption, g_shownLabel, g_shownBtn;
 int g_shownBtnOn = -1;
+int g_shownRemOn = -1;
+/* T-1492: the box's kind (0 BRING BACK, 1 REMOVE); the remove sent and not yet answered; the caption its answer left */
+int g_boxKind = 0, g_boxUnique = 0;
+unsigned int g_remUid = 0;
+std::string g_remName;
+int g_remNote = swtab::kRemNone;
+std::string g_remNoteName;
+long long g_remPresses = 0, g_remPressGreyed = 0, g_remBoxOpened = 0, g_remConfirmed = 0, g_remNotSent = 0, g_remDone = 0, g_remFailed = 0;
+unsigned int g_remLines = 0;   /* SW_FIRSTLOG budget of the tab's REMOVE lines */
 long long g_inserted = 0, g_removed = 0, g_insertRefused = 0, g_tabOpened = 0, g_looks = 0, g_tabEvents = 0, g_rebuilds = 0, g_mateRebuilds = 0,
           g_selects = 0, g_matePicks = 0, g_presses = 0, g_pressGreyed = 0, g_boxOpened = 0, g_boxCancelled = 0, g_boxClosedByChange = 0,
           g_confirmed = 0, g_broughtBack = 0, g_lineShown = 0, g_lineNotShown = 0, g_faults = 0, g_throws = 0;
@@ -149,6 +173,7 @@ public:
         if (g_label != 0 && Inside(g_label, w)) g_label = 0;
         if (g_pick != 0 && Inside(g_pick, w)) g_pick = 0;
         if (g_btn != 0 && Inside(g_btn, w)) g_btn = 0;
+        if (g_rem != 0 && Inside(g_rem, w)) g_rem = 0;
     }
 };
 bool UnlinkerOn()
@@ -163,7 +188,7 @@ bool UnlinkerOn()
 bool PageWhole()
 {
     return g_list != 0 && g_empty != 0 && g_price[0] != 0 && g_price[1] != 0 && g_caption != 0 && g_label != 0
-        && g_pick != 0 && g_btn != 0;
+        && g_pick != 0 && g_btn != 0 && g_rem != 0;
 }
 MyGUI::TabControl* FindTabs()
 {
@@ -201,11 +226,11 @@ int OurIndex()
 }
 void ForgetTab()
 {
-    g_tabs = 0; g_item = 0; g_list = 0; g_empty = 0; g_price[0] = g_price[1] = 0; g_caption = 0; g_label = 0; g_pick = 0; g_btn = 0;
+    g_tabs = 0; g_item = 0; g_list = 0; g_empty = 0; g_price[0] = g_price[1] = 0; g_caption = 0; g_label = 0; g_pick = 0; g_btn = 0; g_rem = 0;
     g_rows.clear(); g_rowsEsc.clear(); g_mates.clear(); g_pickSet = MyGUI::ITEM_NONE;
     g_camRoad = 0;   /* a page made again fills its drop-down again */
     for (int k = 0; k < swtab::kPriceLines; ++k) g_shownPrice[k].clear();
-    g_shownCaption.clear(); g_shownLabel.clear(); g_shownBtn.clear(); g_shownBtnOn = -1;
+    g_shownCaption.clear(); g_shownLabel.clear(); g_shownBtn.clear(); g_shownBtnOn = -1; g_shownRemOn = -1;
 }
 void SetText(MyGUI::TextBox* t, const std::string& s, std::string* shown)
 {
@@ -223,6 +248,7 @@ void OnRowPicked(MyGUI::MultiListBox* list, size_t index);
 void OnListLess(MyGUI::MultiListBox* list, size_t column, const MyGUI::UString& a, const MyGUI::UString& b, bool& less);
 void OnTabChanged(MyGUI::TabControl* sender, size_t index);
 void OnPress(MyGUI::Widget* w);
+void OnRemovePress(MyGUI::Widget* w);
 void OnBoxCancel(MyGUI::Widget* w);
 void OnBoxConfirm(MyGUI::Widget* w);
 
@@ -240,7 +266,7 @@ bool BuildPage(MyGUI::TabItem* item)
     const int priceY = capY - pad - swtab::kPriceLines * lineH;
     const int listY = pad, listH = priceY - pad - listY;
     const int inset = Clamp(W * 12 / 1000, 4, 12);   /* where the list's own row text starts (T985 / T957 shots: 5 px at 418, 10 at ~830) */
-    if (listH < 60 || pickW + btnW + pad > W) return false;
+    if (listH < 60 || pickW + btnW + kRemoveMinW + 2 * pad > W) return false;   /* fold 3: room for REMOVE between them */
     const MyGUI::Align low = MyGUI::Align::HStretch | MyGUI::Align::Bottom;
     MyGUI::Widget* lw = Mk(item, "MultiListBox", "Kenshi_MultiListBox", 0, listY, W, listH, MyGUI::Align::Stretch, kListName);
     MyGUI::Widget* ew = Mk(item, "TextBox", "Kenshi_TextboxStandardText", 0, listY + listH / 2 - lineH / 2, W, lineH, MyGUI::Align::HStretch | MyGUI::Align::VCenter, kEmptyName);
@@ -250,6 +276,9 @@ bool BuildPage(MyGUI::TabItem* item)
     MyGUI::Widget* lb = Mk(item, "TextBox", "Kenshi_TextboxPaintedText", inset, labelY, W - inset, lineH, low, kLabelName);
     MyGUI::Widget* kw = Mk(item, "ComboBox", "Kenshi_ComboBox", 0, btnY, pickW, btnH, MyGUI::Align::Left | MyGUI::Align::Bottom, kPickName);
     MyGUI::Widget* bw = Mk(item, "Button", "Kenshi_Button2", W - btnW, btnY, btnW, btnH, MyGUI::Align::Right | MyGUI::Align::Bottom, kBtnName);
+    /* T-1492: REMOVE in the middle of the gap between the drop-down and BRING BACK (the page) */
+    const int gap = W - btnW - pickW, remW = Clamp(gap - 2 * pad, kRemoveMinW, 160), remX = pickW + (gap - remW) / 2;
+    MyGUI::Widget* rw = Mk(item, "Button", "Kenshi_Button2", remX, btnY, remW, btnH, MyGUI::Align::HCenter | MyGUI::Align::Bottom, kRemoveName);
     MyGUI::MultiListBox* list = lw != 0 ? lw->castType<MyGUI::MultiListBox>(false) : 0;
     MyGUI::TextBox* empty = ew != 0 ? ew->castType<MyGUI::TextBox>(false) : 0;
     MyGUI::TextBox* price[swtab::kPriceLines];
@@ -258,8 +287,9 @@ bool BuildPage(MyGUI::TabItem* item)
     MyGUI::TextBox* label = lb != 0 ? lb->castType<MyGUI::TextBox>(false) : 0;
     MyGUI::ComboBox* pick = kw != 0 ? kw->castType<MyGUI::ComboBox>(false) : 0;
     MyGUI::Button* btn = bw != 0 ? bw->castType<MyGUI::Button>(false) : 0;
-    if (list == 0 || empty == 0 || price[0] == 0 || price[1] == 0 || cap == 0 || label == 0 || pick == 0 || btn == 0) return false;
-    g_list = list; g_empty = empty; g_caption = cap; g_label = label; g_pick = pick; g_btn = btn;
+    MyGUI::Button* rem = rw != 0 ? rw->castType<MyGUI::Button>(false) : 0;
+    if (list == 0 || empty == 0 || price[0] == 0 || price[1] == 0 || cap == 0 || label == 0 || pick == 0 || btn == 0 || rem == 0) return false;
+    g_list = list; g_empty = empty; g_caption = cap; g_label = label; g_pick = pick; g_btn = btn; g_rem = rem;
     for (int k = 0; k < swtab::kPriceLines; ++k) g_price[k] = price[k];
     int widths[swtab::kColumns];
     swtab::ColumnWidths(W - 32 > 0 ? W - 32 : 0, widths);   /* the inner width: less the skin's frame and its scroll bar (ui.cpp's lists) */
@@ -283,10 +313,14 @@ bool BuildPage(MyGUI::TabItem* item)
     btn->setTextColour(Lit());
     btn->eventMouseButtonClick += MyGUI::newDelegate(OnPress);
     btn->setVisible(false);
+    rem->setCaption(MyGUI::UString(swtab::kRemoveCaption));
+    rem->setTextColour(Lit());
+    rem->eventMouseButtonClick += MyGUI::newDelegate(OnRemovePress);
+    rem->setVisible(false);
     const MyGUI::IntCoord c = item->getAbsoluteCoord();
     DebugLog("[UI] rect fallentab x=" + S(c.left) + " y=" + S(c.top) + " w=" + S(c.width) + " h=" + S(c.height)
              + " list h=" + S(listH) + " text x=" + S(inset) + " price y=" + S(priceY) + " caption y=" + S(capY) + " label y=" + S(labelY)
-             + " picker w=" + S(pickW) + " button y=" + S(btnY) + " w=" + S(btnW) + " h=" + S(btnH));
+             + " picker w=" + S(pickW) + " button y=" + S(btnY) + " w=" + S(btnW) + " h=" + S(btnH) + " remove x=" + S(remX) + " w=" + S(remW));
     return true;
 }
 
@@ -294,7 +328,7 @@ bool BuildPage(MyGUI::TabItem* item)
 void Refused(const std::string& why)
 {
     ++g_insertRefused;
-    if (++g_refusedThisWorld <= 3) DebugLog("[FALLEN] tab NOT added: " + why);
+    if (const int sw_qd = (++g_refusedThisWorld, QuietLogDecide(&s_rlRefusedThisWorld, "[FALLEN] tab NOT added", 0, 0))) RateLogOut(sw_qd, "[FALLEN] tab NOT added: " + why);
     if (g_refusedThisWorld == kGiveUpAfter) DebugLog("[FALLEN] tab NOT added " + S(kGiveUpAfter) + " times in this world - not tried again until the next world");
 }
 void Insert(MyGUI::TabControl* tabs)
@@ -367,7 +401,7 @@ void DropBox()
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     MyGUI::Widget* w = g_box;
-    g_box = 0; g_boxDead = 0; g_boxMate = 0; g_boxPrice = -1; g_boxCam = 0;
+    g_box = 0; g_boxDead = 0; g_boxMate = 0; g_boxPrice = -1; g_boxCam = 0; g_boxKind = 0; g_boxUnique = 0;
     if (gui == 0 || w == 0) return;
     MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
     if (im != 0) { im->removeWidgetModal(w); im->resetKeyFocusWidget(); }
@@ -384,6 +418,7 @@ void ApplyView()
     in.busy = g_busy; in.note = g_note; in.price = g_read.price; in.money = g_read.money; in.moneyRead = g_read.moneyRead; in.boxUp = g_box != 0 ? 1 : 0;
     in.cameraRoad = g_camRoad;
     in.atLimit = g_read.atLimit == 1 ? 1 : 0;
+    in.removing = g_remUid != 0 ? 1 : 0; in.removeNote = g_remNote;
     const swtab::View v = swtab::ViewFor(in);
     const swtab::PriceLines pl = swtab::PriceLinesFor(g_read.on, g_read.amount, g_read.growth, g_read.alive);
     const std::string before = g_shownPrice[0] + " | " + g_shownPrice[1];
@@ -399,13 +434,20 @@ void ApplyView()
     if (v.caption == swtab::kCapSelect) cap = swtab::SelectLine();
     else if (v.caption == swtab::kCapBusy) cap = swtab::ProgressLine(g_busyName);
     else if (v.caption == swtab::kCapCamera) cap = swtab::CameraRoadLine(selName);
+    else if (v.caption == swtab::kCapRemoved) cap = swtab::RemovedLine(g_remNoteName);
+    else if (v.caption == swtab::kCapRemoveFailed) cap = swtab::RemoveFailedLine(g_remNoteName);
     else if (v.caption == swtab::kCapRefusal)
     {
         /* the names the refusal was made with; the price and the purse as read now */
         if (v.refusal == g_note && g_note != swtab::kRefNone) cap = swtab::RefusalWords(g_note, g_noteName, g_noteMate, g_read.price, g_read.money);
         else cap = swtab::RefusalWords(v.refusal, selName, PickName(), g_read.price, g_read.money);
     }
-    if (cap != g_shownCaption) DebugLog("[FALLEN] tab caption line: '" + cap + "'" + (v.caption == swtab::kCapRefusal ? std::string(" (") + swtab::RefusalTag(v.refusal) + ")" : std::string()));
+    if (cap != g_shownCaption)
+    {
+        if (v.caption == swtab::kCapRemoved || v.caption == swtab::kCapRemoveFailed)   /* T-1492: a name never goes in its log line */
+            SW_RATELOG(s_rlRemLines, "[FALLEN] tab caption line", 0, 0, std::string("[FALLEN] tab caption line: the remove's ") + (v.caption == swtab::kCapRemoved ? "'<name> was removed from the list.'" : "'Couldn't reach the world. <name> is still on the list.'") + " line");
+        else DebugLog("[FALLEN] tab caption line: '" + cap + "'" + (v.caption == swtab::kCapRefusal ? std::string(" (") + swtab::RefusalTag(v.refusal) + ")" : std::string()));
+    }
     SetText(g_caption, cap, &g_shownCaption);
     SetText(g_label, v.pickShown ? (g_camRoad ? swtab::BackLabel(selName) : swtab::BesideLabel(selName)) : std::string(), &g_shownLabel);
     if (g_label->getVisible() != (v.pickShown != 0)) g_label->setVisible(v.pickShown != 0);
@@ -419,6 +461,13 @@ void ApplyView()
         g_shownBtnOn = v.btnEnabled;
         g_btn->setEnabled(v.btnEnabled != 0);
         g_btn->setTextColour(v.btnEnabled ? Lit() : Greyed());
+    }
+    if (g_rem->getVisible() != (v.pickShown != 0)) g_rem->setVisible(v.pickShown != 0);   /* T-1492: with the button row */
+    if (g_shownRemOn != v.removeEnabled)
+    {
+        g_shownRemOn = v.removeEnabled;
+        g_rem->setEnabled(v.removeEnabled != 0);
+        g_rem->setTextColour(v.removeEnabled ? Lit() : Greyed());
     }
 }
 /* the table as the log shows it: on every rebuild and on every opening of the tab */
@@ -500,7 +549,14 @@ void Refresh()
         DebugLog("[FALLEN] tab squadmates: " + S((long long)mates.size()) + (mates.empty() ? std::string() : ": " + t));
     }
     g_mates = mates;   /* the same entries; who is selected in the game is read fresh */
-    if (g_box != 0)
+    if (g_box != 0 && g_boxKind == 1 && swtab::RowOfUid(g_rows, g_boxDead) < 0)   /* fold 5: REMOVE's row left the list while its box was up */
+    {
+        const unsigned int gone = g_boxDead;
+        ++g_boxClosedByChange;
+        DropBox();
+        SW_RATELOG(s_rlRemLines, "[FALLEN] tab REMOVE box", 0, 0, "[FALLEN] tab REMOVE box closed: uid " + S(gone) + " is no longer on the list - nothing asked, no line");
+    }
+    if (g_box != 0 && g_boxKind == 0)   /* BRING BACK's box only: REMOVE's shows no price and needs no squadmate */
     {
         const std::string now = !g_read.on ? std::string()
                               : !g_boxCam ? swtab::BoxText(g_boxName, g_boxMateName, g_read.amount, g_read.growth, (int)g_read.alive.size(), g_boxSeto)
@@ -548,7 +604,7 @@ void Refresh()
 
 /* ---- the confirm box (the approved page's box: Kenshi_WindowC on the Info layer over the management window, the text
    left-aligned from the top, the box as tall as its measured text, one blank line, then CANCEL left and BRING BACK right) ---- */
-bool OpenBox(const std::string& text)
+bool OpenBox(const std::string& text, const char* title = swtab::kBoxTitle, const char* confirm = swtab::kBoxConfirm)
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui == 0) return false;
@@ -578,7 +634,7 @@ bool OpenBox(const std::string& text)
     MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
     if (cl == 0) { if (raw != 0) gui->destroyWidget(raw); return false; }
     win->setMovable(false);
-    win->setCaption(MyGUI::UString(swtab::kBoxTitle));
+    win->setCaption(MyGUI::UString(title));
     const int W = cl->getWidth(), H = cl->getHeight();
     const coopui::NoticeLayout lay = coopui::NoticeLayoutIn(H);
     const int btnW = Clamp(W / 4, 120, W / 2 - 12);
@@ -594,7 +650,7 @@ bool OpenBox(const std::string& text)
     e->setTextColour(Lit());
     e->setCaption(U(text));
     b0->setCaption(MyGUI::UString(swtab::kBoxCancel)); b0->setTextColour(Lit());
-    b1->setCaption(MyGUI::UString(swtab::kBoxConfirm)); b1->setTextColour(Lit());
+    b1->setCaption(MyGUI::UString(confirm)); b1->setTextColour(Lit());
     /* the box fitted to the text MyGUI laid out (EditBox::getTextSize at the box's width, the line height from the text's
        sub-widget, as ui.cpp's boxes): the text from the top, one blank line, the buttons; the estimate stays when it reads 0 */
     MyGUI::Widget* ec = e->getClientWidget();
@@ -633,6 +689,7 @@ void RowBody(size_t index)
     const int r = index != MyGUI::ITEM_NONE && index < g_rows.size() ? (int)index : -1;   /* the list's index is the row's */
     g_selUid = r >= 0 ? g_rows[(size_t)r].uid : 0;
     ClearNote();
+    g_remNote = swtab::kRemNone; g_remNoteName.clear();   /* T-1492: a remove's answer is said until the selection changes */
     ++g_selects;
     ApplyView();
     if (g_selUid != 0) DebugLog("[FALLEN] tab row selected: list index " + S((long long)index) + " uid " + S(g_selUid) + " '" + g_rows[(size_t)r].name + "' -> '" + (g_camRoad ? swtab::BackLabel(g_rows[(size_t)r].name) : swtab::BesideLabel(g_rows[(size_t)r].name)) + "'");
@@ -650,6 +707,7 @@ void PressBody()
 {
     if (g_busy || g_box != 0 || coop::EngineWritesBlocked()) return;
     ++g_presses;
+    g_remNote = swtab::kRemNone; g_remNoteName.clear();
     Refresh();   /* read live at the press */
     const int sel = swtab::RowOfUid(g_rows, g_selUid);
     const int mi = swtab::PressPick(g_camRoad, MateIndex(g_mateUid));
@@ -671,14 +729,82 @@ void PressBody()
     ++g_boxOpened;
     DebugLog("[FALLEN] tab confirm box up for uid " + S(r.uid) + (inCam ? std::string(" where the camera is looking") : " beside uid " + S(mateUid)) + " price " + S(g_read.price) + ": '" + text + "'");
 }
+/* T-1492: REMOVE pressed - the confirm box with REMOVE's words for the selected row */
+void RemovePressBody()
+{
+    if (g_busy || g_box != 0 || g_remUid != 0 || coop::EngineWritesBlocked()) return;
+    ++g_remPresses;
+    g_remNote = swtab::kRemNone; g_remNoteName.clear();
+    Refresh();   /* read live at the press */
+    const int sel = swtab::RowOfUid(g_rows, g_selUid);
+    if (sel < 0 || g_shownRemOn != 1)
+    {
+        ++g_remPressGreyed;
+        SW_RATELOG(s_rlRemLines, "[FALLEN] tab REMOVE pressed", 0, 0, "[FALLEN] tab REMOVE pressed, but " + std::string(sel < 0 ? "no row is selected" : "the button reads greyed now") + " - no box");
+        return;
+    }
+    const swtab::Row& r = g_rows[(size_t)sel];
+    const std::string text = swtab::RemoveBoxText(r.name, r.unique);
+    if (!OpenBox(text, swtab::kRemoveBoxTitle, swtab::kRemoveBoxConfirm)) { DebugLog("[FALLEN] tab REMOVE box could NOT be made - nothing done"); return; }
+    g_boxKind = 1; g_boxDead = r.uid; g_boxName = r.name; g_boxText = text; g_boxUnique = r.unique;
+    ++g_remBoxOpened;
+    SW_RATELOG(s_rlRemLines, "[FALLEN] tab REMOVE box", (unsigned long long)(r.uid), SW_UIDKEY, "[FALLEN] tab REMOVE box up for uid " + S(r.uid) + (r.unique ? " (named: the 'stays dead in this world.' line shown)" : " (not named: no 'stays dead' line)")
+                                + " - " + S((long long)text.size()) + " characters");
+}
+/* T-1492: the box's REMOVE - resurrect.cpp hides the row and asks the world server; the answer is read each frame (PollRemove) */
+void RemoveConfirmBody(unsigned int dead, const std::string& name)
+{
+    ++g_remConfirmed;
+    ClearNote();
+    const int sent = coop::ResurrectRemoveRow(dead);
+    if (sent == 1)
+    {
+        g_remUid = dead; g_remName = name;
+        if (g_selUid == dead) g_selUid = 0;
+        SW_RATELOG(s_rlRemLines, "[FALLEN] tab confirm box", (unsigned long long)(dead), SW_UIDKEY, "[FALLEN] tab confirm box: REMOVE confirmed for uid " + S(dead) + " - asked the world server, the row hidden until it answers");
+    }
+    else if (sent == 0)   /* fold 5: the row left the list while the box was up - nothing to say */
+    {
+        ++g_remNotSent;
+        SW_RATELOG(s_rlRemLines, "[FALLEN] tab confirm box", (unsigned long long)(dead), SW_UIDKEY, "[FALLEN] tab confirm box: REMOVE confirmed for uid " + S(dead) + " - NOT sent: the row is no longer on this game's copy of the list - no line");
+    }
+    else
+    {
+        ++g_remNotSent;
+        g_remNote = swtab::kRemFailed; g_remNoteName = name;   /* the message line too: resurrect.cpp ResurrectRemoveRow */
+        SW_RATELOG(s_rlRemLines, "[FALLEN] tab confirm box", (unsigned long long)(dead), SW_UIDKEY, "[FALLEN] tab confirm box: REMOVE confirmed for uid " + S(dead) + " - NOT sent (no world-server link): the failure line");
+    }
+    if (PageWhole()) Refresh(); else ApplyView();
+}
+/* T-1492: the unanswered remove's answer, read each frame: removed (the table dropped the row) or given up (the row shows again) */
+void PollRemove()
+{
+    if (g_remUid == 0) return;
+    const int a = coop::ResurrectRemoveAnswer(g_remUid);
+    if (a == 0) return;
+    const unsigned int uid = g_remUid;
+    g_remNote = a == 1 ? swtab::kRemDone : swtab::kRemFailed; g_remNoteName = g_remName;
+    g_remUid = 0; g_remName.clear();
+    if (a == 1) ++g_remDone; else ++g_remFailed;
+    SW_RATELOG(s_rlRemLines, "[FALLEN] tab REMOVE of", (unsigned long long)(uid), SW_UIDKEY, "[FALLEN] tab REMOVE of uid " + S(uid) + (a == 1 ? " answered: removed - the success line" : " NOT done (the world server never dropped the row) - the row shows again, the failure line"));
+    if (PageWhole()) Refresh();
+}
 void BoxCancelBody()
 {
     ++g_boxCancelled;
-    DebugLog("[FALLEN] tab confirm box: CANCEL (uid " + S(g_boxDead) + ") - nothing done");
+    DebugLog("[FALLEN] tab confirm box: CANCEL (" + std::string(g_boxKind == 1 ? "REMOVE, " : "") + "uid " + S(g_boxDead) + ") - nothing done");
     DropBox();
 }
 void BoxConfirmBody()
 {
+    if (g_boxKind == 1)
+    {
+        const unsigned int remDead = g_boxDead;
+        const std::string remName = g_boxName;
+        DropBox();
+        if (remDead != 0) RemoveConfirmBody(remDead, remName);
+        return;
+    }
     const unsigned int dead = g_boxDead, mate = g_boxMate;
     const long long price = g_boxPrice;
     const std::string name = g_boxName, mateName = g_boxMateName;
@@ -740,6 +866,8 @@ void OnListLess(MyGUI::MultiListBox*, size_t column, const MyGUI::UString& a, co
 { __try { ListLessCatching(column, a, b, less); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
 void PressCatching() { try { PressBody(); } catch (...) { ++g_throws; } }
 void OnPress(MyGUI::Widget*) { __try { PressCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
+void RemovePressCatching() { try { RemovePressBody(); } catch (...) { ++g_throws; } }
+void OnRemovePress(MyGUI::Widget*) { __try { RemovePressCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
 void BoxCancelCatching() { try { BoxCancelBody(); } catch (...) { ++g_throws; } }
 void OnBoxCancel(MyGUI::Widget*) { __try { BoxCancelCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
 void BoxConfirmCatching() { try { BoxConfirmBody(); } catch (...) { ++g_throws; } }
@@ -770,6 +898,7 @@ void TickBody()
     if (!coop::GameplayRunning() || coop::EngineWritesBlocked()) return;
     if (g_busy) RunBringBack();   /* a confirmed bring-back, on the frame after its confirm */
     if (g_uiDead) return;
+    PollRemove();                 /* T-1492: an unanswered remove's answer */
     if (g_item != 0)
     {
         if (!PageWhole()) { Remove("a widget of its page was destroyed"); return; }
@@ -801,7 +930,7 @@ void DropBoxSeh() { __try { DropBoxCatching(); } __except (EXCEPTION_EXECUTE_HAN
 std::string LeverBody(const std::string& args)
 {
     const swtab::Lever l = swtab::ParseLever(args);
-    if (l.kind == swtab::kLeverBad) return "error resurrect tab usage: resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report]";
+    if (l.kind == swtab::kLeverBad) return "error resurrect tab usage: resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report | remove <row|uid>]";
     if (l.kind == swtab::kLeverReport) { coop::ReportFallenTab(); return "ok resurrect tab"; }
     if (l.kind == swtab::kLeverConfirm || l.kind == swtab::kLeverCancel)
     {
@@ -827,6 +956,22 @@ std::string LeverBody(const std::string& args)
         g_list->setIndexSelected((size_t)l.n);
         g_list->eventListChangePosition(g_list, (size_t)l.n);
         return "ok resurrect tab select";
+    }
+    if (l.kind == swtab::kLeverRemove)   /* T-1492: select the row, press REMOVE, confirm the box's REMOVE - each as a click would */
+    {
+        std::vector<unsigned int> uids;
+        for (size_t i = 0; i < g_rows.size(); ++i) uids.push_back(g_rows[i].uid);
+        const int r = swtab::LeverRemoveRow(l.u, uids);
+        if (!Reachable(g_list) || r < 0) { SW_RATELOG(s_rlRemLines, "[FALLEN] tab lever remove", 0, 0, "[FALLEN] tab lever remove " + S(l.u) + " REFUSED: the list is not on screen or has no such row or uid (" + S((long long)g_rows.size()) + " rows)"); return "error resurrect tab no-row"; }
+        const unsigned int uid = g_rows[(size_t)r].uid;
+        g_list->setIndexSelected((size_t)r);
+        g_list->eventListChangePosition(g_list, (size_t)r);
+        if (!Reachable(g_rem)) { SW_RATELOG(s_rlRemLines, "[FALLEN] tab lever remove", (unsigned long long)(uid), SW_UIDKEY, "[FALLEN] tab lever remove uid " + S(uid) + " REFUSED: REMOVE is not on screen or is greyed"); return "error resurrect tab no-remove"; }
+        g_rem->eventMouseButtonClick(g_rem);
+        MyGUI::Widget* ok = Find(kBoxOk);
+        if (g_boxKind != 1 || !Reachable(ok)) { SW_RATELOG(s_rlRemLines, "[FALLEN] tab lever remove", (unsigned long long)(uid), SW_UIDKEY, "[FALLEN] tab lever remove uid " + S(uid) + " REFUSED: no REMOVE box on screen"); return "error resurrect tab no-box"; }
+        ok->eventMouseButtonClick(ok);
+        return "ok resurrect tab remove uid=" + S(uid) + " row=" + S(r) + (g_remUid == uid ? " asked" : " not-sent");
     }
     if (l.kind == swtab::kLeverMate)
     {
@@ -859,9 +1004,10 @@ void FallenTabForgetWorld()
     g_refusedThisWorld = 0;
     g_rows.clear(); g_rowsEsc.clear(); g_mates.clear(); g_selUid = 0; g_mateUid = 0; g_pickSet = MyGUI::ITEM_NONE; ClearNote(); g_busy = 0;
     g_camRoad = 0; g_busyCam = 0;   /* a world gone ends the camera road's bring-back in flight */
+    g_remUid = 0; g_remName.clear(); g_remNote = swtab::kRemNone; g_remNoteName.clear();   /* T-1492: resurrect.cpp keeps an unanswered remove (sent again) */
     g_read = FallenTabRead(); g_readMs = 0;
     for (int k = 0; k < swtab::kPriceLines; ++k) g_shownPrice[k].clear();
-    g_shownCaption.clear(); g_shownLabel.clear(); g_shownBtn.clear(); g_shownBtnOn = -1;
+    g_shownCaption.clear(); g_shownLabel.clear(); g_shownBtn.clear(); g_shownBtnOn = -1; g_shownRemOn = -1;
     if (g_box != 0) DropBoxSeh();   /* a box asks about a character of the world being left */
 }
 
@@ -882,6 +1028,8 @@ void ReportFallenTab()
              + " refused[" + ref + " messageLine[shown,not]=" + S(g_lineShown) + "," + S(g_lineNotShown)
              + " rebuilds=" + S(g_rebuilds) + "," + S(g_mateRebuilds) + " tabEvents=" + S(g_tabEvents) + " looks=" + S(g_looks)
              + " camRoad=" + S(g_camRoad) + " camBacks=" + S(g_camBacks)
+             + " remove[presses,greyed,box,confirmed,notSent,done,failed,waiting]=" + S(g_remPresses) + "," + S(g_remPressGreyed) + "," + S(g_remBoxOpened)
+             + "," + S(g_remConfirmed) + "," + S(g_remNotSent) + "," + S(g_remDone) + "," + S(g_remFailed) + "," + S(g_remUid)
              + " faults=" + S(g_faults) + " throws=" + S(g_throws));
 }
 

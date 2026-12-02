@@ -22,9 +22,11 @@
  *   destination    = the engine's pathfinder walks the copy to: the owner's stop point once it is stated; else N on a
  *                    copy the engine updates only in turns (it moves in big saved-up steps, which must end at a reported
  *                    point), on the copy of a character outside every player stand-in's faction (an NPC copy), or while
- *                    the owner stands; else - a player's copy - the nearer of the owner's Move-order goal G and the
+ *                    the owner stands; else - a player's copy - the nearer of the owner's goal G (where its Move order's
+ *                    walk really ends when its INTENT carries a walk-end block - THE OWNER'S WALK END below -, else the
+ *                    ordered point) and the
  *                    keep-walking point K = N + h x KeepWalkDist(owner speed), so a fresh path always lands before the old
- *                    one ends.
+ *                    one ends; G counts only within GoalReachDist (game-time ground) of N.
  *   path or push   = a player's copy takes the path from its owner's first moving report; an NPC copy only beyond the
  *                    path-entry distance from its replay target or after a stalled window (FollowPathEnter), and a hidden
  *                    NPC copy re-plans to N only after N moved kNpcHiddenReplanDist (NewestReplanDist).
@@ -75,7 +77,7 @@ const float  kPaceFullErr     = 10.0f;   /* the full cut at this far ahead */
 const float  kPaceMaxCut      = 0.3f;    /* at most 30% off the speed */
 const float  kStopStillMove   = 0.05f;   /* the body moved less than this since the previous frame: still */
 const int    kStopStillFrames = 2;       /* still this many frames running (with the engine's flag 0) = stopped */
-const int    kStopStillPasses = 2;       /* an unreadable flag: still on this many send passes running = stopped */
+const int    kStopStillPasses = 2;       /* an unreadable flag: still on this many FULL (12-frame) send passes running = stopped */
 const float  kStopArriveDist  = 0.5f;    /* the arrival radius of the last push onto a stated stop point */
 const float  kGoalSameDist    = 2.0f;    /* a goal within this of the one a stop used up is that goal again */
 const float  kStopSameDist    = 0.5f;    /* a moving report this close to the stop point is the stop's own trailing report */
@@ -110,6 +112,47 @@ enum { kMoveApply = 0, kMoveStale = 1, kMoveClearsStop = 2 };
 
 inline bool FpFinite(double v) { return v == v && v < 1.0e300 && v > -1.0e300; }
 inline bool FpFiniteF(float v) { return v == v && v < 3.0e38f && v > -3.0e38f; }
+
+/* GAME SPEED (T-1494). The replay runs on REAL time - the owner's stamps, the clock offset, the delay D, the report cadence - and
+   stays there. A limit about what a BODY can do is a distance per GAME second: at game speed k a body covers k times the ground
+   per real second. ScaledLimit widens such a limit by m, this game's recent speed; m of 1 or less (or not a number) leaves it at
+   its written value, so at 1x every limit is unchanged. */
+const float  kSpeedMulMax     = 10.0f;    /* a live speed above this is not a game speed (a bad read): it counts as this */
+const double kSpeedWindowSec  = 1.0;      /* m is the highest live speed over the current window and the one before it */
+const double kSpeedSameAsReal = 1.0e-3;   /* a window's mean game speed this close to 1 is 1 exactly */
+inline float ScaledLimit(float base, float m) { return (FpFiniteF(m) && m > 1.0f) ? base * m : base; }
+/* m: the highest live game speed this game ran at over the last 1-2 real seconds, at least 1. A speed-up counts at once; a
+   slow-down only once both windows have passed, so a gate stays wide while the owner's game may still run at the higher speed
+   (the world speed reaches the two games one message apart). A pause (live speed 0) adds nothing. */
+struct SpeedRecent { double curAt; float curMax, prevMax; };
+inline void SpeedRecentReset(SpeedRecent* r) { r->curAt = 0.0; r->curMax = r->prevMax = 0.0f; }
+inline void SpeedRecentNote(SpeedRecent* r, double now, float live)
+{
+    if (!FpFinite(now)) return;
+    if (r->curAt <= 0.0 || now < r->curAt || now - r->curAt >= kSpeedWindowSec)
+    {
+        r->prevMax = (r->curAt > 0.0 && now >= r->curAt && now - r->curAt < 2.0 * kSpeedWindowSec) ? r->curMax : 0.0f;
+        r->curAt = now; r->curMax = 0.0f;
+    }
+    float v = (FpFiniteF(live) && live > 0.0f) ? live : 0.0f;
+    if (v > kSpeedMulMax) v = kSpeedMulMax;
+    if (v > r->curMax) r->curMax = v;
+}
+inline float SpeedRecentMul(const SpeedRecent& r) { const float m = r.curMax > r.prevMax ? r.curMax : r.prevMax; return m > 1.0f ? m : 1.0f; }
+/* The sender's scale for one sample window: its mean game speed, game seconds / real seconds (1 exactly within kSpeedSameAsReal
+   of it; at most kSpeedMulMax). 0 = no game time passed in the window (the game stood paused): the body cannot have moved by
+   itself, so the window gives no sample. A real span that is not positive, or a time that is not a number, keeps the scale 1. */
+inline int SendSpeedScale(double gameDt, double realDt, float* mul)
+{
+    *mul = 1.0f;
+    if (!(realDt > 0.0) || !FpFinite(realDt) || !FpFinite(gameDt)) return 1;
+    if (!(gameDt > 0.0)) return 0;
+    double k = gameDt / realDt;
+    if (k > 1.0 - kSpeedSameAsReal && k < 1.0 + kSpeedSameAsReal) k = 1.0;
+    if (k > (double)kSpeedMulMax) k = (double)kSpeedMulMax;
+    *mul = (float)k;
+    return 1;
+}
 
 struct Sample { float x, y, z, vx, vz; double t; bool still; };
 struct Track { Sample s[kTrackLen]; int first; int n; };
@@ -190,6 +233,20 @@ inline bool RouteHeading(const Track& k, float* hx, float* hz, float* speed)
     return false;
 }
 
+/* The point of segment a-b nearest (x, z): *u its fraction along a-b (0..1; a segment of no length gives 0); returns the squared
+   distance to it. */
+inline float SegNear2(float ax, float az, float bx, float bz, float x, float z, float* u)
+{
+    const float sx = bx - ax, sz = bz - az;
+    const float l2 = sx * sx + sz * sz;
+    float f = l2 > 1.0e-6f ? ((x - ax) * sx + (z - az) * sz) / l2 : 0.0f;
+    if (f < 0.0f) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
+    const float px = ax + sx * f - x, pz = az + sz * f - z;
+    *u = f;
+    return px * px + pz * pz;
+}
+
 /* lagT's half: the owner time at which the recorded route passes nearest (x, z) - the copy is where the owner was then.
    false = no recording. */
 inline bool TrackTimeNear(const Track& k, float x, float z, double* t)
@@ -201,24 +258,67 @@ inline bool TrackTimeNear(const Track& k, float x, float z, double* t)
     {
         const Sample& a = TrackGet(k, i);
         const Sample& b = TrackGet(k, i + 1);
-        const float sx = b.x - a.x, sz = b.z - a.z;
-        const float l2 = sx * sx + sz * sz;
-        float u = l2 > 1.0e-6f ? ((x - a.x) * sx + (z - a.z) * sz) / l2 : 0.0f;
-        if (u < 0.0f) u = 0.0f;
-        if (u > 1.0f) u = 1.0f;
-        const float px = a.x + sx * u - x, pz = a.z + sz * u - z;
-        const float d2 = px * px + pz * pz;
+        float u = 0.0f;
+        const float d2 = SegNear2(a.x, a.z, b.x, b.z, x, z, &u);
         if (best < 0.0f || d2 < best) { best = d2; bt = a.t + (b.t - a.t) * u; }
     }
     *t = bt;
     return true;
 }
 
-/* The keep-walking distance beyond N for an owner moving at v (its reported speed, never the copy's). */
-inline float KeepWalkDist(float v)
+/* T-1494 measure (owner 1958 b), LOG ONLY - what the drift bar reads: how far (x, z) is from the owner's recent path, the
+   recorded track from the replay point (the recording at owner time tFrom, as TargetAt gives it) through every report after
+   tFrom up to tTo (the newest report's time), and on to the end point (ex, ez) when haveEnd (a held stop: the stated stop
+   point). 0 anywhere on that stretch; off it, the distance to its nearest piece; behind the replay point, the distance to the
+   replay point. -1 = no recording, or a time or position that is not a number. */
+inline float PathStretchDist(const Track& k, double tFrom, double tTo, bool haveEnd, float ex, float ez, float x, float z)
+{
+    if (k.n <= 0 || !FpFinite(tFrom) || !FpFinite(tTo) || !FpFiniteF(x) || !FpFiniteF(z)) return -1.0f;
+    Sample r;
+    TargetAt(k, tFrom, kExtrapMaxSec, &r);
+    float px = r.x, pz = r.z, u = 0.0f;
+    float best = (r.x - x) * (r.x - x) + (r.z - z) * (r.z - z);
+    for (int i = 0; i < k.n; ++i)
+    {
+        const Sample& s = TrackGet(k, i);
+        if (!(s.t > tFrom) || s.t > tTo) continue;
+        const float d2 = SegNear2(px, pz, s.x, s.z, x, z, &u);
+        if (d2 < best) best = d2;
+        px = s.x; pz = s.z;
+    }
+    if (haveEnd && FpFiniteF(ex) && FpFiniteF(ez))
+    {
+        const float d2 = SegNear2(px, pz, ex, ez, x, z, &u);
+        if (d2 < best) best = d2;
+    }
+    if (!FpFiniteF(best)) return -1.0f;
+    float v = best > 1.0f ? best : 1.0f;   /* the square root by Newton steps, as RouteHeading */
+    for (int j = 0; j < 40; ++j) v = 0.5f * (v + best / v);
+    return best > 0.0f ? v : 0.0f;
+}
+
+/* The keep-walking distance beyond N for an owner moving at v (its reported speed, never the copy's). The cap is a distance a
+   body covers, so it widens by this game's recent speed m (ScaledLimit). */
+inline float KeepWalkDist(float v, float m = 1.0f)
 {
     const float u = (v > 0.0f && FpFiniteF(v)) ? v : 0.0f;
+    const float hi = ScaledLimit(kKeepWalkMax, m);
     float d = u * kKeepWalkSec + kKeepWalkPad;
+    if (d < kKeepWalkMin) d = kKeepWalkMin;
+    if (d > hi) d = hi;
+    return d;
+}
+
+/* T-1494 attempt 3 (H-T1494-reach): the reach within which the owner's Move-order goal ends this walk (FollowDest's goal
+   switch), for an owner moving at v (its reported speed, per real second) while this game recently ran at m. The keep-walking
+   point must cover the real-time delay, so it keeps KeepWalkDist; the goal's reach is ground a body covers in GAME time - v / m
+   (m of 1 or less, or not a number, is 1) - so it is the same ground at every game speed, clamped to kKeepWalkMin..kKeepWalkMax
+   unwidened. At m = 1 it equals KeepWalkDist. */
+inline float GoalReachDist(float v, float m = 1.0f)
+{
+    const float u = (v > 0.0f && FpFiniteF(v)) ? v : 0.0f;
+    const float k = (FpFiniteF(m) && m > 1.0f) ? m : 1.0f;
+    float d = (u / k) * kKeepWalkSec + kKeepWalkPad;
     if (d < kKeepWalkMin) d = kKeepWalkMin;
     if (d > kKeepWalkMax) d = kKeepWalkMax;
     return d;
@@ -232,6 +332,40 @@ inline double PlaybackDelay(double intervalSec)
     if (d < kDelayMinSec) d = kDelayMinSec;
     if (d > kDelayMaxSec) d = kDelayMaxSec;
     return d;
+}
+
+/* T-1494 attempt 2 (owner decision 1950 a): THE SENDER'S CADENCE for a MOVING character's report. At live game speed s above 1
+   it goes out every max(1, round(base / s)) frames, so one report spans about the ground a 1x report does; at s of 1 or less,
+   held (0) or not a number, exactly base (owner 1858: every 12 frames at 1x). s above kSpeedMulMax counts as kSpeedMulMax.
+   base 12: 6 frames at 2x, 4 at 3x, 3 at 4x, 2 at 5x (2.4 rounds to 2), 1 at 10x. */
+inline int MovingSendEveryTicks(float speed, int base)
+{
+    if (base < 1 || !FpFiniteF(speed) || !(speed > 1.0f)) return base;
+    if (speed > kSpeedMulMax) speed = kSpeedMulMax;
+    const int n = (int)((float)base / speed + 0.5f);
+    return n < 1 ? 1 : n;
+}
+/* T-1494 attempt 2: THE INTERVAL THE DELAY IS READ FROM. The receiver's all-reports interval mixes a standing owner's reports
+   (still every 12 frames) with a moving one's (every 12 / s), and D is re-read only while the owner stands - so at a sped-up
+   speed D would keep the standing cadence. This one is the gap between two MOVING reports in a row, smoothed as the
+   all-reports one (0.8 / 0.2, gaps of 5 ms - 5 s only): *lastAt = the previous moving report's arrival, 0 after a standing
+   one. Returns the new smoothed gap (<= 0 = none yet). */
+inline double MovingIntervalStep(double ema, double* lastAt, double now, bool moving)
+{
+    if (!moving) { *lastAt = 0.0; return ema; }
+    if (*lastAt > 0.0)
+    {
+        const double d = now - *lastAt;
+        if (d > 0.005 && d < 5.0) ema = (ema <= 0.0) ? d : (ema * 0.8 + d * 0.2);
+    }
+    *lastAt = now;
+    return ema;
+}
+/* The interval PlaybackDelay is given: the moving-report one while this game runs sped up (m > 1) and it was measured; else the
+   all-reports one, as before (at 1x both cadences are 12 frames, so 1x is unchanged). */
+inline double DelayInterval(double movingIvl, double anyIvl, float m)
+{
+    return (FpFiniteF(m) && m > 1.0f && movingIvl > 0.0) ? movingIvl : anyIvl;
 }
 
 /* The owner's clock, per owner game: the stamp (u32 milliseconds) unwrapped against the last one, and the offset. */
@@ -302,13 +436,23 @@ struct DestIn
     bool ownerMoving;                     /* the owner's newest report is a moving one */
     bool haveN; float nx, nz;             /* N */
     bool haveH; float hx, hz, v;          /* h and the owner's reported speed */
-    bool haveG; float gx, gz;             /* the owner's Move-order goal */
+    bool haveG; float gx, gz;             /* the owner's goal: its walk end (WalkEndApply), or the ordered point when no walk-end block came */
     float cx, cz;                         /* the copy */
     bool playerCopy;                      /* the character is in a player stand-in's faction */
 };
 /* An NPC copy - whose owner gives it no Move order, so no goal ends a keep-walking path - walks only to N, as a hidden copy
    does: never to a point past where its owner is known to be. */
-inline int FollowDest(const DestIn& in, float* dx, float* dz)
+/* The owner's goal (its walk end, or the ordered point when no walk-end block came) ends this walk only when the owner's newest known point already stands within reach of it - within the
+   ground the owner covers in kKeepWalkSec of game time. A goal that is merely ahead along the owner's heading but off to the side of a route that
+   bends is not the walk's next point: the copy would plan its own route to it and leave the owner's. The reach is
+   GoalReachDist, not the keep-walking distance (which covers the real-time delay). */
+inline bool GoalNearNewest(const DestIn& in, float reach)
+{
+    const float ex = in.gx - in.nx, ez = in.gz - in.nz;
+    const float d2 = ex * ex + ez * ez;
+    return FpFiniteF(d2) && d2 <= reach * reach;
+}
+inline int FollowDest(const DestIn& in, float* dx, float* dz, float m = 1.0f)
 {
     if (in.stopHeld) { *dx = in.sx; *dz = in.sz; return kDestStop; }
     if (!in.haveN) return kDestNone;
@@ -317,15 +461,143 @@ inline int FollowDest(const DestIn& in, float* dx, float* dz)
     const float alongN = (in.nx - in.cx) * in.hx + (in.nz - in.cz) * in.hz;
     const float alongG = in.haveG ? (in.gx - in.cx) * in.hx + (in.gz - in.cz) * in.hz : -1.0f;
     const bool gAhead = in.haveG && FpFiniteF(alongG) && alongG >= 0.0f;   /* behind the copy: passed, so not this trip's */
+    const float kw = KeepWalkDist(in.v, m);
+    const float reach = GoalReachDist(in.v, m);   /* game-time ground: the same at every game speed */
     if (in.hidden || !in.playerCopy)
     {
-        if (gAhead && alongG < alongN) { *dx = in.gx; *dz = in.gz; return kDestGoal; }
+        if (gAhead && alongG < alongN && GoalNearNewest(in, reach)) { *dx = in.gx; *dz = in.gz; return kDestGoal; }
         return kDestNewest;
     }
-    const float kw = KeepWalkDist(in.v);
-    if (gAhead && alongG < alongN + kw) { *dx = in.gx; *dz = in.gz; return kDestGoal; }
+    if (gAhead && alongG < alongN + reach && GoalNearNewest(in, reach)) { *dx = in.gx; *dz = in.gz; return kDestGoal; }
     *dx = in.nx + in.hx * kw; *dz = in.nz + in.hz * kw;
     return kDestKeep;
+}
+
+/* THE OWNER'S WALK END (owner 1966 b; F2313). A player's own walk ends where the engine's route-finder put its route's end - the
+   path agent's route end, which can lie tens of units from the ordered point - not on the ordered point. The owner reads that end
+   only while the route has landed (moving state kWalkStateLanded, route status kWalkStatusLanded): before landing the field holds
+   the old position, right after a re-order the previous route's end, after the stop the stop position. It rides the order's INTENT
+   (aiplan.h, the walk-end block) under the order's number - the owner's clock (ms) when it first saw the order; every Move-order
+   INTENT of the owner game's own player character carries the block (flags 0 until an end has landed). A copy whose INTENT carries
+   the block aims at that walk end, never the ordered point, and has no goal while the block carries no end; an INTENT with no block
+   (an NPC's) keeps the ordered point as the goal, unchanged (replicate.cpp ApplyRemoteWalkEnd). */
+const float kWalkOrderSameDist = 2.0f;    /* an ordered point within this of the walk's own is the same order (cooppath's resend distance) */
+const float kWalkEndSameDist   = 0.5f;    /* a landed end within this of the one sent is not sent again; within this of the previous
+                                             walk's end it may be that walk's end still standing */
+const float kWalkAgentNearDist = 10.0f;   /* the path agent's own position within this of the character's in x,z: the agent is this
+                                             character's and its units are read right (T3185: equal in x,z) */
+const int   kWalkStateLanded   = 2;       /* the path agent's moving state once its route has landed ... */
+const int   kWalkStatusLanded  = 1;       /* ... and its route status */
+
+/* THE OWNER's side, per character. */
+struct WalkEndOwner
+{
+    unsigned int uid;                 /* the character this is for: a send slot another uid takes starts afresh */
+    int haveOrder; float ox, oz;      /* the Move order the walk follows: its ordered point */
+    unsigned int order;               /* the order's number: the owner's clock (ms) when it was first seen, above the previous one */
+    int unlanded;                     /* a read not landed was seen since this order began */
+    int lastHave; float lx, lz;       /* the newest landed end read, of any route (a job's, a follow's, a Move order's) */
+    int prevHave; float px, pz;       /* the landed end standing when this order began: the previous walk's */
+    int sent; float ex, ey, ez;       /* the walk end sent for this order */
+    int player;                       /* the last good answer to 'this game's own player character?' (1 / 0; -1 none yet) */
+};
+inline void WalkEndOwnerReset(WalkEndOwner* w, unsigned int uid)
+{
+    w->uid = uid; w->haveOrder = 0; w->ox = w->oz = 0.0f; w->order = 0; w->unlanded = 0;
+    w->lastHave = 0; w->lx = w->lz = 0.0f; w->prevHave = 0; w->px = w->pz = 0.0f; w->sent = 0; w->ex = w->ey = w->ez = 0.0f;
+    w->player = -1;
+}
+/* This game's own player character? pod: the faction read now - 1 yes, 0 no, -1 the read failed. A failed read uses the character's
+   last good answer, and with none counts as yes: its Move-order INTENT then carries a block (flags 0 until an end lands), never no
+   block - which would make a player's copy aim at the ordered point. 1 / 0. */
+inline int WalkEndPlayer(WalkEndOwner* w, int pod)
+{
+    if (pod == 0 || pod == 1) { w->player = pod; return pod; }
+    return w->player == 0 ? 0 : 1;
+}
+/* (ax, az) within r of (bx, bz); a distance that is not a number is not near */
+inline bool WalkNear(float ax, float az, float bx, float bz, float r)
+{
+    const float dx = ax - bx, dz = az - bz, d2 = dx * dx + dz * dz;
+    return FpFiniteF(d2) && d2 <= r * r;
+}
+/* A Move order's ordered point (ox, oz) this pass, at owner clock nowMs. 1 = a new walk (none followed, or the point moved more than
+   kWalkOrderSameDist): its number is nowMs, or one above the previous number when the clock has not passed it (two orders never
+   share a number), and never 0 (the copy ignores an unnumbered block); nothing is sent for it yet; the landed end standing now (of
+   any route - WalkEndNoteLanded) is kept as the previous walk's. 0 = the same walk. */
+inline int WalkEndOrderSeen(WalkEndOwner* w, float ox, float oz, unsigned int nowMs)
+{
+    if (w->haveOrder && WalkNear(ox, oz, w->ox, w->oz, kWalkOrderSameDist)) return 0;
+    const unsigned int next = w->order + 1u;
+    w->order = (w->order != 0u && (int)(nowMs - next) < 0) ? next : nowMs;
+    if (w->order == 0u) w->order = 1u;
+    w->haveOrder = 1; w->ox = ox; w->oz = oz; w->unlanded = 0; w->sent = 0;
+    w->prevHave = w->lastHave; w->px = w->lx; w->pz = w->lz;
+    return 1;
+}
+/* No Move order this pass: the next one is a new walk. */
+inline void WalkEndNoOrder(WalkEndOwner* w) { w->haveOrder = 0; }
+/* A landed read of the path agent (WalkEndRead's terms): the route has landed, the agent is the character's, the end is a number. */
+inline bool WalkEndLanded(int readOk, int state, int status, int agentNear, float ex, float ez)
+{
+    return readOk != 0 && state == kWalkStateLanded && status == kWalkStatusLanded && agentNear != 0 && FpFiniteF(ex) && FpFiniteF(ez);
+}
+/* A pass with no Move order (a job's or a follow's route): its landed end is remembered all the same, so a Move order that comes
+   next does not take that route's end, still standing, for its own (the previous walk's end, WalkEndOrderSeen / WalkEndRead). */
+inline void WalkEndNoteLanded(WalkEndOwner* w, int readOk, int state, int status, int agentNear, float ex, float ez)
+{
+    if (WalkEndLanded(readOk, state, status, agentNear, ex, ez)) { w->lastHave = 1; w->lx = ex; w->lz = ez; }
+}
+/* This pass's read of the path agent for the walk: readOk the agent was read; state / status its moving state and route status;
+   agentNear its own position lies on the character (kWalkAgentNearDist); (ex, ez) its route end. 1 = the walk's end: the route has
+   landed, the agent is the character's, the end is a number, and it is not the previous walk's end still standing - an end within
+   kWalkEndSameDist of that counts only once a read not landed was seen since the order began. Any read not landed is never the end. */
+inline int WalkEndRead(WalkEndOwner* w, int readOk, int state, int status, int agentNear, float ex, float ez)
+{
+    if (!w->haveOrder || !readOk) return 0;
+    if (state != kWalkStateLanded || status != kWalkStatusLanded) { w->unlanded = 1; return 0; }
+    if (!agentNear || !FpFiniteF(ex) || !FpFiniteF(ez)) return 0;
+    w->lastHave = 1; w->lx = ex; w->lz = ez;
+    /* a new walk that lands within kWalkEndSameDist of the previous end with no read not landed between two passes is never sent: its
+       copy has no goal and follows its owner's newest points and the stop, as an NPC copy does */
+    if (!w->unlanded && w->prevHave && WalkNear(ex, ez, w->px, w->pz, kWalkEndSameDist)) return 0;
+    return 1;
+}
+/* The walk end (ex, ez) WalkEndRead passed: send it? Not sent for this walk yet, or it lies more than kWalkEndSameDist from the one
+   sent (a re-plan that landed elsewhere). */
+inline int WalkEndDue(const WalkEndOwner& w, float ex, float ez) { return (!w.sent || !WalkNear(ex, ez, w.ex, w.ez, kWalkEndSameDist)) ? 1 : 0; }
+inline void WalkEndSentNote(WalkEndOwner* w, float ex, float ey, float ez) { w->sent = 1; w->ex = ex; w->ey = ey; w->ez = ez; }
+
+/* THE COPY's side: the owner's order its goal belongs to. */
+struct WalkEndCopy { int haveOrder; unsigned int order; };
+inline void WalkEndCopyReset(WalkEndCopy* c) { c->haveOrder = 0; c->order = 0u; }
+enum { kWalkNoBlock = 0, kWalkTake = 1, kWalkSame = 2, kWalkSpent = 3, kWalkClear = 4, kWalkKeep = 5, kWalkOld = 6, kWalkUnnumbered = 7 };
+/* A Move order's INTENT at the copy; block: it carried a walk-end block (order, endHave, ex, ez). The goal (*goalHave, *gx, *gz):
+   kWalkNoBlock - no block (no walk end is sent for this character - an NPC): nothing changes here; the caller keeps the ordered
+                  point as the goal, as before the walk end;
+   kWalkUnnumbered - the block's order is 0 (the owner had no number for it yet - a catch-up before its stream saw the order):
+                  ignored, nothing changes (adopted, 0 would read every later number as older once the owner's clock is past 2^31 ms);
+   kWalkOld     - the block's order is older than the copy's (a smaller number, wrap-aware): ignored, nothing changes;
+   kWalkClear   - a newer order with no walk end yet: no goal until its end comes;
+   kWalkKeep    - the copy's own order with no end: unchanged;
+   kWalkTake    - an end for the copy's order or a newer one: the goal is that end;
+   kWalkSame    - the end the goal already holds;
+   kWalkSpent   - an end within kGoalSameDist of the goal the owner's last stop used up (*spent, at sx, sz): not brought back (a
+                  newer order's then has no goal).
+   A taken end clears *spent, as the goal rule before the walk end did. */
+inline int WalkEndApply(WalkEndCopy* c, int block, unsigned int order, int endHave, float ex, float ez,
+                        bool* spent, float sx, float sz, bool* goalHave, float* gx, float* gz)
+{
+    if (!block) return kWalkNoBlock;
+    if (order == 0u) return kWalkUnnumbered;
+    const bool newer = !c->haveOrder || (int)(order - c->order) > 0;
+    if (!newer && order != c->order) return kWalkOld;
+    c->haveOrder = 1; c->order = order;
+    if (!endHave) { if (newer) { *goalHave = false; return kWalkClear; } return kWalkKeep; }
+    if (*spent && WalkNear(ex, ez, sx, sz, kGoalSameDist)) { if (newer) *goalHave = false; return kWalkSpent; }
+    if (*goalHave && *gx == ex && *gz == ez) return kWalkSame;
+    *goalHave = true; *gx = ex; *gz = ez; *spent = false;
+    return kWalkTake;
 }
 
 /* THE PATH OR THE PUSH, entry (a copy not on a path): beyond enterDist from its aim (the replay target, or the stop point),
@@ -341,10 +613,11 @@ inline bool FollowPathEnter(bool playerCopy, bool ownerMoving, bool haveH, float
 }
 
 /* The distance N must move from a live destination at N before the copy re-plans to it: baseDist, or kNpcHiddenReplanDist
-   for a hidden NPC copy (nobody sees it; the engine moves it in saved-up steps anyway). */
-inline float NewestReplanDist(bool playerCopy, bool hidden, float baseDist)
+   for a hidden NPC copy (nobody sees it; the engine moves it in saved-up steps anyway); widened by this game's recent speed m,
+   since N moves m times as far between reports. */
+inline float NewestReplanDist(bool playerCopy, bool hidden, float baseDist, float m = 1.0f)
 {
-    return (hidden && !playerCopy) ? kNpcHiddenReplanDist : baseDist;
+    return ScaledLimit((hidden && !playerCopy) ? kNpcHiddenReplanDist : baseDist, m);
 }
 
 /* THE PATH BUDGET's order (lower first; oldest waiting first within a rank): a player's copy's stop issue (0), its other
@@ -466,15 +739,16 @@ inline bool StopLeftBy(bool stopHeld, double stopT, double moveT, float mx, floa
    than v x (D + kBehindPadSec) + kBehindPadDist; leaves at v x (D + kBehindPadSec / 2) + kBehindPadDist / 2 or nearer, so
    a gap on the line does not flip the copy's destination every frame. A speed or delay that is not a usable number counts as
    0 / the default delay; a position that is not a number keeps nothing behind (the drive stays as designed). */
-inline bool BehindScheduleStep(bool behind, float tx, float tz, float ox, float oz, float v, double delaySec)
+inline bool BehindScheduleStep(bool behind, float tx, float tz, float ox, float oz, float v, double delaySec, float m = 1.0f)
 {
     const float dx = ox - tx, dz = oz - tz;
     const float d2 = dx * dx + dz * dz;
     if (!FpFiniteF(d2)) return false;
     const float u = (v > 0.0f && FpFiniteF(v)) ? v : 0.0f;
     const double d = (delaySec > 0.0 && FpFinite(delaySec)) ? delaySec : kDelayDefaultSec;
-    const float lim = behind ? u * (float)(d + kBehindPadSec * 0.5) + kBehindPadDist * 0.5f
-                             : u * (float)(d + kBehindPadSec) + kBehindPadDist;
+    const float pad = ScaledLimit(kBehindPadDist, m);   /* a body's distance: widened by this game's recent speed m */
+    const float lim = behind ? u * (float)(d + kBehindPadSec * 0.5) + pad * 0.5f
+                             : u * (float)(d + kBehindPadSec) + pad;
     return d2 > lim * lim;
 }
 

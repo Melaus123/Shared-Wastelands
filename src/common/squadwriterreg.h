@@ -62,7 +62,7 @@
 
 namespace sqwreg {
 
-const unsigned kProtocol = 177u;          /* the world-server protocol that carries SQUAD_TAKE, SQUAD_WRITER (its answers and its writer notes) and SQUAD_RELEASE (146: its id "*" is the re-claim batch's end mark, T-1269) */
+const unsigned kProtocol = 187u;          /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries SQUAD_TAKE, SQUAD_WRITER (its answers and its writer notes) and SQUAD_RELEASE (146: its id "*" is the re-claim batch's end mark, T-1269) */
 
 
 

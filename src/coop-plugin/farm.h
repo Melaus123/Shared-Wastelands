@@ -26,6 +26,11 @@ void FarmForgetWorld();                               // world teardown (from Bu
 void FarmNoteRecv(const coopfarm::FarmMsg& m, unsigned int fromPeer);   // MAIN THREAD (session dispatch): a decoded FARM / FARM_OP, kept
 std::string FarmTestArm(const std::string& arg);      // MAIN THREAD: `buildtest farm list | grow <key-substring> <age> | harvest <key-substring> [amount] | water <key-substring> <amount 0-1>` (test-only)
 void ReportFarm();                                    // one [FARM] REPORT line (from ReportBuild)
+/* T-1429 (owner 1972, LOG ONLY, every build): the [JOBS] lines (common/joblog.h). MAIN THREAD. JobsLeaveSay: at the leave save's
+   start (store.cpp), one line per own player character with standing jobs and a summary. JobsOrderSay: a player's order on a
+   building from the order hooks (build.cpp detour_order / detour_job), one line per own selected character. */
+void JobsLeaveSay(const char* where);
+void JobsOrderSay(void* pi, int task, void* subject, int shift);
 // ANY THREAD (items.cpp detour_prodOperate): a worker's step on a production building this game does not write (or whose
 // writer is not named yet) - its work is kept for FarmTick to send to the writer as MINE_OP. 1 kept (the caller does not run
 // the step); 0 not kept (no key, the table full, an unusable amount: the caller runs it).
@@ -64,6 +69,12 @@ int  PieceRecFarmLayOwed(const std::string& key);
 // record is stored) - its crop is noted for its piece record (a write marked at a clear event or a band step); 0 = no stored record,
 // or no write row free (the FARM road carries the crop)
 int  PieceRecFarmNote(const std::string& key, void* piece, float growth, float death, float start, int harvested);
+// T-1554 (F2385 design c), MAIN THREAD (defined in build.cpp's town building section; FarmDrain calls it on the farm's writer when
+// PieceRecFarmNote answered 0): a farm no player owns - its crop noted for its building record, written by the area holder at the
+// piece record's 1% step (bldgrec.h BgLiveDue). 1 = written or kept for the area's lay
+int  TbLiveFarmNote(const std::string& key, void* piece, float growth, float death, float start, int harvested);
+// T-1554 after T3242 (build.cpp): a town node's bar and work state, read where its MINE_STATE is sent, noted for its building record
+void TbLiveNoteMine(void* b, const char* key, float bar, int state);
 // MAIN THREAD (defined beside it; FarmDrain's FARM apply): 1 = the stored piece record of the farm at the key carries its crop (a fact
 // every game shares) - its crop comes from that record alone; 0 = not (no record, or no crop in it yet, or a single-player world)
 int  PieceRecFarmIsPlayer(const std::string& key);

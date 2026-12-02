@@ -51,6 +51,10 @@ enum { kRelayReal = 0, kRelayTest = 1, kRelayTest503 = 2, kRelayTest404 = 3 };
 inline const char* RelayUrlFor(int mode) { return mode == kRelayReal ? kRelayUrl : kRelayTestUrl; }
 inline const char* RelayModeName(int mode)
 { return mode == kRelayTest ? "test" : mode == kRelayTest503 ? "test503" : mode == kRelayTest404 ? "test404" : "real"; }
+/* T-1488 (log only): the service a send went to, by its mode alone (never its address): "local" for a test mode sent to the bench's
+   local copy (the same test as RelayAddress below), else RelayModeName */
+inline const char* RelayServiceName(int mode, int localPort)
+{ return (mode != kRelayReal && localPort > 0 && localPort <= 65535) ? "local" : RelayModeName(mode); }
 /* T-1401 step 2c (2026-11-19: nothing waits on the owner putting the test service online) - TEST ONLY: bugrelayport=<port> sends a
    test game's reports and thread uploads to the bench's LOCAL copy of the test service (tools/relay/local_test_service.mjs, which
    runs bug-report-test-worker.js itself) at http://127.0.0.1:<port>/ instead of kRelayTestUrl. Only under a test bugrelay= value:
@@ -201,14 +205,15 @@ inline std::string FailText(int kind, int code)
     return b;
 }
 /* THE STEP A SEND STOPPED AT. The log line of a send names the step it was in, how long the send ran and how much of the
- report went up, so a failure can be told apart: the server never reached (finding it, connecting and the secure handshake
- all happen in one call), an upload cut off part-way, or no answer after the upload. */
+ report was handed to Windows, so a failure can be told apart: the server never reached (finding it, connecting and the secure
+ handshake all happen in one call), a hand-over cut off part-way, or no answer after it. T-1488: the bytes are counted as
+ WinHttpWriteData takes them - handed to Windows, not known to have reached the service - and the line says so. */
 enum { kStepOpen = 0, kStepReach = 1, kStepUpload = 2, kStepAnswer = 3, kStepRead = 4 };
 inline const char* SendStepName(int step)
 {
     if (step == kStepOpen) return "starting the connection library";
     if (step == kStepReach) return "reaching the server (finding it, connecting, the secure handshake)";
-    if (step == kStepUpload) return "uploading";
+    if (step == kStepUpload) return "handing the report to Windows to upload";
     if (step == kStepAnswer) return "waiting for the server's answer";
     if (step == kStepRead) return "reading the server's answer";
     return "an unknown step";
@@ -216,7 +221,7 @@ inline const char* SendStepName(int step)
 inline std::string SendTraceText(int step, unsigned long msTotal, unsigned long msStep, unsigned long sent, unsigned long total)
 {
     char b[160];
-    std::sprintf(b, " after %lu ms (%lu ms in that step); %lu of %lu bytes uploaded", msTotal, msStep, sent, total);
+    std::sprintf(b, " after %lu ms (%lu ms in that step); %lu of %lu bytes handed to Windows", msTotal, msStep, sent, total);
     return std::string("stopped while ") + SendStepName(step) + b;
 }
 /* WHY A SECURE CONNECTION WAS REFUSED (decision 952 a). A send that fails with 12175 (ERROR_WINHTTP_SECURE_FAILURE) logs the

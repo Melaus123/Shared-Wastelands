@@ -57,12 +57,13 @@
 #include <cstring>
 #include <cstdio>
 #include "nametag.h"    /* T-947: the name tags' levels and colours - another player's base on the map in the same colour */
+#include "townmove.h"   /* T-1551: townmove::IdentityState (ApplyIdentity) */
 #include "townkeep.h"   /* the said outposts (TownRow), keptwire's PutU32 / PutStr / TextOk / FloatOk / NearXZ */
 
 namespace baseshow {
 
 const unsigned kMsgShow = 78;
-const unsigned kProtocol = 177;   /* the world-server protocol that carries SHOW (101: SHOW KEYS follows each SHOW; 116: every player's outposts, each with its id, kind and handle words; 119: each with its fixed anchor, T-940) */
+const unsigned kProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries SHOW (101: SHOW KEYS follows each SHOW; 116: every player's outposts, each with its id, kind and handle words; 119: each with its fixed anchor, T-940) */
 
 
 
@@ -293,6 +294,15 @@ inline void ShownIdentity(Shown* s, const townkeep::TownRow& keyRow)
 {
     if (townkeep::HandKnown(keyRow.hand)) for (int i = 0; i < 5; ++i) s->ownerHand[i] = keyRow.hand[i];
     if (!keyRow.keys.empty()) { s->keys.clear(); s->keys.insert(keyRow.keys.begin(), keyRow.keys.end()); }
+}
+/* T-1551 (F2368): a base takes its row's identity (ShownIdentity) and the answer says whether the owner's town handle is the one it
+   held before (townmove::IdentityState: 1 same, 0 changed, -1 not known) - read BEFORE the write, so a changed handle is never
+   compared with itself. hadBase 0: a base new this apply (no handle before it); keyRow 0: no key row yet (nothing written) */
+inline int ApplyIdentity(Shown* s, int hadBase, const townkeep::TownRow* keyRow)
+{
+    const int st = townmove::IdentityState(hadBase != 0 ? s->ownerHand : (const int*)0, keyRow != 0 ? keyRow->hand : (const int*)0);
+    if (keyRow != 0) ShownIdentity(s, *keyRow);
+    return st;
 }
 inline int SharesKey(const Shown& s, const townkeep::TownRow& keyRow)
 {

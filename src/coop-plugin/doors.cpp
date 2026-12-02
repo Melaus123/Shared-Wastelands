@@ -27,6 +27,17 @@
 #include <map>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlDoorReplayWaitSaid;   /* [DOOR] outage queue */
+static swlogbudget::Gate s_rlDoorsL3791;   /* [DOOR] a door */
+static swlogbudget::Gate s_rlDoorsL3988;   /* [DOOR] an unlock job */
+static swlogbudget::Gate s_rlDrBad;   /* [DOORREC] record */
+static swlogbudget::Gate s_rlDrOrdStateLines;   /* [DOOR] record state door */
+static swlogbudget::Gate s_rlDrStateApplied, s_rlDrStateOwed;   /* [DOOR] record state applied / owed (T-1546 e) */
+static swlogbudget::Gate s_rlDrHealthLines, s_rlDrConfirmLines;   /* [DOORREC] written health only / confirmed (T-1546 e) */
+
 namespace coop {
 int BuildBuildingIsPlayers(void* building);   /* build.cpp: 1 = a player owns the building (its doors are its piece record's), -1 unreadable */
 void BuildDoorEngineRoads(unsigned long long* hitRva, unsigned long long* repairRva);   /* build.cpp: the hooked door hit / repair step, 0 = not hooked */
@@ -166,7 +177,6 @@ long long g_doorAppliedRecord = 0;           /* engine writes made from a door's
    door / an ordinary one), the writes that carried an ordinary door's state, and the two record-state lines' session caps */
 long long g_drStateApplied = 0, g_drOrdStateApplied = 0, g_drOrdStateWrites = 0;
 volatile LONG g_drStateApplyLines = 0, g_drOrdStateLines = 0;
-const LONG kDrStateLineCap = 40;             /* each '[DOOR] record state' line's session total (past it they are counted, linesSuppressed) */
 long long g_drStateLinesSuppressed = 0;
 long long g_drStateOwedWritten = 0, g_drStateOwedNone = 0, g_drStateOwedLost = 0;   /* review fold 2: owed state writes at an area's leave: written / nothing to write / not writable here (counted, lined) */
 long long g_drStatePaced = 0, g_drStateHeldLive = 0, g_drStateNotReal = 0;   /* review S2: state-only writes made to wait; S1: arrival lays that kept the live word; B1: lays of an older build's record that left an ordinary door's state */
@@ -265,7 +275,7 @@ volatile LONG g_doorPurgePending = 0;
    next reader of the readout (F172).  Note also that the per-key budget r->lines is reset when a row
    is re-created, so a door whose zone unloads and reloads gets a fresh twenty lines. */
 volatile LONG g_doorWorstScanPending = 0;    /* P8n-b (L-7): the funnel asks; the MAIN TICK writes the worst key */
-volatile LONG g_doorGiveUpLines = 0;         /* P8n-b (L-7): the churn give-up log's own budget */
+swlogbudget::Gate g_qDoorGiveUp;             /* the churn give-up line: about 5 a minute per door */
 /* P8n-c (review-p8n-b L-5): THE REFUSAL LINE IS PER ROW, WHICH IS WHAT THE DOCS ALREADY CLAIMED.
    g_doorRefusedOwnKeyLogged was ONE global latch, so the first refused door in the run silenced the
    line for every other door - and the docs said "logged once per run BY KEY".  The latch is now
@@ -898,7 +908,6 @@ const LONG kP060PerKeyBudget = 20;
 /* P8n-b (review-p8n L-7): the churn give-up line's own budget.  One line per row is already latched
    per row, but a world with many rows churning could still spend an unbounded number of DebugLog
    calls off the main thread, so the total is bounded and what it refuses is counted. */
-const LONG kDoorGiveUpLineBudget = 32;
 /* P8n-c (review-p8n-b L-5): the own-key refusal line's budget.  It is latched per ROW now rather than
    once for the run, so the total needs a ceiling of its own; sixteen names sixteen different doors,
    which is far more than a diagnosis needs and far less than a registry-full of them. */
@@ -1111,7 +1120,8 @@ void NoteDoor(void* door, uintptr_t retRva, const char* where, int ours)
                                its line and counts the refusal rather than racing for it. */
                             if (::InterlockedCompareExchange(&r->churnLogged, 1, 0) == 0)
                             {
-                                if (::InterlockedIncrement(&g_doorGiveUpLines) <= kDoorGiveUpLineBudget
+                                const int giveGate = QuietLogDecide(&g_qDoorGiveUp, "[DOOR] giving up", swlogbudget::KeyOf(key), key);
+                                if (giveGate != kLogGateDrop
                                     && ::InterlockedCompareExchange(&g_doorLogInFlight, 1, 0) == 0)
                                 {
                                     char gb[288];
@@ -1122,7 +1132,7 @@ void NoteDoor(void* door, uintptr_t retRva, const char* where, int ours)
                                               key, (long)c.undone, (unsigned long)(nowMs - c.firstMs),
                                               (unsigned long)(retRva & 0xFFFFFFFFu));
                                     gb[287] = 0;
-                                    DebugLog(gb);
+                                    if (giveGate == kLogGateWrite) DebugLog(gb); else { HeldLineKeep(gb); ::InterlockedIncrement64(&g_doorLinesSuppressed); }
                                     ::InterlockedExchange(&g_doorLogInFlight, 0);
                                 }
                                 else ::InterlockedIncrement64(&g_doorLinesSuppressed);
@@ -2173,15 +2183,17 @@ int ApplyToRow(DoorRow* r, DoorHeldRow* h, int reason)
             /* T-1429 s4: the record's open / shut state put on the door at its lay - every door's (an ordinary door's since s4) */
             ++g_drStateApplied;
             if (r->gate == 0) ++g_drOrdStateApplied;
-            if (::InterlockedIncrement(&g_drStateApplyLines) <= kDrStateLineCap)
+            ::InterlockedIncrement(&g_drStateApplyLines);
+            const int sw_qd = QuietLogDecide(&s_rlDrStateApplied, "[DOOR] record state applied door", LogKeyOf(r->key), LogKeyText(r->key));   /* T-1546 e */
+            if (sw_qd != kLogGateDrop)
             {
                 char sb[200];
                 _snprintf(sb, 199, "[DOOR] record state applied door=%s %s (was %s)%s", r->key, DrStateWord((h != 0) ? (int)h->state : -1), DrStateWord(state),
                           r->gate != 0 ? " (gate)" : " (ordinary)");
                 sb[199] = 0;
-                DebugLog(sb);
+                RateLogOut(sw_qd, sb);
             }
-            else ++g_drStateLinesSuppressed;
+            if (sw_qd != kLogGateWrite) ++g_drStateLinesSuppressed;
         }
         else ++g_doorAppliedOnArrival;
         if (h != 0) ::InterlockedExchange(&h->recWord, 0);
@@ -2243,7 +2255,8 @@ long long g_drHealthPaced = 0;               /* T-1333 fold 4: health notes that
 int g_drHealthWaitN = 0;                     /* T-1333 fold 4, DOOR TICK: doors whose health-only change waits for its pace, and the earliest time one is due */
 unsigned long g_drHealthWaitDue = 0;
 LONG g_drHealthLines = 0;
-const LONG kDrHealthLineCap = 40;            /* T-1333 fold 3: the session's "written" lines of health-only writes (past it they are counted, linesSuppressed) */
+/* T-1546 e: the health-only writes' "written" lines, the "confirmed" lines and the '[DOOR] record state' lines refill per door key (about
+   5 a minute each, then a count line); the lines a gate holds are counted in linesSuppressed */
 long long g_drKindUnread = 0;                /* T-1082: a door whose building could not be read - no record either way */
 long long g_drPlayerWritten = 0, g_drPlayerLaid = 0;   /* T-1082: a player's piece's door: record writes and seeds sent / lays */
 long long g_drPieceGone = 0;                 /* T-1082: door record removals queued for a dismantled piece */
@@ -2254,7 +2267,6 @@ long long g_drHeldWritten = 0, g_drLayWaited = 0, g_drOwnReseeded = 0, g_drKeyCl
 long long g_drLinesSuppressed = 0;
 long long g_drConfirmed = 0;                 /* this game's writes the world server's answer confirmed (DoorRecordEcho) */
 LONG g_drConfirmLines = 0;
-const LONG kDrConfirmLineCap = 16;           /* the "confirmed" lines' session total (past it they are counted, linesSuppressed) */
 /* a queued removal of a door record: its id and the area of its key */
 struct DrGone { std::string id; int c; };
 std::vector<DrGone> g_drGoneQ;               /* removals not sent yet (DrGoneFlush) */
@@ -2269,8 +2281,6 @@ volatile LONG g_drOffLost = 0;
 typedef char DrPieceKeyCapCheck[(kDoorsPieceKeyCap == kDoorKeyCap) ? 1 : -1];   /* doors.h's key cap is the door key's */
 void* g_drRuinBuilding = 0;
 unsigned char g_drWaitSaid[64 * 64];         /* the area's "holder not known" line was printed (DrWaitSay) */
-LONG g_drWaitLines = 0;
-const LONG kDrWaitLineCap = 8;
 const LONG kDrLineBudget = 60;               /* the record lines' session total (a gate's lines do not spend it) */
 const LONG kDrLinePerKey = 4;                /* ... and each door's own budget */
 volatile LONG g_drLines = 0;
@@ -2404,8 +2414,10 @@ int DrSend(const std::string& id, doorrec::DoorRec rec, const float* pos, int se
     k.sentStamp = stamp;   /* the world server's answer names it: that confirms this write (DoorRecordEcho) */
     k.r = rec; k.have = 1;
     if (seed != 0) ++g_drSeeded; else ++g_drWritten;
-    if (quiet != 0) { ++g_drLinesSuppressed; return 1; }   /* T-1333 fold 3: a health-only write past its line cap - counted */
-    DebugLog(std::string("[DOORREC] ") + (seed != 0 ? "seeded " : "written ") + id + " key='" + rec.key + "' " + what + " - " + DrRecText(rec));
+    if (quiet == 1) { ++g_drLinesSuppressed; return 1; }   /* T-1333 fold 3 / T-1546 e: a health-only write its gate held - counted */
+    const std::string sw_t = std::string("[DOORREC] ") + (seed != 0 ? "seeded " : "written ") + id + " key='" + rec.key + "' " + what + " - " + DrRecText(rec);
+    if (quiet == 2) { ++g_drLinesSuppressed; HeldLineKeep(sw_t); return 1; }
+    DebugLog(sw_t);
     return 1;
 }
 /* The door's stored facts before any held change: taken while the row is not laid and has none (DoorsTick's record step, which runs
@@ -2431,13 +2443,12 @@ doorrec::DoorRec DrBaseRec(const DoorRow* r, const doorrec::DoorRec& live)
     b.lockLevel = (int)r->recBaseLevel; b.lockBroken = (int)r->recBaseLockBroken; b.hardness = r->recBaseHardness;
     return b;
 }
-/* One line per area (kDrWaitLineCap in all) saying its doors wait for the holder answer - a world with no notebook can leave it not
+/* One line per area saying its doors wait for the holder answer - a world with no notebook can leave it not
    known for good; the rows wait on the area map and the area picture settling, never on a clock. */
 void DrWaitSay(int c)
 {
     if (c < 0 || c >= 64 * 64 || g_drWaitSaid[c] != 0) return;
     g_drWaitSaid[c] = 1;
-    if (++g_drWaitLines > kDrWaitLineCap) { ++g_drLinesSuppressed; return; }
     char b[320];
     _snprintf(b, 319, "[DOORREC] area %d,%d: the holder of the area is not known here (no settled area map; a world with no notebook can stay"
               " so) - its doors' lays and held changes wait for the next area map or the area picture settling", c / 64, c % 64);
@@ -2445,16 +2456,17 @@ void DrWaitSay(int c)
     DebugLog(b);
 }
 /* T-1429 s4: one line per door record write that carries an ORDINARY door's open / shut state (doorrec::DoorRecOrdinaryStateWrite),
-   kDrStateLineCap in all, counted on the door record report */
+   refilling per door (T-1546 e), counted on the door record report */
 void DrOrdStateSay(const char* key, int gate, int words, int state, int player)
 {
     if (doorrec::DoorRecOrdinaryStateWrite(gate, words) == 0) return;
     ++g_drOrdStateWrites;
-    if (::InterlockedIncrement(&g_drOrdStateLines) > kDrStateLineCap) { ++g_drStateLinesSuppressed; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((::InterlockedIncrement(&g_drOrdStateLines), (sw_qd = QuietLogDecide(&s_rlDrOrdStateLines, "[DOOR] record state door", 0, 0)) == kLogGateDrop)) { ++g_drStateLinesSuppressed; return; }
     char sb[200];
     _snprintf(sb, 199, "[DOOR] record state door=%s %s (ordinary%s)", key, state == 1 ? "open" : "shut", player != 0 ? ", a player's piece's door" : "");
     sb[199] = 0;
-    DebugLog(sb);
+    RateLogOut(sw_qd, sb);
 }
 /* A change on the door of row r: its record is written, held for the lay, or not written, as doorrec::DoorRecWriteDecide says. st / lk:
    the state and lock word the change published (the drain's entry), -1 = read off the door. The holder asked is the holder of the key's
@@ -2530,7 +2542,13 @@ void DrWriteRow(DoorRow* r, int st, int lk, int tickMoved = 0)
         return;
     }
     /* T-1333 fold 3: a write moved by health alone (a hit or a repair that broke or mended nothing) - its line is capped */
-    const int quiet = (words == doorrec::kDrChHealth && ::InterlockedIncrement(&g_drHealthLines) > kDrHealthLineCap) ? 1 : 0;
+    int quiet = 0;   /* T-1546 e: a health-only write's line - 0 written, 1 held, 2 held and kept in the recent-lines record */
+    if (words == doorrec::kDrChHealth)
+    {
+        ::InterlockedIncrement(&g_drHealthLines);
+        const int d = QuietLogDecide(&s_rlDrHealthLines, "[DOORREC] written health only", LogKeyOf(id), LogKeyText(id));
+        quiet = (d == kLogGateWrite) ? 0 : (d == kLogGateRecord) ? 2 : 1;
+    }
     if (DrSend(id, live, pos, 0, "changed:" + doorrec::DoorRecChangeWords(words)
                                  + (player != 0 ? " (a player's piece's door)" : "") + (byRecord != 0 ? " (by its record; this game sees a town door)" : ""), quiet)
         != 0)
@@ -2785,6 +2803,14 @@ int DrLayRow(DoorRow* r)
     const float layHealth = doorrec::DoorRecLayHealth(rec.broken, live.broken, rec.health, live.health, doorNewer);
     const int wrote = (player == 0) ? DoorsRecApply(r->door, layHealth, rec.broken, rec.hasLock, rec.lockLevel, rec.lockBroken) : 0;
     const int healthLaid = (player == 0 && wrote > 0 && layHealth != live.health) ? 1 : 0;
+    if (wrote > 0 && (live.broken != 0) != (rec.broken != 0))
+    {   /* T-1488 (log only): the record broke or mended this door here, and whose write it was - its own line, keyed by the door key, the
+           first lines of each door in full, then a count a minute (coop_log.h SW_QUIETLOG; not DrLine's per-door budget) */
+        static swlogbudget::Gate s_qDrBrokenByRec;
+        char t[96]; _snprintf(t, 95, " gen=%u writer=%d", rec.generation, rec.writerSlot); t[95] = 0;
+        SW_QUIETLOG(s_qDrBrokenByRec, "[DOORREC] door broken or mended by record", swlogbudget::KeyOf(r->key), r->key,
+                    std::string("[DOORREC] door ") + (rec.broken != 0 ? "broken" : "mended") + " by record key='" + r->key + "'" + t);
+    }
     if (healthLaid != 0) ++g_drHealthLaid;
     if (doorNewer != 0 && layHealth == live.health && doorrec::DrHealthDiffers(rec.health, live.health) != 0)
     {   /* the door's own change, kept: the next tick writes it (by the holder of the key's area only, DrWriteRow) */
@@ -2828,8 +2854,6 @@ std::map<int, DrOwedTally> g_drOwedTally;   /* per owed area, since it was first
 long long g_drOwedAdded = 0, g_drOwedFound = 0, g_drOwedRegistered = 0, g_drOwedDroppedOnLeave = 0, g_drOwedForgotten = 0, g_drOwedWalks = 0;
 long long g_drOwedStampSeen = -1;
 long long g_drOwedTorn = 0;   /* review 4: look-up walks discarded because a zone went away during them */
-long g_drOwedKeyLines = 0;
-const long kDrOwedKeyLineCap = 48;            /* the "found by key" lines' session total (the per-area line is not capped) */
 int DrOwedAdd(int c, const std::string& key)
 {
     if (c < 0 || c >= 64 * 64 || g_drOwed.Add(c, key) == 0) return 0;
@@ -2978,15 +3002,16 @@ int DoorResolveAreaKeys(int c, int* walked = 0)
             ++found; ++g_drOwedFound;
             if (t != g_drOwedTally.end()) ++t->second.found;
             laidNow.push_back(r);
-            if (g_drOwedKeyLines < kDrOwedKeyLineCap)
+            static swlogbudget::Gate s_qDrOwedKey;   /* each area's found-key lines: about 5 a minute */
+            const int owedGate = QuietLogDecide(&s_qDrOwedKey, "[DOORREC] owed key found", (unsigned long long)c, 0);
+            if (owedGate != kLogGateWrite) ++g_drLinesSuppressed;
+            if (owedGate != kLogGateDrop)
             {
-                ++g_drOwedKeyLines;
                 char kb[320];
                 _snprintf(kb, 319, "[DOORREC] owed key=%s found by key (area %d,%d)", again, c / 64, c % 64);
                 kb[319] = 0;
-                DebugLog(kb);
+                if (owedGate == kLogGateWrite) DebugLog(kb); else HeldLineKeep(kb);
             }
-            else ++g_drLinesSuppressed;
         }
     }
     if (BoxWalkGen() != gen0)
@@ -3356,13 +3381,16 @@ void DrStateOwedFlush(DoorRow* r, const char* why)
     }
     else if (owed == 0 || owed == 1) { if (weHold == 1 && have != 0 && await == 0) { ++g_drStateOwedNone; return; } }
     ++g_drStateOwedLost;
-    if (::InterlockedIncrement(&g_drStateApplyLines) <= kDrStateLineCap)
+    ::InterlockedIncrement(&g_drStateApplyLines);
+    const int sw_qd = QuietLogDecide(&s_rlDrStateOwed, "[DOOR] record state owed door", LogKeyOf(r->key), LogKeyText(r->key));   /* T-1546 e */
+    if (sw_qd != kLogGateWrite) ++g_drStateLinesSuppressed;
+    if (sw_qd != kLogGateDrop)
     {
         char sb[260];
         _snprintf(sb, 259, "[DOOR] record state owed door=%s %s NOT written at %s (holder=%d record=%d awaited=%d) - the live sync carries it; the area's holder writes the door's next change",
                   r->key, DrStateWord(owed), why, weHold, have, await);
         sb[259] = 0;
-        DebugLog(sb);
+        RateLogOut(sw_qd, sb);
     }
     else ++g_drStateLinesSuppressed;
 }
@@ -3437,10 +3465,25 @@ void DoorsRecMapEvent(const std::set<int>* newly)
         if (g_drRebuilt[c] == 2) DrRebuiltSweep(c);
     if (!g_drGoneQ.empty()) DrGoneFlush(-1);
 }
-void DoorsRecNoteBrokenChanged(void* door)
+void DoorsRecNoteBrokenChanged(void* door, int brokenNow, const char* why)
 {
     DoorRow* r = (door != 0) ? RowByDoor(door) : 0;
     if (r == 0) return;
+    {   /* T-1488 (log only): the door broke or mended here, by what (the caller names it) and whether this game holds the door's area
+           (asked on the main thread only; "?" on another); keyed by the door key, the first lines of each door in full, then a count a
+           minute (coop_log.h SW_QUIETLOG; not DrLine's per-door budget). ANY THREAD: two threads on the gate can only miscount. */
+        static swlogbudget::Gate s_qDrBrokenNoted;
+        const unsigned long m = StoreMainThreadId();
+        const int onMain = (m != 0 && ::GetCurrentThreadId() == (DWORD)m) ? 1 : 0;
+        const int hold = onMain != 0 ? DrHoldOfKey(r->key) : -2;
+        char t[64];
+        if (hold == 1) _snprintf(t, 63, "this game (slot %d)", StoreMySlot());
+        else _snprintf(t, 63, "%s", hold == 0 ? "another game or nobody" : hold == -1 ? "not known yet" : "? (not the main thread)");
+        t[63] = 0;
+        SW_QUIETLOG(s_qDrBrokenNoted, "[DOORREC] door broken or mended here", swlogbudget::KeyOf(r->key), r->key,
+                    std::string("[DOORREC] door ") + (brokenNow != 0 ? "broken" : "mended") + " by " + (why != 0 ? why : "?") + " key='" + r->key
+                    + "' holder=" + t);
+    }
     ::InterlockedIncrement64(&g_drBrokenNoted);
     ::InterlockedExchange(&r->recDirty, 1);
     ::InterlockedExchange(&g_dirty, 1);
@@ -3470,8 +3513,8 @@ void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes)
     if (d != doorrec::kDrOk || doorrec::MakeDoorRecId(r.key) != id)
     {
         ++g_drBad;
-        if (g_drBad <= 20)
-            ErrorLog("[DOORREC] record " + id + " received but NOT kept: " + (d != doorrec::kDrOk ? std::string(doorrec::DoorDecodeWhy(d)) : std::string("its key makes another id")));
+        if (const int sw_qd = QuietLogDecide(&s_rlDrBad, "[DOORREC] record", 0, 0))
+            RateLogErr(sw_qd, "[DOORREC] record " + id + " received but NOT kept: " + (d != doorrec::kDrOk ? std::string(doorrec::DoorDecodeWhy(d)) : std::string("its key makes another id")));
         return;
     }
     DoorRecKept& k = g_drec[id];
@@ -3520,14 +3563,16 @@ void DoorRecordEcho(const std::string& id, int hasStamp, long long stamp)
     k.pending = 0; k.sentStamp = 0; k.rewrites = 0;
     k.conf = k.r; k.confHave = 1;   /* the confirmed copy a later refused write puts back */
     ++g_drConfirmed;
-    if (::InterlockedIncrement(&g_drConfirmLines) <= kDrConfirmLineCap)
+    ::InterlockedIncrement(&g_drConfirmLines);
+    const int sw_qd = QuietLogDecide(&s_rlDrConfirmLines, "[DOORREC] confirmed", LogKeyOf(id), LogKeyText(id));   /* T-1546 e */
+    if (sw_qd != kLogGateDrop)
     {
         char b[32];
         _snprintf(b, 31, " gen=%u", k.r.generation);
         b[31] = 0;
-        DebugLog("[DOORREC] confirmed " + id + b);
+        RateLogOut(sw_qd, "[DOORREC] confirmed " + id + b);
     }
-    else ++g_drLinesSuppressed;
+    if (sw_qd != kLogGateWrite) ++g_drLinesSuppressed;
     DoorRow* row = RowByKey(k.r.key.c_str());
     if (row != 0 && row->recWait == 1)
     {   /* its lay waited on this confirmation (or a stored record, which it waits on again): laid again on the next tick */
@@ -3769,12 +3814,12 @@ unsigned char detour_lockPickTick(void* lock, float skillDiff, float amount)
     {
         const long long n = (long long)::InterlockedIncrement64(&g_doorPicked);
         NoteDoor(own, ret, "pickLock", 0);
-        if (n <= 20)
+        if (const int sw_qd = QuietLogDecide(&s_rlDoorsL3791, "[DOOR] a door", 0, 0))
         {
             char t[200];
             _snprintf(t, 199, "[DOOR] a door's lock was picked here (door %p, index %d in its piece) - noted on the door road; doorPicked=%lld", own, index, n);
             t[199] = 0;
-            DebugLog(t);
+            RateLogOut(sw_qd, t);
         }
     }
     else if (l0 != 0 && l1 == 0)
@@ -3966,7 +4011,8 @@ void detour_unlockJobStep(void* task, void* who)
     }
     else if (o == coopdoor::kUnlockJobNoRow) { ::InterlockedIncrement64(&g_unlockJobNoRow); said = "no row for this door here - not marked"; }
     else if (o == coopdoor::kUnlockJobNotDoor) { ::InterlockedIncrement64(&g_unlockJobNotDoor); said = "the lock is no door's - not marked"; }
-    if (n <= 20 && ::InterlockedCompareExchange(&g_doorLogInFlight, 1, 0) == 0)
+    int sw_qe2 = kLogGateDrop;   /* T-1546 e: a held line reaches the recent-lines record */
+    if ((sw_qe2 = QuietLogDecide(&s_rlDoorsL3988, "[DOOR] an unlock job", 0, 0)) != kLogGateDrop && ::InterlockedCompareExchange(&g_doorLogInFlight, 1, 0) == 0)
     {
         /* T-1309: the actor named (read after the step: `who` is the caller's context, not the task) */
         void* ch = 0;
@@ -3983,7 +4029,7 @@ void detour_unlockJobStep(void* task, void* who)
         _snprintf(t, 479, "[DOOR] an unlock job unlocked a lock (door %p, lock %p, target %p, thread=%s) by %s - %s; unlockJob=%lld",
                   door, lock, target, ::GetCurrentThreadId() == g_mainThread ? "main" : "other", by, said, n);
         t[479] = 0;
-        DebugLog(t);
+        RateLogOut(sw_qe2, t);
         ::InterlockedExchange(&g_doorLogInFlight, 0);
     }
 }
@@ -4158,7 +4204,6 @@ void DoorsWorldTeardown()
     ::InterlockedExchange(&g_drOffLock, 0);
     std::memset(g_drRebuilt, 0, sizeof(g_drRebuilt));
     std::memset(g_drWaitSaid, 0, sizeof(g_drWaitSaid));
-    g_drWaitLines = 0;
     DrOwedClearAll();   /* T-1400 review 3: the owed keys name doors of the world being destroyed */
     g_drPieceDoorKeys.clear(); g_drDoorKeyNoted.clear(); g_drSeedOwed.clear(); g_drSeedQueued.clear(); g_drSeedSaid.clear(); g_drSeedOwedPtr.clear();   /* T-1391 review fold MAJOR 2: the world's door keys */
 }
@@ -4230,9 +4275,9 @@ int DoorsQueueReplay(const std::vector<char>& payload)
                 return -2;
             }
             static long long s_doorReplayWaitSaid = 0;
-            if (++s_doorReplayWaitSaid <= 16)
-                DebugLog("[DOOR] outage queue: the queued state for '" + f[1] + "' is KEPT - its area is not settled here yet (verdict " + std::string(vb)
-                         + ": 0 loading, 3 nobody, 4 unanswerable); it is asked again at this game's next area map and dropped only when another game holds it (first 16 logged)");
+            if (const int sw_qd = (++s_doorReplayWaitSaid, QuietLogDecide(&s_rlDoorReplayWaitSaid, "[DOOR] outage queue", 0, 0)))
+                RateLogOut(sw_qd, "[DOOR] outage queue: the queued state for '" + f[1] + "' is KEPT - its area is not settled here yet (verdict " + std::string(vb)
+                         + ": 0 loading, 3 nobody, 4 unanswerable); it is asked again at this game's next area map and dropped only when another game holds it");
             return -3;
         }
     }

@@ -75,6 +75,12 @@
 #include <Windows.h>
 #include "u8file.h"
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlEnterOpenSwallowed;   /* [CHAT] the Enter that */
+static swlogbudget::Gate s_rlLinkMiss;   /* [CHAT] link click */
+
 namespace coop {
 
 namespace {
@@ -1393,7 +1399,7 @@ void LinkTick(MyGUI::Gui* gui, bool click)
     }
     if (why != kLinkFound || LinkPut(gui, e, f) == 0)
     {
-        if (++g_linkMiss <= 20) DebugLog(std::string("[CHAT] link click: no item (") + (why == kLinkFound ? "the item has no name" : LinkMissWords(why)) + ")");
+        if (const int sw_qd = (++g_linkMiss, QuietLogDecide(&s_rlLinkMiss, "[CHAT] link click", 0, 0))) RateLogOut(sw_qd, std::string("[CHAT] link click: no item (") + (why == kLinkFound ? "the item has no name" : LinkMissWords(why)) + ")");
     }
 }
 
@@ -1446,7 +1452,7 @@ void TickBody()
             const bool empty = line == 0 || chatwire::CleanTyped(coopbug::CaptionToPlain(line->getCaption().asUTF8())).empty();
             if (g_enterOpenHeld && empty)
             {
-                if (++g_enterOpenSwallowed <= 5) DebugLog("[CHAT] the Enter that opened the box reached the typing line - not taken as a send (" + N(g_enterOpenSwallowed) + ")");
+                if (const int sw_qd = (++g_enterOpenSwallowed, QuietLogDecide(&s_rlEnterOpenSwallowed, "[CHAT] the Enter that", 0, 0))) RateLogOut(sw_qd, "[CHAT] the Enter that opened the box reached the typing line - not taken as a send (" + N(g_enterOpenSwallowed) + ")");
             }
             else SendFromBox(gui, now);
         }

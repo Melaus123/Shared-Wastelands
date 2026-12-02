@@ -27,6 +27,7 @@
 #include "steam_transport.h"   /* the factory's Steam backend */
 #include "../store.h"   /* T-1118 (a) review fold: StoreMainThreadId - only the main thread's waits for the link's lock are timed */
 #include "../../common/netthrottle.h"   /* T-1168 TEST-ONLY netthrottle off|on: ENet's throttle terms and the log line */
+namespace coop { long MainFrameCount(); }   /* T-1547 review fold 1: spawn.cpp - the main thread's frame count, read by the link helper */
 
 #include <sstream>
 #include <locale>
@@ -117,6 +118,7 @@ public:
         HANDLE wake;             /* manual reset: set at on, reset at off, set again at stop */
         volatile LONG on, quit;
         EnetTransport* owner;
+        linkkeep::FrameWatch watch;   /* T-1547 review fold 1: the main thread's frames in the open window (under cs) */
     };
 
     /* T-1118 (a): THE LINK'S LOCK (ks_->cs). Every method below that touches ENet, the waiting line or the counters takes it,
@@ -909,6 +911,7 @@ public:
             }
         }
         keepPass_ = linkkeep::Pass();
+        linkkeep::FrameWatchStart(&ks_->watch, coop::MainFrameCount(), (unsigned int)::GetTickCount());   /* T-1547 review fold 1 */
         ::InterlockedExchange(&ks_->on, 1);
         ::SetEvent(ks_->wake);
         return true;
@@ -929,7 +932,23 @@ private:
             ::WaitForSingleObject(ks->wake, INFINITE);
             if (::InterlockedCompareExchange(&ks->quit, 0, 0) != 0) return;
             ::EnterCriticalSection(&ks->cs);
-            if (ks->on != 0) ks->owner->KeepPass();
+            if (ks->on != 0)
+            {
+                /* T-1547 review fold 1: the main thread made no frame for linkkeep::kKeepNoFrameEndMs - its game hangs; the keep ends for
+                   this window (on 0, the wake reset as at KeepServiced(false)) so the link times out and its player is judged gone */
+                const unsigned int nowMs = (unsigned int)::GetTickCount();
+                if (linkkeep::FrameWatchStep(&ks->watch, coop::MainFrameCount(), nowMs, linkkeep::kKeepNoFrameEndMs) != 0)
+                {
+                    const unsigned int stillMs = linkkeep::FrameWatchStillMs(ks->watch, nowMs);
+                    ::InterlockedExchange(&ks->on, 0);
+                    ::ResetEvent(ks->wake);
+                    ks->owner->keepPass_.noFrameEndMs = (long long)stillMs;
+                    DebugLog("[AREAS] T-1547: keep ended - the game's main thread made no frame for " + N((long long)(stillMs / 1000u))
+                             + " s (bound " + N((long long)(linkkeep::kKeepNoFrameEndMs / 1000u)) + " s); this link is no longer serviced, so it times out"
+                             " and the world server judges this player gone");
+                }
+                else ks->owner->KeepPass();
+            }
             ::LeaveCriticalSection(&ks->cs);
             ::Sleep(1);
         }
@@ -1230,6 +1249,32 @@ const char* MsgTypeName(MsgType t)
     case MSG_MOVE:    return "MOVE";
     case MSG_HIT:     return "HIT";
     case MSG_STATE:   return "STATE";
+    case MSG_APPEARANCE: return "APPEARANCE";   /* T-1508: the log name it lacked (printed UNKNOWN) */
+    case MSG_CLOTHING: return "CLOTHING";
+    case MSG_COMBATMODE: return "COMBATMODE";
+    case MSG_DESPAWN: return "DESPAWN";
+    case MSG_SWING: return "SWING";
+    case MSG_INTENT: return "INTENT";
+    case MSG_CONTEXT: return "CONTEXT";
+    case MSG_ZONES: return "ZONES";
+    case MSG_SECTORMAP: return "SECTORMAP";
+    case MSG_XFER: return "XFER";
+    case MSG_XFER_ACK: return "XFER_ACK";
+    case MSG_UNLOAD: return "UNLOAD";
+    case MSG_RECORD: return "RECORD";
+    case MSG_STORE_HELLO: return "STORE_HELLO";
+    case MSG_STORE_WELCOME: return "STORE_WELCOME";
+    case MSG_STORE_AUTH: return "STORE_AUTH";
+    case MSG_RELATION: return "RELATION";
+    case MSG_RELSYNC: return "RELSYNC";
+    case MSG_RECORD_GONE: return "RECORD_GONE";
+    case MSG_WORLD_LISTED: return "WORLD_LISTED";
+    case MSG_DELETED_BITS: return "DELETED_BITS";
+    case MSG_ITEM_MOVE: return "ITEM_MOVE";
+    case MSG_ITEM_REQUEST: return "ITEM_REQUEST";
+    case MSG_ITEM_CONFIRM: return "ITEM_CONFIRM";
+    case MSG_ITEM_PLACED: return "ITEM_PLACED";
+    case MSG_ITEM_REVOKE: return "ITEM_REVOKE";
     case MSG_DOOR_STATE: return "DOOR_STATE";
     case MSG_SAY: return "SAY";
     case MSG_STATS: return "STATS";

@@ -65,10 +65,13 @@ namespace coop { int FocusCameraPod(float x, float y, float z); int GroundTerrai
 #include "worldsync.h"
 #include "soak.h"
 #include "appearance.h"
+#include "dlglock.h"   /* T-1429 s14: the TEST-ONLY dlglocktest lever (DEV build) */
 #include "clothing.h"
 #include "ui.h"   /* uishot: the TEST-ONLY uipreview verb */
 #include "net/steam_friends.h"   /* the TEST-ONLY steamfriends and steamjoin levers */
 #include "../common/uidrive.h"   /* pp1: the TEST-ONLY UI driver verbs (uiclick / uipick / uitype / uistate) */
+#include "../common/panelcap.h"   /* T-1501 part 2: the TEST-ONLY panelshow lever's faction line and closing line */
+namespace coop { int ItemsTradeCursorBusy(); int ItemsTradeCloseInventory(void* character); int ItemsPanelShowInventory(void* character, unsigned char* hand, void** window, int* at50); int ItemsPanelCloseHand(const unsigned char* hand); }   /* items.cpp (tradewin.h): the TEST-ONLY panelshow lever's window open / close. MAIN THREAD */
 #include "../common/cmdforlog.h"   /* T-247: a command line as the log shows it (CmdForLog) */
 #include "../common/reportroad.h"   /* T-1457: the TEST-ONLY reader of a switched-off test build - the lines it takes */
 #include "addresses.h"   /* T-1457: AddrTestLoadRowsOk */
@@ -354,6 +357,7 @@ void ReportEverything()
     coop::ReportSpawns();
     coop::ReportReplication();
     coop::ReportCombat();
+    coop::FightDetailReport();   /* T-1481: the [DETAIL] REPORT line - the fight detail phase's frame time, every-frame count and blows */
     coop::ReportCombatMode();
     coop::ReportMedical();
     coop::ReportEffect();   /* T-327: the [EFFECT] REPORT line */
@@ -591,6 +595,59 @@ static void FileHoldStep()
 {
     if (g_fileHold != INVALID_HANDLE_VALUE && (LONG)(::GetTickCount() - g_fileHoldUntil) >= 0) FileHoldOff("its time is up");
 }
+/* T-1501 part 2 TEST-ONLY lever panelshow (DEV build): `panelshow <uid>` shows this game that character's panel - in a run another
+   player's character - in the window an inspect opens: every inventory window closed the shop's way, then the engine's own
+   showInventory on the character's hand (items.cpp ItemsPanelShowInventory; never the loot / trade opener 0x790D00, which also writes
+   the town value). The mod's showInventory detour asks a holder only for a building's hand, so nobody is asked for a character. While
+   the window is up the engine builds its panel again at each refresh; playerfaction.cpp watches the builds for THAT character and
+   keeps their faction line (src/common/panelcap.h). After kPanelShowMs the window is closed the engine's own way (closeInventory on
+   the character's hand - the copy taken at the show when the character left this game meanwhile) and one line is written: the late
+   status and a [PF] panelshow line. Nothing is selected, ordered or saved. */
+static unsigned int g_panelShowUid = 0;
+static ::Character* g_panelShowChar = 0;
+static DWORD g_panelShowUntil = 0;
+static int g_panelShowWindow = 0, g_panelShowAt50 = 0;
+static unsigned char g_panelShowHand[0x20];
+static const DWORD kPanelShowMs = 2000;
+static void PanelShowEnd(bool gone, const std::string& cut)
+{
+    if (g_panelShowUid == 0) return;
+    const int closed = gone ? coop::ItemsPanelCloseHand(g_panelShowHand) : coop::ItemsTradeCloseInventory(g_panelShowChar);
+    panelcap::Seen seen; long long builds = 0;
+    const bool nameRead = coop::PlayerFactionPanelCaptureEnd(&seen, &builds) == 1;
+    const std::string body = panelcap::Body(g_panelShowUid, g_panelShowWindow, g_panelShowAt50, seen, builds, closed);
+    const std::string why = panelcap::Why(g_panelShowWindow, g_panelShowAt50, nameRead, builds, seen, cut);
+    DebugLog("[PF] panelshow " + body + (why.empty() ? std::string() : " (" + why + ")"));
+    CommandStatusLate(panelcap::Status(body, why));
+    g_panelShowUid = 0; g_panelShowChar = 0;
+}
+static void PanelShowStep()
+{
+    if (g_panelShowUid == 0) return;
+    if (coop::FindSpawned(g_panelShowUid) != g_panelShowChar) { PanelShowEnd(true, "the character left this game during the show"); return; }
+    if ((LONG)(::GetTickCount() - g_panelShowUntil) >= 0) PanelShowEnd(false, std::string());
+}
+static std::string PanelShowStart(unsigned int uid)
+{
+    if (g_panelShowUid != 0) PanelShowEnd(coop::FindSpawned(g_panelShowUid) != g_panelShowChar, "replaced by a new panelshow");
+    std::ostringstream u; u << "uid=" << uid;
+    ::Character* c = coop::FindSpawned(uid);
+    if (c == 0) return "error panelshow " + u.str() + " (no live character with that uid on this game)";
+    if (coop::ItemsTradeCursorBusy() != 0) return "error panelshow " + u.str() + " (an item is on the cursor, or the cursor did not read - closing the windows could drop it)";
+    coop::PlayerFactionPanelCaptureArm(c);   /* before the show: a build the show itself makes is seen too */
+    void* window = 0; int at50 = 0;
+    if (coop::ItemsPanelShowInventory(c, g_panelShowHand, &window, &at50) != 1)
+    {
+        panelcap::Seen none; long long builds = 0;
+        coop::PlayerFactionPanelCaptureEnd(&none, &builds);
+        return "error panelshow " + u.str() + " (the windows were not closed or the show call was not made: no rows, or a fault)";
+    }
+    g_panelShowUid = uid; g_panelShowChar = c; g_panelShowWindow = window != 0 ? 1 : 0; g_panelShowAt50 = at50;
+    g_panelShowUntil = ::GetTickCount() + kPanelShowMs;
+    std::ostringstream o; o << u.str() << " window=" << g_panelShowWindow << " at50=" << at50;
+    DebugLog("[PF] panelshow shown " + o.str() + " - the window closes in about 2 s");
+    return "ok panelshow shown " + o.str() + " (the faction line follows in about 2 s: the late status and a [PF] panelshow line)";
+}
 #endif
 
 void CommandChannelTick()
@@ -634,9 +691,11 @@ void CommandChannelTick()
     TalkWaitStep();          /* P26 T718 (TEST): a pending playerteleport near / talksight wait for a character to load, every 500 ms */
     PeerTpWaitStep();        /* TEST: a pending playerteleport peer wait for a copy of the other player's character, every 500 ms */
     LentTpWaitStep();        /* T-1385 TEST-ONLY: a pending lentcopytp wait for a kept sleeping lent copy, every 500 ms */
+    coop::StoreReportPauseStep();   /* T-1547 TEST-ONLY reportpause: the end line once its time is up */
 #ifdef SW_DEV_BUILD
     CamFollowStep();         /* TEST-ONLY camfollow: the camera re-aimed at the followed character, every frame */
     FileHoldStep();          /* T-1280 TEST-ONLY filehold: a held file let go once its time is up */
+    PanelShowStep();         /* T-1501 part 2 TEST-ONLY panelshow: the shown window closed and its line written once its time is up */
 #endif
     /* E24.3 (review-p5o HIGH-3): THE DRAIN RUNS BEFORE THE LINK PUMP. StoreTick pumps the notebook link, and an
        inbound UNIQUE_STATE is APPLIED inside that pump - it writes the engine's state table. With the drain after
@@ -919,12 +978,22 @@ void CommandChannelTick()
         // moveorder abs <x> <z> <y>   TEST-ONLY (T-424). The same order for the captured character alone, at the absolute
         // point (x, z) at height y - a goal on another floor, so a player can be walked up or down stairs. Its line adds
         // ` abs=1 y=`.
+        // moveorder abs <x> <z> ground   TEST-ONLY (T-578 P356). The same, at the terrain's height at (x, z) - found as
+        // `playerteleport ... ground` finds it (GroundTerrainHeightAt); refused, nothing ordered, when no terrain answers
+        // there. Its line adds ` ground=1` after the chosen y.
         const int kMoveOrderTask = 29;   // 'Move order' (.modding/03-systems/taskdata-table.md)
         double dx = 0, dz = 0, absY = 0;
         std::string first;
         is >> first;
         const bool absGoal = (first == "abs");
-        if (absGoal) is >> dx >> dz >> absY;
+        bool groundY = false; int groundRead = 1;
+        if (absGoal)
+        {
+            is >> dx >> dz;
+            std::string ytok; is >> ytok;
+            if (ytok == "ground") { groundY = true; float th = 0.0f; groundRead = coop::GroundTerrainHeightAt((float)dx, (float)dz, &th); absY = th; }
+            else { std::istringstream ys(ytok); ys.imbue(std::locale::classic()); ys >> absY; }
+        }
         else { std::istringstream fs(first); fs.imbue(std::locale::classic()); fs >> dx; is >> dz; }
         // moveorder <dx> <dz> [squad] name <Name>   TEST-ONLY (T-478 T1998, owner 1464 a). The same order, but for the loaded
         // character on THIS game whose name keys as <Name> (coopsay::TalkPersonKey; the name runs to the end of the line;
@@ -961,6 +1030,13 @@ void CommandChannelTick()
             DebugLog(pk.str());
         }
         else c = coop::GetTarget();
+        if (groundY && groundRead != 1)   /* no ground height there: nothing is ordered (the refused-pick path, its own line) */
+        {
+            std::ostringstream gr; gr.imbue(std::locale::classic());
+            gr << "[cmd] moveorder ground REFUSED at " << dx << "," << dz << (groundRead == 0 ? " (no terrain there)" : " (no terrain row, or the read faulted)");
+            DebugLog(gr.str());
+            c = 0; nameRefused = true;
+        }
         std::vector< ::Character*> who;
         int squadCount = -1, dead = 0, deadUnread = 0;
         if (c == 0) { if (!nameRefused) DebugLog("[cmd] moveorder: no target captured"); }   /* T1998: a refused name pick has no character - nothing is ordered */
@@ -999,7 +1075,7 @@ void CommandChannelTick()
             ss.imbue(std::locale::classic());
             ss.setf(std::ios::fixed); ss.precision(1);
             ss << "[cmd] moveorder uid=" << uid << " to=" << goal.x << "," << goal.z << " task=" << kMoveOrderTask << " ok=" << (ok ? 1 : 0);
-            if (absGoal) ss << " abs=1 y=" << goal.y;
+            if (absGoal) ss << " abs=1 y=" << goal.y << (groundY ? " ground=1" : "");
             DebugLog(ss.str());
         }
         if (c == 0 && !squad) DebugLog("[cmd] moveorder uid=0 to=0.0,0.0 task=29 ok=0");
@@ -1440,6 +1516,18 @@ void CommandChannelTick()
     {
         std::string w; is >> w;
         WriteStatus(coop::StoreNetThrottle(w));
+        finished = true;
+    }
+    else if (verb == "reportpause")   /* T-1547 TEST-ONLY: reportpause <seconds 1-120> [nextload] - this game sends no area report at all for that long, from now or (nextload, T3247: armed) from its next loading mark, right after the marked report leaves - this channel is not read during a load (store.cpp StoreReportPauseLever / StoreReportPauseMarkSend; [AREAS] T-1547 reportpause lines at its arm, start and end) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::StoreReportPauseLever(Trim(rest)));
+        finished = true;
+    }
+    else if (verb == "loopstall")   /* T-1547 TEST-ONLY: loopstall <seconds 1-60> - the hosting game asks its world server's main loop to sleep that long once (loopstall.request; store.cpp StoreLoopStallLever, store_main.cpp LoopStallTick) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::StoreLoopStallLever(Trim(rest)));
         finished = true;
     }
     else if (verb == "worldaway")   /* T-546 step 8 TEST verb: worldaway <seconds 5-600> - this game's world-server link closed here and the
@@ -1960,6 +2048,8 @@ void CommandChannelTick()
         const bool refuseHere = (rest.compare(0, 10, "refusehere") == 0 && (rest.size() == 10 || rest[10] == ' '));
         /* T-1266: `itemtest undofail [off]` - TEST-ONLY: the next plain take from another game's character finds its source square taken at the put-back. */
         const bool undoFail = (rest.compare(0, 8, "undofail") == 0 && (rest.size() == 8 || rest[8] == ' '));
+        /* `itemtest areamoved next|off` - TEST-ONLY: the next box take put back (not escrowed) reads its box as written by nobody. */
+        const bool areaMoved = (rest.compare(0, 9, "areamoved") == 0 && (rest.size() == 9 || rest[9] == ' '));
         /* T-1346: `itemtest bjrefuse <0..100>` - TEST-ONLY: as a box's HOLDER, refuse the next n journal asks it receives. */
         const bool bjRefuse = (rest.compare(0, 8, "bjrefuse") == 0 && (rest.size() == 8 || rest[8] == ' '));
         /* T-164 211: `itemtest boxmove <fromBoxKey|peer> <toBoxKey> <sid|any>` - TEST-ONLY: one whole stack across the authority line
@@ -2015,6 +2105,7 @@ void CommandChannelTick()
         else if (refuseNext) WriteStatus(coop::ItemTestRefuseNextCommand(Trim(rest.substr(10))));
         else if (refuseHere) WriteStatus(coop::ItemTestRefuseHereCommand(Trim(rest.substr(10))));
         else if (undoFail) WriteStatus(coop::ItemTestUndoFailCommand(Trim(rest.substr(8))));   /* T-1266 */
+        else if (areaMoved) WriteStatus(coop::ItemTestAreaMovedCommand(Trim(rest.substr(9))));
         else if (bjRefuse) WriteStatus(coop::ItemTestBjRefuseCommand(Trim(rest.substr(8))));   /* T-1346 */
         else if (packItem) WriteStatus(coop::ItemTestPackItemCommand(Trim(rest.substr(8))));
         else if (cfDelay) WriteStatus(coop::ItemTestConfirmDelayCommand(Trim(rest.substr(12))));
@@ -2040,6 +2131,10 @@ void CommandChannelTick()
         // BOX whose building instance id contains this text, through the engine's own add, so the item hooks
         // ring a box move and the drain publishes it when this game holds that patch of map. The hit line
         // prints the FULL instance id, so the next run can name that exact box.
+        // T-1429: a chest built inside a building is not in the loaded-building walk, so when NO loaded
+        // building's id or key holds the text it reaches a storage chest that is FURNITURE inside a building
+        // (the furniture search `bagtest tobox` uses - exactly one chest, else MISSED / refused). A
+        // `search=building|furniture ... key='<full key>'` line says which search found the box.
         //
         // Split FROM THE RIGHT exactly as `itemtest` is, and for the same reason: an instance id has no
         // spaces, but a substring the operator types might, and the count is optional. An all-digit last
@@ -2291,6 +2386,8 @@ void CommandChannelTick()
         // | back | list   - p105h TEST-ONLY lever (p105 design 10 / 15.1 / 15.2): the engine's own cursor pickup 0x712DD0 (the mouse
         // position set to the square around the call), drop 0x714990 (the square's top-left pixel) and return 0x70D000, on a container
         // whose window is open (open = the engine's loot open, boxopen's road). One [ITEMS] p105 cursortest line each (coop::CursorTestCommand).
+        // | ground [x y]   - T-1533 (owner 1960) TEST-ONLY: the cursor item let go over open ground through the engine's own HOOKED
+        // release-over-no-window 0x712AD0 (mouse set to x y, default the screen's middle), as a person's let-go (items.cpp cursortest ground).
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::CursorTestCommand(Trim(arg))); finished = true;
     }
@@ -2309,6 +2406,7 @@ void CommandChannelTick()
         // the WRITER, the next n HOLD / LAND requests are kept unprocessed for s seconds and released in arrival order; the next HOLD is
         // refused with that reason; the next LAND served is KEPT (no room) and its retries wait s seconds (default 20, 0 = retried as
         // normal); or its hold rows are listed. One [ITEMS] p105 holdtest line each (coop::HoldTestCommand).
+        // holdtest notwriter next   - the next LAND served as the writer is refused not-the-writer at the final count (answered gone, parked).
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::HoldTestCommand(Trim(arg))); finished = true;
     }
@@ -2578,6 +2676,7 @@ void CommandChannelTick()
         // [PARITY] boxdigest total boxes=N items=M. No argument or `ring` = ring 1 of the player's sector. Read-only: it
         // creates, moves and sends nothing.
         // boxdigest [<x>,<y>|ring|all] players   - the same with player-owned boxes too, so two games' machines can be compared.
+        // boxdigest ask <box key> <n 1..64>      - TEST-ONLY: one box check of that box with n identical rows (its writer counts n-1 replaced).
         //                                          A player's box's line also carries rec=<height id> recGen= recItems= recDigest=
         //                                          recWriter= and this game's mineGen= applyState= marked= held= (its live apply).
         std::string arg; std::getline(is, arg);
@@ -2664,6 +2763,10 @@ void CommandChannelTick()
         //                                        nothing) through Inventory::dropItem -> CharacterAnimal::dropItem 0x5C9A10.
         // groundtest overflow <uid> <sid> <n>  - ground5 fold 2 TEST lever: own character <uid> is given up to n single <sid> items through
         //                                        giveItem(dropOnFail) until its full inventory refuses one - the overflow road.
+        // groundtest unhookedplace <sid> [<n 1..12>] [<dx> <dz>] - T-1429 s15 TEST lever (items.cpp GpUnhookedPlace): n items of <sid>
+        //                                        made and dropped through Inventory::dropItem with the mod's drop noting muted, then put
+        //                                        dx, dz (default 2, 0) from the character, 0.4 apart - ground no hook saw, on demand,
+        //                                        as the engine's nest eggs lie. [GROUND] unhookedplace line with each item's ground key.
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::GroundTestCommand(Trim(arg))); finished = true;
     }
@@ -2981,6 +3084,56 @@ void CommandChannelTick()
         std::string arg; std::getline(is, arg); arg = Trim(arg);
         WriteStatus(arg.empty() ? coop::BdEditorKeyArm() : (arg == "rebuildnav" ? coop::BdNavKeyLeverArm() : std::string("error editorkey bad-arg ") + arg)); finished = true;
     }
+    else if (verb == "fightdetail")
+    {
+        // fightdetail [off|camera|all|near [R]] - TEST-ONLY (DEV build), T-1481 (owner decision 1921 b) / T-1494 (owner decision
+        // 1926 d): the keep-updated hook's fight detail mode (spawn.cpp FightDetailCommand) - near = a character any other player's
+        // camera sees, or that stands within R (100..20000, default 1000; none given keeps the current R) of any player's character, is
+        // kept updated as if this game's camera saw it (the release behaviour, with no switch there), camera = the cameras alone,
+        // off = the engine as before, all = every character (the measuring upper bound). The ending phase's [DETAIL] REPORT line,
+        // then a new phase; no argument = the current phase's REPORT line only.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::FightDetailCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "pausekey")
+    {
+        // pausekey - TEST-ONLY (DEV build), T-1499: what the game's pause key does - the engine's userPause through its hooked entry
+        // with the key's own argument (pause when the pause byte is 0, else unpause), taken by the hook as the player's press
+        // (store.cpp PauseKeyCommand). "ok pausekey paused|unpaused" / "error pausekey <why>".
+        WriteStatus(coop::PauseKeyCommand()); finished = true;
+    }
+    else if (verb == "raidcheck")
+    {
+        // raidcheck <faction id> - TEST-ONLY (DEV build), read only, T-1498 class fix (F2223 A): for each raid kind of that faction (its
+        // string id), the engine's finder / score / start answers - the special leaders now answered from the world's values - and per
+        // special leader its id, the world's value and this game's own (townver.cpp TownVerRaidCheck). One [TOWNOV] raidcheck line per kind.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::TownVerRaidCheck(Trim(arg))); finished = true;
+    }
+    else if (verb == "teamshown")
+    {
+        // teamshown [me | <slot> | <faction name>] - TEST-ONLY (DEV build), read only: that player's faction name as each display
+        // shows it - the shown name (the team's while that player is in a team), the name tag and PLAYERS row, the recruit refusal,
+        // the standing-change line, the outpost label's name, and for this game's own the FACTION tab's box as it is and as wanted
+        // (team.cpp TeamShownCommand). "ok teamshown ..." / "error teamshown <why>"; the same [TEAM] line in the log.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::TeamShownCommand(Trim(arg))); finished = true;
+    }
+    else if (verb == "panelshow")
+    {
+        // panelshow <uid> - TEST-ONLY (DEV build), T-1501 part 2, read only in effect: that character's window opened on this game as
+        // an inspect opens it, its panel's faction line captured at the string join while the panel is built for THAT character, the
+        // window closed the engine's own way after about 2 s (PanelShowStart / PanelShowStep above). "ok panelshow shown ..." at once,
+        // then the late "ok panelshow uid=<n> window=<0/1> at50=<0/1> line='<shown>' raw='<engine>' swapped=<0/1> lines= builds=
+        // closed=" or "error panelshow ... (<why>)"; the same body on a [PF] panelshow line.
+        std::string a, extra;
+        is >> a;
+        unsigned int uid = 0;
+        { std::istringstream ns(a); ns >> uid; if (ns.fail()) uid = 0; }
+        if (uid == 0 || (is >> extra)) WriteStatus("error panelshow usage: panelshow <uid>");
+        else WriteStatus(PanelShowStart(uid));
+        finished = true;
+    }
 #endif
     else if (verb == "bldset")
     {
@@ -3290,6 +3443,18 @@ void CommandChannelTick()
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::LockTestCommand(Trim(arg))); finished = true;
     }
+#ifdef SW_DEV_BUILD
+    else if (verb == "dlglocktest")
+    {
+        // dlglocktest <uid | name:<Name>[#k] | spawned:<Template>[#k]> <dialog id>   - T-1429 s14 TEST-ONLY lever, DEV build only (dlglock.cpp DlgLockTestArm / DltRun): at the next
+        // K2 safe point the conversation <dialog id> (its dialogue stringID, as the [DLGLOCK] lines print conv=) is locked on the
+        // character <uid> here exactly as the line effect 'lock this dialog' locks it (the engine's operator[] on the character's lock table, the row
+        // set 1), between the before / after reads a played line gets - so the row goes to the world server as that line's would when
+        // this game runs the character and holds its key. A uid this game does not run is refused (error). One [DLG] line.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::DlgLockTestArm(Trim(arg))); finished = true;
+    }
+#endif
     else if (verb == "buyhouse")
     {
         // buyhouse <buildingKey|nearest> [cats=<n>] | buyhouse show <buildingKey|last>   - P18 fold 1 (TEST LEVER): the REAL purchase (the engine's
@@ -3387,14 +3552,14 @@ void CommandChannelTick()
     }
     else if (verb == "timemode")
     {
-        // timemode [fixed|admin|consensus|vote|locked] - E40 / decision 45. The hosting option that decides whose speed setting
+        // timemode [fixed|admin|consensus|vote|locked|latest] - E40 / decision 45. The hosting option that decides whose speed setting
         // sets the world's pace. Kept by the notebook process in options.txt beside `basepolicy`, accepted only
         // from the game the notebook calls the session authority, and handed back to every game - so a value
         // takes effect here only after it has been stored there, and there is one enforcement point that
         // outlives any single game. With no argument this reports what the notebook's CLOCK last said.
         std::string mode; is >> mode;
         if (mode.empty()) WriteStatus(std::string("ok timemode ") + coop::TimeModeName());
-        else if (mode != "fixed" && mode != "admin" && mode != "consensus" && mode != "vote" && mode != "locked") WriteStatus("error timemode: admin|fixed|consensus|vote|locked");   /* admin: GAME SPEED CONTROL Admin only, stored as fixed */
+        else if (mode != "fixed" && mode != "admin" && mode != "consensus" && mode != "vote" && mode != "locked" && mode != "latest") WriteStatus("error timemode: admin|fixed|consensus|vote|locked|latest");   /* latest: Latest choice wins (T-1499) */   /* admin: GAME SPEED CONTROL Admin only, stored as fixed */
         else if (!coop::StoreSendOption("timemode", mode == "admin" ? std::string("fixed") : mode)) WriteStatus("error timemode: no notebook link - the option is kept by SharedWastelandsServer.exe, not by this game");
         else WriteStatus("ok timemode sent");
         finished = true;
@@ -3798,13 +3963,21 @@ void CommandChannelTick()
         // the k-th nearest), nearest at any distance to this game's first own player character (speech.cpp LeverNearestNamed,
         // kLeverPickAny: own or another game's copy, standing, down or dead), because a captor's or a slave's uid changes each run.
         // The pick is logged ([M1] tasks name), then the same [M1] tasks line. Read-only.
+        // tasks near <x> <z> [<r>]  - TEST-ONLY (T-578, F2149): every loaded character on THIS game within r (default 10, flat x/z)
+        // of the point, nearest first: [M1] tasks near #i (uid, mine, dist, pos) + the same [M1] tasks line each, then a tally
+        // (speech.cpp TasksNearCommand). Read-only.
         std::string rest; std::getline(is, rest);
         std::istringstream ws(rest);
         std::string w0;
         ws >> w0;
         unsigned int uid = 0;
-        if (w0 != "name") { std::istringstream us(w0); us >> uid; }
-        if (w0 == "name")
+        if (w0 != "name" && w0 != "near") { std::istringstream us(w0); us >> uid; }
+        if (w0 == "near")
+        {
+            std::string nr; std::getline(ws, nr);
+            WriteStatus(coop::TasksNearCommand(nr));
+        }
+        else if (w0 == "name")
         {
             std::string words, w;
             while (ws >> w) { if (!words.empty()) words += " "; words += w; }
@@ -3837,7 +4010,7 @@ void CommandChannelTick()
         }
         else if (uid == 0)
         {
-            DebugLog("[cmd] usage: tasks <uid> | tasks name <Name>");
+            DebugLog("[cmd] usage: tasks <uid> | tasks name <Name> | tasks near <x> <z> [<r>]");
             WriteStatus("error tasks usage");
         }
         else

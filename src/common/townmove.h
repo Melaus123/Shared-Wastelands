@@ -4,18 +4,22 @@
 // owner's game (~9 units, report 2026-10-22_1562871838055342132); the copy here stayed at the old spot, so this game was told "too
 // close to another town" near it and could found a second copy. When the owner's list is applied, Decide says what is done with one
 // matched copy: moved, left (the same spot, too far, engine writes blocked, or another town's radius holds the target) or never
-// touched (a town that is not the mod's own copy). T-924 FOLD 1 (review D1, T1453): a gap over kMaxGap is the owner's outpost
-// founded again far away (a new town handle, its pieces relinked): the mod's own copy is retired and a new one founded at the sent
-// centre (kRefound; BdShowApply does it with the take-out and found roads it already has). C++03.
+// touched (a town that is not the mod's own copy). T-924 FOLD 1 (review D1, T1453): the owner's outpost founded again far away (a
+// new town handle, its pieces relinked): the mod's own copy is retired and a new one founded at the sent centre (kRefound; BdShowApply
+// does it with the take-out and found roads it already has). T-1551 (F2368): "founded again" is decided by the owner's town IDENTITY
+// (its handle words, IdentityState), not by distance: the same identity as at the last apply is a move at any distance (the engine
+// shifts a player town's centre in place by up to ~400 units onto new buildings, keeping its handle - T3213); a changed identity is
+// kRefound at any distance over kMinGap; only when the identity is not known on both sides (all zeros, a first apply) does today's
+// distance rule decide (over kMaxGap = kRefound). C++03.
 #include <cmath>
 
 namespace townmove {
 
 const int kStepKeep = 1, kStepTake = 2;   // = baseshow::kRowKeep / kRowTake (the offline suite checks it)
 const float kMinGap = 1.0f;               // x/z distance live centre -> sent centre: over this the copy moves
-const float kMaxGap = 25.0f;              // at most this; a larger gap: the copy retired and founded again (kRefound, fold 1)
+const float kMaxGap = 25.0f;              // identity unknown only: at most this; a larger gap: the copy retired and founded again (kRefound, fold 1)
 const float kNoGround = -99.0f;           // the ground lookup's "no ground" answer (DAT_14168ADA0, Steam 1.0.65 and 1.0.68)
-const long long kLineCap = 40;            // [SHOW] T-924 move lines per session; the rest only counted
+const long long kLineCap = 40;            // no longer used by the plugin (its lines refill per subject: BdTmLine); kept for the offline suite's check
 const float kMapEdge = 147456.0f;         // = poskey::kSectorOrigin: the map's 64 x 64 cells span [-kMapEdge, kMapEdge) on x and z
 const float kFloatMax = 3.402823466e+38F; // FLT_MAX: a value past it (or a NaN) is not a number here
 
@@ -46,9 +50,13 @@ inline float GapXZ(float dx, float dz) { return (float)std::sqrt((double)dx * dx
 // dx / dz: sent centre minus live centre; sameFactionNear: 1 = another live town of the copy's faction (or this player's) holds the
 // target inside its radius (the load sweep would remove the copy there), or that could not be read; writesBlocked: 1 = engine writes
 // are blocked, not the main thread, or an address row is missing (for kRefound: the found or take-out row).
-// FOLD 1: a gap over kMaxGap that reads as a number is kRefound (the guard and blocked hold it as they hold a move); a gap that is
-// not a number (a NaN, an infinity, or a square past a float) is kTooFar - never written. A town not the mod's own: kNotOurs, left.
-inline int Decide(int step, int ours, float dx, float dz, int sameFactionNear, int writesBlocked)
+// sameIdent (T-1551): 1 = the owner's town identity (its handle words) is the one the copy's base held at the last apply; 0 = it
+// changed (the owner founded its outpost again: a new handle); -1 = not known on one side (all zeros, a base new this apply) - the
+// default, today's rule. A gap that reads as a number and is over kMinGap: same identity = kMove at any distance; changed = kRefound;
+// unknown = kMove up to kMaxGap, kRefound over it (FOLD 1). The guard and blocked hold a move and a refound alike; a gap that is not a
+// number (a NaN, an infinity, or a square past a float) is kTooFar - never written; off the map is Refusal's. A town not the mod's
+// own: kNotOurs, left.
+inline int Decide(int step, int ours, float dx, float dz, int sameFactionNear, int writesBlocked, int sameIdent = -1)
 {
     if ((step != kStepKeep && step != kStepTake) || ours == 0) return kNotOurs;
     const float d2 = dx * dx + dz * dz;
@@ -56,7 +64,21 @@ inline int Decide(int step, int ours, float dx, float dz, int sameFactionNear, i
     if (!(d2 <= kFloatMax)) return kTooFar;   // a NaN or an infinity: never written
     if (writesBlocked != 0) return kBlocked;
     if (sameFactionNear != 0) return kGuarded;
+    if (sameIdent == 1) return kMove;
+    if (sameIdent == 0) return kRefound;
     return (d2 <= kMaxGap * kMaxGap) ? kMove : kRefound;
+}
+
+// T-1551: the owner's town identity across two applies - prev: the handle words the copy's base held before this apply (0 = no base
+// before it), now: the words the row's key row carries now (0 = none). 1 = both known and the same, 0 = both known and different,
+// -1 = either not known (null or all five words 0)
+inline int IdentityState(const int* prev, const int* now)
+{
+    if (prev == 0 || now == 0) return -1;
+    int pk = 0, nk = 0, same = 1;
+    for (int i = 0; i < 5; ++i) { if (prev[i] != 0) pk = 1; if (now[i] != 0) nk = 1; if (prev[i] != now[i]) same = 0; }
+    if (pk == 0 || nk == 0) return -1;
+    return same;
 }
 
 // the load sweep's test (0x929FB0: x/z squared distance strictly below the other town's radius squared); a radius that is not a

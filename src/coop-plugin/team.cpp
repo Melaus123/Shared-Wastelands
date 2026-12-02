@@ -16,16 +16,32 @@
 #include "../common/teamresearch.h"   /* step 6: the shared research - what is new here, the echo rule, the lines */
 #include "../common/teamscreens.h"    /* the faction screens' words: the message lines */
 #include "chat.h"           /* ChatPlayNotification: a teammate's research line plays the game's research-complete sound */
+#include "ui.h"             /* UiFactionTabCaption / UiFactionTabCaptionNow / UiPlayerTyping: the FACTION tab's name box */
+#include "build.h"          /* BuildShowNamesDirty: a team change writes the outpost copy labels again */
+#include "../common/recruitguard.h"   /* OwnedLine: the recruit refusal as the `teamshown` lever prints it */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>   /* GetTickCount */
 #include <algorithm>
+#include <cstdlib>    /* atoi: the `teamshown` lever's slot */
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlDeltaSendFails;   /* [TEAM] record */
+static swlogbudget::Gate s_rlDeltaSends;   /* [TEAM] record */
+static swlogbudget::Gate s_rlLvIn;   /* [TEAM] research level */
+static swlogbudget::Gate s_rlMalformed;   /* [TEAM] a TEAM message */
+static swlogbudget::Gate s_rlRecordWriteFails;   /* [TEAM] record */
+static swlogbudget::Gate s_rlRecordWrites;   /* [TEAM] record */
+static swlogbudget::Gate s_rlResReadFails;   /* [TEAM] research */
+static swlogbudget::Gate s_rlWkFrontMovingSaid;   /* [TEAM] work front moving */
 
 namespace coop {
 namespace {
@@ -495,14 +511,14 @@ void SendDeltasNow()
         if (swteam::EncodeDeltas(&b, npc) && Send(b))
         {
             ++g_deltaSends;
-            if (g_deltaSends <= 30)
+            if (const int sw_qd = QuietLogDecide(&s_rlDeltaSends, "[TEAM] record", 0, 0))
             {
                 std::string w;
                 for (size_t i = 0; i < npc.size() && i < 4; ++i) w += (i ? ", " : "") + npc[i].sid + ((npc[i].dir & 1u) ? " it->mine " : " mine->it ") + Value(1, npc[i].dRel) + " (now " + Value(1, npc[i].rel) + ")";
-                DebugLog("[TEAM] record: this game's own change(s) sent as a DELTA - " + N((long long)npc.size()) + ": " + w + (npc.size() > 4 ? ", ..." : "") + " (deltas sent " + N(g_deltaSends) + ")");
+                RateLogOut(sw_qd, "[TEAM] record: this game's own change(s) sent as a DELTA - " + N((long long)npc.size()) + ": " + w + (npc.size() > 4 ? ", ..." : "") + " (deltas sent " + N(g_deltaSends) + ")");
             }
         }
-        else { ++g_deltaSendFails; RelationsTeamUncollect(npc); if (g_deltaSendFails <= 3) DebugLog("[TEAM] record: a DELTA was NOT sent (no link) - kept for the next gather"); }
+        else { ++g_deltaSendFails; RelationsTeamUncollect(npc); if (const int sw_qd = QuietLogDecide(&s_rlDeltaSendFails, "[TEAM] record", 0, 0)) RateLogOut(sw_qd, "[TEAM] record: a DELTA was NOT sent (no link) - kept for the next gather"); }
     }
     const std::vector<unsigned> mates = (me < 0 || g_tableGen < 0) ? std::vector<unsigned>() : swteam::TeammatesOf(g_table, (unsigned)me);
     for (size_t i = 0; i < sides.size(); ++i)
@@ -589,10 +605,10 @@ void RecordTick()
         if (RelationsTeamApplyRecord(g_rec, TeamMatesOfMine(), &detail))
         {
             g_recOwed = false; ++g_recordWrites; g_seedBase = false; g_recWriteTriedAt = 0;
-            if (g_recWrittenGen != g_rec.gen || g_recordWrites <= 3) DebugLog("[TEAM] record: team " + N((long long)teamNo) + "'s record written onto this game's faction as the team's write - " + detail + " (writes " + N(g_recordWrites) + ")");
+            if (g_recWrittenGen != g_rec.gen || QuietLogPass(&s_rlRecordWrites, "[TEAM] record", 0, 0)) DebugLog("[TEAM] record: team " + N((long long)teamNo) + "'s record written onto this game's faction as the team's write - " + detail + " (writes " + N(g_recordWrites) + ")");
             g_recWrittenGen = g_rec.gen;
         }
-        else { ++g_recordWriteFails; g_recWriteTriedAt = now; if (g_recordWriteFails <= 3) DebugLog("[TEAM] record: NOT wholly written (" + detail + ") - the record stays owed, written again within a second"); }
+        else { ++g_recordWriteFails; g_recWriteTriedAt = now; if (const int sw_qd = QuietLogDecide(&s_rlRecordWriteFails, "[TEAM] record", 0, 0)) RateLogOut(sw_qd, "[TEAM] record: NOT wholly written (" + detail + ") - the record stays owed, written again within a second"); }
     }
     SendOwedSides();
     if (swteam::GatherDue(RelationsTeamBaseValid(), linked, held || (g_seedBase && g_seedTeam == teamNo)) && now - g_deltaAt >= swteam::kDeltaEveryMs) { g_deltaAt = now; SendDeltasNow(); }
@@ -667,7 +683,7 @@ void ResearchTick()
         if (!StoreResearchFinished(&mine, &q, &why))
         {
             ++g_resReadFails;
-            if (g_resReadFails <= 3) DebugLog("[TEAM] research: this game's research could not be read (" + why + ") - the teammates' techs wait");
+            if (const int sw_qd = QuietLogDecide(&s_rlResReadFails, "[TEAM] research", 0, 0)) RateLogOut(sw_qd, "[TEAM] research: this game's research could not be read (" + why + ") - the teammates' techs wait");
         }
         else
         {
@@ -714,7 +730,7 @@ void ResearchTick()
         if (!StoreResearchFinished(&mine, &q, &why))
         {
             g_resReadTriedAt = now; ++g_resReadFails;
-            if (g_resReadFails <= 3) DebugLog("[TEAM] research: this game's finished list could not be read (" + why + ") - tried again in " + N((long long)(kResRetryMs / 1000)) + " s");
+            if (const int sw_qd = QuietLogDecide(&s_rlResReadFails, "[TEAM] research", 0, 0)) RateLogOut(sw_qd, "[TEAM] research: this game's finished list could not be read (" + why + ") - tried again in " + N((long long)(kResRetryMs / 1000)) + " s");
             return;
         }
         g_resReadTriedAt = 0;
@@ -831,7 +847,7 @@ void WorkFrontTick()
     const bool moving = changed && !first && !topicChanged;
     if (moving)
     {
-        if (g_wkFrontMovingSaid >= kWorkSayCap) { ++g_wkFrontMovingUnsaid; return; }
+        if (!QuietLogPass(&s_rlWkFrontMovingSaid, "[TEAM] work front moving", 0, 0)) { ++g_wkFrontMovingUnsaid; return; }
         ++g_wkFrontMovingSaid;
     }
     ++g_wkFrontLines;
@@ -1010,7 +1026,7 @@ void TeamArrive(const std::vector<char>& payload)
     if (!swteam::DecodeDown(payload.empty() ? 0 : &payload[0], payload.size(), &d))
     {
         ++g_malformed;
-        if (g_malformed <= 5) ErrorLog("[TEAM] a TEAM message of " + N((long long)payload.size()) + " bytes did not decode - ignored (malformed " + N(g_malformed) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlMalformed, "[TEAM] a TEAM message", 0, 0)) RateLogErr(sw_qd, "[TEAM] a TEAM message of " + N((long long)payload.size()) + " bytes did not decode - ignored (malformed " + N(g_malformed) + ")");
         return;
     }
     ++g_in;
@@ -1042,7 +1058,7 @@ void TeamArrive(const std::vector<char>& payload)
         RememberNames();
         const std::string t = swteam::TableText(g_table);
         g_cellsOwed = true;
-        if (t != g_tableSaid) { g_tableSaid = t; TagsCaptionsDirty(); DebugLog("[TEAM] table from the world server: " + t + " | " + MineText()); }
+        if (t != g_tableSaid) { g_tableSaid = t; TagsCaptionsDirty(); TeamTabNameDirty(); BuildShowNamesDirty(); DebugLog("[TEAM] table from the world server: " + t + " | " + MineText()); }
     }
     else if (d.kind == swteam::kDnInvited)
     {
@@ -1147,7 +1163,7 @@ void TeamArrive(const std::vector<char>& payload)
         if (answer && d.lvTeam == g_lvSentTeam) { g_lvAnswered = true; g_lvResends = 0; ++g_lvAnswers; }
         const bool news = d.lvTeam != g_lvTeam || (int)d.lvLevel != g_lvLevel;
         g_lvTeam = d.lvTeam; g_lvLevel = (int)d.lvLevel; g_lvRaiseTriedAt = 0;
-        if (news || g_lvIn <= 20)
+        if (news || QuietLogPass(&s_rlLvIn, "[TEAM] research level", 0, 0))
             DebugLog("[TEAM] research level: team " + N((long long)d.lvTeam) + "'s level is " + N((long long)d.lvLevel) + " from the world server (" + (answer ? std::string("the answer to this game's report") : std::string("the team's level changed"))
                      + ") - this game's engine is raised to it when lower (in " + N(g_lvIn) + ")");
     }
@@ -1173,8 +1189,12 @@ void TeamArrive(const std::vector<char>& payload)
     }
 }
 
+static void TeamTabTick();   /* the FACTION tab's name box (defined with the shown-name lookup below) */
+static void TeamShownSnapTick();   /* the engine's own displays' names (defined with the shown-name lookup below) */
+static void TeamTabForget(bool linkLost);
 void TeamTick()
 {
+    TeamShownSnapTick();   /* first: emptied while the world is torn down or loading */
     /* a world torn down or loading: the box stub's cells are emptied, so no faction of the next world can match an old teammate's
        freed address; they are filled again at the first tick after the load */
     if (EngineWritesBlocked()) { PolicyTeammateFactions(0, 0); g_cellsOwed = true; return; }
@@ -1186,6 +1206,7 @@ void TeamTick()
     WorkTick();
     LevelTick();
     CellsTick();
+    TeamTabTick();
     StoreBookTick();   /* T-1242: a held research start's end by time or by a holder that left */
     const int gen = StoreLinkGen();
     if (g_tableGen == gen || g_askedGen == gen || StoreWelcomedThisLink() == 0) return;
@@ -1228,6 +1249,8 @@ void TeamForget(const char* why, bool linkLost)
     PolicyTeammateFactions(0, 0); g_cellsOwed = true;   /* the box stub's cells empty: the factions they named may be freed */
     PublishIndex();
     if (hadTable) TagsCaptionsDirty();
+    TeamTabForget(linkLost);
+    if (hadTable) BuildShowNamesDirty();   /* the outpost copy labels name the faction as shown: written again at the next drain */
     if (linkLost) { g_inbox.held.clear(); g_invite = WaitingInvite(); }
     g_recOwed = true;   /* the next world takes the record again, after its own load restore */
     g_restoreTriedAt = 0; g_recWriteTriedAt = 0; g_seedBase = false; g_sideSeen.clear();
@@ -1284,7 +1307,228 @@ void TeamTagFor(int slot, const std::string& own, std::string* line2, bool* team
     if (t < 0) return;
     const int me = StoreMySlot();
     *teammate = me >= 0 && swteam::SameTeam(g_table, (unsigned)me, (unsigned)slot);
-    *line2 = swteam::TagFactionLine(own, true, FactionWordsOf((int)g_table[t].founderSlot), g_table[t].name);
+    *line2 = swteam::ShownFactionName(own, true, FactionWordsOf((int)g_table[t].founderSlot), g_table[t].name);
+}
+int TeamSlotOfFaction(::Faction* f)
+{
+    if (f == 0) return -1;
+    if (f == LocalPlayerFaction()) return StoreMySlot();
+    const int s = StandInSlotOf(f);
+    if (s >= 0) return s;
+    const int r = StandInRecordSlot(f);
+    return r >= 0 ? r : -1;
+}
+std::string TeamShownFactionName(int slot, const std::string& own)
+{
+    std::string line2; bool mate = false;
+    TeamTagFor(slot, own, &line2, &mate);
+    return line2;
+}
+std::string TeamShownNameOfFaction(::Faction* f, const std::string& own)
+{
+    return TeamShownFactionName(TeamSlotOfFaction(f), own);
+}
+
+/* THE FACTION TAB'S NAME BOX (swteam::TabNameHeld / TabBoxWant): the engine's screen builder fills it once from this game's own
+   faction name (the builder's hook keeps the box, ui.cpp), and the box changes otherwise only through the engine's rename handler,
+   the world's rename, or a team change. Each of those marks it dirty (TeamTabNameDirty: the builder, the table from the world
+   server, a cleared table, the world's rename, a player faction's rename here); TeamTick then writes the shown name while this
+   game's player is a member, and the own name back over a team name it wrote at a leave. Never while the player is typing: the mark
+   stays until the typing ends. g_tabWrote = the team name this game last wrote ("" none). */
+static std::string g_tabWrote;
+static bool g_tabDirty = true;
+static long long g_tabSets = 0, g_tabHeldEdits = 0, g_tabNoBox = 0, g_tabLeftPutBack = 0, g_tabWaitBox = 0, g_tabWriteFails = 0, g_tabWriteGaveUp = 0;
+static const long long kTabWriteRetries = 20;   /* a write that does not take is tried again at most this many ticks in a row */
+typedef char TeamTabEditKindsMatch[(kTeamTabHandOn == swteam::kTabEditHandOn && kTeamTabHeld == swteam::kTabEditHeld && kTeamTabUnread == swteam::kTabEditUnread
+                                    && kTeamTabTeamNameLeft == swteam::kTabEditTeamNameLeft) ? 1 : -1];
+bool TeamTabNameHeld(std::string* shown)
+{
+    if (shown != 0) shown->clear();
+    const int me = StoreMySlot();
+    ::Faction* mine = EngineWritesBlocked() ? 0 : LocalPlayerFaction();
+    if (me < 0 || mine == 0) return false;
+    const std::string own = mine->getName();
+    const std::string s = TeamShownFactionName(me, own);
+    if (shown != 0) *shown = s;
+    const bool inTeam = TeamTableKnown() && swteam::WireTeamOf(g_table, (unsigned)me, 0) >= 0;
+    return swteam::TabNameHeld(inTeam, TeamIsFounder(me), own, s);
+}
+void TeamTabNameDirty() { g_tabDirty = true; }
+long long TeamTabHeldEdit() { return ++g_tabHeldEdits; }
+int TeamTabEditAction(int read, const std::string& box, std::string* own)
+{
+    if (own != 0) own->clear();
+    const int a = swteam::TabEditAction(TeamTabNameHeld(0), read, g_tabWrote, box);
+    if (a != swteam::kTabEditTeamNameLeft) return a;
+    ::Faction* mine = LocalPlayerFaction();
+    if (own != 0 && mine != 0) *own = mine->getName();
+    ++g_tabLeftPutBack;
+    g_tabDirty = true;   /* g_tabWrote is cleared once the own name is in the box (TeamTabBoxWrote), not before: a failed write keeps the guard */
+    return a;
+}
+/* MAIN THREAD: this game put `text` into the box (the FACTION tab's handler, the world's rename) - swteam::TabWroteAfter */
+void TeamTabBoxWrote(const std::string& text, bool put, bool kept)
+{
+    std::string shown;
+    const bool held = TeamTabNameHeld(&shown);
+    g_tabWrote = swteam::TabWroteAfter(g_tabWrote, put, kept, held, shown, text);
+}
+/* MAIN THREAD, the FACTION screen's builder: the box holds the faction's own name again, so no team name this game wrote is in it */
+void TeamTabBoxBuilt() { g_tabWrote.clear(); g_tabDirty = true; }
+/* MAIN THREAD: the table copy cleared - looked at again (the own name back over a team name this game wrote). A world torn down
+   drops the kept box (the next use finds the box by the search, or the next builder call keeps a new one) but keeps g_tabWrote: the
+   FACTION screen can outlive the world with the team's name still in its box, and only its builder fills the box afresh (TeamTabBoxBuilt) */
+static void TeamTabForget(bool linkLost)
+{
+    g_tabDirty = true;
+    if (!linkLost) UiFactionTabBoxForget();
+}
+/* MAIN THREAD, in a world (TeamTick): only when marked dirty */
+static void TeamTabTick()
+{
+    if (!g_tabDirty) return;
+    ::Faction* mine = LocalPlayerFaction();
+    if (mine == 0) return;   /* no world: looked at once there is one */
+    std::string shown;
+    const bool held = TeamTabNameHeld(&shown);
+    const std::string want = swteam::TabBoxWant(held, std::string(mine->getName()), shown, !g_tabWrote.empty());
+    if (want.empty()) { g_tabDirty = false; return; }   /* the engine's own box: never written here */
+    if (UiPlayerTyping()) return;   /* the player may be typing in the box itself: the mark stays, looked at again once the typing ends */
+    g_tabDirty = false;
+    bool kept = false;
+    const int r = UiFactionTabShow(want, &kept);   /* the box found once, read, and written only when it differs */
+    g_tabWriteFails = r == -1 ? g_tabWriteFails + 1 : 0;
+    g_tabDirty = swteam::TabMarkStays(r, g_tabWriteFails, kTabWriteRetries);
+    if (r == 2) ++g_tabSets;
+    if (r == 0 && g_tabNoBox++ == 0) DebugLog("[TEAM] the FACTION tab's box is not there to show '" + want + "' - looked at again at the next tick");
+    if (r == -2 && g_tabWaitBox++ == 0) DebugLog("[TEAM] no FACTION tab's box to show '" + want + "' until the FACTION screen's builder or its handler hands one (either looks again)");
+    if (r == -1 && !g_tabDirty) { g_tabWriteFails = 0; if (g_tabWriteGaveUp++ == 0) DebugLog("[TEAM] the FACTION tab's box did not take '" + want + "' " + N(kTabWriteRetries) + " ticks in a row - looked at again at the next mark"); }
+    g_tabWrote = swteam::TabWroteAfter(g_tabWrote, r >= 1, kept, held, shown, want);   /* not written: g_tabWrote still names what the box shows */
+}
+/* THE RAID LINES (swteam::ShownRaidArg): one argument of the engine's raid-ended / raid-defeated sentence, before the game's language
+   picks the sentence, with this game's own faction name or a stand-in's (each as the engine names it) as its shown name where that
+   differs. MAIN THREAD (playerfaction.cpp's format hook asks only there). True = *out differs from arg; count = the hook's ask
+   (counted when it differs). */
+static long long g_raidLinesShown = 0;
+/* every player faction's (own, shown) names - this game's own and every stand-in's, each as the engine names it; none while the
+   world is torn down or loading. MAIN THREAD. */
+static void ShownNamePairs(std::vector<std::pair<std::string, std::string> >* names)
+{
+    names->clear();
+    ::Faction* mine = EngineWritesBlocked() ? 0 : LocalPlayerFaction();
+    if (mine == 0) return;
+    const int me = StoreMySlot();
+    const std::string own = mine->getName();
+    if (me >= 0) names->push_back(std::make_pair(own, TeamShownFactionName(me, own)));
+    int slots[kStandInTableCap]; ::Faction* fs[kStandInTableCap];
+    const int n = StandInList(slots, fs, kStandInTableCap);
+    for (int i = 0; i < n; ++i)
+        if (fs[i] != 0)
+        {
+            const std::string theirs = fs[i]->getName();
+            names->push_back(std::make_pair(theirs, TeamShownFactionName(slots[i], theirs)));
+        }
+}
+bool TeamShownRaidArg(const std::string& arg, std::string* out, bool count)
+{
+    if (out == 0) return false;
+    *out = arg;
+    std::vector<std::pair<std::string, std::string> > names;
+    ShownNamePairs(&names);
+    if (names.empty()) return false;
+    *out = swteam::ShownRaidArg(arg, names);
+    if (*out == arg) return false;
+    if (count) ++g_raidLinesShown;
+    return true;
+}
+/* THE ENGINE'S OWN DISPLAYS: ShownNamePairs' pairs whose shown name differs (swteam::ShownPairsDiffering), copied at every TeamTick
+   under a lock, so a display built on any thread (the dialogue's word swaps may run on the game's dialogue thread) asks no table.
+   g_shownSnapN = its size, read without the lock: 0 = no display is changed. */
+struct ShownSnapLock { CRITICAL_SECTION cs; ShownSnapLock() { ::InitializeCriticalSection(&cs); } };
+static ShownSnapLock g_shownSnapLock;
+struct ShownSnapHold { ShownSnapHold() { ::EnterCriticalSection(&g_shownSnapLock.cs); } ~ShownSnapHold() { ::LeaveCriticalSection(&g_shownSnapLock.cs); } };
+static std::vector<std::pair<std::string, std::string> > g_shownSnap;   /* under g_shownSnapLock */
+static volatile LONG g_shownSnapN = 0;
+static void ShownSnapSet(const std::vector<std::pair<std::string, std::string> >& pairs)
+{
+    ShownSnapHold hold;
+    if (pairs != g_shownSnap) g_shownSnap = pairs;
+    ::InterlockedExchange(&g_shownSnapN, (LONG)g_shownSnap.size());
+}
+static void TeamShownSnapTick()
+{
+    std::vector<std::pair<std::string, std::string> > names;
+    ShownNamePairs(&names);
+    ShownSnapSet(swteam::ShownPairsDiffering(names));
+}
+bool TeamShownAnyDisplay() { return g_shownSnapN != 0; }
+bool TeamShownNameAnyThread(const std::string& name, std::string* out)
+{
+    if (out == 0) return false;
+    if (g_shownSnapN == 0) { *out = name; return false; }
+    {
+        ShownSnapHold hold;
+        *out = swteam::ShownRaidArg(name, g_shownSnap);
+    }
+    return *out != name;
+}
+static std::string ShownQ(const std::string& v) { return "'" + swteam::Clean(v) + "'"; }
+std::string TeamShownCommand(const std::string& args)
+{
+    if (EngineWritesBlocked() || LocalPlayerFaction() == 0) return "error teamshown no world loaded";
+    std::string a = args;
+    while (!a.empty() && (a[0] == ' ' || a[0] == '\t')) a.erase(0, 1);
+    while (!a.empty() && (a[a.size() - 1] == ' ' || a[a.size() - 1] == '\t')) a.erase(a.size() - 1);
+    int slot = -1;
+    ::Faction* f = 0;
+    bool digits = !a.empty();
+    for (size_t i = 0; i < a.size(); ++i) if (a[i] < '0' || a[i] > '9') digits = false;
+    if (a.empty() || a == "me") { slot = StoreMySlot(); f = LocalPlayerFaction(); }
+    else if (digits) slot = std::atoi(a.c_str());
+    else
+    {   /* a faction by its name as this game shows it: this game's own, or a stand-in's */
+        if (a == LocalPlayerFaction()->getName()) { slot = StoreMySlot(); f = LocalPlayerFaction(); }
+        int slots[kStandInTableCap]; ::Faction* fs[kStandInTableCap];
+        const int n = StandInList(slots, fs, kStandInTableCap);
+        for (int i = 0; i < n && f == 0; ++i)
+            if (fs[i] != 0 && (a == StandInDisplayName(fs[i]) || a == std::string(fs[i]->getName()))) { slot = slots[i]; f = fs[i]; }
+        if (f == 0) return "error teamshown no player faction here is named " + ShownQ(a);
+    }
+    if (slot < 0) return "error teamshown this game's slot is not known yet";
+    const std::string own = FactionWordsOf(slot);
+    const std::string shown = TeamShownFactionName(slot, own);
+    std::string tag; bool mate = false;
+    TeamTagFor(slot, own, &tag, &mate);
+    const int t = g_tableGen >= 0 ? swteam::WireTeamOf(g_table, (unsigned)slot, 0) : -1;
+    const std::string player = TeamPlayerName(slot);
+    std::string line = "ok teamshown s" + N((long long)slot) + " own=" + ShownQ(own) + " team="
+        + (t < 0 ? std::string("none") : ShownQ(g_table[t].name) + " founder=s" + N((long long)g_table[t].founderSlot))
+        + " shown=" + ShownQ(shown) + " | tag=" + ShownQ(tag) + (mate ? " (team blue)" : "") + " | players=" + ShownQ(tag)
+        + " | recruit=" + ShownQ(recruitguard::OwnedLine(player, shown)) + " | standing=" + ShownQ(shown)
+        + " | outpostWho=" + ShownQ(!player.empty() ? player : shown);
+    if (slot == StoreMySlot())
+    {
+        std::string want, box;
+        const bool held = TeamTabNameHeld(&want);
+        const int r = UiFactionTabCaptionNow(&box);
+        line += " | factiontab box=" + (r == 1 ? ShownQ(box) : std::string(r == 0 ? "(no FACTION screen)" : "(unreadable)")) + " held=" + (held ? "1" : "0")
+              + " want=" + ShownQ(held ? want : std::string(LocalPlayerFaction()->getName())) + " sets=" + N(g_tabSets) + " heldEdits=" + N(g_tabHeldEdits)
+              + " noBox=" + N(g_tabNoBox) + " waitBox=" + N(g_tabWaitBox) + " writeGaveUp=" + N(g_tabWriteGaveUp) + " teamNameLeftPutBack=" + N(g_tabLeftPutBack) + " dirty=" + (g_tabDirty ? "1" : "0");
+    }
+    {   /* the raid line as this game would show it: the engine's "{1} against {2} has ended" with this player's faction as {2} */
+        std::string arg;
+        TeamShownRaidArg(own, &arg, false);
+        line += " | raid=" + ShownQ("Raiders against " + arg + " has ended") + " raidLinesShown=" + N(g_raidLinesShown);
+    }
+    {   /* the engine's own displays (playerfaction.cpp's hooks): the character panel's faction line, the town hover's 'Faction:', the
+           dialogue's /TARGETFACTION/ and /PLAYERFACTION/, the bail window's 'Faction:' - this faction's name as they show it now, and
+           how often each was built and changed */
+        std::string disp;
+        TeamShownNameAnyThread(own, &disp);
+        line += " | displays=" + ShownQ(disp) + " " + PlayerFactionShownDisplaysText();
+    }
+    DebugLog("[TEAM] " + line);
+    return line;
 }
 
 std::string TeamCommand(const std::string& args)

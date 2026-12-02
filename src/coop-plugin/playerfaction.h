@@ -5,10 +5,12 @@
 // (id "coop-peer") this game creates on first use, named after the peer's own faction name.
 #pragma once
 #include <string>
+#include "../common/panelcap.h"   /* T-1501 part 2: panelcap::Seen - the TEST-ONLY panelshow lever's faction line */
 class Faction;
 namespace coop {
 std::string WireFactionName(::Faction* f, bool sending = false);   // what a SPAWN carries for f (sender side): "@slot:..." for mine, else FactionKey; sending: built for a SPAWN (counted, logged)
 ::Faction* ResolveWireFaction(const std::string& wire);    // receiver side: "@slot:..." -> that player's faction (a stand-in, created), else FindFactionByKey
+int WireFactionStandIn(const std::string& wire);   // T-1008, MAIN THREAD, read-only: 1 = a copy SPAWNed under this wire faction is made in a stand-in faction (ResolveWireFaction's road, nothing created), 0 = not
 std::string FactionKey(::Faction* f, bool* isCode = 0);    // factionkey.h: an NPC faction's stringID (*isCode true), a player's faction's name - ANY THREAD where getName is
 ::Faction* FindFactionByKey(const std::string& key);       // factionkey.h: an NPC faction by stringID, else the faction of that name, else an NPC faction by its record's name - MAIN THREAD
 std::string RekeyFactionKey(const std::string& key);       // factionkey.h: a world-store row's key, an NPC faction's name replaced by its stringID - MAIN THREAD
@@ -54,5 +56,11 @@ void PlayerFactionWorldAnswer(int verdict, unsigned num, const std::string& aske
 void PlayerFactionWorldAnswerForget();   // T-368, MAIN THREAD: a new pick or a leave drops an answer not applied yet
 void InstallLoadRaidStandInHook();   // T-1477 A1: the war manager's load is hooked - a running raid's missing stand-in target gets its placeholder before the game's lookup
 void InstallFactionNameHooks();   // T-368: the FACTION tab's name box refuses a name another profile of this world holds (Kenshi's own box)
+std::string PlayerFactionShownDisplaysText();   // MAIN THREAD: the engine's own faction displays' counters (built, changed) for the teamshown lever
+// T-1501 part 2 TEST-ONLY panelshow (command_channel.cpp, DEV build), MAIN THREAD: the character panel builds for `character` are
+// watched - its faction's own name read at the arm, the faction line those builds join kept (src/common/panelcap.h); End hands back
+// what was seen and the builds counted, and stops watching (1 = the faction name had read).
+void PlayerFactionPanelCaptureArm(void* character);
+int PlayerFactionPanelCaptureEnd(panelcap::Seen* seen, long long* builds);
 bool RenameMyFaction(const std::string& name);              // 'renamemyfaction <name>': Faction::setName + renameRecord on this game's player faction   // the 'peerfaction <name>' verb: create/rename it without a peer (T159)
 }

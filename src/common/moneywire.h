@@ -30,7 +30,7 @@
 namespace moneyw {
 
 /* ---- message numbers and the world-server protocol (store_main.cpp and store.cpp check these at compile time) ---- */
-const unsigned kProtocol = 177;       /* the world-server protocol that carries the five (99 when T-810 added them; 100 since T-811's SHOW 78; 101 since TOWNS SHOW KEYS) */
+const unsigned kProtocol = 187;       /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries the five (99 when T-810 added them; 100 since T-811's SHOW 78; 101 since TOWNS SHOW KEYS) */
 
 
 

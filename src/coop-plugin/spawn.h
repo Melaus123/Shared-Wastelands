@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>   /* T-1096 part 2: SquadIdsHere */
 #include "../common/statewire.h"   // POSE (read-poses): coopstate::PoseWire
+namespace fightdetail { struct Melee; }   /* T-1481: common/fightdetail.h - the fight detail phase's melee counters */
 
 // F316: SafeReadPosition returns a position by pointer, so the type must be complete here. It is a
 // header-only value type, so this costs nothing that the .cpp files were not already paying.
@@ -284,6 +285,8 @@ long long DestroyDeadNoHandleCount();
 // F322 - record the main thread, called from the in-game pump, so the destroy detour can CHECK
 // which thread it is on rather than trusting a one-run measurement.
 void NoteMainThread();
+/* T-1547 review fold 1: the main thread's frame count (raised at each NoteMainThread, the first statement of every frame). ANY THREAD. */
+long MainFrameCount();
 
 // Reverse lookup: the uid we hold for this object, or 0 if it is not a replicated one.
 // Called from a detour on an unmeasured thread, so it must not allocate or lock.
@@ -464,6 +467,13 @@ void ReportTask(unsigned int uid);
 std::string OrderListWords(::Character* c);
 /* T-1212: its three counts - the order queue, the pending orders, the standing jobs. 1 read, 0 not. MAIN THREAD. */
 int OrderListCounts(::Character* c, long long* queued, int* pending, int* standing);
+/* T-1429 (owner 1972, LOG ONLY): the standing job list read in place - *standing its count, and for the first n (at most cap, 16)
+   each job's TaskType (-1 unread), its target hand's five fields (hands[k*5..]: type, container, containerStamp, index, serial) and
+   the building that hand names now (0 = not a building hand, or none). 1 read, 0 not. MAIN THREAD. */
+int StandingJobsRead(::Character* c, int* standing, int* types, unsigned int* hands, void** buildings, int cap, int* n);
+/* T-1429 (owner 1972, LOG ONLY): the characters selected in the PlayerInterface pi, as the order hook's call walks them (at most cap);
+   -1 on a fault. MAIN THREAD. */
+int SelectedCharactersRead(void* pi, void** out, int cap);
 /* T-932 (items.cpp): the job the TEST-ONLY `jobtest work` lever last gave this character - " jobTarget='<building key>' at=x,y,z
    dist=<n>" from (x,y,z), or empty when the lever gave it none. Names the haul target on the tasks line. */
 std::string JobTargetWords(unsigned int uid, double x, double y, double z);
@@ -511,6 +521,7 @@ unsigned int CarryingUidOf(unsigned int uid);
 // here (0 none); CarryFarKeepHere - 1 = this game's copy `carrierUid` carries a body this game runs whose carry hand-over is not refused
 // (OWNER AWAY leaves such a copy; replicate.cpp's far branch and RetireCopyOwnerUnloaded ask it).
 unsigned int CarrierOfBodyHere(unsigned int bodyUid);
+int BodyBeingCarriedHere(unsigned int bodyUid);   // T-1482: the body's own 'being carried' byte - any carrier, registered or not
 int CarryFarKeepHere(unsigned int carrierUid);
 int CarryBodyIsPlayers(unsigned int uid);   // T-1467 fold HIGH-2: 1 a player's character (own player faction, a stand-in, or a faction whose record id names a player or is unreadable - fold 2), 0 not, -1 not here / unread
 // MAIN THREAD, every in-game frame: an owned carrier's carry changed -> StatePush at once (carrySent).
@@ -521,8 +532,30 @@ void CarryApplyTick();
 // T-1411 fix attempt 2, fold 2 (F1286; common/carrykeep.h). Once at plugin start: hook the engine's keep-updated test 0x5C6F30
 // (row CharacterKeepUpdatedTest) so it also answers 'keep updated' while a character's being-carried byte +0x3D4 is set.
 void InstallCarryKeep();
+// T-1481 (owner decision 1921 b; common/fightdetail.h, common/camview.h): EVERY PLAYER'S CAMERA COUNTS on that same hook - a
+// character another player's camera sees (that game's NPC View Range and view, shared by CAM_VIEW) is kept updated here as if this
+// game's own camera saw it. FightDetailTick: MAIN THREAD, every in-game frame after the engine's AI-worker wait - this game's camera
+// sent when due, the other games' cameras checked for staleness and published for the hook, the phase's frame time and every-frame
+// count. FightDetailCamIn: MAIN THREAD, the store layer's CAM_VIEW arrival (store.cpp) - the sender is the envelope's origin slot.
+// T-1494 (owner decision 1926 d): the release mode is near - also a character within the near radius of any player's character.
+// FightDetailReport: the phase's [DETAIL] REPORT line (the `report` set). FightDetailCommand: `fightdetail [off|camera|all|near [R]]`
+// (TEST-ONLY, DEV only, command_channel.cpp) - the ending phase's REPORT line, the mode, a new phase; the status text.
+void FightDetailTick();
+void FightDetailCamIn(int originSlot, const void* p, unsigned n);
+void FightDetailReport();
+int FightDetailCamsAnyThread(int* slot, float* eye, float* fwd, unsigned long* at, int cap);   // T-1497: ANY THREAD - the other games' published fresh cameras (slot, eye, view direction, last message ms); returns how many
+int FightDetailPeerCamSees(float x, float y, float z);   // T-1356 review fold 1: ANY THREAD - 1 = another game's published fresh camera sees (x, y, z) by T-1481's remote rule (camview::AnyKeeps), 0 = none
+void FightDetailWorldTeardown();   // MAIN THREAD, SpawnWorldTeardown - 'out of the world' sent, every camera forgotten, a new phase next
+std::string FightDetailCommand(const std::string& arg);
+// combat.cpp (T-1481): the phase's melee counters, read / cleared on the main thread.
+void FightDetailMeleeRead(fightdetail::Melee* m);
+void FightDetailMeleeReset();
+// T-1481: the character's flesh and stun summed over its body parts (MedicalSystem +0x458), guarded - 1 read, 0 not. ANY THREAD
+// (the hit detour runs it on the AI worker around the engine's hit); reads only.
+int FleshStunSumPod(const void* c, float* flesh, float* stun);
 // " carrySent=.. carryApplied=.. ..." for the [P014] REPORT line.
 std::string CarryReportToken();
+void CarryExitSaveLog();   // T-1488 (log only), MAIN THREAD: at a leave / quit / host-left save, this game's own bodies a copy carrier holds
 // arrest1 (docs/design-arrest.md 3): a decoded MSG_CARRY_BREAK - the game that drives `body` says its carry by `carrier`
 // ended there. Acted on only when the sender drives the body and THIS game drives the carrier; the carrier puts its copy of
 // the body down at the next CarryApplyTick. MAIN THREAD (the session drain).
@@ -807,6 +840,10 @@ bool AimCopyFit(::Character* c);
 void AimCopyAfterUpdate(::Character* c);
 // True while the copy `uid` is held in an ACTION pose (seat / work), not a bed or cage - replicate.cpp turns only those.
 bool PoseHoldsActionCopy(unsigned int uid);
+/* T-578 SEATS: true while copy uid is held on its owner's seat (POSE kind 4) - the seat places the body; a combat-close snap
+   skips it (SnapPuppetToAuthority). PoseSeatNoteSnapGated counts each skip. MAIN THREAD. */
+bool PoseSeatHoldsCopy(unsigned int uid);
+void PoseSeatNoteSnapGated();
 // replicate.cpp: a copy held in an action pose was turned to its owner's streamed facing (poseFacingApplied).
 void PoseNoteFacingApplied();
 // " poseSent=.. poseAppliedAction=.. ..." for the [P014] REPORT line.

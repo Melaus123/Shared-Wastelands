@@ -58,6 +58,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlBurnResendFailed;   /* [EFFECT] burn REQUEST - */
+static swlogbudget::Gate s_rlEqLogged;   /* [EFFECT] eat */
+static swlogbudget::Gate s_rlKoLogged;   /* [EFFECT] knockout */
+
 namespace coop {
 void NoteUidPermanentlyLost(unsigned int uid);   /* spawn.cpp: a copy this engine removed is kept as once held (T-1262's lost-copy fallback) */
 int BurnOwnBody(unsigned int bodyUid, unsigned int carrierUid, unsigned int* heldBy, int* letGo, int* awake, int* destroyRc);   /* spawn.cpp: T-1262, the owner's burn */
@@ -87,7 +94,6 @@ long long g_eqRoadLive = 0, g_eqRoadSession = 0, g_eqAnsIn[5] = { 0 }, g_eqAnsSt
 long long g_eqMalformed = 0, g_eqFault = 0, g_eqPairsOpened = 0, g_eqOwnPairsOpened = 0, g_eqLogged = 0;
 double g_eqBudgetSent = 0.0, g_eqBudgetIn = 0.0, g_eqBudgetSpent = 0.0;
 unsigned int g_eqNextReq = 0;
-const long long kEqLogLimit = 200;
 bool g_eqInstalled = false;
 /* T-327 review fold (2026-09-30) */
 bool g_ownEatOff = false;   /* M2: the first caught fault in the owner's apply turns owner-side eating OFF until the game closes */
@@ -98,7 +104,7 @@ bool g_eqGenSeen = false;
 
 std::string EffN(long long v) { std::ostringstream s; s << v; return s.str(); }
 std::string EffF3(double v) { std::ostringstream s; s.setf(std::ios::fixed); s.precision(3); s << v; return s.str(); }
-bool EqLog() { if (g_eqLogged >= kEqLogLimit) return false; ++g_eqLogged; return true; }
+bool EqLog() { if (!QuietLogPass(&s_rlEqLogged, "[EFFECT] eat", 0, 0)) return false; ++g_eqLogged; return true; }
 
 // ---- THE EATER'S PAIR TABLE. A detour claims and feeds a slot; the main thread sends, stops and frees it. ----
 struct EatSlot
@@ -459,8 +465,7 @@ long long g_koAttempt = 0, g_koResKo = 0, g_koResFailed = 0, g_koResRefused = 0,
 long long g_koDecide = 0, g_koDecideKo = 0, g_koDecideFailed = 0, g_koDecideRefused = 0;
 long long g_koStateHeld = 0;           /* slots that held the copy's knockdown for their verdict (once per slot) */
 unsigned int g_koNextReq = 0;
-const long long kKoLogLimit = 200;
-bool KoLog() { if (g_koLogged >= kKoLogLimit) return false; ++g_koLogged; return true; }
+bool KoLog() { if (!QuietLogPass(&s_rlKoLogged, "[EFFECT] knockout", 0, 0)) return false; ++g_koLogged; return true; }
 
 struct KoSlot
 {
@@ -1416,7 +1421,7 @@ void BurnTick(DWORD now)
         cooffect::BurnRowAfter(&r, step, why, reach, ownerNow, road);   /* re-check: a failed send is sent again on the next event, never at the next look */
         if (road != 0) ++g_burnResent; else ++g_burnResendFailed;
         if (why == cooffect::kBurnWhyOwner) ++g_burnOwnerChanged;
-        if (EqLog() && (road != 0 || g_burnResendFailed <= 20))
+        if (EqLog() && (road != 0 || QuietLogPass(&s_rlBurnResendFailed, "[EFFECT] burn REQUEST -", 0, 0)))
             DebugLog("[EFFECT] burn REQUEST -> again (carrier's game) req=" + EffN(r.reqId) + " body uid=" + EffN(r.body) + " carrier uid=" + EffN(r.carrier)
                      + " - " + cooffect::BurnWhyName(why)
                      + (road != 0 ? std::string(" via ") + KoRoadName(road) : std::string(" NOT SENT (the send failed: sent again at the next look that finds its owner reachable)")));

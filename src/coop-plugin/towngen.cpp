@@ -24,6 +24,9 @@
 #include "game/GameWorld.h"   /* refill1 */
 #include "playerfaction.h"      /* refill1: the nearby rule's player test (this game's own and every other player's stand-in faction) */
 #include "../common/towntime.h"   /* T-4: the town's 5-day rebuild clock as one world-server record - the SAME header the world server and the offline suite compile */
+#include "../common/raidrollrec.h"   /* T-1497 fix 2 (F2212): the stand-in raid roller's timer and repeat stamps for an offline owner as one world-server record per (raiding faction, owner) */
+#include "../common/raidcamprec.h"   /* T-1555 (F2386 design A): one raid campaign as one world-server record - the claim at the start, the writes at each change */
+#include "../common/townverwire.h"   /* TvKey: the placed-town key - a raid campaign record's target key for a town no player owns */
 #include "../common/townrebuild.h"   /* towns2: the game's marker rule, the 5-day timer, the version wait, the sight test and the group verdict - the SAME header the offline suite compiles */
 #include "worldstate.h"                /* towns2: WorldStateGeneration - a named character's state changed */
 #include "townver.h"                   /* towns2: TownVerAskOthers - the engine's own version test (T-640 D1) */
@@ -36,6 +39,27 @@
 #include "../common/barwire.h"  /* refill1: the shared bar record, the due decision and the per-entry counts - the SAME header the notebook and the offline suite compile */
 #include "../common/townrefill.h"   /* each town's recorded losses, the record tally and the one-refill decision - the SAME header the world server and the offline suite compile */
 #include "../common/emptytown.h"   /* the unexplained-empty-town facts, verdict, once-per-town rule and line - the SAME header the offline suite compiles */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlErLines;   /* [TOWN] er line */
+static swlogbudget::Gate s_rlRfLines;   /* [TOWN] rf line */
+static swlogbudget::Gate s_rlRrRecLines;   /* [TOWN] rr record line */
+static swlogbudget::Gate s_rlT1261Lines;   /* [TOWN] nobody holds the */
+static swlogbudget::Gate s_rlT2Lines;   /* [TOWN] t2 line */
+static swlogbudget::Gate s_rlT392RepairLines;   /* [TOWN] repair kind */
+static swlogbudget::Gate s_rlT591WaitLines;   /* [TOWN] reoffer kind */
+static swlogbudget::Gate s_rlT798GroupFaultLines;   /* [TOWN] residents check */
+static swlogbudget::Gate s_rlT798WhyLines;   /* [TOWN] reoffer kind */
+static swlogbudget::Gate s_rlT805BuyLines;   /* [TOWN] buy held key */
+static swlogbudget::Gate s_rlT966Lines;   /* [TOWN] T-966 rerun plan */
+static swlogbudget::Gate s_rlTfFillLines;   /* [TOWNFILL] town */
+static swlogbudget::Gate s_rlTtCapLines;   /* [TOWNTIME] */
+static swlogbudget::Gate s_rlTtLines;   /* [TOWNTIME] line */
+static swlogbudget::Gate s_rlTtPeriodLines;   /* [TOWNTIME] TEST-ONLY period */
+static swlogbudget::Gate s_rlWhyLines;   /* [TOWN] keyless wait */
+static swlogbudget::Gate s_rlWsStaleLines;   /* [SPAWN] wander stale snapshot */
 namespace coop { int StoreGroupRunner(void* platoon, int* otherRunner, int* listHeld); }   /* T-4 design (d) (store.cpp): the writer rule's runner of a town group */
 #include "../common/areadrop.h"    /* the area map's frozen answer (kAreaFrozen), told apart from "not held" */
 #include "../common/raidnow.h"    /* the TEST-ONLY raidnow lever's argument and timer value, and the raid creation line gate - the SAME header the offline suite compiles */
@@ -43,7 +67,9 @@ namespace coop { int StoreGroupRunner(void* platoon, int* otherRunner, int* list
 #include "../common/raidroll.h"   /* T-1122 roller (owner 1577 c): the cover, presence, pick, call-off and hide decisions - the SAME header the offline suite compiles */
 #include "team.h"   /* T-1122 roller: TeamSameAnyThread / TeamNoOfSlotAnyThread / TeamPlayerName */
 namespace coop { int ItemsWorldClockHours(double* now); }   /* T-4 fold 2 (items.cpp): the shop record's clock read */
-namespace coop { int PolicyTeamBaseFactions(void** facs, int* slots, int cap); int PolicyFactionSlot(void* faction); int StoreRaidCampBorrowed(void* camp); }   /* T-1122 roller: policy.cpp / store.cpp */
+namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
+namespace coop { int PolicyTeamBaseFactions(void** facs, int* slots, int cap); int PolicyFactionSlot(void* faction); int StoreRaidCampBorrowed(void* camp); void* StoreRaidCampTargetObj(void* camp); }   /* T-1122 roller: policy.cpp / store.cpp */
+namespace coop { int BdTownReadPod(void* t, float* pos, int* hand, void** faction); unsigned TlIdOfTownWords(const int* w); }   /* build.cpp (namespace coop): a town's position, handle words and faction (1 read); the outpost id of a town of this game by its handle words (0 = none known) - MAIN THREAD */
 #include "game/Faction.h"   /* raidnow: FactionDirectory::findFactionByName */
 
 #include "../common/wanderspawn.h"   /* T-1235: the [SPAWN] wander line's distances and cap - the SAME header the offline suite compiles */
@@ -62,6 +88,8 @@ int  BoxKeyCap();   /* T-392 fold (review H1): items.cpp's kBoxKeyCap - the reso
 int  PlatoonSetHomeBuildingPod(void* platoon, void* building);   /* spawn.cpp: Ownerships::setHomeBuilding for a group, guarded - 1 called, 0 no address or a fault */
 int  BuildRowPendingFor(void* building);   /* build.cpp: another game's PLACE or STATE for this piece still waits here - 1 yes, 0 no, -1 key unreadable */
 int  BuildKeyPlayerPiece(const char* key);   /* build.cpp, MAIN THREAD: the build records name a player as the owner of the piece at this key - 1 yes, 0 no, -1 not asked */
+void RaidRollRecTeardown();   /* T-1497 fix 2 review fold 1: the roller's record tables, below (called from Towns2Teardown) */
+void RaidCampRecTeardown();   /* T-1555: the raid campaign record tables, below (called from Towns2Teardown) */
 int  BdStandInBasesPod(float* xs, float* zs, float* rs, int* slots, int cap, int* leftOut);   /* build.cpp, MAIN THREAD: T-1235 - every other player's base town here (centre, radius, slot); -1 the list did not read */
 namespace {
 
@@ -260,12 +288,13 @@ static void T1261NobodyYet(int kind, const std::string& town, int sx, int sy, vo
                                                    "the engine's caller skips the member (caller= names the engine call that asked)" };
     if (kind < 0 || kind >= kT1261Kinds) return;
     ::InterlockedIncrement64(&g_t1261NobodyYet[kind]);
-    if (::InterlockedIncrement(&g_t1261Lines[kind]) > 5) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((::InterlockedIncrement(&g_t1261Lines[kind]), (sw_qd = QuietLogDecide(&s_rlT1261Lines, "[TOWN] nobody holds the", 0, 0)) == kLogGateDrop)) return;
     char cb[48]; cb[0] = 0;
     if (caller != 0) { _snprintf(cb, 47, " caller=0x%llX", (unsigned long long)((uintptr_t)caller - (uintptr_t)::GetModuleHandleA(0))); cb[47] = 0; }
-    DebugLog(std::string("[TOWN] nobody holds the area yet kind=") + kName[kind] + " town=" + (town.empty() ? std::string("-") : town)
+    RateLogOut(sw_qd, std::string("[TOWN] nobody holds the area yet kind=") + kName[kind] + " town=" + (town.empty() ? std::string("-") : town)
              + " sector=" + N((long long)sx) + "," + N((long long)sy) + cb + ": refused - only the named holder makes a town's people (decision 1531); next: "
-             + kNext[kind] + " (first 5 per kind per world; nobodyYetDeferred[...] on the [TG] line counts all)");
+             + kNext[kind] + "");
 }
 
 int TownPosPod(void* town, float* pos)
@@ -549,7 +578,8 @@ static void WanderStaleEdge(DWORD now)
 {
     const long long cur = (long long)::InterlockedCompareExchange64(&g_wanderRefusedStale, 0, 0);
     const int ev = wanderspawn::StaleEdge(&g_wsStaleRun, cur, (unsigned long)now);
-    if (ev == 0 || g_wsStaleLines >= wanderspawn::kStaleLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if (ev == 0 || (sw_qd = QuietLogDecide(&s_rlWsStaleLines, "[SPAWN] wander stale snapshot", 0, 0)) == kLogGateDrop) return;
     ++g_wsStaleLines;
     const LONG why = ::InterlockedCompareExchange(&g_wanderStaleWhy, 0, 0);
     char b[400];
@@ -562,7 +592,7 @@ static void WanderStaleEdge(DWORD now)
                   g_wsStaleRun.seen - g_wsStaleRun.startN, (double)(g_wsStaleRun.lastAt - g_wsStaleRun.startAt) / 1000.0, (double)wanderspawn::kStaleQuietMs / 1000.0,
                   g_wsStaleLines, wanderspawn::kStaleLineCap);
     b[399] = 0;
-    DebugLog(b);
+    RateLogOut(sw_qd, b);
 }
 /* MAIN THREAD (TownGenTick, every frame, before WanderDrain): the snapshot. The engine reads happen here, outside the lock; the lock is
    held only for the copy in. */
@@ -988,6 +1018,7 @@ static void* CreateJudged(unsigned long long callerRva, CreateVerdict* cv, void*
         ::InterlockedIncrement64(&g_allowed); if (offThread) ::InterlockedIncrement64(&g_allowedOff);
         if (may == 1) ::InterlockedIncrement64(&g_holderGenerated);   /* DECISION 48 (P8a): this game HOLDS the area and generated - NOT the F666 fallback, which has its own number */
         void* np = CreatedTown(orig_create(self, faction, pos, town, p5, p6, p7, p8, p9, p10, p11, p12, squadType), town, p10);
+        if (np != 0) coop::GroundDiffDue(s.x, s.y, 4);   /* kGroundDiffSpawn: a squad made in the area may bring loose items no drop hook sees - the area is compared at the next scan */
         /* T-1235: a wandering group this game made - its [SPAWN] wander line (WanderNote / WanderDrain) */
         if (np != 0 && wanderspawn::IsWanderCreation((p6 != 0 || inBuilding != 0) ? 1 : 0, p9 != 0 ? 1 : 0) != 0)
             WanderNote(tp, fromSpawn, s, faction, p7, callerRva, offThread ? 1 : 0);
@@ -2122,7 +2153,6 @@ long long g_rfChecks = 0, g_rfDue = 0, g_rfWaitedNearby = 0, g_rfNoBar = 0, g_rf
           g_rfUsualRecorded = 0, g_rfUsualFromLive = 0, g_rfRecordSendFailed = 0, g_rfOffThread = 0, g_rfNoClock = 0, g_rfOwed = 0,
           g_rfSettling = 0, g_rfFull = 0, g_rfLiveEmpty = 0, g_rfNoList = 0, g_rfSquadsAsked = 0, g_rfLines = 0, g_rfLinesDropped = 0,
           g_rfRowsIn = 0, g_rfRowsBad = 0, g_rfResent = 0, g_rfNoListLen = 0, g_rfArmedNoPend = 0, g_rfOwedDeferred = 0, g_rfUsualWaitList = 0;
-const long long kRfLineCap = 400;
 const DWORD kRfSettleMs = 30000, kRfRewalkMs = 30000, kRfNearbyMs = 10000, kRfFaultMs = 300000;
 const int kRfSquadCap = 64, kRfBarCap = 4;
 struct RfSeen { DWORD first; DWORD last; DWORD nextWalk; int holding; };   /* holding 1: every check-up since `first` found this game holding the town (review-refill1 item 4) */
@@ -2133,7 +2163,8 @@ std::set<std::string> g_rfForced;                       /* MAIN THREAD: `refill 
 struct RfForcedNote { DWORD lastLine; int logged; int matched; DWORD whyAt; std::string why; std::string nm; RfForcedNote() : lastLine(0), logged(0), matched(0), whyAt(0) {} };
 std::map<std::string, RfForcedNote> g_rfForcedWhy;       /* MAIN THREAD: refill3 (T382) - per forced town (stringID): why its last check-up did not act */
 
-static void RfLine(const std::string& s) { if (g_rfLines >= kRfLineCap) { ++g_rfLinesDropped; return; } ++g_rfLines; DebugLog(s); }
+static void RfLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlRfLines, "[TOWN] rf line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_rfLinesDropped; return; } ++g_rfLines; RateLogOut(sw_qd, s); }
 static std::string RfStr(const char* s) { std::string o(s); for (size_t i = 0; i < o.size(); ++i) if (o[i] == '\'') o[i] = '`'; return o; }
 static std::string RfLower(const std::string& s) { std::string o(s); for (size_t i = 0; i < o.size(); ++i) if (o[i] >= 'A' && o[i] <= 'Z') o[i] = (char)(o[i] - 'A' + 'a'); return o; }
 static int RfGdNamePod(void* gd, char* out, int cap)
@@ -2665,7 +2696,6 @@ bool g_t2Hooked = false;
 const int kT2Mem = 256, kT2Nodes = 256, kT2Players = 128, kT2HandBytes = 0x20;
 const size_t kT2QueueCap = 64;
 const DWORD kT2QueueMaxMs = 120000, kT2VerifyMaxMs = 60000, kT2ForcedLineMs = 30000;
-const long long kT2LineCap = 400;
 const int kT2KillPat = coopt2::kKillPat, kT2KillRegen = coopt2::kKillRegen, kT2KillNoRegen = coopt2::kKillNoRegen, kT2KillAll = coopt2::kKillAll, kT2KillLeader = coopt2::kKillLeader, kT2KillCountMask = coopt2::kKillCountMask;
 #ifdef SW_DEV_BUILD
 const int kT2DevBuild = 1;   /* T2333: `townres kill .. leader` is a DEV-build TEST option */
@@ -2711,7 +2741,6 @@ struct TtTown
     TtTown() : holding(0) { pos[0] = pos[1] = pos[2] = 0.0f; }
 };
 std::map<std::string, TtTown> g_tt;   /* MAIN THREAD: by record id */
-const long long kTtLineCap = 150;
 long long g_ttArrived = 0, g_ttTaken = 0, g_ttOlder = 0, g_ttBad = 0, g_ttSeeded = 0, g_ttWritten = 0, g_ttNotSent = 0, g_ttRefused = 0, g_ttFinished = 0,
           g_ttOwedWalks = 0, g_ttNotWalked = 0, g_ttClockBack = 0, g_ttRecordsWait = 0, g_ttPendingWait = 0, g_ttNoId = 0, g_ttPeerSector = 0, g_ttAsleepMarked = 0,
           g_ttLostHold = 0, g_ttEchoed = 0, g_ttRemarked = 0, g_ttCapped = 0, g_ttLinkGaveUp = 0, g_ttLines = 0, g_ttLinesDropped = 0;
@@ -2722,7 +2751,8 @@ long long g_ttCapLines = 0;
 double g_ttPeriodHours = towntime::kTtPeriodHours;
 long long g_ttPeriodSets = 0, g_ttPeriodLines = 0;
 const long long kTtPeriodLineCap = 20;
-static void TtLine(const std::string& s) { if (g_ttLines >= kTtLineCap) { ++g_ttLinesDropped; return; } ++g_ttLines; DebugLog(s); }
+static void TtLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlTtLines, "[TOWNTIME] line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_ttLinesDropped; return; } ++g_ttLines; RateLogOut(sw_qd, s); }
 static std::string TtHours(double h) { char b[32]; _snprintf(b, 31, "%.2f", h); b[31] = 0; return std::string(b); }
 static std::string TtPeriodText() { return "now + " + TtHours(g_ttPeriodHours) + " h" + (g_ttPeriodHours != towntime::kTtPeriodHours ? std::string(" (TEST-ONLY period)") : std::string()); }
 static std::string TtRecText(const towntime::TownTimeRec& r)
@@ -2779,7 +2809,7 @@ static void TtWalkMaybeEnd(const std::string& tid, TtTown& T)
     if (capO + capM > 0)
     {   /* fold 3: past kTtOwedMax ids a group misses its period's rebuild - said, never silent */
         g_ttCapped += capO + capM;
-        if (g_ttCapLines < kTtCapLineCap) { ++g_ttCapLines; DebugLog("[TOWNTIME] " + tid + " list FULL - " + N((long long)capO) + " owed and " + N((long long)capM) + " marked group id(s) past the cap of " + N((long long)towntime::kTtOwedMax) + " left off the record: those groups miss this period's rebuild (line " + N(g_ttCapLines) + " of " + N(kTtCapLineCap) + ")"); }
+        if (const int sw_qd = QuietLogDecide(&s_rlTtCapLines, "[TOWNTIME]", 0, 0)) { ++g_ttCapLines; RateLogOut(sw_qd, "[TOWNTIME] " + tid + " list FULL - " + N((long long)capO) + " owed and " + N((long long)capM) + " marked group id(s) past the cap of " + N((long long)towntime::kTtOwedMax) + " left off the record: those groups miss this period's rebuild (line " + N(g_ttCapLines) + " of " + N(kTtCapLineCap) + ")"); }
     }
     if (towntime::TtWalkWrites(T.w, before, mbefore) != 0)
     {
@@ -2840,7 +2870,8 @@ long long g_t2DeadCleared = 0, g_t2DeadReSet = 0, g_t2DeadClearFault = 0, g_t2De
 std::set<std::string> g_t2DeadClearedTowns;   /* T-1341: towns whose dead mark this game cleared (the re-set watch; cleared at the world teardown) */
 std::set<std::string> g_t2ByteSaid;   /* T-4 design (d): towns whose byte-vs-living disagreement was said (once per town per load - fold 1 LOW-3: cleared at the world teardown) */
 
-static void T2Line(const std::string& s) { if (g_t2Lines >= kT2LineCap) { ++g_t2LinesDropped; return; } ++g_t2Lines; DebugLog(s); }
+static void T2Line(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlT2Lines, "[TOWN] t2 line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_t2LinesDropped; return; } ++g_t2Lines; RateLogOut(sw_qd, s); }
 static std::string T2GroupLine(const std::string& town, const std::string& list, int idx, const std::string& wid, int living, int orig, const std::string& what)
 {
     return "[TOWNS2] town '" + town + "' " + list + " " + N((long long)idx) + " id=" + wid + " living=" + N((long long)living) + "/" + N((long long)orig) + " -> " + what;
@@ -3047,9 +3078,12 @@ static int T2TownHasVersionsPod(void* town)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-/* Player characters' positions: this game's own and every copy of another player's (RfCharPod). -1 = no world. MAIN THREAD */
-static int T2Players(float* x, float* z, int cap)
+/* Player characters' positions: this game's own and every copy of another player's (RfCharPod). -1 = no world; else how many were
+   written (at most cap) - *over 1 (and cap written) when there are more player characters than cap. MAIN THREAD. T-1494: shared
+   with the keep-updated hook's near test (TownGenPlayerPositions, spawn.cpp) - one player test. */
+static int T2PlayersBounded(float* x, float* z, int cap, int* over)
 {
+    *over = 0;
     if (coop::GameWorldPtr() == 0) return -1;
     const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
     if (all.size() > 20000) return -1;
@@ -3059,9 +3093,16 @@ static int T2Players(float* x, float* z, int cap)
         void* c = (void*)*it;
         if (c == 0) continue;
         int pl = 0; float px = 0, pz = 0;
-        if (RfCharPod(c, &pl, &px, &pz) != 0 && pl != 0) { if (n >= cap) return -1; x[n] = px; z[n] = pz; ++n; }   /* more player characters than the table = treated as seen (np < 0) */
+        if (RfCharPod(c, &pl, &px, &pz) != 0 && pl != 0) { if (n >= cap) { *over = 1; return n; } x[n] = px; z[n] = pz; ++n; }
     }
     return n;
+}
+/* -1 = no world, or more player characters than the table (treated as seen: np < 0). MAIN THREAD */
+static int T2Players(float* x, float* z, int cap)
+{
+    int over = 0;
+    const int n = T2PlayersBounded(x, z, cap, &over);
+    return over != 0 ? -1 : n;
 }
 /* 1 = a player character is within the sight radius of a member (living or dead) or of the building; no world reads as seen */
 static int T2Seen(int np, const float* plx, const float* plz, const T2Grp* G, int peerInSector)
@@ -3873,7 +3914,7 @@ static void Towns2Report()
     for (std::map<std::string, int>::const_iterator k = g_t2Kill.begin(); k != g_t2Kill.end(); ++k)
         DebugLog("[TOWNS2] townres kill '" + RfStr(k->first.c_str()) + "' " + N((long long)(k->second & kT2KillCountMask)) + " still pending on this game - no check-up of that town has come here while this game holds it");
 }
-static void Towns2Teardown() { g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration(); }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay */
+static void Towns2Teardown() { RaidRollRecTeardown(); RaidCampRecTeardown(); g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration(); }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay */
 /* T-392 (owner 335 a): THE SECOND CHANCE. Run from the post-hook on the engine's own per-town check-up, after the engine's
    check-up and before RefillCheck, so a bar settled here is then topped up by the refill's own rules. MAIN THREAD.
    WHY THIS IS NOT THE RE-OFFER P8e-b DELETED (review-p8e C-2): that pass called the engine through a Town* cached for up to
@@ -4254,7 +4295,7 @@ static int T591KeylessHolds(void* town, void* building)
     {
         ++g_t591KeylessWaits;
         std::string& last = s_lastWhy[building];
-        if (last != why && s_whyLines < 200)
+        if (last != why && QuietLogPass(&s_rlWhyLines, "[TOWN] keyless wait", 0, 0))
         {
             ++s_whyLines;
             DebugLog("[TOWN] keyless wait: town=" + std::string(ksid[0] != 0 ? ksid : "(unread)") + " building=" + N((long long)(size_t)building)
@@ -4307,9 +4348,9 @@ static int T798GroupFaultStep(const void* node, int fault)
         if (holds == 0 && f.logged == 0) { f.logged = 1; say = 1; ++g_t798GroupFaultGivenUp; }
     }
     ::LeaveCriticalSection(&g_tgLock);
-    if (say != 0 && ++g_t798GroupFaultLines <= 20)
+    if (say != 0 && (++g_t798GroupFaultLines, QuietLogPass(&s_rlT798GroupFaultLines, "[TOWN] residents check", 0, 0)))
         DebugLog("[TOWN] residents check: a group on a town's residents list had its home unreadable at " + N((long long)run)
-                 + " check-up rounds in a row - it no longer holds the town's buildings (first 20 lines; residentsGroupFaultGivenUp counts every such group)");
+                 + " check-up rounds in a row - it no longer holds the town's buildings");
     return holds;
 }
 /* faultMayRelease: 1 on the set-aside re-offer and the empty-building repair - a group whose home read keeps faulting stops holding
@@ -4350,9 +4391,10 @@ static int T392BuildingHasResidents(void* town, void* building, int faultMayRele
 static void T591WaitLine(const std::string& sid, const std::string& key, const char* holder, int pendAside)
 {
     ::InterlockedIncrement64(&g_t591WaitOnNote);
-    if (::InterlockedIncrement(&g_t591WaitLines) > 20) return;
-    DebugLog("[TOWN] reoffer kind=residents town=" + sid + " result=waiting why=note-holds holder=" + std::string((holder != 0 && holder[0] != 0) ? holder : "?") + " building=" + key
-             + " setAsideBy=" + std::string(pendAside != 0 ? "notebook-pending" : "gate") + " (first 20 lines; pending[...reofferWaitsOnNote] counts every wait)");
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((::InterlockedIncrement(&g_t591WaitLines), (sw_qd = QuietLogDecide(&s_rlT591WaitLines, "[TOWN] reoffer kind", LogKeyOf(sid), LogKeyText(sid))) == kLogGateDrop)) return;
+    RateLogOut(sw_qd, "[TOWN] reoffer kind=residents town=" + sid + " result=waiting why=note-holds holder=" + std::string((holder != 0 && holder[0] != 0) ? holder : "?") + " building=" + key
+             + " setAsideBy=" + std::string(pendAside != 0 ? "notebook-pending" : "gate") + "");
 }
 /* T-798 (a): a residents wait the building's live read could not answer is counted by its reason at every check-up
    (residentsWaitWhy[...]) and its line written whenever the building's reason changes (owedpop::WhyLogStep); has >= 0 = no such wait
@@ -4373,8 +4415,9 @@ static void T798WhyStep(const std::string& sid, const std::string& key, int has)
     if (slot < 0) return;
     ++g_t798WaitWhy[slot];
     if (write == 0) return;
-    if (++g_t798WhyLines > 500) return;
-    DebugLog("[TOWN] reoffer kind=residents town=" + sid + " result=waiting why=" + owedpop::HasName(has) + " building=" + key
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((++g_t798WhyLines, (sw_qd = QuietLogDecide(&s_rlT798WhyLines, "[TOWN] reoffer kind", LogKeyOf(sid), LogKeyText(sid))) == kLogGateDrop)) return;
+    RateLogOut(sw_qd, "[TOWN] reoffer kind=residents town=" + sid + " result=waiting why=" + owedpop::HasName(has) + " building=" + key
              + " (written when the building's reason changes, first 500; residentsWaitWhy[...] counts every wait)");
 }
 /* T-966: THE RE-RUN'S PLAN HOLD (layouthold.h). The building's interior (Building+0x1F0, items.cpp kBldMyInterior) is read
@@ -4460,10 +4503,10 @@ static int T392RerunBuilding(void* town, void* factory, void* b, const Sector& s
         char kb[96]; kb[0] = 0;
         if (ObjectPositionKey(b, kb, (int)sizeof kb, "", 3, 1) == 0) kb[0] = 0;   /* 3: not booked as a box key; 1: the position by plain field read */
         kb[sizeof kb - 1] = 0;
-        SW_FIRSTLOG(g_t966Lines, 40, "[TOWN] T-966 rerun plan " + std::string(planHeld != 0 ? "load held" : "load not held") + " building=" + std::string(kb[0] != 0 ? kb : "?")
+        SW_RATELOG(s_rlT966Lines, "[TOWN] T-966 rerun plan", 0, 0, "[TOWN] T-966 rerun plan " + std::string(planHeld != 0 ? "load held" : "load not held") + " building=" + std::string(kb[0] != 0 ? kb : "?")
                     + " why=" + std::string(layouthold::WhyName(planWhy)) + (planHeld != 0 ? " plan='" + std::string(planName) + "' restored=" + N(planBack) : std::string())
                     + (layouthold::Holds(planWhy) && planHeld == 0 ? std::string(" setFault=1") : std::string()) + " ran=" + N(r)
-                    + " (first 40 lines; t966[...] on the [TG] line counts every re-run)");
+                    + "");
     }
     g_t580RunTid = 0;
     g_t1099RunBld = 0;
@@ -4751,8 +4794,8 @@ static int T805BuyHeld(void* b)
         if (stored != 0) OwedSendDone(owedpop::kKindResidents, key, owedpop::kWhyEmpty);
     }
     else ++g_t805BuyKept;
-    if (++g_t805BuyLines <= 200)
-        DebugLog("[TOWN] buy held key=" + key + " gate=" + townreoffer::GateWord(o1.gate) + " act=" + townreoffer::OneWord(a)
+    if (const int sw_qd = (++g_t805BuyLines, QuietLogDecide(&s_rlT805BuyLines, "[TOWN] buy held key", LogKeyOf(key), LogKeyText(key))))
+        RateLogOut(sw_qd, "[TOWN] buy held key=" + key + " gate=" + townreoffer::GateWord(o1.gate) + " act=" + townreoffer::OneWord(a)
                  + " ran=" + (o1.ran == -2 ? std::string("no") : N((long long)o1.ran)) + " made=" + N(o1.made < 0 ? 0 : o1.made)
                  + (drop != 0 ? std::string(" - dropped (owner 813 b): the purchase goes on without these residents")
                               : std::string(" - made before the purchase; the engine's purchase rehomes them"))
@@ -5022,7 +5065,6 @@ static long long T392BarWaitingNow() { size_t c = 0; TgLockInit(); ::EnterCritic
    game and no restart refills it again.
    ------------------------------------------------------------------------------------------------------------------ */
 const DWORD kErLookMs = 30000;
-const long long kErLineCap = 40;
 townrefill::Table g_erLoss;                          /* MAIN THREAD: the world server's rows */
 std::map<std::string, std::string> g_erUnsent;       /* MAIN THREAD: towns refilled here whose REFILLED is not sent yet -> the world they were refilled in (townrefill::WorldStamp) */
 struct ErSeen { DWORD first; DWORD nextLook; DWORD repairLook; int holding; int nothing; ErSeen() : first(0), nextLook(0), repairLook(0), holding(0), nothing(0) {} };   /* nothing = 1: a refill found nothing to fill in the town while this hold lasts; repairLook = the empty-building repair's next look at the town */
@@ -5047,7 +5089,8 @@ long long g_erLooks = 0, g_erSent = 0, g_erSendFailed = 0, g_erRowsIn = 0, g_erR
 long long g_tfTowns = 0, g_tfBuildings = 0, g_tfSkippedOwned = 0, g_tfSkippedHome = 0, g_tfSkippedNotPop = 0, g_tfRetried = 0, g_tfDone = 0,
           g_tfGroups = 0, g_tfRanEmpty = 0, g_tfGivenUp = 0, g_tfGone = 0, g_tfStopped = 0, g_tfNothing = 0, g_tfListFull = 0, g_tfNoFactory = 0, g_tfFillLines = 0;
 long long g_tfWaitGivenUp = 0, g_tfFilledViaReoffer = 0, g_tfStopSent = 0, g_tfBuildPending = 0, g_erUnsentOtherWorld = 0;
-static void ErLine(const std::string& s) { if (g_erLines >= kErLineCap) { ++g_erLinesDropped; return; } ++g_erLines; DebugLog(s); }
+static void ErLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlErLines, "[TOWN] er line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_erLinesDropped; return; } ++g_erLines; RateLogOut(sw_qd, s); }
 /* ONE LOOK AT A TOWN, SHARED. TownRefillCheck fills it at its look (one per town per 30 s) and EmptyTownCheck reads it
    right after, so the two checks share one read of the town's gates, its residents list and its record tally; the refill's start
    (TownFillStart) reads both answers. looked = 0: no look at this check-up (off, off the main thread, an unreadable id, or inside
@@ -5535,8 +5578,8 @@ static void T392RepairEmpty(void* town, const std::string& sid)
         g_t392Repaired.insert(keys[i]);
         ::LeaveCriticalSection(&g_tgLock);
         ++g_t392RepairSetAside;
-        if (++g_t392RepairLines <= 40)
-            DebugLog("[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=set-aside why=empty-nothing-owed"
+        if (const int sw_qd = (++g_t392RepairLines, QuietLogDecide(&s_rlT392RepairLines, "[TOWN] repair kind", LogKeyOf(sid), LogKeyText(sid))))
+            RateLogOut(sw_qd, "[TOWN] repair kind=residents town=" + sid + " building=" + keys[i] + " result=set-aside why=empty-nothing-owed"
                      + " repairOldWorlds=" + N((long long)owedpop::kT392RepairOldWorlds)
                      + " (its REOPEN goes now - the world server judges it live and may lift a filled mark - and a later check-up offers it; first 40, residentsRepaired[...] counts all)");
     }
@@ -5675,7 +5718,7 @@ static void TownFillTick()
         }
         if (made > 0) { ++T.filled; ++g_tfBuildings; } else ++g_tfRanEmpty;
         T.groups += made; g_tfGroups += made;
-        if (made > 0 && ++g_tfFillLines <= 40)
+        if (made > 0 && (++g_tfFillLines, QuietLogPass(&s_rlTfFillLines, "[TOWNFILL] town", LogKeyOf(sid), LogKeyText(sid))))
         {
             const int homeNow = T392BuildingHasResidents(town, b, 0);   /* the made groups name the building as home: its residents hand, or the town's list */
             DebugLog("[TOWNFILL] town " + sid + " building " + B.key + " refilled (" + N(made) + " groups) home=" + (homeNow > 0 ? "named" : (homeNow == 0 ? "not-named" : "unread"))
@@ -5956,7 +5999,7 @@ void ReportTownGen()
    kind. Every read of the kinds prints a `[RAID] raidnow kinds (TEST-ONLY)` line: each kind's place, name, enabled, target, chance. */
 static unsigned long long kRaidPlayerIfaceRva = 0; static coop::AddrReg kRaidPlayerIfaceRva_reg("PlayerInterfaceGlobal", &kRaidPlayerIfaceRva);   /* a POINTER VARIABLE; Steam_1.0.65 0x2133630 */
 static unsigned long long kRaidClockRva = 0; static coop::AddrReg kRaidClockRva_reg("ClockOwnerPtr", &kRaidClockRva);   /* a POINTER VARIABLE; Steam_1.0.65 0x212F3C0 - read for the lines' world time only */
-static unsigned long long kWarCampaignStartRva = 0; static coop::AddrReg kWarCampaignStartRva_reg("WarCampaignStart", &kWarCampaignStartRva, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x9C8960, Steam_1.0.68 0x9C9830 (call-only) */
+static unsigned long long kWarCampaignStartRva = 0; static coop::AddrReg kWarCampaignStartRva_reg("WarCampaignStart", &kWarCampaignStartRva);   /* Steam_1.0.65 0x9C8960, Steam_1.0.68 0x9C9830 - T-1555: HOOKED (the claim at the start, RcStartDetour), so a strict row */
 typedef void* (*RaidFindTargetFn)(void* kind, void* playerFaction, void* outSlot);   // campaign kind vtable +0x00
 typedef float (*RaidChanceFn)(void* kind, void* playerFaction, void* target);        // campaign kind vtable +0x08
 typedef void* (*WarCampaignStartFn)(void* warManager, void* target, void* kind, void* extra);
@@ -6151,7 +6194,12 @@ std::string RaidNowLever(const std::string& rest)
    PlayerInterface done here (fold 1 M1) - the two draws (raidroll::PickWeighted), the finder asked again and the start 0x9C8960
    (WarCampaignStart), whose stamp write goes to this owner's stamp and the kind's own is put back, with the kind's 'faction
    override' follow-up count held at 0 around it (fold 1 M3: no follow-up campaigns on other war managers outside this rule).
-   NOT SAVED: the timers and stamps live in this session; a campaign in a save is an ordinary one. */
+   KEPT ON THE WORLD SERVER (T-1497 fix 2, F2212 A+; src/common/raidrollrec.h): the roll timer and the kinds' repeat stamps for an
+   offline owner are one record per (raiding faction, owner), raidroll.<owner slot>.<faction sid>, read and written by whichever
+   teammate's game rolls (the owner's own engine keeps its own stamps in its save). A game acts for an owner only once the world
+   server's records are all in (the whole feed's AREA_DONE: the record is placed in no area); no record = a staggered first roll, a
+   long-missed timer = one staggered roll later (never a burst), a timer ahead by more than a period (the clock went back) = rewritten.
+   A campaign in a save is an ordinary one. */
 static unsigned long long kRrWarUpdateRva = 0;  static coop::AddrReg kRrWarUpdateRva_reg("FactionWarMgrUpdate", &kRrWarUpdateRva);              /* Steam_1.0.65 0x9CA440 */
 static unsigned long long kRrTownsOfRva = 0;    static coop::AddrReg kRrTownsOfRva_reg("TownsOfFaction", &kRrTownsOfRva);                        /* Steam_1.0.65 0x927E90 */
 typedef void (*RrWarUpdateFn)(void* wm);
@@ -6164,10 +6212,40 @@ const size_t kRrKindStampOff = 0x108;    /* campaign kind: the repeat stamp (dou
 const size_t kRrCampT18 = 0x18, kRrCampT20 = 0x20, kRrCampHandOff = 0x40, kRrCampTargetFacOff = 0x78, kRrCampPhaseOff = 0xC0;   /* campaign */
 const int kRrCampsMax = 64;
 const int kRrOwnersMax = 16;
-struct RrTimer { void* wm; int slot; double next; };
-struct RrStamp { void* kind; int slot; double stamp; };
-static std::vector<RrTimer> g_rrTimers;        /* MAIN THREAD */
-static std::vector<RrStamp> g_rrStamps;        /* MAIN THREAD */
+const size_t kRrFactionGdOff = 0x240;    /* faction: its GameData record (policy.cpp FactionSidPod); GameData+0x58: the stringID */
+/* T-1497 fix 2: what this game knows of each raidroll.<owner>.<faction sid> record (raidrollrec.h RrKeep: the last record the world
+   server accepted apart from this game's write in flight). MAIN THREAD, by record id. */
+struct RrRecRow
+{
+    raidrollrec::RrKeep k;
+    int judged;                         /* counted known / absent */
+    int asked;                          /* counted once while the world server's records were not all in (review fold 1 LOW-2) */
+    int ncSaid, holdSaid;               /* counted once per not-covering / not-writer spell */
+    int stopSaid;                       /* review fold 2: the one error line of a stopped record said */
+    unsigned holdTeamMe, holdTeamOwner; /* the team numbers when a writer refusal held this game (a change ends the hold) */
+    RrRecRow() : judged(0), asked(0), ncSaid(0), holdSaid(0), stopSaid(0), holdTeamMe(0), holdTeamOwner(0) {}
+};
+static std::map<std::string, RrRecRow> g_rrRec;
+struct RrWmFac { void* f; DWORD at; RrWmFac() : f(0), at(0) {} };   /* f 0 = no faction found at `at` */
+static std::map<void*, RrWmFac> g_rrWmFaction;   /* MAIN THREAD: war manager -> its raiders' faction, checked at each use (the faction's +0x88 is still that war manager) */
+const DWORD kRrWmRetryMs = 10000;                /* review fold 1 (LOW-2): a war manager with no faction found is walked again at most this often */
+struct RrIdRow { void* f; std::string id, fsid; RrIdRow() : f(0) {} };
+static std::map<std::pair<void*, int>, RrIdRow> g_rrIdCache;   /* MAIN THREAD: (war manager, owner slot) -> its record id, with the faction it was read from */
+struct RrCoverMemo { DWORD at; int any; RrCoverMemo() : at(0), any(0) {} };
+static std::map<int, RrCoverMemo> g_rrCover;     /* MAIN THREAD: owner slot -> does this game cover one of its bases (read at most once a second) */
+const int kRrBasesMax = 128;
+static float g_rrBx[kRrBasesMax], g_rrBz[kRrBasesMax], g_rrBr[kRrBasesMax];
+static int g_rrBs[kRrBasesMax], g_rrBn = 0, g_rrBasesOnce = 0;
+static DWORD g_rrBasesAt = 0;
+static long long g_rrRecNotCovering = 0, g_rrRecHeld = 0, g_rrRecResent = 0;
+static long long g_rrRecHoldReleased = 0, g_rrRecStopped = 0, g_rrRecStale = 0, g_rrBasesLeftOut = 0, g_rrBasesLeftOutMax = 0;   /* review fold 2 */
+static long long g_rrClaimSent = 0, g_rrClaimAccepted = 0, g_rrClaimRefused = 0, g_rrClaimRolled = 0, g_rrClaimLapsed = 0;     /* review fold 2: the claim */
+static long long g_rrRecInFlightTimedOut = 0;   /* review fold 3: writes unanswered for 60 s, given up and sent again */
+/* review fold 2: a monotonic millisecond clock for the writer hold's 60 s (the performance counter; GetTickCount wraps) */
+static long long RrNowMs() { static LARGE_INTEGER f; static int have = 0; if (have == 0) { ::QueryPerformanceFrequency(&f); have = 1; } LARGE_INTEGER c; ::QueryPerformanceCounter(&c); return f.QuadPart > 0 ? (long long)(c.QuadPart / (f.QuadPart / 1000 > 0 ? f.QuadPart / 1000 : 1)) : 0; }
+static long long g_rrRecAsked = 0, g_rrRecKnown = 0, g_rrRecAbsent = 0, g_rrRecWritten = 0, g_rrRecAccepted = 0, g_rrRecRefused = 0, g_rrRecStagger = 0, g_rrRecClockBack = 0,
+                 g_rrRecArrived = 0, g_rrRecOlder = 0, g_rrRecBad = 0, g_rrRecNotSent = 0, g_rrRecNoId = 0, g_rrRecNoKindSid = 0, g_rrRecLinkGaveUp = 0, g_rrRecLines = 0, g_rrRecLinesDropped = 0;
+static int g_rrSeeded = 0;
 static void* g_rrOverride = 0;                 /* MAIN THREAD: while set, the town lister is asked for this stand-in (the roller's finder calls) */
 static int g_rrOverrideSlot = -1;
 static int g_rrInUpdate = 0;                   /* MAIN THREAD: inside our call of the engine's war-manager update */
@@ -6180,6 +6258,16 @@ static long long g_rrRolls = 0, g_rrNoTargets = 0, g_rrBusy = 0, g_rrStarted = 0
 static volatile LONGLONG g_rrOffMain = 0;   /* review fold 1 L2: war-manager updates seen off the main thread (passed through untouched) */
 static float RrRand01()
 {
+    if (g_rrSeeded == 0)
+    {   /* T-1497 fix 2 (F2212 sibling): the dice are seeded once per launch from this launch's counters AND this game's slot, so two
+           games (and two launches) draw different staggers - the install's tick-count mix alone gives two games started together
+           the same draws */
+        LARGE_INTEGER c; c.QuadPart = 0; ::QueryPerformanceCounter(&c);
+        const int me = coop::MySlotForWire();
+        g_rrState ^= ((unsigned long long)c.QuadPart * 0xBF58476D1CE4E5B9ull) ^ ((unsigned long long)(me + 2) * 0x94D049BB133111EBull) ^ (unsigned long long)::GetCurrentProcessId();
+        if (g_rrState == 0) g_rrState = 0x1122ABCDull;   /* xorshift never leaves 0 */
+        if (me >= 0) g_rrSeeded = 1;   /* seeded again once the slot is known */
+    }
     unsigned long long x = g_rrState;
     x ^= x << 13; x ^= x >> 7; x ^= x << 17; g_rrState = x;
     return (float)((double)(x >> 11) * (1.0 / 9007199254740992.0));
@@ -6262,6 +6350,8 @@ static int RrListBackPod(void* wm, void* camp)
 }
 /* a campaign's slot of the player whose base it targets (-1 none) and whether it is a roller campaign here */
 static int RrCampSlot(void* tfac) { return RaidPtrOk(tfac) ? coop::PolicyFactionSlot(tfac) : -1; }
+static int RcBusyFor(const std::string& fsid, int ownerSlot);   /* T-1555: below (the RAIDREC block) */
+static std::string RcFactionSid(void* faction);   /* T-1555: below */
 static int RrCampIsRoller(void* camp, void* tfac, int* slotOut)
 {
     const int s = RrCampSlot(tfac);
@@ -6347,6 +6437,7 @@ struct RrRoll
     char kindNames[raidnow::kKindsMax][raidnow::kKindNameMax];
     int kHas[raidnow::kKindsMax]; float kChance[raidnow::kKindsMax]; float kDraw[raidnow::kKindsMax]; signed char kEnabled[raidnow::kKindsMax];
     double kStamp[raidnow::kKindsMax]; void* kPtr[raidnow::kKindsMax];
+    char kSid[raidnow::kKindsMax][raidrollrec::kRrSidMax + 1];   /* T-1497 fix 2: each kind's string id (its stamp's key on the record; "" unread) */
 };
 static int RrKindsPod(void* wm, void** out, int* n)
 {
@@ -6460,12 +6551,16 @@ static int RrRollPod(RrRoll* r)
         return -2;
     }
 }
-static double* RrStampFor(void* kind, int slot)
+/* T-1497 fix 2: an engine object's GameData string id (the object's GameData pointer at gdOff, its stringID at +0x58) - a campaign
+   kind (+0x138, kRaidKindDataOff) or a faction (+0x240). 1 read, 0 not */
+static int RrGdSidPod(const void* obj, size_t gdOff, char* out, int cap)
 {
-    for (size_t i = 0; i < g_rrStamps.size(); ++i) if (g_rrStamps[i].kind == kind && g_rrStamps[i].slot == slot) return &g_rrStamps[i].stamp;
-    RrStamp s; s.kind = kind; s.slot = slot; s.stamp = 0.0;   /* 0.0 = unset, as the engine's own (0x791080: due) */
-    g_rrStamps.push_back(s);
-    return &g_rrStamps.back().stamp;
+    out[0] = 0;
+    const void* gd = 0;
+    __try { gd = *(const void* const*)((const char*)obj + gdOff); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    if (!RaidPtrOk(gd)) return 0;
+    return WanderGdStrPod(gd, 0x58, out, cap);
 }
 static std::string RrHex(unsigned long long v) { char b[32]; _snprintf(b, 31, "%llX", v); b[31] = 0; return b; }
 static std::string RrP(const void* p) { char b[32]; _snprintf(b, 31, "%p", p); b[31] = 0; return b; }
@@ -6481,9 +6576,13 @@ static void* RrWarOfPod(void* faction)
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 /* one roll of war manager wm for owner `slot` (its stand-in standIn); force (the TEST-ONLY lever): no dice, the highest chance of the
-   kinds the choice names. Returns the RrRollPod code; *line the [RAIDROLL] line (empty = nothing to print). MAIN THREAD. */
-static int RrRollOne(void* wm, void* raiders, void* standIn, int slot, int force, const raidnow::KindSel* sel, std::string* line)
+   kinds the choice names. Returns the RrRollPod code; *line the [RAIDROLL] line (empty = nothing to print). rec (T-1497 fix 2): the
+   (faction, owner) record being written - each kind's stamp is read from it by the kind's string id and a start's stamp written into
+   it (0 = no record: every stamp reads 0.0 and nothing is kept). *stampMoved (may be 0) = 1 when a stamp on rec changed. MAIN THREAD. */
+static int RrRollOne(void* wm, void* raiders, void* standIn, int slot, int force, const raidnow::KindSel* sel, std::string* line,
+                     raidrollrec::RaidRollRec* rec = 0, int* stampMoved = 0)
 {
+    if (stampMoved != 0) *stampMoved = 0;
     line->clear();
     RrRoll* r = new RrRoll;
     std::memset(r, 0, sizeof(*r));
@@ -6491,7 +6590,13 @@ static int RrRollOne(void* wm, void* raiders, void* standIn, int slot, int force
     void* kinds[raidnow::kKindsMax]; int nk = 0;
     if (RrKindsPod(wm, kinds, &nk) != 1) { delete r; ++g_rrFaults; *line = "[RAIDROLL] roll not made: the war manager's kinds unreadable"; return -3; }
     r->kinds = nk;
-    for (int i = 0; i < nk; ++i) { r->kPtr[i] = kinds[i]; r->kStamp[i] = *RrStampFor(kinds[i], slot); r->kDraw[i] = RrRand01(); }
+    for (int i = 0; i < nk; ++i)
+    {
+        r->kPtr[i] = kinds[i];
+        if (!RaidPtrOk(kinds[i]) || RrGdSidPod(kinds[i], kRaidKindDataOff, r->kSid[i], (int)sizeof(r->kSid[i])) != 1 || !raidrollrec::RrSidOk(r->kSid[i])) { r->kSid[i][0] = 0; if (RaidPtrOk(kinds[i])) ++g_rrRecNoKindSid; }
+        r->kStamp[i] = (rec != 0 && r->kSid[i][0] != 0) ? raidrollrec::RrStampOf(*rec, r->kSid[i]) : 0.0;   /* 0.0 = unset, as the engine's own (0x791080: due) */
+        r->kDraw[i] = RrRand01();
+    }
     r->r01 = RrRand01();
     /* the finder's first half reads the GIVEN faction's war manager: the stand-in when it has one, else this game's player faction
        (whose towns the target test below refuses) */
@@ -6501,10 +6606,15 @@ static int RrRollOne(void* wm, void* raiders, void* standIn, int slot, int force
     const long long keptBefore = g_rrTownsKept, cutBefore = g_rrTownsCut;
     const int rc = RaidPtrOk(r->asked) ? RrRollPod(r) : -2;
     g_rrOverride = 0; g_rrOverrideSlot = -1;
-    if (r->pick >= 0 && rc >= 1)
+    if (r->pick >= 0 && rc >= 1 && rec != 0 && r->kSid[r->pick][0] != 0)
     {
-        double* st = RrStampFor(r->kind, slot);
-        *st = raidroll::StampAfterStart(*st, r->given, r->seen);
+        const double was = raidrollrec::RrStampOf(*rec, r->kSid[r->pick]);
+        const double st = raidroll::StampAfterStart(was, r->given, r->seen);
+        if (st != was && raidrollrec::RrHoursOk(st))
+        {
+            if (raidrollrec::RrStampSet(rec, r->kSid[r->pick], st)) { if (stampMoved != 0) *stampMoved = 1; }
+            else ++g_rrRecNoKindSid;   /* the record's kind list is full: this kind's repeat stamp is not kept */
+        }
     }
     double now = -1.0; RrNowPod(&now);
     const std::string who = coop::TeamPlayerName(slot);
@@ -6549,7 +6659,516 @@ static int RrRollOne(void* wm, void* raiders, void* standIn, int slot, int force
     return rc;
 }
 static void* RrRaidersOfWm(void* wm);   /* below (L3: walked only when a roll is made) */
-/* this war manager's roll for every offline teammate whose timer is due */
+static void RrRecLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlRrRecLines, "[TOWN] rr record line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_rrRecLinesDropped; return; } ++g_rrRecLines; RateLogOut(sw_qd, s); }
+static std::string RrH(double h) { char b[32]; _snprintf(b, 31, "%.3f", h); b[31] = 0; return std::string(b); }
+static void* RrFactionWmPod(void* faction) { __try { return *(void**)((char*)faction + kRaidWarManagerOff); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
+/* T-1497 fix 2: the raiders' faction of war manager wm - found once (the faction-directory walk) and re-checked at each use (its +0x88
+   still names wm); review fold 1 (LOW-2): a war manager with no faction found is walked again only every kRrWmRetryMs */
+static void* RrFactionOfWm(void* wm)
+{
+    const DWORD nowMs = ::GetTickCount();
+    std::map<void*, RrWmFac>::iterator c = g_rrWmFaction.find(wm);
+    if (c != g_rrWmFaction.end())
+    {
+        if (c->second.f != 0 && RaidPtrOk(c->second.f) && RrFactionWmPod(c->second.f) == wm) return c->second.f;
+        if (c->second.f == 0 && nowMs - c->second.at < kRrWmRetryMs) return 0;
+    }
+    RrWmFac e; e.f = RrRaidersOfWm(wm); e.at = nowMs;
+    g_rrWmFaction[wm] = e;   /* found, or not found (walked again only after kRrWmRetryMs) */
+    return e.f;
+}
+/* T-1497 fix 2: the record id of (war manager wm's raiders, owner slot) - review fold 1 (LOW-2): kept per (war manager, slot) with the
+   faction it was read from; the faction's string id is read again only when the faction found for wm changes. raiders: the faction
+   when the caller knows it (the lever), else found from wm. 0 = not known */
+static const RrIdRow* RrRecIdFor(void* wm, void* raiders, int slot)
+{
+    void* const f = raiders != 0 ? raiders : RrFactionOfWm(wm);
+    if (f == 0) return 0;
+    RrIdRow& c = g_rrIdCache[std::make_pair(wm, slot)];
+    if (c.f == f && !c.id.empty()) return &c;
+    char b[raidrollrec::kRrSidMax + 1];
+    if (RrGdSidPod(f, kRrFactionGdOff, b, (int)sizeof(b)) != 1) { c.f = 0; c.id.clear(); return 0; }
+    c.fsid = b;
+    c.id = raidrollrec::MakeRaidRollId(slot, c.fsid);
+    c.f = c.id.empty() ? 0 : f;
+    return c.id.empty() ? 0 : &c;
+}
+/* T-1497 fix 2: this game's write of record id (raidrollrec.h RrNextRecord: the working record with `next`, the stamps of *withStamps
+   when not 0) - sent as a RECORD at position 0,0,0 (no area: the world server forwards it to every game). 1 sent. Review fold 1
+   (LOW-1): a write that is not sent (no slot, does not encode, no link) is KEPT as this game's working record and marked unsent
+   (raidrollrec.h RrOnLocal) - the moved timer holds here (no roll twice for one due), no arrival moves it earlier, and it is written
+   again at the next step. quiet: no line (a re-send). */
+static int RrRecSend(const std::string& id, RrRecRow& R, int owner, const std::string& fsid, double next, const raidrollrec::RaidRollRec* withStamps, const std::string& what, int quiet = 0, int isClaim = 0)
+{
+    const int me = StoreMySlot();
+    raidrollrec::RaidRollRec n = raidrollrec::RrNextRecord(R.k.have, R.k.r, R.k.floorGen, me >= 0 ? me : 0, owner, fsid, next);
+    if (withStamps != 0) n.kinds = withStamps->kinds;
+    std::vector<char> b;
+    long long stamp = 0;
+    const char* why = 0;
+    if (me < 0) why = "no slot";
+    else if (!raidrollrec::EncodeRaidRollRec(&b, n)) { why = "the record does not encode"; ++g_rrRecBad; }
+    else if (!StoreSendRaidRollRecord(id, b, &stamp)) why = "no world-server link";
+    if (why != 0)
+    {
+        ++g_rrRecNotSent;
+        raidrollrec::RrOnLocal(&R.k, n);
+        if (quiet == 0) RrRecLine("[RAIDROLL] record " + id + ": " + what + " - NOT sent (" + why + "); kept here as the floor (next=" + RrH(n.next) + "), written again at the next step");
+        return 0;
+    }
+    ++g_rrRecWritten;
+    raidrollrec::RrOnWrite(&R.k, n, stamp, isClaim, RrNowMs());   /* review fold 2: a claim's roll waits for this write's acceptance; fold 3: sent at */
+    if (isClaim != 0) ++g_rrClaimSent;
+    RrRecLine("[RAIDROLL] record " + id + ": " + what + " - written gen=" + N((long long)n.generation) + " next=" + RrH(n.next) + " kinds=" + N((long long)n.kinds.size()));
+    return 1;
+}
+/* ==== T-1555 (F2386 design A with C's claim, manager 2026-12-02): RAID CAMPAIGN RECORDS - THE RAIDREC BLOCK ====
+   Every raid campaign this game's war managers run is one world-server record (src/common/raidcamprec.h), written by this game at each
+   change - events, never a timer: the start (0x9C8960, hooked: THE CLAIM), a phase change (the campaign update 0x9C6220), a squad
+   joining (0x9C3850) or taken out (0x9C3A90), and its removal (0x9D1790: phase over, the claim released).
+   THE HOOKED ADDRESSES' CALLERS (Ghidra, 1.0.65, read-only): 0x9C6220 is CampaignInstance's vtable slot +0x50 and nothing else calls it
+   (xrefs_9c6220: the slot's thunk only; vtable_CampaignInstance.txt); 0x9D1790 is called only by the start (a start that could not fill
+   its squads, decomp_9c8960:194) and by the update (an over campaign, decomp_9c6220:250); join / take-out are the campaign's vt+0x70 /
+   +0x80, also called by the borrower's campaign road (store.cpp BorrowCampStart). So every hook fires only for campaign objects; a
+   campaign this game did not start or adopt (a borrowed one - StoreRaidCampBorrowed - or one not yet checked) has no row in g_rcCamp
+   and nothing is written for it.
+   THE START: skipped (the engine's start returns 0, as for a start with no raiders' town) only while a live record of another campaign
+   holds (raiding faction, target town) - the busy test of every road that starts a raid (the engine's own war-manager roll, the
+   stand-in roller, the lever). Review fold A: before the world server's records are all in the start GOES with no record (the engine
+   moved its 6 h timer already, decomp_9ca440:180-185 - a skip would lose the raid) and the records-in check below claims it. A
+   campaign's first write is its claim; a claim the world server refuses removes the campaign through the engine's own removal.
+   THE RECORDS-IN CHECK (once per war manager per world, once the records are in, before the engine's update): each campaign there -
+   from the save, or started before the records were in - is matched to this game's record of its (faction, number) with the latest
+   start hour AT OR BEFORE the loaded clock (review fold C: a crash takes the clock and the counter back together, so a record started
+   after the clock is a dead pre-crash one - never matched); over or written by another game = removed through the engine's own
+   removal; none = claimed as at a start; this game's live records of that faction not matched are closed (dead before a crash, or the
+   save does not hold the campaign).
+   NO HAND-OVER (review fold B, owner 1858 - single player keeps the raid in the save): a record stays live while its starter's game is
+   away, so the busy tests and the claim keep a second raid of that faction off the town; the starter's load resumes it. Only the
+   starter closes a record: the engine's end (removal) or its own load not finding the campaign - EXCEPT THE STAND-IN CLOSE (T-1555
+   re-check fold): a stand-in record (the stand-in roller on the starter's game raided this game's player's base while it was away)
+   is closed by this game, the target base's owner, while the starter's game is not connected (RcStep; the world server judges the
+   same rule, raidcamprec.h RcOwnerMayClose) - in single player the owner's own war manager owns raids on its bases. A starter that is
+   connected keeps its raid (lent here on arrival as before). MAIN THREAD throughout. */
+static unsigned long long kRcUpdateRva = 0; static coop::AddrReg kRcUpdateRva_reg("WarCampaignUpdate", &kRcUpdateRva);   /* Steam_1.0.65 0x9C6220 / 1.0.68 0x9C70F0: void update(campaign*) - CampaignInstance vt+0x50 */
+static unsigned long long kRcRemoveRva = 0; static coop::AddrReg kRcRemoveRva_reg("WarCampaignRemove", &kRcRemoveRva);   /* Steam_1.0.65 0x9D1790 / 1.0.68 0x9D2660: void remove(warManager*, campaign*) - out of the list and deleted */
+static unsigned long long kRcJoinRva = 0; static coop::AddrReg kRcJoinRva_reg("RaidCampaignJoin", &kRcJoinRva);   /* the same row store.cpp registers (0x9C3850 / 0x9C4720) */
+static unsigned long long kRcDropRva = 0; static coop::AddrReg kRcDropRva_reg("RaidCampaignDrop", &kRcDropRva);   /* the same row store.cpp registers (0x9C3A90 / 0x9C4960) */
+typedef void* (*RcStartFn)(void* wm, void* target, void* kind, void* origin);
+typedef void (*RcUpdateFn)(void* camp);
+typedef void (*RcRemoveFn)(void* wm, void* camp);
+typedef void (*RcJoinFn)(void* camp, void* platoon, char lead);
+typedef void (*RcDropFn)(void* camp, void* platoon);
+static RcStartFn orig_rcStart = 0;
+static RcUpdateFn orig_rcUpdate = 0;
+static RcRemoveFn orig_rcRemove = 0;
+static RcJoinFn orig_rcJoin = 0;
+static RcDropFn orig_rcDrop = 0;
+static int g_rcOn = 0;   /* all five hooks in */
+struct RcRow { raidcamprec::RcKeep k; int closeTried; DWORD closeAt; RcRow() : closeTried(0), closeAt(0) {} };   /* closeTried / closeAt: this game's last stand-in close sent (re-check fold) */
+static std::map<std::string, RcRow> g_rcRec;            /* every raid campaign record known here, by id */
+struct RcCamp { std::string id; void* wm; int keyed; std::string key; RcCamp() : wm(0), keyed(0) {} };   /* keyed / key: the target key the start hook's busy test used - the claim writes it */
+static std::map<void*, RcCamp> g_rcCamp;                /* the campaigns this game runs and writes: campaign -> its record */
+static std::map<void*, int> g_rcLoadDone;               /* war managers whose load check ran in this world */
+static DWORD g_rcStepAt = 0;
+static long long g_rcStartsLater = 0;   /* review fold A */
+static long long g_rcOwnerCloses = 0;   /* T-1555 re-check fold: stand-in closes this game sent as the target base's owner */
+static long long g_rcClaims = 0, g_rcStartsSkipped = 0, g_rcWrites = 0, g_rcNotSent = 0, g_rcRefusedN = 0, g_rcRemoved = 0, g_rcHeld = 0, g_rcAdopted = 0,
+                 g_rcClosedLost = 0, g_rcArrived = 0, g_rcBad = 0, g_rcUnread = 0;
+static const size_t kRcCampSerialOff = 0x08, kRcCampKindOff = 0x10;   /* campaign: its number (the war manager's 'fwc id' counter, decomp_9c8960:56-57); its kind */
+static const size_t kRcWarCounterOff = 0x08;                          /* war manager: the campaign counter ('fwc id', decomp_9c59c0:36-38) */
+static void RcLog(swlogbudget::Gate& g, const char* family, const std::string& what, const std::string& id, const raidcamprec::RaidCampRec* r, const std::string& more)
+{
+    SW_RATELOG(g, family, LogKeyOf(id), 0, "[RAIDREC] " + what + " " + id + " phase=" + (r != 0 ? N((long long)r->phase) : std::string("?")) + " gen=" + (r != 0 ? N((long long)r->generation) : std::string("?"))
+               + " writer=" + (r != 0 ? N((long long)r->writerSlot) : std::string("?")) + (more.empty() ? std::string() : " " + more));
+}
+static std::string RcFactionSid(void* faction)
+{
+    char b[128];
+    return (RaidPtrOk(faction) && RrGdSidPod(faction, kRrFactionGdOff, b, 128) == 1 && b[0] != 0) ? std::string(b) : std::string();
+}
+static const raidcamprec::RaidCampRec* RcViewOf(const std::string& id)
+{
+    std::map<std::string, RcRow>::const_iterator it = g_rcRec.find(id);
+    return it != g_rcRec.end() ? raidcamprec::RcView(it->second.k) : 0;
+}
+/* THE BUSY TESTS (step 4): a live record of these raiders holds this target town - record name tsid, key tkey, owner slot towner
+   (raidcamprec.h RcSameTarget, the world server's claim asks the same) - not `except` / this owner's base */
+static int RcHeldLive(const std::string& fsid, const std::string& tsid, const std::string& tkey, int towner, const std::string& except)
+{
+    for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+    {
+        const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
+        if (it->first != except && v != 0 && raidcamprec::RcLive(*v) != 0
+            && raidcamprec::RcSameTarget(v->faction, v->target, v->targetKey, v->targetOwner, fsid, tsid, tkey, towner) != 0) return 1;
+    }
+    return 0;
+}
+/* a target town's key (raidcamprec.h THE TARGET'S KEY) from its record name tsid, its owner slot and what BdTownReadPod read (position,
+   handle words): a player's town by its outpost id (empty while this game knows none for it), any other town by its placed-town key.
+   MAIN THREAD (the outpost tables) */
+static std::string RcTargetKey(const std::string& tsid, int owner, const float* pos, const int* hand)
+{
+    if (owner >= 0) return raidcamprec::RcOutpostKey(TlIdOfTownWords(hand));
+    const std::string k = cooptv::TvKey(tsid, pos[0], pos[2]);
+    return raidcamprec::RcKeyOk(k) ? k : std::string();
+}
+static int RcBusyFor(const std::string& fsid, int ownerSlot)
+{
+    if (fsid.empty() || ownerSlot < 0) return 0;
+    for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+    {
+        const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
+        if (v != 0 && raidcamprec::RcLive(*v) != 0 && v->faction == fsid && v->targetOwner == ownerSlot) return 1;
+    }
+    return 0;
+}
+/* the campaign's own fields (reads only); 1 read */
+static int RcCampRawPod(void* camp, unsigned int* serial, void** kind, void** tfac, int* phase, double* t18, double* t20)
+{
+    __try
+    {
+        const char* c = (const char*)camp;
+        *serial = *(const unsigned int*)(c + kRcCampSerialOff);
+        *kind = *(void* const*)(c + kRcCampKindOff);
+        *tfac = *(void* const*)(c + kRrCampTargetFacOff);
+        *phase = *(const int*)(c + kRrCampPhaseOff);
+        *t18 = *(const double*)(c + kRrCampT18);
+        *t20 = *(const double*)(c + kRrCampT20);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static int RcPosPod(void* obj, float* pos) { __try { return ((GetPositionFn)(*(void* const* const*)obj)[0x40 / sizeof(void*)])(obj, pos) != 0 ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
+static int RcWarCounterPod(void* wm, unsigned int* n) { __try { *n = *(const unsigned int*)((const char*)wm + kRcWarCounterOff); return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
+/* the campaign's squads: the faction's squad -> campaign map (war manager +0x30, as store.cpp LendCampaignPod reads it; node +0x18 the
+   squad, +0x20 its campaign) walked in full. n squads out (at most cap) */
+static int RcSquadsPod(void* wm, void* camp, void** out, int cap)
+{
+    int n = 0;
+    __try
+    {
+        char* head = *(char**)((char*)wm + 0x30);
+        if (!RaidPtrOk(head)) return 0;
+        char* stack[64]; int sp = 0, guard = 0;
+        char* root = *(char**)(head + 0x8);
+        if (RaidPtrOk(root) && *(char*)(root + 0x29) == 0) stack[sp++] = root;
+        while (sp > 0 && guard++ < 4096)
+        {
+            char* node = stack[--sp];
+            if (*(void**)(node + 0x20) == camp && n < cap) out[n++] = *(void**)(node + 0x18);
+            char* l = *(char**)node; char* r = *(char**)(node + 0x10);
+            if (sp < 63 && RaidPtrOk(l) && *(char*)(l + 0x29) == 0) stack[sp++] = l;
+            if (sp < 63 && RaidPtrOk(r) && *(char*)(r + 0x29) == 0) stack[sp++] = r;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return n;
+}
+/* the record of a campaign of war manager wm as it is now (this game writing). keepKey: the target key it was claimed with (every write
+   after the claim keeps it - the world server refuses a change of target); 0 = the claim: read from the target town now. 1 = built */
+static int RcBuild(void* wm, void* camp, const std::string& fsid, unsigned long long startRaw, const std::string* keepKey, raidcamprec::RaidCampRec* r)
+{
+    unsigned int serial = 0; void* kind = 0; void* tfac = 0; int phase = -1; double t18 = 0.0, t20 = 0.0;
+    if (!RaidPtrOk(camp) || RcCampRawPod(camp, &serial, &kind, &tfac, &phase, &t18, &t20) != 1 || !RaidPtrOk(kind)) return 0;
+    char ks[128], ts[128];
+    void* target = StoreRaidCampTargetObj(camp);
+    if (RrGdSidPod(kind, kRaidKindDataOff, ks, 128) != 1 || ks[0] == 0 || target == 0 || TownSidPod(target, ts, 128) == 0 || ts[0] == 0) return 0;
+    float pos[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (RcPosPod(target, pos) != 1) return 0;
+    const int me = coop::MySlotForWire();
+    r->writerSlot = me; r->starterSlot = me; r->faction = fsid; r->serial = serial; r->startRaw = startRaw;
+    r->kind = ks; r->target = ts; r->targetOwner = RrCampSlot(tfac); r->tx = pos[0]; r->tz = pos[2];
+    if (keepKey != 0) r->targetKey = *keepKey;
+    else
+    {
+        float kp[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; int kh[5] = { 0, 0, 0, 0, 0 }; void* kf = 0;
+        r->targetKey = BdTownReadPod(target, kp, kh, &kf) != 0 ? RcTargetKey(r->target, RrCampSlot(kf), kp, kh) : std::string();   /* the town's own faction decides player town or not, as at the start hook */
+    }
+    r->phase = (phase >= raidcamprec::kPhTravel && phase <= raidcamprec::kPhOver) ? phase : raidcamprec::kPhTravel;
+    r->t18 = raidcamprec::RcTimeOk(t18) ? t18 : 0.0; r->t20 = raidcamprec::RcTimeOk(t20) ? t20 : 0.0;
+    r->squads.clear();
+    void* sq[raidcamprec::kRcSquadsMax];
+    const int n = RcSquadsPod(wm, camp, sq, (int)raidcamprec::kRcSquadsMax);
+    for (int i = 0; i < n; ++i) { const std::string sid = coop::StoreWorldIdOf(sq[i]); if (raidcamprec::RcSidOk(sid)) r->squads.push_back(sid); }
+    return raidcamprec::RaidCampRecValid(*r) ? 1 : 0;
+}
+/* this game's pending write of `id` sent when nothing is in flight */
+static void RcPump(const std::string& id)
+{
+    RcRow& R = g_rcRec[id];
+    raidcamprec::RaidCampRec n;
+    if (raidcamprec::RcTakeSend(R.k, &n) == 0) return;
+    std::vector<char> b; long long stamp = 0;
+    if (!raidcamprec::EncodeRaidCampRec(&b, n) || !coop::StoreSendRaidCampRecord(id, b, &stamp)) { raidcamprec::RcOnNotSent(&R.k, n); ++g_rcNotSent; return; }
+    raidcamprec::RcOnSent(&R.k, n, stamp, RrNowMs());
+    ++g_rcWrites;
+    static swlogbudget::Gate s_g;
+    RcLog(s_g, "[RAIDREC] write", "write", id, &n, "squads=" + N((long long)n.squads.size()));
+}
+/* the campaign's state now queued as this game's write and pumped; what: the event */
+static void RcWriteCamp(void* camp, const char* what, int forcePhase = -1)
+{
+    std::map<void*, RcCamp>::const_iterator c = g_rcCamp.find(camp);
+    if (c == g_rcCamp.end()) return;
+    int starter = -1; unsigned int serial = 0; unsigned long long startRaw = 0; std::string fsid;
+    if (raidcamprec::RaidCampIdParse(c->second.id, &starter, &serial, &startRaw, &fsid) == 0) return;
+    raidcamprec::RaidCampRec r;
+    const raidcamprec::RaidCampRec* was = RcViewOf(c->second.id);   /* known: the claim was made - its target key is kept */
+    const std::string* keepKey = was != 0 ? &was->targetKey : (c->second.keyed != 0 ? &c->second.key : 0);
+    if (RcBuild(c->second.wm, camp, fsid, startRaw, keepKey, &r) != 1)
+    {
+        const raidcamprec::RaidCampRec* v = RcViewOf(c->second.id);   /* not readable now: the last state, with the phase the event names */
+        if (v == 0 || forcePhase < 0) { ++g_rcUnread; return; }
+        r = *v; r.writerSlot = coop::MySlotForWire();
+    }
+    r.serial = serial; r.starterSlot = starter;   /* the id's own: never moved by a read */
+    if (forcePhase >= 0) r.phase = forcePhase;
+    raidcamprec::RcQueue(&g_rcRec[c->second.id].k, r);
+    static swlogbudget::Gate s_g;
+    RcLog(s_g, "[RAIDREC] event", what, c->second.id, &r, "");
+    RcPump(c->second.id);
+}
+static int RcListed(void* wm, void* camp)
+{
+    RrWar w; std::memset(&w, 0, sizeof(w));
+    if (RrWarReadPod(wm, &w) != 1) return 0;
+    for (int i = 0; i < w.n; ++i) if (w.camps[i] == camp) return 1;
+    return 0;
+}
+/* a campaign this game must not run: out through the engine's own removal (it is still listed in its war manager) */
+static void RcRemoveCamp(void* wm, void* camp, const std::string& id, const char* why)
+{
+    g_rcCamp.erase(camp);
+    if (orig_rcRemove == 0 || RcListed(wm, camp) == 0) return;
+    orig_rcRemove(wm, camp);
+    ++g_rcRemoved;
+    static swlogbudget::Gate s_g;
+    RcLog(s_g, "[RAIDREC] removed", "refused", id, RcViewOf(id), std::string("removed - ") + why + " (the engine's own removal)");
+}
+/* ---- the detours ---- */
+static void* RcStartDetour(void* wm, void* target, void* kind, void* origin)
+{
+    const int me = coop::MySlotForWire();
+    if (g_rcOn == 0 || me < 0 || g_mainThread == 0 || ::GetCurrentThreadId() != g_mainThread || !RaidPtrOk(wm) || !RaidPtrOk(target)) return orig_rcStart(wm, target, kind, origin);
+    const std::string fsid = RcFactionSid(RrFactionOfWm(wm));
+    char ts[128];
+    if (fsid.empty() || TownSidPod(target, ts, 128) == 0 || ts[0] == 0) { ++g_rcUnread; return orig_rcStart(wm, target, kind, origin); }   /* not a town this build reads: the engine's start, no record */
+    float tp[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; int th[5] = { 0, 0, 0, 0, 0 }; void* tfac = 0;
+    const int tread = BdTownReadPod(target, tp, th, &tfac);
+    const int towner = tread != 0 ? RrCampSlot(tfac) : -1;   /* as the record's target owner: the town's faction's player slot */
+    const std::string tkey = tread != 0 ? RcTargetKey(ts, towner, tp, th) : std::string();   /* unread: no key, no owner - the record name alone */
+    const int recordsIn = StoreRecordsAllInQuiet();
+    const int d = raidcamprec::RcStartDecide(recordsIn, recordsIn != 0 ? RcHeldLive(fsid, ts, tkey, towner, std::string()) : 0);
+    if (d == raidcamprec::kStHeld)
+    {
+        ++g_rcStartsSkipped;
+        static swlogbudget::Gate s_g;
+        SW_RATELOG(s_g, "[RAIDREC] refused", LogKeyOf(fsid + "/" + ts), 0, "[RAIDREC] refused start " + fsid + " -> " + std::string(ts) + " key=" + (tkey.empty() ? std::string("none") : tkey) + " owner=" + N((long long)towner) + " - a live raid campaign of these raiders already holds this town - the engine's start skipped");
+        return 0;
+    }
+    void* camp = orig_rcStart(wm, target, kind, origin);
+    if (camp == 0 || !RaidPtrOk(camp)) return camp;
+    if (d == raidcamprec::kStGoLater)
+    {   /* review fold A: started with no record - the records-in check claims it (this war manager's check has not run: it needs the records) */
+        ++g_rcStartsLater;
+        static swlogbudget::Gate s_g;
+        SW_RATELOG(s_g, "[RAIDREC] claim", LogKeyOf(fsid + "/" + ts), 0, "[RAIDREC] claim later " + fsid + " -> " + std::string(ts) + " - started before the world server's records are all in; claimed when they are");
+        g_rcLoadDone.erase(wm);   /* the records-in check of this war manager runs (again) once they are in */
+        return camp;
+    }
+    double now = 0.0;
+    unsigned int serial = 0; void* k = 0; void* tf = 0; int ph = 0; double a = 0.0, b = 0.0;
+    if (RrNowPod(&now) != 1 || RcCampRawPod(camp, &serial, &k, &tf, &ph, &a, &b) != 1) { ++g_rcUnread; return camp; }
+    const std::string id = raidcamprec::MakeRaidCampId(me, serial, raidcamprec::RcDRaw(now), fsid);
+    if (id.empty()) { ++g_rcUnread; return camp; }
+    RcCamp c; c.id = id; c.wm = wm;
+    if (tread != 0) { c.keyed = 1; c.key = tkey; }   /* the claim writes the key the busy test used */
+    g_rcCamp[camp] = c;
+    ++g_rcClaims;
+    RcWriteCamp(camp, "claim");
+    return camp;
+}
+static void RcUpdateDetour(void* camp)
+{
+    std::map<void*, RcCamp>::const_iterator c = (g_rcOn != 0 && g_mainThread != 0 && ::GetCurrentThreadId() == g_mainThread) ? g_rcCamp.find(camp) : g_rcCamp.end();
+    if (c == g_rcCamp.end()) { orig_rcUpdate(camp); return; }
+    unsigned int s = 0; void* k = 0; void* tf = 0; int before = -1, after = -1; double a = 0.0, b = 0.0;
+    RcCampRawPod(camp, &s, &k, &tf, &before, &a, &b);
+    orig_rcUpdate(camp);
+    if (g_rcCamp.find(camp) == g_rcCamp.end()) return;   /* removed in the update (its removal wrote it over) */
+    if (RcCampRawPod(camp, &s, &k, &tf, &after, &a, &b) == 1 && after != before) RcWriteCamp(camp, "phase");
+}
+static void RcRemoveDetour(void* wm, void* camp)
+{
+    if (g_rcOn != 0 && g_mainThread != 0 && ::GetCurrentThreadId() == g_mainThread && g_rcCamp.find(camp) != g_rcCamp.end())
+    {
+        RcWriteCamp(camp, "over", raidcamprec::kPhOver);
+        g_rcCamp.erase(camp);
+    }
+    orig_rcRemove(wm, camp);
+}
+static void RcJoinDetour(void* camp, void* platoon, char lead)
+{
+    orig_rcJoin(camp, platoon, lead);
+    if (g_rcOn != 0 && g_mainThread != 0 && ::GetCurrentThreadId() == g_mainThread && g_rcCamp.find(camp) != g_rcCamp.end()) RcWriteCamp(camp, "join");
+}
+static void RcDropDetour(void* camp, void* platoon)
+{
+    orig_rcDrop(camp, platoon);
+    if (g_rcOn != 0 && g_mainThread != 0 && ::GetCurrentThreadId() == g_mainThread && g_rcCamp.find(camp) != g_rcCamp.end()) RcWriteCamp(camp, "take-out");
+}
+/* ---- THE LOAD CHECK (step 5) - once per war manager per world, once the records are in, before the engine's update ---- */
+static void RcLoadCheck(void* wm, const RrWar& w)
+{
+    const int me = coop::MySlotForWire();
+    if (g_rcOn == 0 || me < 0 || g_rcLoadDone.find(wm) != g_rcLoadDone.end() || StoreRecordsAllInQuiet() == 0) return;
+    const std::string fsid = RcFactionSid(RrFactionOfWm(wm));
+    unsigned int counter = 0;
+    double clock = 0.0;
+    if (fsid.empty() || RcWarCounterPod(wm, &counter) != 1 || RrNowPod(&clock) != 1) return;
+    g_rcLoadDone[wm] = 1;
+    std::map<std::string, int> matched;
+    for (std::map<void*, RcCamp>::const_iterator c = g_rcCamp.begin(); c != g_rcCamp.end(); ++c) if (c->second.wm == wm) matched[c->second.id] = 1;   /* running here already (a check run again after a link): never closed */
+    for (int i = 0; i < w.n; ++i)
+    {
+        void* camp = w.camps[i];
+        if (!RaidPtrOk(camp) || g_rcCamp.find(camp) != g_rcCamp.end() || coop::StoreRaidCampBorrowed(camp) != 0) continue;
+        unsigned int serial = 0; void* k = 0; void* tf = 0; int ph = 0; double a = 0.0, b = 0.0;
+        if (RcCampRawPod(camp, &serial, &k, &tf, &ph, &a, &b) != 1) continue;
+        std::string best; unsigned long long bestRaw = 0;   /* this game's record of (faction, number): the latest start hour at or before the clock (fold C) */
+        for (std::map<std::string, RcRow>::const_iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+        {
+            int st = -1; unsigned int sn = 0; unsigned long long raw = 0; std::string f;
+            if (raidcamprec::RaidCampIdParse(it->first, &st, &sn, &raw, &f) == 0 || st != me || sn != serial || f != fsid) continue;
+            if (raidcamprec::RcStartedByClock(raidcamprec::RcRawD(raw), clock) == 0) continue;   /* started after the loaded clock: dead before a crash */
+            if (best.empty() || raidcamprec::RcRawD(raw) > raidcamprec::RcRawD(bestRaw)) { best = it->first; bestRaw = raw; }
+        }
+        const raidcamprec::RaidCampRec* v = best.empty() ? 0 : RcViewOf(best);
+        const int d = raidcamprec::RcLoadDecide(v != 0 ? 1 : 0, v != 0 ? raidcamprec::RcLive(*v) : 0, (v != 0 && v->writerSlot == me) ? 1 : 0);
+        if (d == raidcamprec::kLdHold)
+        {
+            ++g_rcHeld;
+            matched[best] = 1;
+            static swlogbudget::Gate s_g;
+            RcLog(s_g, "[RAIDREC] held", "held", best, v, std::string("- a campaign of the save that the world server marks ") + (raidcamprec::RcLive(*v) == 0 ? "over" : "written by another game"));
+            if (orig_rcRemove != 0 && RcListed(wm, camp) != 0) { orig_rcRemove(wm, camp); ++g_rcRemoved; }
+            continue;
+        }
+        const std::string id = d == raidcamprec::kLdKeep ? best : raidcamprec::MakeRaidCampId(me, serial, raidcamprec::RcDRaw(clock), fsid);
+        if (id.empty()) continue;
+        matched[id] = 1;
+        RcCamp c; c.id = id; c.wm = wm;
+        g_rcCamp[camp] = c;
+        ++g_rcAdopted;
+        RcWriteCamp(camp, d == raidcamprec::kLdKeep ? "load keep" : "claim (a campaign of the save with no record)");
+    }
+    /* this game's live records of these raiders whose campaign is not here any more: lost (made after the save that was loaded, or
+       ended without its write) - closed */
+    for (std::map<std::string, RcRow>::iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+    {
+        const raidcamprec::RaidCampRec* v = raidcamprec::RcView(it->second.k);
+        if (v == 0 || v->faction != fsid || raidcamprec::RcCloseAtLoad(raidcamprec::RcLive(*v), v->starterSlot == me ? 1 : 0, v->writerSlot == me ? 1 : 0, matched.find(it->first) != matched.end() ? 1 : 0) == 0) continue;
+        raidcamprec::RaidCampRec r = *v; r.phase = raidcamprec::kPhOver;
+        const int dead = raidcamprec::RcStartedByClock(raidcamprec::RcRawD(v->startRaw), clock) == 0 ? 1 : 0;
+        const int lost = raidcamprec::RcLostAtLoad(1, 1, 1, v->serial, counter);
+        raidcamprec::RcQueue(&it->second.k, r);
+        ++g_rcClosedLost;
+        static swlogbudget::Gate s_g;
+        RcLog(s_g, "[RAIDREC] closed", "write", it->first, &r, std::string("- closed at load: ") + (dead != 0 ? "a dead pre-crash record (started after the loaded clock " + RrH(clock) + ")" : lost != 0 ? std::string("made after the loaded save (its number is at or above the reloaded counter)") : std::string("the save does not hold its campaign")));
+        RcPump(it->first);
+    }
+}
+/* T-1555 re-check fold: 1 = slot's game is connected (on this link's PLAYERS roster at any stage) or not known (no roster) - a
+   stand-in close is sent only on a known absence; the world server checks again (its own connections) */
+static int RcStarterPresent(int slot)
+{
+    if (coop::StoreRosterSlotInWorld(slot) < 0) return 1;
+    return coop::StoreRosterOpOf(slot) >= 0 ? 1 : 0;
+}
+/* ---- once a second on the war-manager update: unanswered writes, unsent writes, and the stand-in close (T-1555 re-check fold: a
+   stand-in record of this game's player's base whose starter's game is not connected is closed here - tried again each minute while
+   the world server refuses it) ---- */
+static void RcStep()
+{
+    const DWORD t = ::GetTickCount();
+    const int me = coop::MySlotForWire();
+    if (g_rcOn == 0 || me < 0 || t - g_rcStepAt < 1000) return;
+    g_rcStepAt = t;
+    const int allIn = StoreRecordsAllInQuiet() != 0 ? 1 : 0;
+    for (std::map<std::string, RcRow>::iterator it = g_rcRec.begin(); it != g_rcRec.end(); ++it)
+    {
+        raidcamprec::RcKeep& k = it->second.k;
+        if (raidcamprec::RcInFlightTimedOut(k, RrNowMs()) != 0) raidcamprec::RcGiveUpInFlight(&k);
+        if (k.pending != 0) { RcPump(it->first); continue; }
+        const raidcamprec::RaidCampRec* v = k.inflight == 0 ? raidcamprec::RcView(k) : 0;
+        if (allIn == 0 || v == 0 || v->targetOwner != me || v->starterSlot == me || (it->second.closeTried != 0 && t - it->second.closeAt < 60000)) continue;
+        raidcamprec::RaidCampRec r;
+        if (raidcamprec::RcOwnerCloseWrite(*v, me, RcStarterPresent(v->starterSlot), &r) == 0) continue;
+        it->second.closeTried = 1; it->second.closeAt = t;
+        raidcamprec::RcQueue(&k, r);
+        ++g_rcOwnerCloses;
+        static swlogbudget::Gate s_g;
+        SW_RATELOG(s_g, "[RAIDREC] closed", LogKeyOf(it->first), 0, "[RAIDREC] closed stand-in " + it->first + " by target owner (starter absent) - starter slot " + N((long long)v->starterSlot)
+                   + ", this game slot " + N((long long)me) + ", " + v->faction + " -> " + v->target + "; the world server judges it (refused while the starter is connected)");
+        RcPump(it->first);
+    }
+}
+std::string RaidCampStatus()
+{
+    return " raidCamp[on,records,running,claims,startsSkipped,startsLater,writes,notSent,refused,removed,held,adopted,closedLost,arrived,bad,unread,ownerCloses]=" + N((long long)g_rcOn) + "," + N((long long)g_rcRec.size())
+           + "," + N((long long)g_rcCamp.size()) + "," + N(g_rcClaims) + "," + N(g_rcStartsSkipped) + "," + N(g_rcStartsLater) + "," + N(g_rcWrites) + "," + N(g_rcNotSent) + "," + N(g_rcRefusedN) + "," + N(g_rcRemoved)
+           + "," + N(g_rcHeld) + "," + N(g_rcAdopted) + "," + N(g_rcClosedLost) + "," + N(g_rcArrived) + "," + N(g_rcBad) + "," + N(g_rcUnread) + "," + N(g_rcOwnerCloses);
+}
+static void RaidCampInstall(uintptr_t base)
+{
+    if (kWarCampaignStartRva == 0 || kRcUpdateRva == 0 || kRcRemoveRva == 0 || kRcJoinRva == 0 || kRcDropRva == 0)
+    { ErrorLog("[RAIDREC] not installed: an address row is unbound (WarCampaignStart / WarCampaignUpdate / WarCampaignRemove / RaidCampaignJoin / RaidCampaignDrop) - raid campaigns are not kept on the world server"); return; }
+    if (coop::AddHook((void*)(base + kRcRemoveRva), (void*)&RcRemoveDetour, (void**)&orig_rcRemove) != coop::SUCCESS
+        || coop::AddHook((void*)(base + kRcUpdateRva), (void*)&RcUpdateDetour, (void**)&orig_rcUpdate) != coop::SUCCESS
+        || coop::AddHook((void*)(base + kRcJoinRva), (void*)&RcJoinDetour, (void**)&orig_rcJoin) != coop::SUCCESS
+        || coop::AddHook((void*)(base + kRcDropRva), (void*)&RcDropDetour, (void**)&orig_rcDrop) != coop::SUCCESS
+        || coop::AddHook((void*)(base + kWarCampaignStartRva), (void*)&RcStartDetour, (void**)&orig_rcStart) != coop::SUCCESS)
+    { ErrorLog("[RAIDREC] not installed: a hook failed - raid campaigns are not kept on the world server (the hooks that went in pass every call through)"); return; }
+    g_rcOn = 1;
+    DebugLog("[RAIDREC] installed: start exe+0x" + RrHex(kWarCampaignStartRva) + ", update exe+0x" + RrHex(kRcUpdateRva) + ", removal exe+0x" + RrHex(kRcRemoveRva)
+             + ", join exe+0x" + RrHex(kRcJoinRva) + ", take-out exe+0x" + RrHex(kRcDropRva) + " - each raid campaign is claimed on the world server at its start and written at each change");
+}
+/* T-1497 fix 2 review fold 1 (HIGH-1, owner rule 1577 c): 1 = this game covers at least one of owner slot's bases NOW - raidroll::Covers
+   == kCoverYes at a base town's centre (this game holds its area, a team member is within 2500, the owner offline): the same test the
+   roll's town cut makes (RrCoverTown). Every base town here is listed at most once a second (BdStandInBasesPod walks the world's towns),
+   each owner's answer kept a second. MAIN THREAD. */
+static int RrCoversOwner(int slot)
+{
+    const DWORD nowMs = ::GetTickCount();
+    std::map<int, RrCoverMemo>::iterator m = g_rrCover.find(slot);
+    if (m != g_rrCover.end() && nowMs - m->second.at < 1000) return m->second.any;
+    if (g_rrBasesOnce == 0 || nowMs - g_rrBasesAt >= 1000)
+    {
+        int lost = 0;
+        const int n = BdStandInBasesPod(g_rrBx, g_rrBz, g_rrBr, g_rrBs, kRrBasesMax, &lost);
+        g_rrBn = n < 0 ? 0 : n; g_rrBasesAt = nowMs; g_rrBasesOnce = 1;
+        g_rrBasesLeftOut = lost; if (lost > g_rrBasesLeftOutMax) g_rrBasesLeftOutMax = lost;   /* review fold 2: base towns past kRrBasesMax are not seen by the cover test */
+    }
+    RrSpotsRead();
+    const int me = coop::MySlotForWire();
+    const int same = coop::TeamSameAnyThread(me, slot) ? 1 : 0, inWorld = coop::StoreRosterSlotInWorld(slot);
+    int any = 0;
+    for (int k = 0; k < g_rrBn && any == 0; ++k)
+    {
+        if (g_rrBs[k] != slot) continue;
+        const float pos[4] = { g_rrBx[k], 0.0f, g_rrBz[k], 0.0f };
+        const int holder = coop::AreaHolderSlotTS(coop::SectorOf(pos[0], pos[2]));
+        if (raidroll::Covers(slot, me, same, inWorld, holder, RrTeamNear(pos, slot)) == raidroll::kCoverYes) any = 1;
+    }
+    RrCoverMemo c; c.at = nowMs; c.any = any;
+    g_rrCover[slot] = c;
+    return any;
+}
+/* this war manager's roll for every offline teammate whose timer (its world-server record, T-1497 fix 2) is due - review fold 1: the
+   step and its write only on a game that covers one of the owner's bases (raidrollrec.h RrGate); the cheap tests first, the strings only
+   when acting */
 static void RrRollFor(void* wm, void* raiders, const RrWar& w, double now)
 {
     void* facs[kRrOwnersMax]; int slots[kRrOwnersMax];
@@ -6561,19 +7180,75 @@ static void RrRollFor(void* wm, void* raiders, const RrWar& w, double now)
         if (s == me || !coop::TeamSameAnyThread(me, s)) continue;
         const int inWorld = coop::StoreRosterSlotInWorld(s);
         if (inWorld != 0) { if (inWorld == 1) ++g_rrOwnerOnline; continue; }   /* online: the owner's engine rolls; unknown: nobody */
-        RrTimer* t = 0;
-        for (size_t k = 0; k < g_rrTimers.size(); ++k) if (g_rrTimers[k].wm == wm && g_rrTimers[k].slot == s) t = &g_rrTimers[k];
-        if (raidroll::RollDue(t != 0 ? 1 : 0, t != 0 ? t->next : 0.0, now) == 0) continue;
-        if (t == 0) { RrTimer nt; nt.wm = wm; nt.slot = s; nt.next = 0.0; g_rrTimers.push_back(nt); t = &g_rrTimers.back(); }
-        t->next = now + raidroll::kRollHours;
+        const RrIdRow* idr = RrRecIdFor(wm, raiders, s);
+        if (idr == 0) { ++g_rrRecNoId; continue; }
+        RrRecRow& R = g_rrRec[idr->id];
+        if (StoreRecordsAllInQuiet() == 0) { if (R.asked == 0) { R.asked = 1; ++g_rrRecAsked; } continue; }   /* the record (or its absence) is not known yet: nothing rolled */
+        if (R.judged == 0) { R.judged = 1; if (R.k.have != 0) ++g_rrRecKnown; else ++g_rrRecAbsent; }
+        if (R.k.notWriter != 0 && (R.holdTeamMe != coop::TeamNoOfSlotAnyThread(me) || R.holdTeamOwner != coop::TeamNoOfSlotAnyThread(s) || raidrollrec::RrHoldTimedOut(R.k, RrNowMs())))
+        {   /* the team table changed since the writer refusal, or kRrHoldMs passed (review fold 2): the hold ends, the kept write is tried again */
+            raidrollrec::RrHoldEnd(&R.k); R.holdSaid = 0; ++g_rrRecHoldReleased;
+            RrRecLine("[RAIDROLL] record " + idr->id + ": writer hold ended (team table changed or " + N(raidrollrec::kRrHoldMs / 1000) + " s passed) - the kept write is tried again");
+        }
+        if (raidrollrec::RrInFlightTimedOut(R.k, RrNowMs()))
+        {   /* review fold 3: no answer for 60 s (the world server can drop a write unanswered) - given up as at a new link: sent again */
+            const int g = raidrollrec::RrGiveUpInFlight(&R.k);
+            ++g_rrRecInFlightTimedOut;
+            if (g == 2) ++g_rrClaimLapsed;
+            RrRecLine("[RAIDROLL] record " + idr->id + ": write gen=" + N((long long)R.k.r.generation) + " unanswered for " + N(raidrollrec::kRrInFlightMs / 1000) + " s - given up"
+                      + (g == 2 ? std::string(" (a claim: it lapses, no roll)") : std::string()) + "; sent again at the next covering update");
+        }
+        const int step = raidrollrec::RrStep(R.k.have, R.k.have != 0 ? R.k.r.next : 0.0, now, raidroll::kRollHours);
+        int gate = raidrollrec::RrGateKeep(1, R.k, step, 1);
+        if (gate == raidrollrec::kRgAct) gate = raidrollrec::RrGateKeep(1, R.k, step, RrCoversOwner(s));   /* the cover read only when there is something to do */
+        if (gate == raidrollrec::kRgNotWriter) { if (R.holdSaid == 0) { R.holdSaid = 1; ++g_rrRecHeld; } continue; }
+        if (gate == raidrollrec::kRgNotCovering) { if (R.ncSaid == 0) { R.ncSaid = 1; ++g_rrRecNotCovering; } continue; }
+        const std::string& id = idr->id;
+        const std::string& fsid = idr->fsid;
+        if (gate == raidrollrec::kRgClaimRoll)
+        {   /* review fold 2: the world server accepted this game's claim of the due - the roll is made now, when this game still covers the
+               owner's base and the base is not busy; else the claim lapses (the timer stays moved, no roll) */
+            raidrollrec::RrClaimTake(&R.k);
+            int busyNow = 0;
+            for (int c = 0; c < w.n; ++c) if (raidroll::BusyFor(RrCampSlot(w.tfac[c]), s) != 0) busyNow = 1;
+            if (RcBusyFor(fsid, s) != 0) busyNow = 1;   /* T-1555 (step 4): a live raid campaign record of these raiders at the base - any game's */
+            const int covNow = RrCoversOwner(s);
+            if (covNow == 0 || busyNow != 0)
+            {
+                ++g_rrClaimLapsed;
+                RrRecLine("[RAIDROLL] record " + id + ": claim accepted -> NOT rolled (" + (covNow == 0 ? "this game no longer covers the owner's base" : "a raid on the base waits or runs") + ") - the claim lapses, next=" + RrH(R.k.r.next));
+                continue;
+            }
+            ++g_rrRolls; ++g_rrClaimRolled;
+            std::string line;
+            raidrollrec::RaidRollRec work = R.k.r;   /* the stamps the roll reads and moves */
+            int moved = 0;
+            const int rc = RrRollOne(wm, idr->f, facs[i], s, 0, 0, &line, &work, &moved);
+            if (!line.empty()) DebugLog(line);
+            if (moved != 0) RrRecSend(id, R, s, fsid, R.k.r.next, &work, "claim accepted -> rolled (code " + N((long long)rc) + "): the repeat stamp it moved");
+            else RrRecLine("[RAIDROLL] record " + id + ": claim accepted -> rolled (code " + N((long long)rc) + "), no repeat stamp moved - nothing more written");
+            continue;
+        }
+        if (gate != raidrollrec::kRgAct) continue;
+        R.ncSaid = 0;
+        if (step == raidrollrec::kRsWait || step == raidrollrec::kRsNoClock)
+        {   /* only this game's kept write to send again (LOW-1) */
+            if (R.k.inflight == 0 && RrRecSend(id, R, s, fsid, R.k.r.next, &R.k.r, "this game's kept write sent again", 1) != 0) ++g_rrRecResent;
+            continue;
+        }
+        int writes = 0, rolls = 0;
+        const double was = R.k.have != 0 ? R.k.r.next : 0.0;
+        const double next = raidrollrec::RrStepNext(step, was, now, (double)RrRand01(), &writes, &rolls, raidroll::kRollHours);
+        if (step == raidrollrec::kRsNew) { ++g_rrRecStagger; RrRecSend(id, R, s, fsid, next, 0, "none -> staggered next=" + RrH(next) + " (now " + RrH(now) + ")"); continue; }
+        if (step == raidrollrec::kRsMissed) { ++g_rrRecStagger; RrRecSend(id, R, s, fsid, next, 0, "missed " + N((long long)raidrollrec::RrMissedPeriods(was, now, raidroll::kRollHours)) + " periods -> staggered next=" + RrH(next) + " (was " + RrH(was) + ", now " + RrH(now) + ")"); continue; }
+        if (step == raidrollrec::kRsClockBack) { ++g_rrRecClockBack; RrRecSend(id, R, s, fsid, next, 0, "clock back -> rewritten next=" + RrH(next) + " (was " + RrH(was) + ", now " + RrH(now) + ")"); continue; }
+        /* due: the timer moves BEFORE the busy test (as the engine's decomp_9ca440:180-185); one write per roll */
         int busy = 0;
         for (int c = 0; c < w.n; ++c) if (raidroll::BusyFor(RrCampSlot(w.tfac[c]), s) != 0) busy = 1;   /* M2: the roller's own or a borrowed one */
-        if (busy != 0) { ++g_rrBusy; continue; }
-        ++g_rrRolls;
-        std::string line;
-        if (raiders == 0) raiders = RrRaidersOfWm(wm);
-        RrRollOne(wm, raiders, facs[i], s, 0, 0, &line);
-        if (!line.empty()) DebugLog(line);
+        if (RcBusyFor(fsid, s) != 0) busy = 1;   /* T-1555 (step 4): a live raid campaign record of these raiders at the base - any game's */
+        if (busy != 0) { ++g_rrBusy; RrRecSend(id, R, s, fsid, next, 0, "due, busy (a raid on the base waits or runs) - not rolled, next=" + RrH(next)); continue; }
+        /* review fold 2 (manager's design): CLAIM THE TIMER FIRST - the roll is made only once the world server accepted this write */
+        RrRecSend(id, R, s, fsid, next, 0, "due -> claimed next=" + RrH(next) + " (the roll waits for the world server's acceptance)", 0, 1);
     }
 }
 static void* RrRaidersOfWm(void* wm);   /* below */
@@ -6587,6 +7262,10 @@ static void detour_rrWarUpdate(void* wm)
     RrWar w; std::memset(&w, 0, sizeof(w));
     double now = 0.0;
     if (RrWarReadPod(wm, &w) != 1 || w.kinds == 0 || RrNowPod(&now) != 1) { orig_rrWarUpdate(wm); return; }
+    /* 0. T-1555: the load check of this war manager's campaigns (once per world, before the engine's update) and the records' step */
+    RcLoadCheck(wm, w);
+    RcStep();
+    if (RrWarReadPod(wm, &w) != 1) { orig_rrWarUpdate(wm); return; }   /* a held campaign left the list */
     /* 1. the engine's own roll keeps its rate: roller campaigns out of its running list when they alone would stop a due roll */
     void* hidden[kRrCampsMax]; int nh = 0, others = 0;
     for (int c = 0; c < w.n; ++c) { if (RrCampIsRoller(w.camps[c], w.tfac[c], 0) != 0) hidden[nh++] = w.camps[c]; else ++others; }
@@ -6625,13 +7304,158 @@ static void* RrRaidersOfWm(void* wm)
     __except (EXCEPTION_EXECUTE_HANDLER) {}
     return 0;
 }
+std::string RaidCampStatus();   /* T-1555: above */
 std::string RaidRollStatus()
 {
-    return "rrHooked[war,towns]=" + N((long long)g_rrHooked[0]) + "," + N((long long)g_rrHooked[1])
+    return RaidCampStatus().substr(1) + " rrHooked[war,towns]=" + N((long long)g_rrHooked[0]) + "," + N((long long)g_rrHooked[1])
            + " raidRoll[rolls,noTarget,noPick,busy,started,notStarted,ownerOnline]=" + N(g_rrRolls) + "," + N(g_rrNoTargets) + "," + N(g_rrNoPick) + "," + N(g_rrBusy) + "," + N(g_rrStarted) + "," + N(g_rrNotStarted) + "," + N(g_rrOwnerOnline)
            + " raidRollTowns[kept,cut]=" + N(g_rrTownsKept) + "," + N(g_rrTownsCut)
            + " raidRollHide[hidden,backFail]=" + N(g_rrHidden) + "," + N(g_rrBackFail) + " raidRollFaults=" + N(g_rrFaults)
-           + " raidRollOffMain=" + N((long long)::InterlockedCompareExchange64(&g_rrOffMain, 0, 0));
+           + " raidRollOffMain=" + N((long long)::InterlockedCompareExchange64(&g_rrOffMain, 0, 0))
+           + " raidRec[asked,known,absent,written,accepted,refused,stagger,clockBack,notCovering,held,resent]=" + N(g_rrRecAsked) + "," + N(g_rrRecKnown) + "," + N(g_rrRecAbsent) + "," + N(g_rrRecWritten) + "," + N(g_rrRecAccepted) + "," + N(g_rrRecRefused) + "," + N(g_rrRecStagger) + "," + N(g_rrRecClockBack) + "," + N(g_rrRecNotCovering) + "," + N(g_rrRecHeld) + "," + N(g_rrRecResent)
+           + " claim[sent,accepted,refused,rolled,lapsed]=" + N(g_rrClaimSent) + "," + N(g_rrClaimAccepted) + "," + N(g_rrClaimRefused) + "," + N(g_rrClaimRolled) + "," + N(g_rrClaimLapsed)
+           + " raidRecFold2[holdReleased,stopped,stale,basesLeftOut,basesLeftOutMax,inFlightTimedOut]=" + N(g_rrRecHoldReleased) + "," + N(g_rrRecStopped) + "," + N(g_rrRecStale) + "," + N(g_rrBasesLeftOut) + "," + N(g_rrBasesLeftOutMax) + "," + N(g_rrRecInFlightTimedOut)
+           + " raidRecMore[arrived,older,bad,notSent,noId,noKindSid,linkGaveUp,records,lines,linesDropped]=" + N(g_rrRecArrived) + "," + N(g_rrRecOlder) + "," + N(g_rrRecBad) + "," + N(g_rrRecNotSent) + "," + N(g_rrRecNoId) + "," + N(g_rrRecNoKindSid) + "," + N(g_rrRecLinkGaveUp) + "," + N((long long)g_rrRec.size()) + "," + N(g_rrRecLines) + "," + N(g_rrRecLinesDropped);
+}
+/* T-1497 fix 2: a raid roller record from the world server (store.cpp ApplyRemoteRecord; a stored record, live or sent back with a
+   refusal). It becomes the accepted record when newer, and the working one unless this game's newer write is in flight
+   (raidrollrec.h RrOnArrive). MAIN THREAD (the link's drain). */
+void RaidRollRecArrive(const std::string& id, const std::vector<char>& bytes)
+{
+    raidrollrec::RaidRollRec r;
+    const int d = bytes.empty() ? raidrollrec::kRrShort : raidrollrec::DecodeRaidRollRec(&bytes[0], bytes.size(), &r);
+    if (d != raidrollrec::kRrOk || raidrollrec::MakeRaidRollId(r.ownerSlot, r.faction) != id)
+    {
+        ++g_rrRecBad;
+        RrRecLine("[RAIDROLL] record " + id + " received but NOT kept: " + (d != raidrollrec::kRrOk ? std::string(raidrollrec::RaidRollDecodeWhy(d)) : std::string("its owner and faction name another record")));
+        return;
+    }
+    ++g_rrRecArrived;
+    RrRecRow& R = g_rrRec[id];
+    const int claimWas = R.k.claim;
+    if (raidrollrec::RrOnArrive(&R.k, r) == 0) { ++g_rrRecOlder; return; }
+    if (claimWas == raidrollrec::kClaimSent && R.k.claim == raidrollrec::kClaimAccepted) { ++g_rrClaimAccepted; RrRecLine("[RAIDROLL] record " + id + ": claim accepted (its record came back) - the roll is made at this war manager's next update"); }
+    else if (claimWas != raidrollrec::kClaimNone && R.k.claim == raidrollrec::kClaimNone)
+    {   /* review fold 3: another game's record overtook this game's claim (sent, or accepted and its roll still owed) - no roll */
+        ++g_rrClaimLapsed;
+        RrRecLine("[RAIDROLL] record " + id + ": claim " + (claimWas == raidrollrec::kClaimAccepted ? "accepted" : "sent") + " -> NOT rolled: another game's record (gen " + N((long long)r.generation) + ", writer " + N((long long)r.writerSlot) + ") came after it - the claim lapses");
+    }
+}
+/* T-1497 fix 2: a new link's WELCOME (store.cpp, beside TownTimeLinkNew): a write sent before the link dropped may never be answered -
+   kept as the floor and written again (raidrollrec.h RrOnLinkNew; a claim in flight never rolls); a writer hold ends. MAIN THREAD. */
+void RaidRollRecLinkNew()
+{
+    for (std::map<std::string, RrRecRow>::iterator t = g_rrRec.begin(); t != g_rrRec.end(); ++t)
+    {
+        if (raidrollrec::RrOnLinkNew(&t->second.k) != 0) ++g_rrRecLinkGaveUp;
+        if (raidrollrec::RrHoldEnd(&t->second.k) != 0) { t->second.holdSaid = 0; ++g_rrRecHoldReleased; }   /* review fold 2: a writer hold ends at a new link */
+    }
+}
+/* T-1497 fix 2: the world server stored this game's write sent with `stamp` (store.cpp's RECORD echo): the accepted record now */
+void RaidRollRecEcho(const std::string& id, int hasStamp, long long stamp)
+{
+    if (hasStamp == 0) return;
+    std::map<std::string, RrRecRow>::iterator t = g_rrRec.find(id);
+    if (t == g_rrRec.end()) return;
+    const int was = t->second.k.inflight;
+    const int claim = raidrollrec::RrOnEcho(&t->second.k, stamp);
+    if (was != 0 && t->second.k.inflight == 0) ++g_rrRecAccepted;
+    if (claim != 0) { ++g_rrClaimAccepted; RrRecLine("[RAIDROLL] record " + id + ": claim accepted (gen " + N((long long)t->second.k.r.generation) + ") - the roll is made at this war manager's next update"); }
+}
+/* T-1497 fix 2: the world server refused this game's write (items.cpp BoxRefuseArrive). Review fold 1 / 2: this game's write stays the
+   working record (the floor: its moved next and stamps), whatever the class - an older / same-generation refusal is written again above
+   the stored generation (the stored record comes with it); a writer / not-writer refusal holds the game (until a record, a team table
+   change, a new link or 60 s); any other reason stops the record's writes (one error line). A refused claim never rolls. A refusal that
+   does not answer this row's write in flight is stale and ignored. */
+void RaidRollRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen)
+{
+    std::map<std::string, RrRecRow>::iterator t = g_rrRec.find(id);
+    if (t == g_rrRec.end()) { ++g_rrRecStale; return; }   /* no write of this game's for it (e.g. another world's, after a teardown) */
+    RrRecRow& R = t->second;
+    const int wasClaim = R.k.claim == raidrollrec::kClaimSent ? 1 : 0;
+    const int got = raidrollrec::RrOnRefuse(&R.k, storedGen, sentGen, reason, RrNowMs());
+    if (got == 0) { ++g_rrRecStale; return; }   /* review fold 2: not the answer to this row's write in flight */
+    ++g_rrRecRefused;
+    if (wasClaim != 0) { ++g_rrClaimRefused; RrRecLine("[RAIDROLL] record " + id + ": claim refused -> not rolled (" + coopbrec::BoxRefuseWhy(reason) + ")"); }
+    if (got - 1 == raidrollrec::kRcStop)
+    {   /* review fold 2: a reason that fails the same way every time - nothing more is sent for this record (until a record arrives) */
+        ++g_rrRecStopped;
+        if (R.stopSaid == 0) { R.stopSaid = 1; ErrorLog("[RAIDROLL] ERROR: record " + id + " refused - " + coopbrec::BoxRefuseWhy(reason) + " (stored generation " + N((long long)storedGen) + ", sent " + N((long long)sentGen) + "): no more writes of it until a record of it arrives; its timer is kept here"); }
+        return;
+    }
+    if (got - 1 == raidrollrec::kRcHold)
+    {   /* not a writer of this record: no acting for the owner until a record arrives, the team table changes, a new link or 60 s */
+        int owner = -1; raidrollrec::RaidRollIdParse(id, &owner, 0);
+        R.holdTeamMe = coop::TeamNoOfSlotAnyThread(coop::MySlotForWire()); R.holdTeamOwner = owner >= 0 ? coop::TeamNoOfSlotAnyThread(owner) : 0u; R.holdSaid = 0;
+    }
+    RrRecLine("[RAIDROLL] record " + id + ": refused " + coopbrec::BoxRefuseWhy(reason) + " (stored generation " + N((long long)storedGen) + ", sent " + N((long long)sentGen)
+              + ") - this game's write kept as the floor" + (R.k.have != 0 ? " gen=" + N((long long)R.k.r.generation) + " next=" + RrH(R.k.r.next) : std::string(" (none)"))
+              + (R.k.notWriter != 0 ? "; HELD: no acting for this owner until a record arrives, the team table changes, a new link or " + N(raidrollrec::kRrHoldMs / 1000) + " s" : "; written again at the next step above the stored generation"));
+}
+/* T-1497 fix 2 review fold 1 (MED): the world's teardown (Towns2Teardown): the records, the war-manager / id / cover tables and the base
+   list belong to the world that made them (engine addresses) - the new world's records arrive with its feed. MAIN THREAD. */
+/* T-1555: a raid campaign record from the world server (store.cpp ApplyRemoteRecord; a stored record, live or sent back with a refusal).
+   A campaign this game runs whose record now names another writer, or is over while this game has no write of its own pending, is
+   held back through the engine's own removal. MAIN THREAD (the link's drain). */
+void RaidCampRecArrive(const std::string& id, const std::vector<char>& bytes)
+{
+    raidcamprec::RaidCampRec r;
+    const int d = bytes.empty() ? raidcamprec::kRcShort : raidcamprec::DecodeRaidCampRec(&bytes[0], bytes.size(), &r);
+    if (d != raidcamprec::kRcOk || raidcamprec::RaidCampIdOf(r) != id)
+    {
+        ++g_rcBad;
+        static swlogbudget::Gate s_g;
+        SW_RATELOG(s_g, "[RAIDREC] bad", LogKeyOf(id), 0, "[RAIDREC] refused " + id + " - received but NOT kept: " + (d != raidcamprec::kRcOk ? std::string(raidcamprec::RaidCampDecodeWhy(d)) : std::string("its fields name another record")));
+        return;
+    }
+    ++g_rcArrived;
+    RcRow& R = g_rcRec[id];
+    if (raidcamprec::RcOnArrive(&R.k, r) == 0) return;
+    const int me = coop::MySlotForWire();
+    for (std::map<void*, RcCamp>::iterator c = g_rcCamp.begin(); c != g_rcCamp.end(); ++c)
+    {
+        if (c->second.id != id) continue;
+        if (R.k.pending == 0 && R.k.inflight == 0 && (r.writerSlot != me || raidcamprec::RcLive(r) == 0))
+        { ++g_rcHeld; RcRemoveCamp(c->second.wm, c->first, id, r.writerSlot != me ? "its record is written by another game" : "its record is over"); }
+        break;
+    }
+    if (R.k.pending != 0) RcPump(id);
+}
+/* T-1555: a new link's WELCOME: a write in flight may never be answered - sent again */
+void RaidCampRecLinkNew()
+{
+    for (std::map<std::string, RcRow>::iterator t = g_rcRec.begin(); t != g_rcRec.end(); ++t)
+        if (raidcamprec::RcGiveUpInFlight(&t->second.k) != 0) RcPump(t->first);
+}
+/* T-1555: the world server stored this game's write sent with `stamp`: the accepted record; a newer state waiting is sent now */
+void RaidCampRecEcho(const std::string& id, int hasStamp, long long stamp)
+{
+    std::map<std::string, RcRow>::iterator t = g_rcRec.find(id);
+    if (hasStamp == 0 || t == g_rcRec.end()) return;
+    if (raidcamprec::RcOnEcho(&t->second.k, stamp) != 0 && t->second.k.pending != 0) RcPump(id);
+}
+/* T-1555: the world server refused this game's write: written again above the stored generation, or - the claim lost, another game
+   writes it, or it is over - the campaign goes through the engine's own removal (logged '[RAIDREC] refused .. removed') */
+void RaidCampRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen)
+{
+    std::map<std::string, RcRow>::iterator t = g_rcRec.find(id);
+    if (t == g_rcRec.end()) return;
+    const int cls = raidcamprec::RcOnRefuse(&t->second.k, reason, storedGen, sentGen);
+    if (cls == raidcamprec::kRfStale) return;
+    ++g_rcRefusedN;
+    static swlogbudget::Gate s_g;
+    RcLog(s_g, "[RAIDREC] refused", "refused", id, RcViewOf(id), std::string("- ") + coopbrec::BoxRefuseWhy(reason) + " (" + raidcamprec::RcRefuseClassName(cls) + ", stored gen " + N((long long)storedGen) + ")");
+    if (cls == raidcamprec::kRfResend) { RcPump(id); return; }
+    if (cls != raidcamprec::kRfClaimLost && cls != raidcamprec::kRfForeign) return;
+    for (std::map<void*, RcCamp>::iterator c = g_rcCamp.begin(); c != g_rcCamp.end(); ++c)
+        if (c->second.id == id) { RcRemoveCamp(c->second.wm, c->first, id, cls == raidcamprec::kRfClaimLost ? "the claim was refused: another live raid campaign holds this faction and town" : "another game writes its record, or it is over"); break; }
+}
+/* T-1555: the world's raid campaign tables go with the world (the records come again with the next world's feed) */
+void RaidCampRecTeardown() { g_rcRec.clear(); g_rcCamp.clear(); g_rcLoadDone.clear(); }
+void RaidRollRecTeardown()
+{
+    g_rrRec.clear(); g_rrWmFaction.clear(); g_rrIdCache.clear(); g_rrCover.clear();
+    g_rrBn = 0; g_rrBasesOnce = 0; g_rrBasesAt = 0;
 }
 /* `raidnow roller <faction name> [kind ..]` (TEST-ONLY, T-1122 roller): that raiders' war manager rolls NOW for every offline
    teammate this game covers, through the roller's own road (the finder asked for the stand-in and cut to the covered towns, the
@@ -6672,6 +7496,7 @@ std::string RaidRollLever(const std::string& rest)
         }
         int busy = 0;
         for (int c = 0; c < w.n; ++c) if (raidroll::BusyFor(RrCampSlot(w.tfac[c]), s) != 0) busy = 1;   /* M2: the roller's own or a borrowed one */
+        if (RcBusyFor(RcFactionSid((void*)f), s) != 0) busy = 1;   /* T-1555 (step 4): a live raid campaign record of these raiders at the base - any game's */
         if (busy != 0)
         {
             std::string ph;   /* each campaign aimed at that base: its phase (0 travelling or waiting at the base, 1 its talk / assault, 2 over) */
@@ -6681,8 +7506,23 @@ std::string RaidRollLever(const std::string& rest)
         }
         std::string line;
         ++rolled;
-        if (RrRollOne(wm, f, facs[i], s, 1, &sel, &line) == 1) ++started;
-        if (!line.empty()) DebugLog(line);
+        /* T-1497 fix 2: with the world server's records in, the lever reads and keeps this owner's stamps on the record too (its timer
+           kept; a new record gets the staggered first timer); before they are in it rolls with no stamps and keeps nothing */
+        const RrIdRow* idr = StoreRecordsAllInQuiet() != 0 ? RrRecIdFor(wm, (void*)f, s) : 0;
+        const int recOk = idr != 0 ? 1 : 0;
+        const std::string id = idr != 0 ? idr->id : std::string(), fsid = idr != 0 ? idr->fsid : std::string();
+        raidrollrec::RaidRollRec work;
+        if (recOk != 0 && g_rrRec[id].k.have != 0) work = g_rrRec[id].k.r;
+        int moved = 0;
+        if (RrRollOne(wm, f, facs[i], s, 1, &sel, &line, recOk != 0 ? &work : 0, &moved) == 1) ++started;
+        if (!line.empty()) DebugLog(line + (recOk != 0 ? std::string() : std::string(" - (the raid roller record not known here yet: no stamp read or kept)")));
+        if (recOk != 0 && moved != 0 && g_rrRec[id].k.inflight == 0 && g_rrRec[id].k.claim == raidrollrec::kClaimNone)   /* review fold 2: one write in flight per record; fold 3: an owed roll is not wiped */
+        {
+            RrRecRow& R = g_rrRec[id];
+            double now = -1.0; RrNowPod(&now);
+            const double next = R.k.have != 0 ? R.k.r.next : raidrollrec::RrStaggerNext(now < 0.0 ? 0.0 : now, (double)RrRand01(), raidroll::kRollHours);
+            RrRecSend(id, R, s, fsid, next, &work, "lever roll (TEST-ONLY): a repeat stamp moved, timer kept");
+        }
     }
     if (rolled == 0) DebugLog("[RAIDROLL] lever (TEST-ONLY): raiders '" + name + "' - no offline teammate's base to roll for (" + N((long long)nf) + " player factions known)");
     return "ok raidroll " + name + " rolled " + N((long long)rolled) + " started " + N((long long)started);
@@ -6697,6 +7537,7 @@ void RaidRollInstall(uintptr_t base)
     g_rrHooked[1] = 1;
     if (coop::AddHook((void*)(base + kRrWarUpdateRva), (void*)&detour_rrWarUpdate, (void**)&orig_rrWarUpdate) != coop::SUCCESS) { ErrorLog("[RAIDROLL] partly installed: the war manager hook failed - no roll"); return; }
     g_rrHooked[0] = 1;
+    RaidCampInstall(base);   /* T-1555: raid campaign records (the war manager's update above runs their load check) */
     DebugLog("[RAIDROLL] installed: war manager update exe+0x" + RrHex(kRrWarUpdateRva) + ", town lister exe+0x" + RrHex(kRrTownsOfRva)
              + " - an offline teammate's base is rolled by the game in charge of its area while a team member is within 2500 (owner 1577 c); no call-off - a raid waits at the base as in single player (owner 1579 a)");
 }
@@ -6704,6 +7545,7 @@ void RaidRollInstall(uintptr_t base)
 namespace coop { int TownGenTownSid(void* town, char* out, int cap) { return TownSidPod(town, out, cap); } }
 namespace coop { void TownGenNobodyYetCharacter(int sx, int sy, void* caller) { T1261NobodyYet(3, std::string(), sx, sy, caller); } }   /* see towngen.h */
 namespace coop { int TownGenTownPos(void* town, float* pos) { return (town == 0 || pos == 0) ? 0 : TownPosPod(town, pos); } }   /* see towngen.h */
+namespace coop { int TownGenPlayerPositions(float* x, float* z, int cap, int* over) { int o = 0; const int n = (x == 0 || z == 0 || cap <= 0) ? -1 : T2PlayersBounded(x, z, cap, &o); if (over != 0) *over = o; return n; } }   /* T-1494: see towngen.h */
 namespace coop {
 /* T-4: a town clock record from the world server (store.cpp ApplyRemoteRecord; a stored record, live or sent back with a refusal). It
    becomes the accepted record when newer, and the working one unless this game's newer write is in flight (towntime.h TtOnArrive).
@@ -6881,10 +7723,10 @@ std::string TownTimePeriodCommand(const std::string& args)
     if (h != was)
     {
         ++g_ttPeriodSets;
-        if (g_ttPeriodLines < kTtPeriodLineCap)
+        if (const int sw_qd = QuietLogDecide(&s_rlTtPeriodLines, "[TOWNTIME] TEST-ONLY period", 0, 0))
         {
             ++g_ttPeriodLines;
-            DebugLog("[TOWNTIME] TEST-ONLY period " + TtHours(h) + " h (was " + TtHours(was) + " h): every NEW due on this game is now + " + TtHours(h)
+            RateLogOut(sw_qd, "[TOWNTIME] TEST-ONLY period " + TtHours(h) + " h (was " + TtHours(was) + " h): every NEW due on this game is now + " + TtHours(h)
                      + " h, and a held record due more than one period ahead is rewritten once (the clock-back road) - give both games the same value (line "
                      + N(g_ttPeriodLines) + " of " + N(kTtPeriodLineCap) + ")");
         }

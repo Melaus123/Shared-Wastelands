@@ -52,10 +52,29 @@ std::wstring LogPartPath(int copy, int part);
    log's first line and the bug report's report.txt carry it. */
 const char* LogBuildLabel();
 
-/* QUIET LOGGING (the release build; src/common/logbudget.h). True = write the line in full; when the gate holds back lines, this
-   writes the one count line itself ("<family> [<keyText>]: n more lines like this in the last s s were not written"). ANY
-   THREAD (a gate shared by two threads can only miscount). */
+/* QUIET LOGGING (src/common/logbudget.h: up to 5 full lines per key, one more back every 12 s, then one count line a minute).
+   QuietLogDecide: what to do with one line - kLogGateWrite = write it in full; kLogGateRecord = it is held and its family is one
+   the recent-lines record keeps (src/common/heldlines.h RecordedFamily): build its text and hand it to HeldLineKeep;
+   kLogGateDrop = it is held: build nothing. When the gate holds back lines this writes the one count line itself ("<family>
+   [<keyText>]: n more lines like this in the last s s were not written"). QuietLogPass: the same test, true = write in full (a
+   line it holds is not kept in the record). ANY THREAD (a gate shared by two threads can only miscount). */
+enum { kLogGateDrop = 0, kLogGateWrite = 1, kLogGateRecord = 2 };
+int QuietLogDecide(swlogbudget::Gate* gate, const char* family, unsigned long long key, const char* keyText);
 bool QuietLogPass(swlogbudget::Gate* gate, const char* family, unsigned long long key, const char* keyText);
+/* THE RECENT HELD-BACK LINES (src/common/heldlines.h). HeldLineKeep: one held line's text, kept in memory with its time for 5
+   minutes (8 MB of text at most, the oldest dropped first). LogHeldLinesSection: the newest of them (3 MB at most) written to the
+   end of this launch's log as one section between a header and a footer line, no other thread's line inside it - called once per
+   bug report, before the report reads the log (bugreport.cpp RunJob). CrashLogWriteHeld: the same from inside a crash handler
+   (crashwatch.cpp), once per process, on the full [CRASH] road only: no allocation, no C runtime call, the log lock tried once
+   for the whole section (50 tries with Sleep(1) between: at most about 0.8 s at Windows' default timer tick). LogHeldFields: fields for the [M5] REPORT line - " logHeld=<lines a gate held> logRefilled=<full lines the refill gave
+   back> heldKept=<lines kept> heldDropped=<past 5 min>+<for the memory ceiling> heldBytes=<text kept now> heldSections=<at a
+   bug report>+<at a crash>". ANY THREAD. */
+void HeldLineKeep(const std::string& text);
+void HeldLineKeep(const char* text);
+void HeldLineKeep(const std::wstring& text);
+void LogHeldLinesSection();
+void CrashLogWriteHeld();
+std::string LogHeldFields();
 /* Writes one count line for every key of every gate QuietLogPass has seen that holds lines back (the count since its last line).
    periodic = true: at most once a minute (the soak tick calls it every frame); false: now (before a bug report is packed, and at
    the game's exit), and then also the newest line every SW_CHANGEDN slot held back (T-879). ANY THREAD. */
@@ -98,7 +117,8 @@ bool IntervalLogPass(ChangedLogSlot* slot, unsigned int gapMs, const std::string
 
 /* SW_DEVLOG(msg): a test probe's line, compiled into the DEV build only - in the release build neither the line nor its text
    is built. SW_QUIETLOG(gate, family, key, keyText, msg): a repeating line - every line in the DEV build; in the release build
-   the first few per key in full, then one count line per minute (QuietLogPass); the text is built only for a line written.
+   up to 5 per key a minute in full, then one count line per minute (QuietLogDecide); the text is built only for a line written
+   or for a held line the recent-lines record keeps.
    SW_DEVLOG_OR_FAIL(failed, msg): a probe line that also reports a failure or a refusal - every line in the DEV build; in the
    release build written whenever `failed` is true (a failure is never a DEV-only line), its text built only then. */
 #ifdef SW_DEV_BUILD
@@ -108,8 +128,59 @@ bool IntervalLogPass(ChangedLogSlot* slot, unsigned int gapMs, const std::string
 #else
 #define SW_DEVLOG(msg) ((void)0)
 #define SW_DEVLOG_OR_FAIL(failed, msg) do { if (failed) DebugLog(msg); } while (0)
-#define SW_QUIETLOG(gate, family, key, keyText, msg) do { if (QuietLogPass(&(gate), (family), (key), (keyText))) DebugLog(msg); } while (0)
+#define SW_QUIETLOG(gate, family, key, keyText, msg) do { const int sw_gate_ = QuietLogDecide(&(gate), (family), (key), (keyText)); \
+    if (sw_gate_ == kLogGateWrite) DebugLog(msg); else if (sw_gate_ == kLogGateRecord) HeldLineKeep(msg); } while (0)
 #endif
+
+/* SW_RATELOG(gate, family, key, keyText, msg): a repeating line held to about 5 full lines per key a minute, in BOTH builds (the
+   gate of SW_QUIETLOG: up to 5 full lines per key, one more back every 12 s, then one count line a minute). A held line of a
+   recorded family (src/common/heldlines.h RecordedFamily) has its text built and kept in the recent-lines record; a held line of
+   any other family has no text built. `gate`: a static swlogbudget::Gate of the call site's own (zeroed data, one per site);
+   `family`: a literal starting with the line's tag ("[K2] knock"); `key`: 0 for one count for the whole site, or a number or
+   swlogbudget::KeyOf(text) to give each thing its own lines (`keyText` names it in the count line, or 0; SW_UIDKEY when the key
+   is a character's uid: the count line says uid=<decimal>, as the site's own lines do).
+   A site with a cap for the whole run converts like this:
+       static unsigned int s_n = 0;   ...   if (++s_n <= 16) DebugLog("[K2] knock " + ...);
+   becomes
+       static swlogbudget::Gate s_qK2Knock;   ...   SW_RATELOG(s_qK2Knock, "[K2] knock", 0, 0, "[K2] knock " + ...);
+   A site that builds its text in several statements, or writes with ErrorLog, uses the function form:
+       const int d = QuietLogDecide(&s_qK2Knock, "[K2] knock", 0, 0);
+       if (d != kLogGateDrop) { std::string t = ...; if (d == kLogGateWrite) ErrorLog(t); else HeldLineKeep(t); }
+   A counter the site also prints elsewhere (a REPORT field) stays and still counts every line; only the write goes through the
+   gate. A site whose line is a test probe's (SW_DEVLOG) stays as it is. */
+#define SW_UIDKEY "\x01uid"   /* keyText: the key is a character's uid (swlogbudget::kUidMark) */
+#define SW_RATELOG(gate, family, key, keyText, msg) do { const int sw_gate_ = QuietLogDecide(&(gate), (family), (key), (keyText)); \
+    if (sw_gate_ == kLogGateWrite) DebugLog(msg); else if (sw_gate_ == kLogGateRecord) HeldLineKeep(msg); } while (0)
+
+/* T-1546 d - the helpers of a converted site that decides once and writes later. RateLogOut / RateLogErr(d, text): the write of a
+   line QuietLogDecide answered `d` for - kLogGateWrite: written in full (DebugLog / ErrorLog); kLogGateRecord: kept in the
+   recent-lines record (HeldLineKeep); kLogGateDrop: nothing. A site with a limit for the whole run converts the same way when its
+   test and its write are apart:
+       if (++s_n <= 16) { ...; DebugLog(t); }   becomes   if (const int sw_qd = QuietLogDecide(&s_q, "[K2] knock", 0, 0)) { ...; RateLogOut(sw_qd, t); }
+   LogKeyOf / LogKeyText: a gate key and its count-line name from a text subject (a box key, an area, a town id). LogKindKey: the
+   key of a line handed over as text alone (a file's shared line writer): its words up to the first digit, quote, '=' or '('
+   after its tag, so each kind of line has its own lines a minute. ANY THREAD. */
+inline void RateLogOut(int d, const std::string& t) { if (d == kLogGateWrite) DebugLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline void RateLogOut(int d, const char* t) { if (d == kLogGateWrite) DebugLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline void RateLogOut(int d, const std::wstring& t) { if (d == kLogGateWrite) DebugLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline void RateLogErr(int d, const std::string& t) { if (d == kLogGateWrite) ErrorLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline void RateLogErr(int d, const char* t) { if (d == kLogGateWrite) ErrorLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline void RateLogErr(int d, const std::wstring& t) { if (d == kLogGateWrite) ErrorLog(t); else if (d == kLogGateRecord) HeldLineKeep(t); }
+inline unsigned long long LogKeyOf(const std::string& s) { return swlogbudget::KeyOf(s.c_str()); }
+inline unsigned long long LogKeyOf(const char* s) { return swlogbudget::KeyOf(s); }
+inline const char* LogKeyText(const std::string& s) { return s.c_str(); }
+inline const char* LogKeyText(const char* s) { return s; }
+inline unsigned long long LogKindKey(const char* text)
+{
+    if (text == 0 || text[0] == 0) return 0;
+    const char* p = text;
+    if (*p == '[') { while (*p != 0 && *p != ']') ++p; }
+    while (*p != 0 && !(*p >= '0' && *p <= '9') && *p != '\'' && *p != '"' && *p != '=' && *p != '(') ++p;
+    unsigned long long h = 1469598103934665603ull;
+    for (const unsigned char* q = (const unsigned char*)text; q < (const unsigned char*)p; ++q) { h ^= *q; h *= 1099511628211ull; }
+    return h == 0 ? 1 : h;
+}
+inline unsigned long long LogKindKey(const std::string& text) { return LogKindKey(text.c_str()); }
 
 /* T-910 - SW_FIRSTLOG(counter, n, msg): a repeating line whose count is on a REPORT line already - every line in the DEV build; in
    the release build the first n (swlogbudget::FirstLines on `counter`, an unsigned int the caller keeps), then none. SW_FIRSTN(counter,

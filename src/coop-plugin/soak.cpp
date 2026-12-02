@@ -822,6 +822,7 @@ void ReportSoak()
              + " pausedTotal=" + N((g_pausedTotalMs
                                     + (g_pauseTiming ? ElapsedMs() - g_pausedSinceMs : 0)) / 1000)
              + "s"
+             + LogHeldFields()   /* the quiet gates and the recent held-back lines (coop_log.h) */
              + " uptime=" + N(ElapsedMs() / 1000) + "s");
 }
 

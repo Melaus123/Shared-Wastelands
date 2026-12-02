@@ -239,6 +239,10 @@ const unsigned int kInnerLogReply = 208;
    LOG_ASK the Discord thread its report went to, route SLOT (src/common/bugreport.h); that game uploads its own logs into it.
    Read by the receiving game's store layer and handed to bugreport.cpp; it touches no engine state. */
 const unsigned int kInnerLogThread = 209;
+/* T-1481 (game-to-game protocol 250; owner 1921 b): CAM_VIEW - where a game's camera is (its eye, its four screen-corner directions
+   and its NPC View Range), route WORLD to every other game (src/common/camview.h). Read by the receiving game's store layer and
+   handed to spawn.cpp FightDetailCamIn, which keeps a character that camera sees updated; it touches no engine state on arrival. */
+const unsigned int kInnerCamView = 210;
 inline bool LiveInnerRoadLocal(unsigned int innerType)
 {
     return innerType == kInnerLiveProbe || innerType == kInnerCatchupEnd
@@ -247,7 +251,8 @@ inline bool LiveInnerRoadLocal(unsigned int innerType)
         || innerType == kInnerLogAsk || innerType == kInnerLogPart || innerType == kInnerLogReply || innerType == kInnerLogThread   /* T-461; T-1401 2b; 2c */
         || innerType == kInnerChat
         || innerType == kInnerMapDots   /* T-930 */
-        || innerType == kInnerSpotPing;   /* T-1393 */
+        || innerType == kInnerSpotPing   /* T-1393 */
+        || innerType == kInnerCamView;   /* T-1481 */
 }
 
 /* M7a (T-197 piece 7a; game-to-game protocol 108; owner decisions 54(a), 57) - THE CHARACTER STREAM ON THE NOTEBOOK ROAD.

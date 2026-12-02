@@ -203,7 +203,7 @@ void t_t918_goal_refill_wiring()
         || sig.find("Character_setupAI ") == std::string::npos)
         Fail("t918 wiring: the setupAI row is not in both tables and the signatures");
     if (rp.find("AddrReg kGoalSetupAI_reg(\"Character_setupAI\"") == std::string::npos) Fail("t918 wiring: replicate.cpp does not bind setupAI");
-    const size_t un = rp.find("void UnpuppetForOwnership(unsigned int uid)");
+    const size_t un = rp.find("void UnpuppetForOwnership(unsigned int uid, int planTake)");   /* T-1482 round 2: + planTake */
     const size_t unEnd = (un == std::string::npos) ? un : rp.find("\n}", un);
     if (un == std::string::npos || unEnd == std::string::npos) { Fail("t918 wiring: UnpuppetForOwnership not found"); return; }
     const std::string body = rp.substr(un, unEnd - un);
@@ -950,6 +950,15 @@ void t_t595_stale_keep()
     if (RepeatSpawnStep(act, 0, 0, StaleCopyKeep(0, 0, 0, 0)) != kStepKept) Fail("a knocked-down stale copy nothing protects is kept");
     if (RepeatSpawnStep(act, 0, 0, StaleCopyKeep(1, 0, 0, 0)) != kStepAct) Fail("a standing stale copy nothing protects or keeps is made again");
     if (RepeatSpawnStep(RepeatSpawnDecide(0, 0, 1, 12524.1f, 0), 0, 0, kKeepNone) != kStepAct) Fail("one whose spot is not loaded here is retired");
+    /* T-1483 (F2059): a copy carrying a body this game runs is kept (the SPAWN ignored), not destroyed / rebuilt; not carrying is as before */
+    if (StaleCopyKeep(1, 0, 0, 0, 1) != kKeepCarrying) Fail("T-1483: a standing stale copy carrying a body this game runs is kept");
+    if (StaleCopyKeep(1, 0, 0, 0, 0) != kKeepNone) Fail("T-1483: a standing stale copy carrying nothing of this game's may still be retired");
+    if (StaleCopyKeep(0, 1, 1, 1, 1) != kKeepCarrying) Fail("T-1483: the carry is asked first, so the kept line names it");
+    if (RepeatSpawnStep(act, 0, 0, StaleCopyKeep(1, 0, 0, 0, 1)) != kStepKept) Fail("T-1483: a carrying stale copy whose spot is loaded is kept, not made again");
+    if (RepeatSpawnStep(RepeatSpawnDecide(0, 0, 1, 12524.1f, 0), 0, 0, StaleCopyKeep(1, 0, 0, 0, 1)) != kStepKept) Fail("T-1483: a carrying stale copy whose spot is not loaded is kept, not retired");
+    if (RepeatSpawnStep(act, 0, 0, StaleCopyKeep(1, 0, 0, 0, 0)) != kStepAct) Fail("T-1483: a stale copy carrying nothing is made again as before");
+    if (RepeatSpawnStep(act, 0, 1, StaleCopyKeep(1, 0, 0, 0, 1)) != kStepProtected) Fail("T-1483: protection still comes before the carry keep");
+    if (StaleCopyKeepName(kKeepCarrying) == 0 || StaleCopyKeepName(kKeepCarrying)[0] == 0) Fail("T-1483: the carry keep has a name");
 }
 
 void t_t595_fresh_sample()
@@ -1346,6 +1355,59 @@ void t_t586_lost_look()
     LostLookApply(&p, 1, kLaWait, 0);
     if (p.loadedPrev != 0) Fail("a row with no spot starts no visit");
     if (LostLookDecide(1, 1, 1, p) != kLaDrop) Fail("a row with no spot whose copy is here goes");
+}
+/* T-1008 (owner 1971 road b): a row of a copy made in a stand-in faction is kept wherever its own area is loaded - the keep-check hook keeps
+   such a squad at an unloaded side (lostcopy.h LostSpotKept / LostSpawnSpotRead standIn, LostNote's standIn word) */
+void t_t1008_lost_standin_rows()
+{
+    using namespace lostcopy;
+    /* FAILS BEFORE: a stand-in copy's row in the edge strip waited, and its SPAWN there was booked, not made (F2341's loop) */
+    for (int zl = -1; zl <= 1; ++zl) for (int ek = -1; ek <= 1; ++ek)
+    {
+        if (LostSpotKept(zl, ek, 1) != (zl == 1 ? 1 : 0)) { Fail("a stand-in row: kept exactly when its area is loaded"); break; }
+        if (LostSpotKept(zl, ek, 0) != ((zl == 1 && ek == 1) ? 1 : 0)) { Fail("a plain row: the engine's edge rule as before"); break; }
+    }
+    if (LostSpawnSpotRead(0, 1, 0, 1) != -1) Fail("a stand-in SPAWN with no running world was read as a spot");
+    if (LostSpawnSpotRead(1, 0, 0, 1) != 0) Fail("a stand-in SPAWN in an area not loaded - not 'not kept'");
+    if (LostSpawnSpotRead(1, -1, 0, 1) != -1) Fail("a stand-in SPAWN with an unreadable zone byte was taken as an answer");
+    if (LostSpawnSpotRead(1, 1, 0, 1) != 1 || LostSpawnSpotRead(1, 1, -1, 1) != 1 || LostSpawnSpotRead(1, 1, 1, 1) != 1) Fail("a stand-in SPAWN in its loaded area - not kept");
+    if (LostSpawnSpotRead(1, 1, 0, 0) != 0) Fail("a plain SPAWN in the edge strip - kept");
+    if (SpawnKeepDecide(0, 0, LostSpawnSpotRead(1, 1, 0, 1)) != kSkMake) Fail("a stand-in SPAWN in the edge strip of its loaded area was booked");
+    /* the row's word: a booking that knows sets it, one that does not keeps it, a new row that does not know starts 0 */
+    LostBook b;
+    if (LostNote(&b, 7u, 3u, 1, 100.0f, 0.0f, 100.0f) != 1 || b.rows[0].standIn != 0) Fail("a new row with no word - not 0");
+    LostNote(&b, 7u, 3u, 1, 100.0f, 0.0f, 100.0f, 0, 1);
+    if (b.rows[0].standIn != 1) Fail("a booking that knows the copy is a stand-in - not taken");
+    LostNote(&b, 7u, 3u, 1, 120.0f, 0.0f, 100.0f, 0, -1);
+    if (b.rows[0].standIn != 1) Fail("a booking with no word - changed the row's word");
+    LostNote(&b, 7u, 4u, 1, 120.0f, 0.0f, 100.0f);
+    if (b.rows[0].standIn != 1) Fail("a new owner - changed the row's word");
+    LostNote(&b, 7u, 4u, 1, 120.0f, 0.0f, 100.0f, 0, 0);
+    if (b.rows[0].standIn != 0) Fail("a booking that knows the copy is not a stand-in - not taken");
+    if (LostNote(&b, 8u, 3u, 1, 100.0f, 0.0f, 100.0f, 0, 1) != 1 || b.rows[1].standIn != 1) Fail("a new stand-in row - not 1");
+    /* a stand-in row in the edge strip of its loaded area is asked for at once (a new visit) */
+    if (LostLookDecide(0, 1, LostSpotKept(1, 0, b.rows[1].standIn), b.rows[1]) != kLaAsk) Fail("a stand-in row in the edge strip of its loaded area was not asked for");
+    /* T-1008 fold (MED-1), FAILS BEFORE: every SPAWN uid was held (0 or 1) and nothing erased one but the session's end, so the memory
+       filled and stopped taking stand-in words. Now: only stand-in words are held, a SPAWN naming another faction erases, the forget
+       road erases, and a word not held at the cap is counted */
+    StandInWords w;
+    if (StandInWordNote(&w, 5u, 1, 2) != 1 || StandInWordOf(w, 5u) != 1) Fail("a stand-in SPAWN's word - not held");
+    if (StandInWordNote(&w, 6u, 0, 2) != 0 || w.uids.size() != 1 || StandInWordOf(w, 6u) != -1) Fail("a SPAWN naming another faction - held");
+    if (StandInWordNote(&w, 5u, 0, 2) != 0 || StandInWordOf(w, 5u) != -1 || !w.uids.empty()) Fail("a later SPAWN naming another faction - not erased");
+    StandInWordNote(&w, 5u, 1, 2); StandInWordNote(&w, 7u, 1, 2);
+    if (StandInWordNote(&w, 5u, 1, 2) != 1 || w.full != 0) Fail("a repeated stand-in word at the cap - counted as not held");
+    if (StandInWordNote(&w, 8u, 1, 2) != -1 || w.full != 1 || StandInWordOf(w, 8u) != -1 || w.uids.size() != 2) Fail("a stand-in word past the cap - held or not counted");
+    StandInWordForget(&w, 5u);
+    if (StandInWordOf(w, 5u) != -1 || w.uids.size() != 1) Fail("the forget road - the word stayed");
+    if (StandInWordNote(&w, 8u, 1, 2) != 1 || StandInWordOf(w, 8u) != 1 || w.full != 1) Fail("room after a forget - the word not held");
+    StandInWordForget(&w, 99u);
+    if (w.uids.size() != 2) Fail("forgetting a uid not held - changed the memory");
+    if (StandInWordNote(&w, 0u, 1, 2) != -2 || StandInWordNote(0, 9u, 1, 2) != -2) Fail("uid 0 or no memory - not refused");
+    /* a booking after the copy is gone takes the held word; a uid not held books a new row 0 and leaves a known row's word alone */
+    LostBook b2;
+    LostNote(&b2, 8u, 3u, 1, 100.0f, 0.0f, 100.0f, 0, StandInWordOf(w, 8u));
+    LostNote(&b2, 5u, 3u, 1, 100.0f, 0.0f, 100.0f, 0, StandInWordOf(w, 5u));
+    if (b2.rows[0].standIn != 1 || b2.rows[1].standIn != 0) Fail("rows booked from the memory - wrong word");
 }
 /* A lost copy is asked for only where this game's engine keeps it: its area loaded and its spot not within the edge strip of a
    side whose neighbour area is not loaded. */

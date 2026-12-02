@@ -136,7 +136,14 @@ bool UiMenuCommand(const std::string& args);
 // T-1154 TEST-ONLY `mpesc`: the ESC key as MyGUI hands it to the pause menu's MULTIPLAYER window (its own key handler). true = the
 // window was open and its handler ran (it closes at the next in-world tick). MAIN THREAD.
 bool UiMpEscCommand();
-bool UiFactionTabCaption(const std::string& name);   // T-368, MAIN THREAD: the FACTION tab's name box shows the name the world gave this game's player faction
+bool UiFactionTabCaption(const std::string& name, bool* kept);   // T-368, MAIN THREAD: the FACTION tab's name box shows the name the world gave this game's player faction; *kept = the box written is the FACTION screen's own (kept), not one the search found
+int  UiFactionTabCaptionNow(std::string* text);   // MAIN THREAD, read only: the FACTION tab's name box text (1 read, 0 no box made yet, -1 a C++ exception)
+bool UiFactionTabBoxMade(void* box);   // MAIN THREAD, the FACTION screen builder's hook and the FACTION tab's handler: the screen's name box (screen+0x48), kept for the two above
+void UiFactionTabBoxForget();          // MAIN THREAD: a world torn down - the kept box is dropped (the search finds the box, or the next builder call keeps a new one)
+void UiFactionTabBoxHooked();         // MAIN THREAD, at start: the FACTION screen's builder is hooked - no FACTION screen exists until it runs (no box search before it)
+int  UiFactionTabShow(const std::string& name, bool* kept);   // MAIN THREAD: the box found once and shows `name` - 2 written, 1 showed it already, 0 no box yet, -2 none until the builder or the FACTION tab's handler hands one, -1 not written; *kept as UiFactionTabCaption's
+int  UiEditBoxText(void* box, std::string* text);           // MAIN THREAD, read only: a live text box the caller holds (the FACTION tab's handler: its screen's box) - 1 read, 0 not a text box, -1 a C++ exception
+bool UiEditBoxSetText(void* box, const std::string& text);  // MAIN THREAD: that box shows `text`; false = not a text box or a C++ exception
 bool UiFactionTabRename(const std::string& name);   // T-368, TEST-ONLY `renamemyfaction tab <name>`: the FACTION tab's name box gets the name and its Enter (the engine's own handler runs)
 // pp1b (review 2026-09-27) - an accepted `uiclick engine:<Suffix>` (T-903: and `uiclick point:<x>,<y>`, MyGUI's own mouse input) is QUEUED and fired here, at the TAIL of the pump that ran the
 // command (coop.cpp: after orig_titleUpdate / after orig_mainLoop and TagsTick). The status was written `ok uiclick` first; a

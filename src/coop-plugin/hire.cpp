@@ -16,6 +16,7 @@
 // No timers and no resends: every message is reliable; a player leaving is the one loss, handled as an event for that player's rows
 // (HireForgetPeer: the requests this game made of it, the promises this game made to it, its messages not yet drained).
 #include "hire.h"
+#include "dlglock.h"        // T-1429 s14: the dialogue lock rows a line changes
 #include "addresses.h"
 #include "spawn.h"          // FindSpawned, FindSpawnedUid, MirrorSlot, SafeReadPosition, ForgetContextPlatoon, CopySquadIdCheckHired
 #include "tags.h"           // TagsNoteCopy - a recruit of another player gets that player's name tag
@@ -59,6 +60,11 @@
 #include <map>
 #include <vector>
 #include <sstream>
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlLinesLogged;   /* [HIRE] line person */
 
 namespace coop {
 namespace {
@@ -288,6 +294,7 @@ void NoticeOwned(::Character* c)
     const std::string name = TeamPlayerName(slot);
     std::string fac = Plaus(f) ? StandInDisplayName(f) : std::string();
     if (fac.empty() && Plaus(f) && !IsPlayerFaction(f) && AnyPlayersFaction(f)) fac = FactionName(f);
+    if (!fac.empty()) fac = TeamShownFactionName(slot, fac);   /* the faction name players see: the team's while that player is in one */
     ChatNoticeLine(slot, name, recruitguard::OwnedLine(name, fac));
     ++g_ownedNoticed;
 }
@@ -337,6 +344,21 @@ void ForgetEmptiedCopySquad(void* oldActive)
         return c;
     }
     return 0;
+}
+
+// T-1429: the squad c is in, read before a hire or a recruit moves c out of it (0 none) - ANY THREAD: guarded reads only, nothing
+// allocated (a recruit off the main thread keeps it in its queue entry)
+void* LeftSquadPlatoon(::Character* c)
+{
+    SquadView sv;
+    if (!Plaus(c) || ReadSquadOf(c, &sv) != 1 || !Plaus(sv.platoon)) return 0;
+    return sv.platoon;
+}
+// T-1429: that squad's record id ("" none); after the move the squad's record stops holding c (StoreUidKeepLeft). MAIN THREAD.
+std::string LeftSquadId(::Character* c)
+{
+    void* const platoon = LeftSquadPlatoon(c);
+    return platoon != 0 ? StoreRecordIdOf(platoon) : std::string();
 }
 
 // Hire on the game that runs the person (design step 2, and the lever's positive control). MAIN THREAD, K2.
@@ -1121,9 +1143,11 @@ void Finish(const coophire::HireMsg& m, unsigned int peer)
             // squad and its notebook entry still lists the person - unbinding it would bring the person back as a copy
             // later. On a copy's game (taken=0, joined=1) the emptied copy squad stays recorded; if the engine frees it,
             // store.cpp's removeSquad detour forgets it (review-p3o H1).
+            const std::string leftSquad = LeftSquadId(c);
             if (SetFactionPod(c, peerFac, Plaus(platoon) ? platoon : 0))
             {
                 factionSet = 1; ++g_factionSet; TagsNoteCopy(m.uid);
+                StoreUidKeepLeft(leftSquad, m.uid);   /* T-1429: the old squad's record here stops listing the person (written only by its writer) */
                 /* no squad given: the stand-in's addMember made a NEW squad, numbered by the stand-in's own counter */
                 if (!Plaus(platoon)) CopySquadIdCheckHired(peerFac, coop::SquadActivePlatoonOf(c));
             }
@@ -1377,10 +1401,10 @@ bool HoldLine(void* dlg, void* line)
     else if (kEndDialogueRva == 0 || kRecruitRva == 0 || kPlayerIfaceRva == 0) { ++g_linesNoAddr; vanilla = "endDialogue / recruit / PlayerInterface not in the address table"; }
     if (!vanilla.empty())
     {
-        if (g_linesLogged < kLogCap)
+        if (const int sw_qd = QuietLogDecide(&s_rlLinesLogged, "[HIRE] line person", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_linesLogged;
-            DebugLog("[HIRE] line person=" + N(uid) + " mine=" + N(mine ? 1 : 0) + " target=" + N(hirerUid) + " acts=[" + acts + "] total=" + N(total)
+            RateLogOut(sw_qd, "[HIRE] line person=" + N(uid) + " mine=" + N(mine ? 1 : 0) + " target=" + N(hirerUid) + " acts=[" + acts + "] total=" + N(total)
                      + " - the engine runs the line unchanged (" + vanilla + ")");
         }
         return false;
@@ -1420,6 +1444,34 @@ bool PeaceTalkAttackLine(void* dlg, void* line, int offMain)
     return drop != 0;
 }
 
+/* HireCallDoActions' road (DoActionsWithLocks guard 1): the engine's original alone inside a fault guard. 1 ran, -1 the engine
+   faulted (caught). No C++ object. */
+int DoActionsOrigGuardedPod(void* dlg, void* line, void* a3, void* a4)
+{
+    __try { g_doActionsOrig(dlg, line, a3, a4); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+/* T-1429 s14 (owner 1846; F1907 BLOCKER fold): THE ONE ROAD into the engine's own Dialogue::_doActions for every run this file
+   makes - the NPC's dialogue lock table read before the original and the rows the line changed sent after it (dlglock.cpp: on the
+   main thread a before / after compare, off it the Dialogue onto the ring the K2 safe point drains). detour_doActions and
+   HireCallDoActions (speech.cpp TkRunViewPod: the stage-5 view run of a line the OTHER player says to an NPC this game runs - side 0
+   keeps the line's locks / unlocks +0x288 / +0x2A0 / +0x2B8 and effect 0x24) both come here, so neither road's lock change is lost
+   and later written over by the world's older row. guard 1 (HireCallDoActions): only the original runs inside a fault guard, so a
+   fault in the lock bookkeeping before or after is never read as the line failing. 1 ran, -1 the engine faulted (guard 1 only). */
+int DoActionsWithLocks(void* dlg, void* line, void* a3, void* a4, int guard)
+{
+    const unsigned long mt = StoreMainThreadId();
+    const bool dlOnMain = (mt != 0 && ::GetCurrentThreadId() == mt);
+    coop::DlgLockSnap dlSnap; dlSnap.dlg = 0; dlSnap.ok = 0; dlSnap.n = 0;
+    if (dlOnMain) coop::DlgLockBefore(dlg, &dlSnap);   /* the NPC's lock table before the line's lock lists / effect 0x24 run */
+    int ran = 1;
+    if (guard != 0) ran = DoActionsOrigGuardedPod(dlg, line, a3, a4);
+    else g_doActionsOrig(dlg, line, a3, a4);
+    if (dlOnMain) coop::DlgLockAfter(&dlSnap); else coop::DlgLockOffMain(dlg);   /* the rows the line changed go to the world server (its NPC's own game only) */
+    return ran;
+}
+
 void detour_doActions(void* dlg, void* line, void* a3, void* a4)
 {
     const unsigned long mt = StoreMainThreadId();
@@ -1439,7 +1491,7 @@ void detour_doActions(void* dlg, void* line, void* a3, void* a4)
         if (JoinHandOffLine(dlg, line)) return;   /* T-980: the same hand-off when the join line runs off the main thread */
     }
     void* const s6Target = TalkS6LeaderTarget(dlg, line);   /* P26s6 S6-3: resolved before the line runs (it may end the conversation) */
-    g_doActionsOrig(dlg, line, a3, a4);
+    DoActionsWithLocks(dlg, line, a3, a4, 0);   /* T-1429 s14: the original, with the NPC's dialogue lock rows it changes sent */
     if (s6Target != 0) TalkS6LeaderOrder(dlg, s6Target);   /* P26s6 S6-3: the walk-over the engine gives a player target */
 }
 
@@ -1533,18 +1585,18 @@ void EngineRecruitSettle(::Character* c, unsigned int uid, int wasInMine, int de
 /* The hand-over for a recruit the engine ran off the main thread (a dialogue line can run there): the person's pointer, its uid
    then, and whether it was in this game's player faction before the call. Filled on ANY THREAD, emptied by HireSafePointDrain on
    the MAIN THREAD, both under g_engQLock. A full queue is counted and reported at the safe point. */
-struct EngRecruit { ::Character* c; unsigned int uid; int wasInMine; unsigned long long ret; ::Faction* wasFac; int talkOpen; };   /* T-1228: ret, wasFac, talkOpen for the NotMine line */
+struct EngRecruit { ::Character* c; unsigned int uid; int wasInMine; unsigned long long ret; ::Faction* wasFac; int talkOpen; void* leftPlatoon; };   /* T-1228: ret, wasFac, talkOpen for the NotMine line; T-1429: leftPlatoon - the squad the person was in before the recruit (0 none or not read) */
 const int kEngQCap = 32;
 EngRecruit g_engQ[kEngQCap];
 volatile LONG g_engQN = 0;
 SRWLOCK g_engQLock = SRWLOCK_INIT;
 
-void EngineRecruitQueue(::Character* c, int wasInMine, unsigned long long ret, ::Faction* wasFac, int talkOpen)   // ANY THREAD: POD only, nothing allocated
+void EngineRecruitQueue(::Character* c, int wasInMine, unsigned long long ret, ::Faction* wasFac, int talkOpen, void* leftPlatoon)   // ANY THREAD: POD only, nothing allocated
 {
     const unsigned int uid = Plaus(c) ? FindSpawnedUid(c) : 0u;   /* address compares only (spawn.h): safe on any thread */
     bool full = false;
     ::AcquireSRWLockExclusive(&g_engQLock);
-    if (g_engQN < kEngQCap) { g_engQ[g_engQN].c = c; g_engQ[g_engQN].uid = uid; g_engQ[g_engQN].wasInMine = wasInMine; g_engQ[g_engQN].ret = ret; g_engQ[g_engQN].wasFac = wasFac; g_engQ[g_engQN].talkOpen = talkOpen; ++g_engQN; }
+    if (g_engQN < kEngQCap) { g_engQ[g_engQN].c = c; g_engQ[g_engQN].uid = uid; g_engQ[g_engQN].wasInMine = wasInMine; g_engQ[g_engQN].ret = ret; g_engQ[g_engQN].wasFac = wasFac; g_engQ[g_engQN].talkOpen = talkOpen; g_engQ[g_engQN].leftPlatoon = leftPlatoon; ++g_engQN; }
     else full = true;
     ::ReleaseSRWLockExclusive(&g_engQLock);
     if (full) ::InterlockedIncrement64(&g_engQueueFull); else ::InterlockedIncrement64(&g_engQueued);
@@ -1569,6 +1621,9 @@ void EngineRecruitDrain()   // MAIN THREAD, at the safe point
             DebugLog("[HIRE] engine recruit uid=" + N(q.uid) + " hirer=0 fac='?' - hire done NOT sent: the person is no longer in this game's character table (recruited off the main thread)");
             continue;
         }
+        /* T-1429: a recruit into a player's faction - the squad the person left stops holding it in its record here (the squad's id read now;
+           StoreUidKeepLeft changes a record only when its list holds this uid) */
+        if (q.leftPlatoon != 0 && IsPlayerFaction(FactionOfPod(q.c))) StoreUidKeepLeft(StoreRecordIdOf(q.leftPlatoon), q.uid);
         EngineRecruitSettle(q.c, q.uid, q.wasInMine, 0, 1, true, q.ret, q.wasFac, q.talkOpen);
     }
     const long long full = (long long)g_engQueueFull;
@@ -2396,11 +2451,15 @@ char detour_recruit(void* pi, ::Character* c, bool edit)
     const int wasInMine = (wasFac != 0 && IsPlayerFaction(wasFac)) ? 1 : 0;
     const unsigned long long ret = (unsigned long long)(uintptr_t)_ReturnAddress();   /* T-1228: the engine's call site */
     const int talkOpen = TalkWindowOpenNow();   /* T-1228: the talk window at the call (any thread) */
-    const char rc = g_recruitOrig(pi, c, edit);
     const unsigned long mt = StoreMainThreadId();
+    const bool onMain = mt != 0 && ::GetCurrentThreadId() == mt;
+    const std::string leftSquad = (onMain && wasFac != 0 && wasInMine == 0) ? LeftSquadId(c) : std::string();   /* T-1429: the squad the person leaves (main thread) */
+    void* const leftPlatoon = (!onMain && wasFac != 0 && wasInMine == 0) ? LeftSquadPlatoon(c) : 0;   /* T-1429: off the main thread its squad, for the queue's drain */
+    const char rc = g_recruitOrig(pi, c, edit);
+    if (rc != 0 && !leftSquad.empty() && IsPlayerFaction(FactionOfPod(c))) StoreUidKeepLeft(leftSquad, FindSpawnedUid(c));   /* T-1429: every recruit (a hire on either game, a dialogue join): the old squad's record stops listing the person */
     if (mt != 0 && ::GetCurrentThreadId() == mt) EngineRecruitSettle(c, Plaus(c) ? FindSpawnedUid(c) : 0u, wasInMine, g_ownRecruitDepth, rc != 0 ? 1 : 0, false, ret, wasFac, talkOpen);
     else if (g_ownRecruitDepth > 0) ++g_engVerdict[recruitguard::kEngineRecruitOwnRoad];   /* the main thread before its id is known: one of this file's roads, which tells the other games itself */
-    else if (rc != 0) EngineRecruitQueue(c, wasInMine, ret, wasFac, talkOpen);   /* RecruitPod runs on the main thread only: off it, every recruit is the engine's own */
+    else if (rc != 0) EngineRecruitQueue(c, wasInMine, ret, wasFac, talkOpen, leftPlatoon);   /* RecruitPod runs on the main thread only: off it, every recruit is the engine's own */
     else ::InterlockedIncrement64(&g_engOffMainRefused);
     return rc;
 }
@@ -2426,8 +2485,7 @@ int HireBuyConfirmHookState()
 int HireCallDoActions(void* dlg, void* line)
 {
     if (g_doActionsHook != 1 || g_doActionsOrig == 0) return 0;
-    __try { g_doActionsOrig(dlg, line, 0, 0); return 1; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    return DoActionsWithLocks(dlg, line, 0, 0, 1);   /* F1907 BLOCKER: the lock rows this run changes are sent, as for a line the detour ran */
 }
 
 /* talkprompt joinact (speech.cpp TkLeverDrain, MAIN THREAD, the K2 safe point): the engine's own Dialogue::_doActions through its
@@ -2617,6 +2675,26 @@ void EditorStateTick()
     EdLine(g_edWatchLeft > 0 ? "watch" : "watch, last");
 }
 
+/* The character screen's own facts for the one line store.cpp writes when the screen opens (release build, read-only): whether
+   its main widget (the tabs and the create / confirm controls under it) is shown, its characters and how many have a built body,
+   and the game world's paused flag and frame speed. The window's constructor hides the main widget and the editor's update shows
+   it once the character on show has a body, so at the opening it is normally 0 - the counts say what the screen is waiting for. */
+std::string EditorOpenFacts()
+{
+    if (EngineWritesBlocked()) return "screen not read (the world is loading or tearing down)";
+    EdSnap s;
+    EdReadPod(&s);
+    bool paused = false; float mul = 0.0f;
+    const bool ps = PauseSnapshot(&paused, &mul);
+    char b[200];
+    std::sprintf(b, "controlsShown=%s characters=%s bodiesReady=%s onShow=%s worldPaused=%s frameSpeed=",
+                 s.shown < 0 ? "?" : (s.shown ? "1" : "0"), EdNum(s.recruits).c_str(), EdNum(s.ready).c_str(),
+                 s.onShow != 0 ? "set" : "none", ps ? (paused ? "1" : "0") : "?");
+    char t[64];
+    if (ps && _finite(mul)) std::sprintf(t, "%.2f", mul); else std::sprintf(t, "?");
+    return std::string(b) + t + (s.fault ? " readFault=1" : "") + (kEdGuiRva == 0 ? " (no ForgottenGui row)" : "");
+}
+
 /* RECRUIT BODIES WHILE PAUSED. The editor's setup 0x5F4340 reloads each recruit: 0x52C760 drops the body (appearance entity
    +0xD8 and pending +0xE0 cleared, rebuild flag +0x143 set) and the editor's update 0x5F0C10 waits for the new body. The only
    rebuild is the appearance update (AppearanceBase vt+0x8, 0x5382A0: vt+0x58 createBody while +0x143 is set), which the
@@ -2624,10 +2702,14 @@ void EditorStateTick()
    The engine's paused-frame update (Character vt+0x270: 1.0.65 0x5C7090, 1.0.68 0x5C7B20) makes that call at zero time,
    anim->vt+0x30(anim, 0.0f), for every character except one whose faction's +0x250 is set while the editor window (GUI +0x1C0)
    is open - and the hire has already moved the recruit into the player's faction, so its body is never rebuilt while paused.
-   The talk window's closing unpause stays blocked in a session (store.cpp), so instead, while the game is paused and the hire
-   editor still waits (mode 1, no recruit on show), this makes that same call once per frame for each recruit the engine skips
-   whose body is not ready, here at the safe point (main thread, worker paused). It stops when the body is ready, the editor
-   shows a recruit or closes, the game unpauses, or after kBodyStepGiveUpFrames frames of calls for one window. Nothing moves,
+   T-1454 (F2054): the new-game screen (mode 0) takes the same road - the setup drops its character's body (0x52C760 in its
+   mode-0 branch too) and the same update waits on it - and in a session another player's pause holds the world at speed 0, so
+   a joiner's new character got no body for the whole pause (T3042: 98 s; built 0.6 s after the resume).
+   The talk window's closing unpause stays blocked in a session (store.cpp), so instead, while the game is paused and a
+   character screen still waits (the hire editor, mode 1, or the new-game screen, mode 0; no character on show), this makes that
+   same call once per frame for each character the engine skips whose body is not ready, here at the safe point (main thread,
+   worker paused). It stops when the body is ready, the screen shows a character or closes, the game unpauses, or after
+   kBodyStepGiveUpFrames frames of calls for one window. Nothing moves,
    nothing is unpaused, nothing is sent to the other games. The call goes through the recruit's own animation object's vtable,
    as the engine's does, so it needs no table row. */
 const size_t kFacEditorSkip  = 0x250;   /* Faction: non-zero = the paused-frame update skips its members while the editor is open */
@@ -2644,9 +2726,9 @@ struct BsFrame
 /* An engine object pointer: inside the user address range and 8-aligned. */
 static bool BsObj(const void* p) { return Plaus(p) && ((uintptr_t)p & 7) == 0; }
 
-/* MAIN THREAD, worker paused. Guarded reads of the editor and its recruits and, when the window may be stepped (paused, mode 1,
-   no recruit on show, under the frame limit - framesForWin counts for lastWin only), the animation update call for each
-   recruit that needs it. No C++ object in this frame. */
+/* MAIN THREAD, worker paused. Guarded reads of the editor and its characters and, when the window may be stepped (paused, either
+   mode, no character on show, under the frame limit - framesForWin counts for lastWin only), the animation update call for each
+   character that needs it. modeOne only names the screen in the lines. No C++ object in this frame. */
 static void BsPod(int paused, void* lastWin, int framesForWin, BsFrame* f)
 {
     f->win = 0; f->modeOne = 0; f->onShowSet = 0; f->windowDue = 0; f->n = 0; f->fault = 0;
@@ -2658,7 +2740,7 @@ static void BsPod(int paused, void* lastWin, int framesForWin, BsFrame* f)
         f->win = (void*)w;
         f->modeOne = (*(const unsigned char*)(w + kEdModeOne) == 1) ? 1 : 0;
         f->onShowSet = (*(void* const*)(w + kEdOnShow) != 0) ? 1 : 0;
-        f->windowDue = coopeditor::EditorBodyStepDue(paused, f->modeOne, f->onShowSet, (w == (const char*)lastWin) ? framesForWin : 0);
+        f->windowDue = coopeditor::EditorBodyStepDue(paused, f->onShowSet, (w == (const char*)lastWin) ? framesForWin : 0);
         const unsigned long long n = *(const unsigned long long*)(w + kEdRecruitCount);
         if (n > kEdRecruitCap) return;
         const char* const arr = *(char* const*)(w + kEdRecruits);
@@ -2749,17 +2831,18 @@ static void EditorBodyStep()
             ++g_bsRebuilt;
             std::string name;
             if (!NameOf(f.chars[i], &name) || name.empty()) name = "?";
-            DebugLog(std::string(p != 0 ? "[HIRE] editor body rebuilt while paused: " : "[HIRE] editor body ready after the unpause: ")
-                     + name + " after " + N(g_bsCharFrames[i]) + " frames" + BsFlagsText(f.animFlags[i]));
+            DebugLog(std::string(p != 0 ? "[HIRE] editor body rebuilt while paused (" : "[HIRE] editor body ready after the unpause (")
+                     + (f.modeOne != 0 ? "hire editor" : "new-game screen") + "): " + name + " after " + N(g_bsCharFrames[i]) + " frames" + BsFlagsText(f.animFlags[i]));
             g_bsCharFrames[i] = -1;
         }
     }
     if (any != 0) { ++g_bsFrames; ++g_bsSteps; }
-    if (g_bsGaveUpSaid == 0 && coopeditor::EditorBodyGiveUpDue(p, f.modeOne, f.onShowSet, g_bsFrames, notReady) != 0)
+    if (g_bsGaveUpSaid == 0 && coopeditor::EditorBodyGiveUpDue(p, f.onShowSet, g_bsFrames, notReady) != 0)
     {
         g_bsGaveUpSaid = 1; ++g_bsGiveUps;
-        ErrorLog("[HIRE] editor body rebuild while paused gave up: " + N(notReady) + " of " + N(f.n) + " recruits still without a ready body after "
-                 + N(g_bsFrames) + " frames of animation calls - the editor still waits" + (firstNotReady >= 0 ? BsFlagsText(f.animFlags[firstNotReady]) : std::string()));
+        ErrorLog(std::string("[HIRE] editor body rebuild while paused gave up (") + (f.modeOne != 0 ? "hire editor" : "new-game screen") + "): "
+                 + N(notReady) + " of " + N(f.n) + " characters still without a ready body after "
+                 + N(g_bsFrames) + " frames of animation calls - the screen still waits" + (firstNotReady >= 0 ? BsFlagsText(f.animFlags[firstNotReady]) : std::string()));
     }
 }
 

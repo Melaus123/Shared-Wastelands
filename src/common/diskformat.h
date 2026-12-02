@@ -96,6 +96,9 @@ const int kServerExitSlotsUnreadable = 37;
 /* ... when the world's lock (server.lock) is held: another world server already runs this world (another Kenshi on this computer, or
    one left over after a crash). */
 const int kServerExitWorldLocked = 4;
+/* ... T-1505: --rename-world stopped half-way - world.txt names the new name, the folder still has the old one, and world.txt could not
+   be put back (the HOST GAME list's next read finishes it: ui.cpp PanelRenameFinishLook). */
+const int kServerExitRenameHalfway = 38;
 
 /* The refusal words (owner, approved): the host's (CAN'T HOST), the joiner's (CAN'T JOIN) and the load's (CAN'T LOAD). */
 inline const char* FormatHostRefusedText()

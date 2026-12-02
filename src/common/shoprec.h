@@ -41,7 +41,7 @@
 
 namespace shoprec {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries shop records */
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries shop records */
 
 
 

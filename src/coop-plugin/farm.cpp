@@ -51,9 +51,13 @@
 #include "../common/farmwire.h"
 #include "../common/keptwire.h"   /* KEPT: the kept farm's plant ages (FarmKeptLay) */
 #include "../common/farmstatelog.h"   /* T-1361 LOG ONLY: the [FARM] state line per player farm */
+#include "../common/joblog.h"   /* T-1429 (owner 1972) LOG ONLY: the [JOBS] lines' words and pacing */
+#include "../common/squadorigin.h"   /* sqorigin::kLoadAgeUnknown (StoreWorldLoadAgeMs) */
 #include "coop_log.h"
 #include "hooks.h"     /* coop::AddHook (own MinHook) */
 #include "policy.h"    /* T-1125: PolicyVtableRvaPod / PolicyClassNamePod - the torture building's class */
+#include "zones.h"     /* T-1500: AreaHolderSlotTS / SlotMapLoadedTS - the area map's facts on the [SPOT] ask dropped / unanswered lines */
+#include "playerfaction.h"   /* T-1500: MySlotForWire */
 #include <Windows.h>
 #include <intrin.h>      /* _ReturnAddress: the take's caller on the first-take refusal line (T-1192, T1894) */
 #include <cstdio>
@@ -63,6 +67,13 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlFarmL172;   /* [FARM] line */
+static swlogbudget::Gate s_rlMnSaid;   /* [FARM] mn line */
+static swlogbudget::Gate s_rlSpSaid;   /* [FARM] sp line */
 
 namespace coop {
 
@@ -165,7 +176,7 @@ int g_pubRot = 0;
 /* the lever (MAIN THREAD armed, K2 run) */
 int g_ftKind = 0; std::string g_ftSub; float g_ftVal = 0.0f;
 
-void FmSay(const std::string& s) { if (g_said < 64) { ++g_said; DebugLog(s); } }
+void FmSay(const std::string& s) { if (const int sw_qd = QuietLogDecide(&s_rlFarmL172, "[FARM] line", LogKindKey(s), 0)) { ++g_said; RateLogOut(sw_qd, s); } }
 
 unsigned int FmHash(const char* k)
 {
@@ -298,7 +309,7 @@ long long g_mnSent = 0, g_mnSendFail = 0, g_mnToSelf = 0, g_mnRecv = 0, g_mnRan 
           g_mnFault = 0, g_mnPaused = 0, g_mnWithCopy = 0, g_mnNoWorker = 0, g_mnDroppedLink = 0, g_mnForgot = 0,
           g_mnKeptUndecided = 0, g_mnDroppedUndecided = 0, g_mnWaitWriter = 0, g_mnNotProduction = 0;
 int g_mnSaid = 0;
-void MnSay(const std::string& s) { if (g_mnSaid < kMnSayCap) { ++g_mnSaid; DebugLog(s); } }
+void MnSay(const std::string& s) { if (const int sw_qd = QuietLogDecide(&s_rlMnSaid, "[FARM] mn line", LogKindKey(s), 0)) { ++g_mnSaid; RateLogOut(sw_qd, s); } }
 long long g_mnSendFailLost = 0;   /* MINE_OP work not sent and not kept again (the relay table full) */
 long long g_mnCapLost = 0;        /* MnAdd: work a row could not hold past kFmOpCap (under g_fmcs) */
 /* the writer drops work it never ran (said: coopfarm::MineSayDue) */
@@ -476,8 +487,9 @@ const size_t kSpInCap = 1024;        /* received asks / releases waiting for K2 
 struct SpRow { char key[64]; unsigned int hash; unsigned int uid; unsigned int ids[4]; int used; int state; DWORD at; DWORD seenAt;
                int writer; int askDue; int releaseDue;
                int grantSlot; DWORD askAt;      /* T-853: grantSlot = the slot that answered yes (-1 none); askAt = the last ask sent */
-               int roOwed; DWORD roAt; int roGiven; DWORD roGivenAt; };   /* T-1212: a click order's re-give owed since the job start's
+               int roOwed; DWORD roAt; int roGiven; DWORD roGivenAt;      /* T-1212: a click order's re-give owed since the job start's
                                                                                    refusal at roAt; roGiven / roGivenAt = this row's last re-give */
+               int askSent; DWORD unansSaidFor; };   /* T-1500 LOG ONLY: an ask went out (askAt valid); the askAt already said unanswered */
 SpRow g_sp[kSpCap];
 int g_spHigh = 0;                    /* under g_fmcs */
 volatile LONG g_spGrantedN = 0;      /* rows in kSpotGranted: the erase detour reads nothing while 0 */
@@ -567,9 +579,56 @@ void SpPutInOweNote(const char* key, unsigned int uid, int act, int full)
     ::LeaveCriticalSection(&g_fmcs);
 }
 int g_spSaid = 0;
-void SpSay(const std::string& s) { if (g_spSaid < 24) { ++g_spSaid; DebugLog(s); } }
-struct SpIn { unsigned char kind; std::string key; unsigned int uid; };
+void SpSay(const std::string& s) { if (const int sw_qd = QuietLogDecide(&s_rlSpSaid, "[FARM] sp line", LogKindKey(s), 0)) { ++g_spSaid; RateLogOut(sw_qd, s); } }
+struct SpIn { unsigned char kind; std::string key; unsigned int uid; int fromSlot; };   /* T-1500: fromSlot = the sender's slot (-1 unknown) */
 std::vector<SpIn> g_inSpot;          /* MAIN THREAD: received asks and releases, handled at K2 (FarmDrain) */
+/* T-1500 (F2229) LOG ONLY, MAIN THREAD: asks this game dropped as 'not runner', by why (coopfarm::kSpotDrop*), and the asker's asks left
+   unanswered past coopfarm::kSpotAskGiveUpMs; the lines are capped per building key (coopfarm::SpotDiagSayDue), the rest counted */
+long long g_srDrop[coopfarm::kSpotDropKinds] = { 0, 0, 0, 0 };
+long long g_srDropUnsaid = 0, g_spUnans = 0, g_spUnansUnsaid = 0;
+std::map<std::string, int> g_spDropSaidBy, g_spUnansSaidBy;
+const size_t kSpDiagKeysCap = 64;    /* buildings each cap table follows; past it the lines are counted only */
+/* MAIN THREAD: the building's count with this one in a cap table; 0 = the table is full (not said) */
+int SpDiagCount(std::map<std::string, int>& m, const std::string& key)
+{
+    std::map<std::string, int>::iterator it = m.find(key);
+    if (it == m.end())
+    {
+        if (m.size() >= kSpDiagKeysCap) return 0;
+        it = m.insert(std::make_pair(key, 0)).first;
+    }
+    return ++it->second;
+}
+/* MAIN THREAD: the area map's facts for a building key's sector - the holder's slot and `slot`'s bit (-1 / -1 when unread) */
+void SpKeyMap(const std::string& key, int slot, int* holder, int* bit)
+{
+    *holder = -1; *bit = -1;
+    int sx = -1, sy = -1;
+    if (ItemKeySector(key, &sx, &sy) == 0) return;
+    Sector s; s.x = sx; s.y = sy;
+    *holder = AreaHolderSlotTS(s);
+    if (slot >= 0) *bit = SlotMapLoadedTS(s, slot);
+}
+/* MAIN THREAD (SpDrain): an ask dropped as 'not runner' - counted by why, said for the first asks of each building and why */
+void SpDropSay(const SpIn& x, void* b, int why)
+{
+    if (why >= 0 && why < coopfarm::kSpotDropKinds) ++g_srDrop[why];
+    /* capped per (building, why): in a game of three the asks meant for the third game (otherWriter) do not use up a notLoaded line */
+    if (coopfarm::SpotDiagSayDue(SpDiagCount(g_spDropSaidBy, x.key + "|" + coopfarm::SpotDropWord(why))) == 0) { ++g_srDropUnsaid; return; }
+    int wslot = -1, cls = 0, os = -1, ml = -1, rule = -1, hs = -1, myBit = -1;
+    const int me = MySlotForWire();
+    if (b != 0) { ProdWriterDecide(b, &wslot); ProdWriterWhy(b, &cls, &os, &ml, &rule, &hs); }
+    int keyHolder = -1;
+    SpKeyMap(x.key, me, &keyHolder, &myBit);
+    if (b == 0) hs = keyHolder;
+    char t[640];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "[SPOT] ask dropped key=%s uid=%u from slot %d why=%s writer=slot %d rule=%s owner=slot %d ownerMap=%s"
+                " holder=slot %d myMap=%s (this game slot %d); dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld",
+                x.key.c_str(), x.uid, x.fromSlot, coopfarm::SpotDropWord(why), wslot, coopfarm::SpotRuleWord(rule), os,
+                coopfarm::SpotMapWord(ml), hs, coopfarm::SpotMapWord(myBit), me,
+                g_srDrop[0], g_srDrop[1], g_srDrop[2], g_srDrop[3], g_srDropUnsaid);
+    DebugLog(std::string(t));
+}
 struct SpRun { std::string key; unsigned int uid; unsigned char hand[kHandBytes]; int counted; DWORD askAt; };   /* T-853 #4: counted 1 = no copy here, no hand in the set; askAt = the last ask for it */
 std::vector<SpRun> g_spRun;          /* MAIN THREAD: the spots this game took, as the runner, for other games' workers */
 DWORD g_spSweepAt = 0;
@@ -1091,8 +1150,10 @@ void SpSendRound(DWORD now)
     static int candW[kSpCap], candSlot[kSpCap];
     static SpRow out[2 * kSpCap];
     static int outKind[2 * kSpCap];
+    static SpRow unans[kSpCap];       /* T-1500 LOG ONLY: rows whose ask went unanswered this round, with the runner read now */
+    static int unansSlot[kSpCap], unansW[kSpCap];
     const int outCap = 2 * kSpCap;
-    int nCand = 0, nOut = 0;
+    int nCand = 0, nOut = 0, nUnans = 0;
     ::EnterCriticalSection(&g_fmcs);
     for (int j = 0; j < g_spHigh && nCand < kSpCap; ++j) if (g_sp[j].used != 0) cand[nCand++] = g_sp[j];
     ::LeaveCriticalSection(&g_fmcs);
@@ -1127,15 +1188,38 @@ void SpSendRound(DWORD now)
             if (route < 0) r.releaseDue = 0;
             else if (route > 0 && nOut < outCap) { r.releaseDue = 0; out[nOut] = r; outKind[nOut] = coopfarm::kSpotRelease; ++nOut; }
         }
+        if (coopfarm::SpotUnansweredDue(r.state, r.askSent, (unsigned int)(now - r.askAt), (r.unansSaidFor == r.askAt) ? 1 : 0) != 0)
+        {   /* T-1500 LOG ONLY: this ask has had no answer past the re-ask time - said below (outside the lock), once per ask sent */
+            r.unansSaidFor = r.askAt;
+            ++g_spUnans;
+            if (nUnans < kSpCap) { unans[nUnans] = r; unansSlot[nUnans] = candSlot[k]; unansW[nUnans] = candW[k]; ++nUnans; }
+        }
         if (r.askDue != 0 && r.writer == coopfarm::kProdWriterOther && nOut < outCap)
         {
-            r.askDue = 0; r.askAt = now;
+            r.askDue = 0; r.askAt = now; r.askSent = 1;
             out[nOut] = r; outKind[nOut] = coopfarm::kSpotAsk; ++nOut;
         }
         if (r.state != coopfarm::kSpotGranted && r.askDue == 0 && now - r.seenAt > kFmForgetMs
             && (r.releaseDue == 0 || (r.writer == coopfarm::kProdWriterNone && now - r.at > kFmForgetMs))) r.used = 0;
     }
     ::LeaveCriticalSection(&g_fmcs);
+    for (int k = 0; k < nUnans; ++k)
+    {   /* T-1500 (F2229) LOG ONLY: the runner this game names, and whether the area map shows that game with the area loaded */
+        const std::string key(unans[k].key);
+        if (coopfarm::SpotDiagSayDue(SpDiagCount(g_spUnansSaidBy, key)) == 0) { ++g_spUnansUnsaid; continue; }
+        const int rs = unansSlot[k];
+        int holder = -1, bit = -1, cls = 0, os = -1, ml = -1, rule = -1, hs = -1;
+        SpKeyMap(key, rs, &holder, &bit);
+        void* b = FmResolve(key);
+        if (b != 0) ProdWriterWhy(b, &cls, &os, &ml, &rule, &hs);
+        char t[640];
+        _snprintf_s(t, sizeof(t), _TRUNCATE, "[SPOT] ask unanswered key=%s uid=%u runner=slot %d runnerMapLoaded=%s rule=%s waited=%.1f"
+                    " (runner read %d: 1 this game, 2 another game, 0 no answer; owner=slot %d ownerMap=%s holder=slot %d); unanswered[said,unsaid]=%lld,%lld",
+                    unans[k].key, unans[k].uid, rs, coopfarm::SpotMapWord(bit), coopfarm::SpotRuleWord(rule),
+                    (double)(unsigned int)(now - unans[k].askAt) / 1000.0, unansW[k], os, coopfarm::SpotMapWord(ml), holder,
+                    g_spUnans - g_spUnansUnsaid, g_spUnansUnsaid);
+        DebugLog(std::string(t));
+    }
     for (int k = 0; k < nOut; ++k)
     {
         coopfarm::FarmMsg m;
@@ -1179,6 +1263,7 @@ void SpOnAnswer(const coopfarm::FarmMsg& m, DWORD now, unsigned int fromPeer)
         {
             SpSetState(r, ns, now);
             applied = 1;
+            r.askSent = 0;   /* T-1500 LOG ONLY: the ask out was answered - an ask is 'unanswered' only from its next send */
             if (ns == coopfarm::kSpotGranted) r.grantSlot = fromSlot;
             if (lost != 0) { r.askDue = 1; r.grantSlot = -1; }
         }
@@ -1462,7 +1547,9 @@ void SpDrain(DWORD now)
     {
         const SpIn& x = in[k];
         void* b = FmResolve(x.key);
-        const int runs = (b != 0 && SpTakeOfBuilding(b) != coopfarm::kSpotTakeNone && ProdStepWriterHere(b) == coopfarm::kProdWriterHere) ? 1 : 0;
+        const int hasSpot = (b != 0 && SpTakeOfBuilding(b) != coopfarm::kSpotTakeNone) ? 1 : 0;
+        const int wr = (hasSpot != 0) ? ProdStepWriterHere(b) : coopfarm::kProdWriterNone;   /* the same reads in the same order as before */
+        const int runs = (hasSpot != 0 && wr == coopfarm::kProdWriterHere) ? 1 : 0;
         const int row = SrFind(x.key, x.uid);
         if (x.kind == coopfarm::kSpotRelease)
         {
@@ -1519,7 +1606,12 @@ void SpDrain(DWORD now)
             else if (who == 0) ++g_srCountedFull;
         }
         const int ans = coopfarm::SpotAnswerFor(runs, took);
-        if (ans < 0) { ++g_srNotRunner; continue; }
+        if (ans < 0)
+        {   /* not this game's to answer: no reply (the asker asks again after coopfarm::kSpotAskGiveUpMs); T-1500: said why, capped */
+            ++g_srNotRunner;
+            SpDropSay(x, b, coopfarm::SpotDropWhy(b != 0 ? 1 : 0, hasSpot, wr));
+            continue;
+        }
         if (ans == coopfarm::kSpotYes) ++g_srYes; else ++g_srFull;
         coopfarm::FarmMsg m;
         m.kind = coopfarm::kSpotAnswer; m.key = x.key; m.uid = x.uid; m.spot = (unsigned char)ans;
@@ -2257,6 +2349,18 @@ void FmRunLever()
 }
 
 }   /* namespace */
+/* T-578 SEATS (spawn.cpp PoseSeatApply, MAIN THREAD, AI worker idle): the copy's hand erased from a seat's user set (+0x3D0) by the
+   set's own erase 0x28D400 / 1.0.68 0x28D440 (the WorkerSetErase row; the job's end step makes the same call, decomp_3472f0:27).
+   Through the detour's original when it is hooked - a seat is not a counted building, so the detour would only pass it on.
+   The entries erased (0 none), -1 no row or a fault. */
+long long FarmSeatErase(void* useable, const void* hand)
+{
+    SpEraseFn f = orig_erase;
+    if (f == 0 && kSetEraseRva != 0) f = (SpEraseFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kSetEraseRva);
+    if (f == 0 || useable == 0 || hand == 0) return -1;
+    __try { return f((char*)useable + kBldWorkerSet, const_cast<void*>(hand)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 
 void InstallFarm()
 {
@@ -2381,6 +2485,7 @@ void MsSendRound(DWORD now)
         float pg = 0.0f;
         int st = -1;
         if (MineBarReadPod(b, &pg, &st) != 1) { if (MsMissDue(c, 1, now) != 0) ++g_msReadFail; continue; }   /* no output record, or a fault */
+        TbLiveNoteMine(b, c.key, pg, st);   /* T-1554 after T3242: a town node's bar for its building record (the holder, at the step rule) */
         const int due = coopfarm::MineStatePublishDue((unsigned int)(now - c.workedAt), c.ever, (unsigned int)(now - c.sentAt),
                                                       c.sentProgress, c.sentState, pg, st, c.finalSent);
         if (due == coopfarm::kMineStateNone) continue;
@@ -2568,6 +2673,144 @@ void FmStateRound(DWORD now)
     }
 }
 
+/* T-1429 (owner 1972, LOG ONLY, every build): the [JOBS] lines - this game's own player characters' standing jobs and the buildings
+   they point to at the leave save, at the first sight after a world load and once coopjobs::kJobsLaterMs later, and each job order
+   the player gives one of them (common/joblog.h). Reads only (spawn.cpp StandingJobsRead: guarded POD reads and the engine's own
+   hand lookup); no decision, timer or order changes. MAIN THREAD. */
+static long long g_jbOrderSaid = 0, g_jbOrderCapped = 0, g_jbLeaveLines = 0, g_jbRejoinLines = 0, g_jbLaterLines = 0;
+static int g_jbHad = 0, g_jbLaterSaid = 0;
+static unsigned int g_jbLastAge = 0;
+static DWORD g_jbScanAt = 0;
+static std::vector<unsigned int> g_jbSeen;   /* uids said `rejoin` this load */
+/* " standing=<n> types=<t,..> targets=<..>" for c (withFound: ":found" on a resolved building); *standing -1 = unread */
+static std::string JbWords(::Character* c, int withFound, int* standingOut)
+{
+    int standing = -1, n = 0;
+    int types[coopjobs::kJobsPerCharCap];
+    unsigned int hands[coopjobs::kJobsPerCharCap * 5];
+    void* blds[coopjobs::kJobsPerCharCap];
+    const int read = StandingJobsRead(c, &standing, types, hands, blds, coopjobs::kJobsPerCharCap, &n);
+    *standingOut = (read != 0) ? standing : -1;
+    if (read == 0) return " standing=unread";
+    std::string tw[coopjobs::kJobsPerCharCap], gw[coopjobs::kJobsPerCharCap];
+    for (int k = 0; k < n; ++k)
+    {
+        char t[16];
+        _snprintf_s(t, sizeof(t), _TRUNCATE, "%d", types[k]);
+        tw[k] = t;
+        const unsigned int* h = hands + (size_t)k * 5;
+        char key[64];
+        key[0] = 0;
+        if (blds[k] != 0 && ObjectPositionKey(blds[k], key, (int)sizeof(key), "", 3, 1) == 0) key[0] = 0;
+        gw[k] = coopjobs::JobTargetWord(coopjobs::JobTargetKind(types[k] != -1 ? 1 : 0, h[0], h[3], h[4], blds[k] != 0 ? 1 : 0), key, h[0], h[3], h[4], withFound);
+    }
+    char s[24];
+    _snprintf_s(s, sizeof(s), _TRUNCATE, " standing=%d", standing);
+    return std::string(s) + " types=" + coopjobs::JobsListWord(tw, n, standing) + " targets=" + coopjobs::JobsListWord(gw, n, standing);
+}
+/* this game's own player characters (the mirror's own uids that are player characters), at most cap */
+static int JbOwnChars(unsigned int* uids, ::Character** chars, int cap)
+{
+    int n = 0;
+    for (int i = 0; i < MirrorCapacity() && n < cap; ++i)
+    {
+        unsigned int u = 0;
+        ::Character* ch = 0;
+        if (!MirrorSlot(i, &u, &ch) || u == 0 || ch == 0 || !net::IsUidMine(u) || CopyIsPlayerCharacter(u) != 1) continue;
+        uids[n] = u; chars[n] = ch; ++n;
+    }
+    return n;
+}
+static int JbOnMain()
+{
+    const unsigned long m = StoreMainThreadId();
+    return (m != 0 && ::GetCurrentThreadId() == (DWORD)m) ? 1 : 0;
+}
+void JobsLeaveSay(const char* where)
+{
+    if (JbOnMain() == 0 || EngineWritesBlocked()) return;
+    unsigned int uids[coopjobs::kJobsCharsPerPass];
+    ::Character* chars[coopjobs::kJobsCharsPerPass];
+    const int n = JbOwnChars(uids, chars, coopjobs::kJobsCharsPerPass);
+    int workers = 0, jobs = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        int standing = -1;
+        const std::string w = JbWords(chars[i], 0, &standing);
+        if (standing <= 0) continue;
+        ++workers; jobs += standing; ++g_jbLeaveLines;
+        char h[48];
+        _snprintf_s(h, sizeof(h), _TRUNCATE, "[JOBS] leave uid=%u", uids[i]);
+        DebugLog(std::string(h) + w);
+    }
+    char t[160];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "[JOBS] leave workers=%d jobs=%d own=%d at=%.15s", workers, jobs, n, where != 0 ? where : "-");
+    DebugLog(std::string(t));
+}
+void JobsOrderSay(void* pi, int task, void* subject, int shift)
+{
+    if (subject == 0 || JbOnMain() == 0) return;
+    unsigned int ids[5];
+    if (ObjectHandIds(subject, ids) == 0 || ids[0] != 0) return;   /* an order on a BUILDING (hand type 0) only */
+    void* sel[coopjobs::kJobsCharsPerPass];
+    const int n = SelectedCharactersRead(pi, sel, coopjobs::kJobsCharsPerPass);
+    if (n <= 0) return;
+    char key[64];
+    key[0] = 0;
+    if (ObjectPositionKey(subject, key, (int)sizeof(key), "", 3, 0) == 0) std::strcpy(key, "nokey");
+    for (int i = 0; i < n; ++i)
+    {
+        const unsigned int uid = FindSpawnedUid(sel[i]);
+        if (uid == 0 || !net::IsUidMine(uid)) continue;
+        ++g_jbOrderSaid;
+        if (coopjobs::JobsOrderSayDue(g_jbOrderSaid) == 0) { ++g_jbOrderCapped; continue; }
+        char t[200];
+        _snprintf_s(t, sizeof(t), _TRUNCATE, "[JOBS] order uid=%u task=%d target=%.63s shift=%d", uid, task, key, shift != 0 ? 1 : 0);
+        DebugLog(std::string(t));
+    }
+}
+/* MAIN THREAD (FarmTick, once a second): a new world load (StoreWorldLoadAgeMs) starts a new pass - each own player character is said
+   `rejoin` the first time it is seen (at most kJobsCharsPerPass a walk), and all of them `later` once, kJobsLaterMs after the load */
+static void JobsTick(DWORD now)
+{
+    const unsigned int age = StoreWorldLoadAgeMs();
+    if (age == sqorigin::kLoadAgeUnknown) { g_jbHad = 0; return; }
+    if (coopjobs::JobsNewLoad(g_jbHad, g_jbLastAge, age) != 0) { g_jbHad = 1; g_jbLaterSaid = 0; g_jbSeen.clear(); g_jbScanAt = now; }
+    g_jbLastAge = age;
+    if ((long)(now - g_jbScanAt) < 0 || EngineWritesBlocked()) return;
+    g_jbScanAt = now + 1000;
+    unsigned int uids[coopjobs::kJobsCharsPerPass];
+    ::Character* chars[coopjobs::kJobsCharsPerPass];
+    const int n = JbOwnChars(uids, chars, coopjobs::kJobsCharsPerPass);
+    for (int i = 0; i < n; ++i)
+    {
+        int seen = 0;
+        for (size_t j = 0; j < g_jbSeen.size() && seen == 0; ++j) if (g_jbSeen[j] == uids[i]) seen = 1;
+        if (seen != 0 || g_jbSeen.size() >= 512) continue;
+        g_jbSeen.push_back(uids[i]);
+        int standing = -1;
+        const std::string w = JbWords(chars[i], 1, &standing);
+        ++g_jbRejoinLines;
+        char h[64];
+        _snprintf_s(h, sizeof(h), _TRUNCATE, "[JOBS] rejoin uid=%u t=%.1f", uids[i], (double)age / 1000.0);
+        DebugLog(std::string(h) + w);
+    }
+    if (coopjobs::JobsLaterDue(g_jbLaterSaid, age) == 0) return;
+    g_jbLaterSaid = 1;
+    for (int i = 0; i < n; ++i)
+    {
+        int standing = -1;
+        const std::string w = JbWords(chars[i], 1, &standing);
+        std::string goal;
+        int hasOrders = -1;
+        const std::string g = TaskGoalOfChar(chars[i], &goal, &hasOrders) ? "'" + goal.substr(0, 60) + "'" : std::string("(unreadable)");
+        ++g_jbLaterLines;
+        char h[64];
+        _snprintf_s(h, sizeof(h), _TRUNCATE, "[JOBS] later uid=%u t=%.1f", uids[i], (double)age / 1000.0);
+        DebugLog(std::string(h) + w + " goal=" + g);
+    }
+}
+
 void FarmTick()
 {
     if (::InterlockedCompareExchange(&g_fmInit, 0, 0) == 0) return;
@@ -2606,6 +2849,7 @@ void FarmTick()
     }
     const DWORD now = ::GetTickCount();
     if (::InterlockedCompareExchange64(&g_spFirstRefused, 0, 0) != 0) SpFirstRefusedSay();   /* T-1192 (T1894): the first few said */
+    JobsTick(now);   /* T-1429 (owner 1972) LOG ONLY: the [JOBS] rejoin / later lines */
     if (now - g_tickAt < 500)
     {   /* a new worker row: its runner read now rather than at the next round, so its steps are not refused until then */
         if (::InterlockedCompareExchange(&g_spNewDue, 0, 0) != 0 && !EngineWritesBlocked())
@@ -3087,6 +3331,7 @@ void FarmDrain()
            crop's one road; its FARM goes only when the rest of it moves (no crop move, no keep-alive: farmwire.h FarmPublishDueOf) */
         const int playerFarm = (PieceRecFarmNote(key, b, g_pod.grown, g_pod.died, g_pod.growStart, g_pod.harvested) != 0) ? 1 : 0;
         if (playerFarm != 0) ++g_pubPlayerFarm;
+        else TbLiveFarmNote(key, b, g_pod.grown, g_pod.died, g_pod.growStart, g_pod.harvested);   /* T-1554: a town farm's crop on its building record */
         coopfarm::FarmMsg cur;
         FmPodToMsg(g_pod, key, &cur);
         FmLast& last = g_last[key];
@@ -3164,7 +3409,7 @@ void FarmNoteRecv(const coopfarm::FarmMsg& m, unsigned int fromPeer)
     {   /* T-674: handled at K2 by the game that runs the building (SpDrain) */
         if (g_inSpot.size() >= kSpInCap) { ++g_spInDropped; return; }
         SpIn x;
-        x.kind = m.kind; x.key = m.key; x.uid = m.uid;
+        x.kind = m.kind; x.key = m.key; x.uid = m.uid; x.fromSlot = net::PlayerSlotOfKey(fromPeer);
         g_inSpot.push_back(x);
         return;
     }
@@ -3407,20 +3652,22 @@ void ReportFarm()
         giveUp = g_spGiveUp;
         ::LeaveCriticalSection(&g_fmcs);
     }
-    char sb[1500];
+    char sb[2048];   /* T-1500: the first line grew (dropped / unanswered counters) */
     std::sprintf(sb, "[SPOT] REPORT take[seen,passListed,passed,refused,asked,noKey,noUid,full,handFault]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                  " ask[sent,fail,giveUp]=%lld,%lld,%lld answer[recv,yes,full,noCopy,stray]=%lld,%lld,%lld,%lld,%lld"
                  " left[noted,noRow]=%lld,%lld release[sent,fail]=%lld,%lld inDropped=%lld rows[used,granted]=%d,%d"
                  " runner[askRecv,notRunner,yes,full,noCopy,ansFail,relRecv,relNoRow,freedRel,freedGone,freedNotRunner,freedUnloaded,fault,capFull,held]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d hooks[erase,take,benchTake]=%d,%d,%d"
-                 " farmSender[refused,wait,keptProven]=%lld,%lld,%lld copyRefused=%lld benchSeen=%lld",
+                 " farmSender[refused,wait,keptProven]=%lld,%lld,%lld copyRefused=%lld benchSeen=%lld"
+                 " T-1500 dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld",
                  (long long)g_spSeen, (long long)g_spPassListed, (long long)g_spPassed, (long long)g_spRefused, (long long)g_spAsked,
                  (long long)g_spNoKey, (long long)g_spNoUid, (long long)g_spFull, (long long)g_spHandFault,
                  g_spAskSent, g_spAskFail, giveUp, g_spAnsRecv, g_spAnsYes, g_spAnsFull, g_spAnsNoCopy, g_spAnsStray,
                  (long long)g_spLeft, (long long)g_spLeftNoRow, g_spRelSent, g_spRelFail, g_spInDropped, spUsed, spGranted,
                  g_srAskRecv, g_srNotRunner, g_srYes, g_srFull, g_srNoCopy, g_srAnsFail, g_srRelRecv, g_srRelNoRow, g_srFreedRel, g_srFreedGone,
                  g_srFreedNotRunner, g_srFreedUnloaded, g_srFault, g_srCapFull, (int)g_spRun.size(), g_hkErase, g_hkTake, g_hkCraftTake,
-                 g_applyRefusedSender, g_applyWaitSender, g_applyKeptProven, (long long)g_spCopyRefused, (long long)g_spBenchSeen);
+                 g_applyRefusedSender, g_applyWaitSender, g_applyKeptProven, (long long)g_spCopyRefused, (long long)g_spBenchSeen,
+                 g_srDrop[0], g_srDrop[1], g_srDrop[2], g_srDrop[3], g_srDropUnsaid, g_spUnans, g_spUnansUnsaid);
     DebugLog(std::string(sb));
     std::sprintf(sb, "[SPOT] REPORT T-853 asker[revoked,keepYes,strayReleased,unusedReleased,regrant,keepAsk]=%lld,%lld,%lld,%lld,%lld,%lld"
                  " runner[counted,countedFull,freedCounted,revokeSent,revokeFail,countedHeld,ownRefusedByCounted]=%lld,%lld,%lld,%lld,%lld,%ld,%lld"
@@ -3428,7 +3675,8 @@ void ReportFarm()
                  " T-1192 takeNow[here,other,unknown,adopted,firstRefused]=%lld,%lld,%lld,%lld,%lld"
                  " runRead[main,offLadder,offBooked,offNone,offStale]=%lld,%lld,%lld,%lld,%lld"
                  " T-1212 reorder[owed,givenHere,givenGrant,droppedNewer,droppedTimeout,droppedNotFound,failed,loopRefused,droppedFull,superseded]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " T-1211 putIn[owed,saidOwed,redone,givenUp,askAgain,copyPass,capFull,redoRefused,fullRefused,open]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld",
+                 " T-1211 putIn[owed,saidOwed,redone,givenUp,askAgain,copyPass,capFull,redoRefused,fullRefused,open]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld"
+                 " T-1429 jobs[orders,ordersUnsaid,leave,rejoin,later]=%lld,%lld,%lld,%lld,%lld",
                  g_spAnsRevoked, g_spAnsKeep, g_spStrayRel, g_spUnusedRel, g_spRegrant, g_spKeepAsk,
                  g_srCounted, g_srCountedFull, g_srFreedCounted, g_srRevokeSent, g_srRevokeFail, (long)::InterlockedCompareExchange(&g_spCtN, 0, 0),
                  (long long)g_spCtRefused, g_msRefusedSender, g_msWaitSender, g_verdictFallback,
@@ -3437,7 +3685,8 @@ void ReportFarm()
                  (long long)g_spRunRead[4], g_roOwed, g_roGivenHere, g_roGivenGrant, g_roDropNewer, g_roDropTimeout, g_roDropNotFound,
                  g_roFailed, g_roLoopRefused, g_roDropFull, g_roSuperseded,
                  g_piOwed, g_piSaidOwed, g_piRedone, g_piGivenUp, g_piAskAgain, (long long)g_piCopyPass, g_piCapFull, g_piRedoRefused,
-                 g_piFullRefused, (long)::InterlockedCompareExchange(&g_piN, 0, 0));
+                 g_piFullRefused, (long)::InterlockedCompareExchange(&g_piN, 0, 0),
+                 g_jbOrderSaid, g_jbOrderCapped, g_jbLeaveLines, g_jbRejoinLines, g_jbLaterLines);
     DebugLog(std::string(sb));
 }
 

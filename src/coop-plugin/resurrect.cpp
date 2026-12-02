@@ -106,6 +106,8 @@
 #include "fallentab.h"       // FallenTabCommand - `resurrect tab ...`
 #include "../common/nametag.h"
 #include "../common/fallenwire.h"
+#include "../common/townrefill.h"   // T-1492 fold 2: WorldStamp / SameWorld - a REMOVE kept across a teardown stays in its own world
+#include "../common/playerstab.h"   // T-1492 fold 1: EscapeHash - the REMOVE's message line
 #include "../common/spimport.h"   // T-1021: RaceCopySid, IsCopySid - the bring-back's race look-alike id
 #include "../common/admintool.h"   // FallenPick - /revive's row by name (the world server counts by the same rule)
 #include "../common/resurrectfee.h"
@@ -119,6 +121,13 @@
 #include <set>
 #include <sstream>
 #include <vector>
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlNotOwnLogged;   /* [FALLEN] uid */
+static swlogbudget::Gate s_rlRemoveLines;   /* [FALLEN] the unanswered REMOVE */
+static swlogbudget::Gate s_rlTableMalformed;   /* [FALLEN] a FALLEN message */
 
 namespace coop {
 
@@ -149,7 +158,17 @@ long long g_camSquadRemoved = 0, g_camSquadKept = 0, g_camSquadRemoveFault = 0,
 long long g_camSpot[swtab::kSpotCodes] = { 0 };      // the camera road's spot refusals per swtab::kSpot* reason
 long long g_p163Lines = 0;                           // PROBE P163 lines written
 std::vector<swfallen::Fallen> g_list;    // this game's copy of the world server's list: newest first, at most swfallen::kFallenKeep
-std::vector<swfallen::Taken> g_taken;    // rows brought back (or reported ALIVE) here that the last TABLE still listed; kept across a world teardown
+std::vector<swfallen::Taken> g_taken;    // rows brought back (or reported ALIVE, or REMOVEd - T-1492) here that the last TABLE still listed; kept across a world teardown
+std::map<unsigned int, int> g_removeAnswer;   // T-1492: a REMOVE's answer until the tab reads it (1 removed, 2 given up)
+long long g_removesSent = 0, g_removesNotSent = 0, g_removesResent = 0, g_removesDone = 0, g_removesGivenUp = 0;
+unsigned int g_removeLines = 0;          // SW_FIRSTLOG budget of the REMOVE lines (asked / answered / refused)
+// T-1492 fold 1: a REMOVE's answer on the game's own message line (StoreShowPlayerLine, as a bring-back's success), said from here so
+// it shows with the tab closed or after a load; held until gameplay runs, tried every kSayEveryMs, at most kSayTries times.
+struct RemoveSay { unsigned int uid; int removed; std::string name; int tries; unsigned int lastMs; RemoveSay() : uid(0), removed(0), tries(0), lastMs(0) {} };
+std::vector<RemoveSay> g_removeSay;
+const unsigned int kSayEveryMs = 2000;
+const int kSayTries = 5;
+long long g_removeSaid = 0, g_removeSayDropped = 0, g_removesOtherWorld = 0;
 std::vector<swfallen::PendWire> g_pendWire;   // the last TABLE's pending rows (brought back, not yet in a finished save)
 struct AddWait { swfallen::Fallen f; int gen; unsigned int sentMs; int tries; AddWait() : gen(-1), sentMs(0), tries(0) {} };
 std::vector<AddWait> g_addWait;          // ADDs the world server has not listed yet (sent again until it does, or kAddTries)
@@ -703,7 +722,7 @@ __declspec(noinline) void TakeSnapshot(unsigned int uid, int cause, int unique)
     if (!IsPlayerFaction(f))
     {
         ++g_snapNotOwnFaction;
-        if (g_notOwnLogged < 10) { ++g_notOwnLogged; DebugLog("[FALLEN] uid=" + N(uid) + " died - not of this player's faction, not kept (snapNotOwnFaction=" + N(g_snapNotOwnFaction) + ")"); }
+        if (const int sw_qd = QuietLogDecide(&s_rlNotOwnLogged, "[FALLEN] uid", (unsigned long long)(uid), SW_UIDKEY)) { ++g_notOwnLogged; RateLogOut(sw_qd, "[FALLEN] uid=" + N(uid) + " died - not of this player's faction, not kept (snapNotOwnFaction=" + N(g_snapNotOwnFaction) + ")"); }
         return;
     }
     {   // T-1062: the left note first - a load whose newer squad record no longer holds him then keeps him out (the record is
@@ -821,8 +840,70 @@ void FinishPending()
     }
 }
 
-// The ADDs, TAKEs and ALIVEs the world server has not acted on, and an owed SAVED: sent again when due (fallenwire.h RetryDue).
-// A TAKE or ALIVE made in an earlier world waits for Reconcile to judge it against this one first.
+// The ADDs, TAKEs, ALIVEs and REMOVEs the world server has not acted on, and an owed SAVED: sent again when due (fallenwire.h
+// RetryDue; a REMOVE at most kAddTries sends, RemoveRetry). A TAKE, ALIVE or REMOVE made in an earlier world waits for Reconcile to
+// judge it against this one first (a REMOVE is always kept).
+// A TABLE (or the last one again) onto this game's copy: the rows this game took, reported ALIVE or REMOVEd stay out until the
+// table drops them (fallenwire.h TableApply); a REMOVE whose row it dropped is answered: removed (ResurrectRemoveAnswer).
+void SayRemove(unsigned int uid, int removed, const std::string& name)
+{
+    if (name.empty() || g_removeSay.size() >= 16) return;
+    RemoveSay s; s.uid = uid; s.removed = removed; s.name = name;
+    g_removeSay.push_back(s);
+}
+// T-1492 fold 2: REMOVEs a torn-down world left unanswered that belong to another world are dropped (row back, no message line)
+void DropOtherWorldRemoves()
+{
+    std::vector<unsigned int> gone;
+    if (swfallen::DropRemovesOfOtherWorlds(&g_taken, g_worldEpoch, StoreWorldStamp(), townrefill::SameWorld, &gone) == 0) return;
+    for (size_t i = 0; i < gone.size(); ++i)
+    {
+        ++g_removesOtherWorld;
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] the unanswered REMOVE", 0, 0, "[FALLEN] the unanswered REMOVE of uid " + N(gone[i]) + " was asked in another world - dropped (not sent here; no message line)");
+    }
+}
+void ApplyTable(const std::vector<swfallen::Fallen>& table)
+{
+    DropOtherWorldRemoves();   /* before this table answers anything: a REMOVE of another world is never answered by this one */
+    std::vector<swfallen::Taken> removed;
+    swfallen::TableApply(table, &g_taken, &g_list, &removed);
+    for (size_t i = 0; i < removed.size(); ++i)
+    {
+        ++g_removesDone;
+        g_removeAnswer[removed[i].uid] = 1;
+        SayRemove(removed[i].uid, 1, removed[i].name);
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", 0, 0, "[FALLEN] REMOVE of uid " + N(removed[i].uid) + " answered: the world server's list no longer holds it - removed (removesDone=" + N(g_removesDone) + ")");
+    }
+    if (g_removeAnswer.size() > 64) g_removeAnswer.clear();   /* answers nobody read (the tab forgot them at a world teardown) */
+}
+// the held message lines, while gameplay runs (ResurrectTick): '#' doubled, as every caption - never a colour code
+void FlushRemoveSay()
+{
+    const unsigned int now = ::GetTickCount();
+    for (size_t i = 0; i < g_removeSay.size(); )
+    {
+        RemoveSay& s = g_removeSay[i];
+        if (s.tries > 0 && (unsigned int)(now - s.lastMs) < kSayEveryMs) { ++i; continue; }
+        ++s.tries; s.lastMs = now;
+        const std::string line = s.removed ? swtab::RemovedLine(s.name) : swtab::RemoveFailedLine(s.name);
+        const int shown = StoreShowPlayerLine(playerstab::EscapeHash(line));
+        if (shown == 1)
+        {
+            ++g_removeSaid;
+            SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", (unsigned long long)(s.uid), SW_UIDKEY, "[FALLEN] REMOVE of uid " + N(s.uid) + ": the message line (" + std::string(s.removed ? "removed" : "still on the list") + ") shown");
+            g_removeSay.erase(g_removeSay.begin() + (long)i);
+            continue;
+        }
+        if (s.tries >= kSayTries)
+        {
+            ++g_removeSayDropped;
+            SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", (unsigned long long)(s.uid), SW_UIDKEY, "[FALLEN] REMOVE of uid " + N(s.uid) + ": the message line NOT shown (" + N(shown) + ") after " + N(s.tries) + " tries - dropped");
+            g_removeSay.erase(g_removeSay.begin() + (long)i);
+            continue;
+        }
+        ++i;
+    }
+}
 void PumpWaiting(int gen)
 {
     const unsigned int now = ::GetTickCount();
@@ -843,9 +924,29 @@ void PumpWaiting(int gen)
         DebugLog("[FALLEN] ADD of uid " + N(w.f.uid) + " '" + w.f.name + "' sent again (send " + N(w.tries) + ") - the world server has not listed it");
         ++i;
     }
+    /* REMOVEs (fallenwire.h RemovePass): due ones sent again, at most kAddTries sends; given up only against this link's own TABLE */
+    std::vector<unsigned int> removeDue; std::vector<swfallen::Taken> removeGivenUp;
+    swfallen::RemovePass(&g_taken, g_worldEpoch, gen, g_tableGen, now, &removeDue, &removeGivenUp);
+    for (size_t i = 0; i < removeGivenUp.size(); ++i)
+    {
+        ++g_removesGivenUp;
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", 0, 0, "[FALLEN] REMOVE of uid " + N(removeGivenUp[i].uid) + " REFUSED or never handled: sent " + N(removeGivenUp[i].tries) + " times and the world server's list still holds it - given up, the row shows again (removesGivenUp=" + N(g_removesGivenUp) + ")");
+        g_removeAnswer[removeGivenUp[i].uid] = 2;
+        SayRemove(removeGivenUp[i].uid, 0, removeGivenUp[i].name);
+    }
+    if (!removeGivenUp.empty()) ApplyTable(g_table);   /* the given-up row back on this game's copy */
+    for (size_t i = 0; i < removeDue.size(); ++i)
+    {
+        std::vector<char> rb; swfallen::EncodeRemove(&rb, removeDue[i]);
+        if (!StoreSendFallen(rb)) break;
+        swfallen::RemoveSent(&g_taken, removeDue[i], gen, now);
+        ++g_removesResent;
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", 0, 0, "[FALLEN] REMOVE of uid " + N(removeDue[i]) + " sent again - the world server's list still holds it (removesResent=" + N(g_removesResent) + ")");
+    }
     for (size_t i = 0; i < g_taken.size(); ++i)
     {
         swfallen::Taken& t = g_taken[i];
+        if (t.kind == swfallen::kUpRemove) continue;   /* sent above */
         if (t.epoch != g_worldEpoch || !swfallen::RetryDue(t.gen, t.sentMs, gen, now)) continue;
         std::vector<char> b;
         if (t.kind == swfallen::kUpAlive) swfallen::EncodeAlive(&b, t.uid); else swfallen::EncodeTake(&b, t.uid, t.newSerial, t.takenUnix);
@@ -1038,19 +1139,22 @@ void Reconcile(int gen)
     g_reconWanted = false;
     const bool checkPending = g_reconEpoch != g_worldEpoch;
     const unsigned int now = ::GetTickCount();
-    // the TAKEs and ALIVEs an earlier world left unanswered, judged against this one (fallenwire.h TakenStillTrue)
-    bool dropped = false;
+    // the TAKEs and ALIVEs an earlier world left unanswered, judged against this one (fallenwire.h TakenStillTrue); a REMOVE of
+    // another world is dropped first (T-1492 fold 2)
+    const size_t takenBefore = g_taken.size();
+    DropOtherWorldRemoves();
+    bool dropped = g_taken.size() != takenBefore;
     for (size_t i = 0; i < g_taken.size(); )
     {
         swfallen::Taken& t = g_taken[i];
         if (t.epoch == g_worldEpoch) { ++i; continue; }
         if (swfallen::TakenStillTrue(t, live)) { t.epoch = g_worldEpoch; ++i; continue; }
-        DebugLog("[FALLEN] the unanswered " + std::string(t.kind == swfallen::kUpAlive ? "ALIVE" : "TAKE") + " of uid " + N(t.uid) + " '" + RowName(t.uid)
+        DebugLog("[FALLEN] the unanswered " + std::string(t.kind == swfallen::kUpAlive ? "ALIVE" : t.kind == swfallen::kUpRemove ? "REMOVE" : "TAKE") + " of uid " + N(t.uid) + " '" + RowName(t.uid)
                  + "' is not true in this loaded world - dropped (" + (t.kind == swfallen::kUpAlive ? "the character is not alive here" : "the brought-back character is not here; the row stays the world server's") + ")");
         g_taken.erase(g_taken.begin() + (long)i);
         dropped = true;
     }
-    if (dropped) swfallen::TableApply(g_table, &g_taken, &g_list);
+    if (dropped) ApplyTable(g_table);
     std::vector<swfallen::PendWire> pend;   /* a bring-back made in this world is not the load's question */
     for (size_t i = 0; i < g_pendWire.size(); ++i)
         if (std::find(g_unsaved.begin(), g_unsaved.end(), g_pendWire[i].uid) == g_unsaved.end()) pend.push_back(g_pendWire[i]);
@@ -1160,6 +1264,7 @@ void ResurrectTick()
         }
     }
     if (!g_pending.empty()) FinishPending();
+    if (!g_removeSay.empty() && !blocked && GameplayRunning()) FlushRemoveSay();   /* T-1492 fold 1: the REMOVE's message line */
     // The list is asked for once per link and per clearing when no TABLE has come from this link (a world was torn down while
     // the link stayed); a new link's WELCOME brings it anyway.
     if (blocked || StoreWelcomedThisLink() == 0) return;
@@ -1181,12 +1286,12 @@ void ResurrectArrive(const std::vector<char>& payload)
     if (!swfallen::DecodeTable(payload.empty() ? 0 : &payload[0], payload.size(), &table, &pend, &back))
     {
         ++g_tableMalformed;
-        if (g_tableMalformed <= 5) ErrorLog("[FALLEN] a FALLEN message of " + N((long long)payload.size()) + " bytes did not decode - ignored (malformed " + N(g_tableMalformed) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlTableMalformed, "[FALLEN] a FALLEN message", 0, 0)) RateLogErr(sw_qd, "[FALLEN] a FALLEN message of " + N((long long)payload.size()) + " bytes did not decode - ignored (malformed " + N(g_tableMalformed) + ")");
         return;
     }
     ++g_tables;
     const int gen = StoreLinkGen();
-    swfallen::TableApply(table, &g_taken, &g_list);
+    ApplyTable(table);
     g_table = table;
     g_reconWanted = true;
     g_pendWire = pend;
@@ -1628,7 +1733,7 @@ std::string ResurrectLever(const std::string& args)
     std::string first; is >> first;
     const char* const usage = "error resurrect usage: resurrect list | resurrect <n> [squad <i> | beside <uid>] | resurrect killlast | resurrect killother <uid>"
                               " | resurrect host on|off | resurrect host fee <amount> | resurrect host growth steady|steep | resurrect price | resurrect money <n> | resurrect cap <n>"
-                              " | resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report]";
+                              " | resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report | remove <row|uid>]";
     std::string extra;
     if (first == "host")   /* TEST: a host option to the world server, as the host's options screen would send it */
     {
@@ -1901,6 +2006,46 @@ void ResurrectFreeMates(std::vector<FallenMate>* out)
     }
 }
 
+int ResurrectRemoveRow(unsigned int deadUid)
+{
+    size_t at = g_list.size();
+    for (size_t i = 0; i < g_list.size(); ++i) if (g_list[i].uid == deadUid) { at = i; break; }
+    if (deadUid == 0 || at == g_list.size())
+    {
+        ++g_removesNotSent;
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", (unsigned long long)(deadUid), SW_UIDKEY, "[FALLEN] REMOVE of uid " + N(deadUid) + " NOT asked: no such row on this game's copy of the list (" + N((long long)g_list.size()) + " row(s))");
+        return 0;
+    }
+    const int gen = StoreWelcomedThisLink() != 0 ? StoreLinkGen() : -1;
+    std::vector<char> b; swfallen::EncodeRemove(&b, deadUid);
+    if (gen < 0 || !StoreSendFallen(b))
+    {
+        ++g_removesNotSent;
+        SayRemove(deadUid, 0, swfallen::FallenName(g_list[at]));   /* fold 1: the failure on the game's message line */
+        SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", (unsigned long long)(deadUid), SW_UIDKEY, "[FALLEN] REMOVE of uid " + N(deadUid) + " NOT asked: no world-server link - the row stays on the list");
+        return -1;
+    }
+    swfallen::Taken tk; tk.uid = deadUid; tk.kind = swfallen::kUpRemove; tk.epoch = g_worldEpoch; tk.gen = gen; tk.sentMs = ::GetTickCount(); tk.tries = 1;
+    tk.world = StoreWorldStamp(); tk.name = swfallen::FallenName(g_list[at]);   /* fold 2: its world; fold 1: the message line's name */
+    for (size_t i = 0; i < g_taken.size(); ) { if (g_taken[i].uid == deadUid && g_taken[i].kind == swfallen::kUpRemove) g_taken.erase(g_taken.begin() + (long)i); else ++i; }
+    g_taken.push_back(tk);
+    g_removeAnswer.erase(deadUid);
+    const bool named = g_list[at].unique != 0;
+    g_list.erase(g_list.begin() + (long)at);   /* hidden until a TABLE drops it (TableApply) */
+    ++g_removesSent;
+    SW_RATELOG(s_rlRemoveLines, "[FALLEN] REMOVE of uid", (unsigned long long)(deadUid), SW_UIDKEY, "[FALLEN] REMOVE of uid " + N(deadUid) + std::string(named ? " (named)" : "") + " asked of the world server - the row is hidden until its list drops it (removesSent=" + N(g_removesSent) + ")");
+    return 1;
+}
+
+int ResurrectRemoveAnswer(unsigned int deadUid)
+{
+    std::map<unsigned int, int>::iterator it = g_removeAnswer.find(deadUid);
+    if (it == g_removeAnswer.end()) return 0;
+    const int a = it->second;
+    g_removeAnswer.erase(it);
+    return a;
+}
+
 void ResurrectWorldTeardown()
 {
     for (int i = 0; i < kRing; ++i) ::InterlockedExchange64(&g_ring[i], 0);
@@ -1961,7 +2106,10 @@ std::string ResurrectReportLine()
          + " savedOwed=" + N((long long)g_savedOwed.size()) + " pending=" + N((long long)g_pendWire.size()) + " settledLoads=" + N(g_reconRuns)
          + " broughtBack=" + N(g_backs) + " refused=" + N(g_backRefused) + " recruitRoad=" + N(g_backRecruit)
          + " lookApplied=" + N(g_backLookApplied) + " lookFailed=" + N(g_backLookFailed) + " repeat=" + N(g_snapRepeat)
-         + " blocked=" + N(g_snapBlocked) + " fault=" + N(g_snapFault) + BesideReport() + FeeReport();
+         + " blocked=" + N(g_snapBlocked) + " fault=" + N(g_snapFault)
+         + " removes[sent,notSent,resent,done,givenUp,otherWorld]=" + N(g_removesSent) + "," + N(g_removesNotSent) + "," + N(g_removesResent) + "," + N(g_removesDone) + "," + N(g_removesGivenUp) + "," + N(g_removesOtherWorld)
+         + " removeLine[shown,dropped,waiting]=" + N(g_removeSaid) + "," + N(g_removeSayDropped) + "," + N((long long)g_removeSay.size())
+         + BesideReport() + FeeReport();
 }
 
 } // namespace coop

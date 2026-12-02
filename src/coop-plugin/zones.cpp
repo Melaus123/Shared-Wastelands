@@ -6,6 +6,7 @@
 #include "net/session.h"
 #include "playerfaction.h"   // LocalPlayerFaction (the ownbuilding lever)
 #include "replicate.h"       // E25: PeerPlayerPosition - where the OTHER player was last seen
+#include "handoff.h"   /* T-1008 fold: SquadHoldsLiveCopy - the keep-check hook spares only a squad holding a live copy */
 #include "../common/squadwriter.h"   /* M7a3f5 [m7a3f5-zc0]: PutAwayOtherKeeps, swept by the offline suite */
 #include "../common/areadrop.h"   /* W1-b (review 2026-09-22 H2/H3): the effective area map as a pure function, swept by the offline suite */
 #include "../common/orphanhold.h"   /* T-306 (owner decision 226; fold 1): when an orphaned zone tick sends its player sector as unknown, swept by the offline suite */
@@ -19,6 +20,11 @@
 #include "../common/fartown.h"   /* T-1469: the far town model line - its timing, cap and text, swept by the offline suite */
 #include "coop_log.h"
 #include "hooks.h"   /* T-1442 step 1b: coop::AddHook for the area update 0xA0A960 */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlEarlyLines;   /* [ZONES] AREAS early */
 namespace { swlogbudget::Gate g_qZonesPlayer; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
 #include "game/Character.h"
 #include "game/RootObjectBase.h"
@@ -68,6 +74,9 @@ static unsigned long long kZnTownListRva = 0; static coop::AddrReg kZnTownListRv
 /* T-1442 step 1b (F1421): the engine's per-frame area update (one call per listed area per frame, main thread; 0 = the area was unloaded
    and removed) - hooked by detour_ZoneMapUpdate to raise the early area report's mark */
 static unsigned long long kZnMapUpdateRva = 0; static coop::AddrReg kZnMapUpdateRva_reg("ZoneMapUpdate", &kZnMapUpdateRva);   /* Steam_1.0.65 0xA0A960, 1.0.68 0xA0B830 */
+/* T-1008 (owner 1971 road b; F2319 / F2342): the squad's per-frame keep check (ActivePlatoon, its only caller the squad's frame update at
+   ActivePlatoon::vftable +0x20; main thread) - hooked by detour_SquadKeepCheck to keep a stand-in squad in its own loaded area */
+static unsigned long long kZnSquadKeepCheckRva = 0; static coop::AddrReg kZnSquadKeepCheckRva_reg("SquadKeepCheck", &kZnSquadKeepCheckRva);   /* Steam_1.0.65 0x4FE140, 1.0.68 0x4FEBD0 */
 typedef void  (*GetAllActiveZonesFn)(void* zm, lektor<void*>* out);
 typedef bool  (*IsActivationTypeFn)(void* zoneMap, int type);
 typedef float (*DeactivationCountdownFn)(void* zoneMap);
@@ -310,6 +319,7 @@ Sector g_lastPlayerSector = { -1, -1 };   /* T-1402: the last g_playerSector thi
 unsigned char g_areaQuiet[64][64];
 unsigned char g_areaQuietLogged[64][64];
 long long g_areaQuietReports = 0;   /* reports sent that left at least one quiet area out */
+long long g_noPlayerHeldUnreadable = 0, g_noPlayerNothingHeld = 0;   /* T-1479 (F2050), MAIN THREAD: g_noPlayer split - a watched character held but not readable / none held */
 long long g_ticks = 0, g_probes = 0, g_probeFaults = 0, g_noZoneManager = 0, g_noPlayer = 0;   /* M2 (decisions 32/44/54): sent / recv, the session-link ZONES counters, are retired with the message - a readout writes ABSENT */
 // review-p5j MEDIUM-4: IsPositionLoadedHere answered "not loaded" for a probe that FAULTED, and E15 wired that answer
 // into both of its legs - so an unreadable zone manager during a world transition would withdraw every announced
@@ -357,7 +367,8 @@ volatile LONG64 g_areaEvLoaded = 0, g_areaEvUnloaded = 0, g_areaEvUnnamed = 0, g
    read, or an empty leave report since): no early report. MAIN THREAD. */
 int g_earlyHaveRegular = 0, g_earlyLastLoading = 0; float g_earlyLastPy = 0.0f;
 std::vector<loadedzones::Area> g_earlyLastAreas; std::vector<int> g_earlyLastPs;
-std::vector<int> g_lastSentXY; int g_lastSentLoading = 0;   /* the areas and loading mark of the last AREAS on the wire (regular or early) */
+std::vector<int> g_lastSentXY; int g_lastSentLoading = 0;
+int g_regularThisWorld = 0;   /* T-1547: a regular AREAS of this world is on the wire (ZonesSendLoadingMark builds on it); 0 at the world's teardown */   /* the areas and loading mark of the last AREAS on the wire (regular or early) */
 long long g_areasEarlySent = 0, g_areasEarlySame = 0, g_areasEarlyReads = 0, g_areasEarlyCleared = 0, g_areasRegularSent = 0, g_earlyLines = 0, g_earlyLinesQuiet = 0;
 LONG g_earlyLoggedSeq = -1;
 const long long kEarlyLinesMax = 300;
@@ -1006,7 +1017,7 @@ void ZonesAreasLeave(const char* why)
     if (g_areasLastNonEmpty == 0) { g_areasLeaveOwed = 0; return; }
     if (!StoreSendAreas(0, 0, 0, 0, 0)) return;   /* no notebook link: its PeerGone already dropped the sets; tried again on the next bail-out */
     g_areasLastNonEmpty = 0; g_areasLeaveOwed = 0; ++g_areasLeaveSent;
-    g_earlyHaveRegular = 0; g_lastSentXY.clear(); g_lastSentLoading = 0;   /* T-1442 step 1b: no early report until a regular one names areas again */
+    g_earlyHaveRegular = 0; g_lastSentXY.clear(); g_lastSentLoading = 0; g_regularThisWorld = 0;   /* T-1547: no loading mark builds on the old world; T-1442 step 1b: no early report until a regular one names areas again */
     DebugLog(std::string("[ZONES] M6 fold 1: one empty AREAS sent (") + (why != 0 ? why : "?") + ") - the world server stops sending this game AREA traffic now (areasLeaveSent "
              + N(g_areasLeaveSent) + ")");
 }
@@ -1118,6 +1129,156 @@ void InstallZonesAreaUpdate()
     else ErrorLog(std::string("[ZONES] T-1442 step 1b: the area update hook is NOT installed (") + (g_zoneMapUpdateHook == -1 ? "no ZoneMapUpdate row in the address table" : "AddHook failed")
                   + ") - this game reports its areas on its 1 s clock only, as before");
 }
+/* T-1008 (owner 1971 road b; F2341 / F2342): THE SQUAD KEEP CHECK. Each frame the engine asks of every awake squad (ActivePlatoon) whether
+   it stays awake (1.0.68 0x4FEBD0 / 1.0.65 0x4FE140, decomp_4febd0.txt): kept when its player pointer (+0xE8) is set, a member is of a
+   player faction, no area lies at its stored spot (+0xB4 / +0xBC), or that spot is inside its area's keep box - the area widened by 10
+   and narrowed by 170 on each side whose neighbour area is not loaded; otherwise a 4 s grace (+0xB0) runs down and then it answers 0 (put
+   away). Another player's characters copied here stand in that player's stand-in faction, and the strip along a side this game has not
+   loaded put them away while they stood on loaded ground in their own area (F2341) - then came back, again and again. The original is
+   called first; only when it answers put away for a squad of a stand-in faction whose own area (the one the engine looked up at the
+   stored spot: ZoneManager + 0xC8 + (sx * 64 + sy) * 0x168, 0xA08AE0) has its +0xB1 or +0xB0 flag set (0xA090B0 / 0xA090D0 - the
+   engine's own "own area loaded" test in this function) does the hook write the engine's own keep branch: grace +0xB0 = 4.0, area +0x90
+   = that area, answer 1 (cooplo::KeepCheckSpare). T-1008 fold (MED-2; owner 1971 road b spares stand-in COPIES): the squad must also
+   hold a LIVE copy of a connected player's character (SquadHoldsLiveCopy: a member this game puppets for its owner's game) - a
+   stand-in squad of an offline player's saved characters, or of this game's own twins waiting in the twin queue, keeps the engine's
+   answer (counted noCopy). T-1356 (design A, F2343 / F2344): a LENT RAID COPY - a sleeping raid squad another game lent this one, in a
+   real NPC faction - is spared the same way while its lend is open (store.cpp StoreRaidLentState - an entry marked destroyed off the main
+   thread counts as ended - cooplo::KeepCheckSpareLent; the whole order is cooplo::KeepCheckStep; counted
+   sparedLent): the engine put it away in the strip every ~1.1 s, travelled and woke it, and its walk took it back. T-1356 design H
+   (F2365 / F2366): ONLY WHILE IT MOVES - a lent copy whose stored point moved cooplo::kLentMoveMinUnits or less since the last put-away
+   answer judged for it (cooplo::LentMoveStep, g_skcMoves, main thread) gets the engine's put-away (counted notMovingLent), and
+   RaidLentAtSleep gives it back (raidsq::kSlAtRestNoWake); a full table gives the engine's answer too (counted moveTableFull). Every
+   other squad gets the engine's answer untouched. A spared squad whose own area unloads gets the engine's countdown again (a lent copy
+   then meets the lend's give-back line at its put-away, store.cpp RaidLentAtSleep). */
+static long long g_skcSpared = 0, g_skcFaultRead = 0, g_skcNoCopy = 0, g_skcOffMain = 0, g_skcSparedLent = 0, g_skcStillLent = 0, g_skcMoveFull = 0, g_skcSeenLent = 0, g_skcMoveCleared = 0;
+static swlogbudget::Gate s_qSkcSpared;       /* the spare line: about 5 a minute per area */
+static swlogbudget::Gate s_qSkcSparedLent;   /* T-1356: the lent spare line, about 5 a minute per lent copy */
+static swlogbudget::Gate s_qSkcStillLent;    /* T-1356 design H: the at-rest line, about 5 a minute per lent copy */
+static swlogbudget::Gate s_qSkcSeenLent;     /* T-1356 review fold 1: the seen-by-another-camera line, about 5 a minute per lent copy */
+static cooplo::LentMoveTable g_skcMoves;     /* T-1356 design H: each lent copy's stored point at its last judged put-away answer - MAIN THREAD */
+typedef unsigned long long (*SquadKeepCheckFn)(void* activePlatoon);
+static SquadKeepCheckFn g_squadKeepCheckOrig = 0;
+static int g_squadKeepCheckHook = 0;   /* 0 not tried, 1 installed, -1 no address row, -2 AddHook failed */
+/* the squad's platoon (ActivePlatoon +0x78, the key of the lend registry) and faction (Platoon +0x10 -> Faction, as spawn.cpp
+   ReadPlatoonFactionPod) and its stored spot; 1 read, 0 faulted */
+static int SquadKeepReadPod(void* ap, void** platoonOut, void** faction, float* x, float* z)
+{
+    *platoonOut = 0; *faction = 0; *x = 0.0f; *z = 0.0f;
+    __try
+    {
+        const char* a = (const char*)ap;
+        *x = *(const float*)(a + 0xB4); *z = *(const float*)(a + 0xBC);
+        const char* platoon = *(char* const*)(a + 0x78);
+        if (!PlausiblePod(platoon)) return 1;
+        *platoonOut = (void*)platoon;
+        *faction = *(void* const*)(platoon + 0x10);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static int SquadKeepWritePod(void* ap, void* zone)
+{
+    __try { *(float*)((char*)ap + 0xB0) = 4.0f; *(void**)((char*)ap + 0x90) = zone; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static unsigned long long detour_SquadKeepCheck(void* ap)
+{
+    const unsigned long long r = g_squadKeepCheckOrig(ap);
+    cooplo::KeepCheckIn in; in.engineKeeps = (r & 0xFF) != 0 ? 1 : 0;   /* kept: the engine's answer */
+    void* p = 0; void* f = 0; float x = 0.0f, z = 0.0f; int sx = 0, sy = 0; void* zone = 0;
+    int verdict = cooplo::kKcEngine;
+    for (int n = 0; n < 16; ++n)   /* the order is cooplo::KeepCheckStep's: each read is made only when the step asks for it (at most 9 steps; the bound only guards a read that answered kKcUnread) */
+    {
+        const int step = cooplo::KeepCheckStep(in);
+        if (step == cooplo::kKcNeedMain)
+        {
+            const unsigned long mainId = StoreMainThreadId();   /* the copy and puppet tables below are main-thread only */
+            in.onMain = (mainId != 0 && ::GetCurrentThreadId() == (DWORD)mainId) ? 1 : 0;
+            if (in.onMain == 0) ++g_skcOffMain;
+        }
+        else if (step == cooplo::kKcNeedSquad) { in.squadRead = SquadKeepReadPod(ap, &p, &f, &x, &z); if (in.squadRead == 0) ++g_skcFaultRead; }
+        else if (step == cooplo::kKcNeedStandIn)
+            in.standIn = PlausiblePod(f) ? cooplo::KeepCheckStandIn(IsStandInFaction((::Faction*)f) ? 1 : 0, StandInRecordSlot((::Faction*)f)) : 0;
+        else if (step == cooplo::kKcNeedLent) { int ended = 0; in.lent = StoreRaidLentState(p, &ended); in.ended = ended; }   /* T-1356: a lent raid copy is of a real faction - asked only of a put-away non-stand-in squad */
+        else if (step == cooplo::kKcNeedOwnArea)
+        {
+            sx = (int)floorf((kSectorOrigin + x) / kSectorSize); sy = (int)floorf((kSectorOrigin + z) / kSectorSize);
+            in.ownAreaLoaded = ZoneKeepSectorTri(sx, sy);
+        }
+        else if (step == cooplo::kKcNeedLive) { in.liveCopy = SquadHoldsLiveCopy(ap); if (in.liveCopy != 1) ++g_skcNoCopy; }   /* read last: a squad walk, only for a put-away stand-in squad in its own loaded area */
+        else if (step == cooplo::kKcNeedAreaNamed)
+        {   /* the area's own words name it, as every hand-off to the engine checks */
+            int rx = -1, ry = -1;
+            in.areaNamed = (ZoneMapOfSectorPod(sx, sy, &zone, &rx, &ry) == 1 && zone != 0 && rx == sx && ry == sy) ? 1 : 0;
+        }
+        else if (step == cooplo::kKcNeedPeerSeen) in.peerSeen = SquadSeenByPeerCamera(ap);   /* T-1356 review fold 1: a member in another game's camera view (main thread) */
+        else if (step == cooplo::kKcNeedMoved) in.moved = cooplo::LentMoveStep(&g_skcMoves, (unsigned long long)(uintptr_t)p, x, z, ::GetTickCount());   /* T-1356 design H (main thread: asked after onMain) */
+        else if (step == cooplo::kKcNeedWrite) { in.written = SquadKeepWritePod(ap, zone); if (in.written == 0) ++g_skcFaultRead; }
+        else { verdict = step; break; }
+    }
+    if (in.onMain == 1 && in.lent == 1 && in.ended != 0) cooplo::LentMoveForget(&g_skcMoves, (unsigned long long)(uintptr_t)p);   /* T-1356 design H: its lend ended - its row goes */
+    if (verdict == cooplo::kKcEngine) return r;
+    if (verdict == cooplo::kKcStillLent)
+    {   /* T-1356 design H: a lent copy at rest (or no room in the table) - the engine puts it away; RaidLentAtSleep gives it back */
+        if (in.moved == cooplo::kLmFull) ++g_skcMoveFull; else ++g_skcStillLent;
+        const std::string who = StoreRaidLentName(p);
+        SW_RATELOG(s_qSkcStillLent, "[ZONES] T-1356 lent copy at rest", swlogbudget::KeyOf(who.c_str()), who.c_str(),
+                   "[ZONES] T-1356: a lent raid copy " + who + " at " + N((long long)x) + "," + N((long long)z) + " (area " + N((long long)sx) + "," + N((long long)sy)
+                   + ", loaded) is not spared: " + (in.moved == cooplo::kLmFull ? std::string("the moving-copy table is full") : in.moved == cooplo::kLmBadSpot ? std::string("its stored point did not read")
+                                                  : "it moved " + N((long long)cooplo::kLentMoveMinUnits) + " u or less since its last put-away answer (at rest)")
+                   + " and no other game's camera sees a member - the engine's answer stands (put away unless a member is on this game's screen; a give-back counts in the store REPORT's raidLendReturnWhy atRestNoWake at the put-away and raidLendAsleepAtRestNoWake while asleep) (squadKeep notMovingLent "
+                   + N(g_skcStillLent) + ", moveTableFull " + N(g_skcMoveFull) + ")");
+        return r;
+    }
+    if (verdict == cooplo::kKcSpareLentSeen)
+    {   /* T-1356 review fold 1: at rest, but another player's camera sees a member - kept as that player's own game would */
+        ++g_skcSeenLent;
+        const std::string who = StoreRaidLentName(p);
+        SW_RATELOG(s_qSkcSeenLent, "[ZONES] T-1356 lent copy seen by another camera", swlogbudget::KeyOf(who.c_str()), who.c_str(),
+                   "[ZONES] T-1356: a lent raid copy " + who + " at rest at " + N((long long)x) + "," + N((long long)z) + " (area " + N((long long)sx) + "," + N((long long)sy)
+                   + ", loaded) is kept: a member stands where another game's camera sees it (as the engine keeps a squad on a player's screen) (squadKeep seenLent " + N(g_skcSeenLent) + ")");
+        return 1;
+    }
+    if (verdict == cooplo::kKcSpareLent)
+    {
+        ++g_skcSparedLent;
+        const std::string who = StoreRaidLentName(p);
+        SW_RATELOG(s_qSkcSparedLent, "[ZONES] T-1356 lent copy kept", swlogbudget::KeyOf(who.c_str()), who.c_str(),
+                   "[ZONES] T-1356: a lent raid copy " + who + " (its lend open) at " + N((long long)x) + "," + N((long long)z) + " (area " + N((long long)sx) + "," + N((long long)sy)
+                   + ", loaded) is kept while it moves (" + (in.moved == cooplo::kLmFirst ? std::string("the first answer judged for it") : "it moved more than " + N((long long)cooplo::kLentMoveMinUnits) + " u since its last")
+                   + "): the engine's keep check would put it away at the edge of an area side this game has not loaded (squadKeepSparedLent " + N(g_skcSparedLent) + ")");
+        return 1;
+    }
+    ++g_skcSpared;
+    char area[32];
+    _snprintf_s(area, sizeof(area), _TRUNCATE, "area %d,%d", sx, sy);
+    SW_RATELOG(s_qSkcSpared, "[ZONES] T-1008 stand-in squad kept", swlogbudget::KeyOf(area), area,
+               "[ZONES] T-1008: a stand-in squad holding a live copy at " + N((long long)x) + "," + N((long long)z) + " (area " + N((long long)sx) + "," + N((long long)sy)
+               + ", loaded) is kept: the engine's keep check would put it away at the edge of an area side this game has not loaded (squadKeepSpared "
+               + N(g_skcSpared) + ")");
+    return 1;
+}
+/* T-1356 review fold 4: the move table's rows are keyed by platoon address, which a destroyed copy, the next world and the next session
+   reuse. MAIN THREAD */
+void ZonesKeepLentForget(void* platoon) { cooplo::LentMoveForget(&g_skcMoves, (unsigned long long)(uintptr_t)platoon); }
+void ZonesKeepLentForgetAll(const char* why)
+{
+    int n = 0;
+    for (int i = 0; i < cooplo::kLentMoveRows; ++i) if (g_skcMoves.rows[i].key != 0) { g_skcMoves.rows[i].key = 0; ++n; }
+    g_skcMoveCleared += n;
+    static swlogbudget::Gate s_qSkcCleared;
+    if (n > 0) SW_RATELOG(s_qSkcCleared, "[ZONES] T-1356 move table cleared", 0, 0, "[ZONES] T-1356: the lent copies' move table cleared (" + N((long long)n) + " rows) - " + std::string(why != 0 ? why : "?"));
+}
+void InstallSquadKeepCheck()
+{
+    if (g_squadKeepCheckHook != 0) return;
+    if (kZnSquadKeepCheckRva == 0) g_squadKeepCheckHook = -1;
+    else g_squadKeepCheckHook = (coop::AddHook((void*)coop::AddrAbs(kZnSquadKeepCheckRva), (void*)&detour_SquadKeepCheck, (void**)&g_squadKeepCheckOrig) == coop::SUCCESS
+                                 && g_squadKeepCheckOrig != 0) ? 1 : -2;
+    if (g_squadKeepCheckHook == 1) DebugLog("[ZONES] T-1008: hook installed: the squad keep check (1.0.65 0x4FE140 / 1.0.68 0x4FEBD0) - a stand-in squad holding a live copy, or a lent raid copy, in its own loaded area is kept at an unloaded side");
+    else ErrorLog(std::string("[ZONES] T-1008: the squad keep check hook is NOT installed (") + (g_squadKeepCheckHook == -1 ? "no SquadKeepCheck row in the address table" : "AddHook failed")
+                  + ") - the engine puts away another player's characters and lent raid copies standing within 160 of an area side this game has not loaded");
+}
 /* THE EARLY READ: the engine's loaded areas now, each judged as a FIRST SIGHT (no previous read; the report's loading mark and the default
    lengths; this read's own lag) - nothing of the 1 s clock state is read or written (g_zlPrevCd / g_zlPrevTick / g_zlLag / the regular
    read's counters stay as they are). 0 = the list could not be read. MAIN THREAD. */
@@ -1181,21 +1342,22 @@ static void ZonesEarlyReport()
         if (loadedzones::InGrid(a.x, a.y) != 0 && g_areaQuiet[a.x][a.y] != 0) continue;   /* T-772 TEST-ONLY: left out as the regular report leaves it */
         Sector s; s.x = a.x; s.y = a.y; reported.push_back(s); xy.push_back(a.x); xy.push_back(a.y);
     }
-    const int action = loadedzones::EarlyAction(xy, mark, g_lastSentXY, g_lastSentLoading);
+    const int wire = (mark != 0 || StoreLoadMarkHeld() != 0) ? 1 : 0;   /* T-1547: the loader's press holds the mark on the wire until its load ends */
+    const int action = loadedzones::EarlyAction(xy, wire, g_lastSentXY, g_lastSentLoading);
     const int fresh = seq != g_earlyLoggedSeq ? 1 : 0;   /* the first read since this event (counts are per event, not per frame) */
     int sent = 0;
     if (action == loadedzones::kEarlySend)
     {
-        sent = StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)reported.size(), g_earlyLastPs.empty() ? 0 : &g_earlyLastPs[0], (int)(g_earlyLastPs.size() / 2), mark) ? 1 : 0;
+        sent = StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)reported.size(), g_earlyLastPs.empty() ? 0 : &g_earlyLastPs[0], (int)(g_earlyLastPs.size() / 2), wire) ? 1 : 0;
         if (sent != 0)
         {
             ++g_areasSent; ++g_areasEarlySent;
             if (xy.empty()) ++g_areasSentEmpty;
-            if (mark != 0) ++g_areasSentLoading;
+            if (wire != 0) ++g_areasSentLoading;
             StoreAreaFileNote(xy.empty() ? 0 : &xy[0], (int)reported.size(), g_earlyLastPs.empty() ? 0 : &g_earlyLastPs[0], (int)(g_earlyLastPs.size() / 2));
-            if (StoreAreasTaken() != 0 && mark == 0) ZonesNoteReported(reported);
+            if (StoreAreasTaken() != 0 && wire == 0) ZonesNoteReported(reported);
             g_areasLastNonEmpty = xy.empty() ? 0 : 1;
-            g_lastSentXY = xy; g_lastSentLoading = mark;
+            g_lastSentXY = xy; g_lastSentLoading = wire;
         }
     }
     else if (fresh != 0) ++g_areasEarlySame;
@@ -1203,7 +1365,7 @@ static void ZonesEarlyReport()
     if (sent != 0 || fresh != 0)   /* one line per send, and one per new event that sent nothing */
     {
         g_earlyLoggedSeq = seq;
-        if (g_earlyLines < kEarlyLinesMax)
+        if (const int sw_qd = QuietLogDecide(&s_rlEarlyLines, "[ZONES] AREAS early", 0, 0))
         {
             ++g_earlyLines;
             std::string why;
@@ -1216,7 +1378,7 @@ static void ZonesEarlyReport()
             if (unnamedOwed != 0) why += std::string(why.empty() ? "" : ";") + "unloaded ?";   /* the unload hook, no area named: a regular report clears it */
             std::string named;
             for (size_t i = 0; i < reported.size(); ++i) { if (i) named += " "; named += SectorString(reported[i]); }
-            DebugLog(std::string(action == loadedzones::kEarlySend ? (sent != 0 ? "[ZONES] AREAS early why=" : "[ZONES] AREAS early-unsent why=") : "[ZONES] AREAS early-same why=")
+            RateLogOut(sw_qd, std::string(action == loadedzones::kEarlySend ? (sent != 0 ? "[ZONES] AREAS early why=" : "[ZONES] AREAS early-unsent why=") : "[ZONES] AREAS early-same why=")
                      + why + " listed=" + N((long long)reported.size()) + " mark=" + (mark != 0 ? "L" : "K") + " live=" + N((long long)liveLoading) + " added=" + N((long long)added)
                      + " removed=" + N((long long)removed) + " reflects=" + N((long long)reflects) + " cleared=" + N((long long)clears) + " names=" + named);
         }
@@ -1245,7 +1407,7 @@ void ZonesTick()
     if (!PlausiblePod(pc) || !ReadPosition(pc, &px, &py, &pz))
     {
         ForgetPlayerHaloTS();
-        if (g_orphanCentreValid == 0) { ++g_noPlayer; ZonesAreasLeave("no player"); return; }   /* M6 fold 1: once, if the last report listed sectors */
+        if (g_orphanCentreValid == 0) { ++g_noPlayer; if (TargetHeld()) ++g_noPlayerHeldUnreadable; else ++g_noPlayerNothingHeld; ZonesAreasLeave("no player"); return; }   /* M6 fold 1: once, if the last report listed sectors; T-1479: held-but-unreadable vs nothing held */
         orphan = 1; px = g_orphanX; py = g_orphanY; pz = g_orphanZ;
     }
     else
@@ -1396,16 +1558,20 @@ void ZonesTick()
         g_zonesListShown = list;
 #ifndef SW_DEV_BUILD
         /* the release build: a changed list in full always; the 5-second repeat the first few times, then a count a minute */
-        if (zonesChanged || QuietLogPass(&g_qZonesPlayer, "[ZONES] player (unchanged list, every 5 s)", 0, 0))
+        const int zonesGate = zonesChanged ? (int)kLogGateWrite : QuietLogDecide(&g_qZonesPlayer, "[ZONES] player (unchanged list, every 5 s)", 0, 0);
+#else
+        const int zonesGate = kLogGateWrite;
 #endif
+        if (zonesGate != kLogGateDrop)
         {
         (void)zonesChanged;
-        DebugLog("[ZONES] player sector=" + SectorString(g_playerSector) + " loaded(" + N((long long)loaded.size()) + ")=" + list
+        const std::string zonesLine = "[ZONES] player sector=" + SectorString(g_playerSector) + " loaded(" + N((long long)loaded.size()) + ")=" + list
                  + (orphan != 0 ? " orphan=1 (last known position, no live watched character; orphaned tick " + N((long long)g_orphanRun)
-                                  + ") sent=" + SentSectorString(sendX, sendY) : std::string()) + " playerAreas=" + PlayerAreasString(psXY));   /* T-306 fold 1: what actually went out while orphaned */
+                                  + ") sent=" + SentSectorString(sendX, sendY) : std::string()) + " playerAreas=" + PlayerAreasString(psXY);   /* T-306 fold 1: what actually went out while orphaned */
         // F478: the engine's own active-zone list with the reason each is alive - c = camera, p = player character, t = town
         // (ZoneMap::isActivationType 0xA07B70 over activatedCountdown[3] at +0xC0) and the seconds left on its deactivation.
-        DebugLog("[ZONES] active: " + ActiveZoneReasons(zm));
+        const std::string activeLine = "[ZONES] active: " + ActiveZoneReasons(zm);
+        if (zonesGate == kLogGateWrite) { DebugLog(zonesLine); DebugLog(activeLine); } else { HeldLineKeep(zonesLine); HeldLineKeep(activeLine); }
         }
     }
     /* M2 (decisions 32/44/54): ONE REPORT, TO THE NOTEBOOK, FROM EITHER ROLE. The host's arm used to keep the A6
@@ -1448,21 +1614,24 @@ void ZonesTick()
             }
             reported.push_back(s); xy.push_back(s.x); xy.push_back(s.y);
         }
-        const bool sentAreas = StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)reported.size(), psXY.empty() ? 0 : &psXY[0], (int)(psXY.size() / 2), g_zlLoading);   /* T-306 fold 1: sendX/sendY - the live sector, or unknown from the second orphaned tick */   /* decision 32: the notebook keeps the map */   /* E25: and the player sector, out of the same tick as the halo above */
+        /* T-1547 (F2376): from the loader's own pause press to its loading field's 0 (store.cpp LoadKeepTick) every report carries the loading
+           mark, so no report between the press and the load's long frames clears it on the world server; the list itself is unchanged. */
+        const int wireMark = (g_zlLoading != 0 || StoreLoadMarkHeld() != 0) ? 1 : 0;
+        const bool sentAreas = StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)reported.size(), psXY.empty() ? 0 : &psXY[0], (int)(psXY.size() / 2), wireMark);   /* T-306 fold 1: sendX/sendY - the live sector, or unknown from the second orphaned tick */   /* decision 32: the notebook keeps the map */   /* E25: and the player sector, out of the same tick as the halo above */
         if (sentAreas) ++g_areasSent;
         if (sentAreas && quietOut > 0) ++g_areaQuietReports;   /* T-772 T1544 */
         StoreAreaFileNote(xy.empty() ? 0 : &xy[0], (int)reported.size(), psXY.empty() ? 0 : &psXY[0], (int)(psXY.size() / 2));   /* this game's area file: the same lists, sent or not */
-        if (sentAreas && StoreAreasTaken() != 0 && g_zlLoading == 0) ZonesNoteReported(reported);   /* decision 1556: a loading report changes nothing the world server reads as loaded here */   /* fold 3 (T1506): what the world server now reads as loaded here - the piece writer's question; fold 4 (review): only a report the world server takes (JoinAreasAdmit) */
+        if (sentAreas && StoreAreasTaken() != 0 && wireMark == 0) ZonesNoteReported(reported);   /* decision 1556: a loading report changes nothing the world server reads as loaded here */   /* fold 3 (T1506): what the world server now reads as loaded here - the piece writer's question; fold 4 (review): only a report the world server takes (JoinAreasAdmit) */
         if (sentAreas) { g_lastSentAny = 1; g_lastSentX = sendX; g_lastSentY = sendY; if (sendUnknown != 0) ++g_orphanSentUnknown; }   /* T-306 fold 1: for the VERDICT */
         if (sentAreas && xy.empty()) ++g_areasSentEmpty;
         if (sentAreas) { g_psSentEntries += (long long)(psXY.size() / 2); if (psLeftOut > 0) ++g_psSentCapped; if (psXY.empty()) ++g_psSentNone; }
         if (sentAreas) g_areasLastNonEmpty = xy.empty() ? 0 : 1;   /* M6 fold 1: what ZonesAreasLeave reads */
-        if (sentAreas && g_zlLoading != 0) ++g_areasSentLoading;
+        if (sentAreas && wireMark != 0) ++g_areasSentLoading;
         if (sentAreas && !leaving.empty()) ++g_areasSentLeftOut;
         if (sentAreas)   /* T-1442 step 1b: what an early report builds on until the next regular one, and the events this read reflects are cleared */
         {
             ++g_areasRegularSent;
-            g_lastSentXY = xy; g_lastSentLoading = g_zlLoading;
+            g_lastSentXY = xy; g_lastSentLoading = wireMark; g_regularThisWorld = 1;   /* T-1547: the wire's mark */
             g_earlyHaveRegular = fromList == 1 ? 1 : 0;   /* the probe fallback carries no judgements to build on */
             g_earlyLastAreas = areas; g_earlyLastLoading = g_zlLoading; g_earlyLastPy = py; g_earlyLastPs = psXY;
             ZonesAreaEvClear(evSeqAtRead);
@@ -1612,7 +1781,9 @@ void ReportZones()
              + " areaMapHold[armed,mapsHeld,released,now]=" + N(g_amHoldArmed) + "," + N(g_amHoldMaps) + "," + N(g_amHoldReleased) + "," + N((long long)g_amHoldN)   /* T-1100 TEST-ONLY */
              + " areasEarly[sent,same,reads,cleared,regularSent,lines,linesQuiet]=" + N(g_areasEarlySent) + "," + N(g_areasEarlySame) + "," + N(g_areasEarlyReads) + "," + N(g_areasEarlyCleared) + "," + N(g_areasRegularSent) + "," + N(g_earlyLines) + "," + N(g_earlyLinesQuiet)   /* T-1442 step 1b */
              + " areaEv[loaded,unloaded,unnamed,dropped,owed,hook]=" + N((long long)g_areaEvLoaded) + "," + N((long long)g_areaEvUnloaded) + "," + N((long long)g_areaEvUnnamed) + "," + N((long long)g_areaEvDropped) + "," + N((long long)(g_areaEvSeq != g_areaEvCleared ? 1 : 0)) + "," + N((long long)g_zoneMapUpdateHook) + " areaEvLoadEnd=" + N(g_areaEvLoadEnd)
+             + " squadKeep[hook,spared,readFault,noCopy,offMain,sparedLent,notMovingLent,moveTableFull,seenLent,moveCleared]=" + N((long long)g_squadKeepCheckHook) + "," + N(g_skcSpared) + "," + N(g_skcFaultRead) + "," + N(g_skcNoCopy) + "," + N(g_skcOffMain) + "," + N(g_skcSparedLent) + "," + N(g_skcStillLent) + "," + N(g_skcMoveFull) + "," + N(g_skcSeenLent) + "," + N(g_skcMoveCleared)   /* T-1008; T-1356 sparedLent; design H notMovingLent, moveTableFull; review folds seenLent, moveCleared */
              + " farTownStuck=" + N(FarTownStuckCount())   /* T-1469: towns seen with the far model shown while their area is loaded */
+             + " noPlayerWhy[heldUnreadable,nothingHeld]=" + N(g_noPlayerHeldUnreadable) + "," + N(g_noPlayerNothingHeld) + PickReport()   /* T-1479 (F2050): the centring pick's state, ai_spike.cpp */
              + "   (P8a: areasSent is AREAS messages this game got onto the wire to the NOTEBOOK; areasSentEmpty is"
                " the span of those whose loaded set was empty. A zero here on a linked game is a game never reporting"
                " its areas. M2: mapSent, mapRecv, mapSkippedRelay, sent and recv - the session-link SECTORMAP / ZONES"
@@ -2613,16 +2784,19 @@ int ZonesEffCarriedCells() { HeldLockInit(); ::EnterCriticalSection(&g_heldLock)
 // decision 32: the relay's owner map (x, y, slot triples). The locked grid becomes "held by a slot other than mine"; while the relay
 // is present its map wins over the host-computed one (both games see the same map from one clock).
 double g_mySince[64][64];   /* inv4 fold 4: when my slot's bit appeared in each cell's effective mask (0 = clear); under g_heldLock */
-/* T-1351: one line each time an area's own loaded mark (g_mySince) is set, said after g_heldLock is left (capped 200 a session,
+/* T-1351: one line each time an area's own loaded mark (g_mySince) is set, said after g_heldLock is left (about 5 a minute per area,
    the rest counted in areaMineMarkLines[...]) */
 static void AreaMineMarkSay(const std::vector<int>& cells, double at)
 {
     for (size_t i = 0; i + 1 < cells.size(); i += 2)
     {
-        if (g_areaMineMarkLines >= 200) { ++g_areaMineMarkSuppressed; continue; }
-        ++g_areaMineMarkLines;
-        DebugLog("[ZONES] T-1351 area loaded mark SET zone." + N((long long)cells[i]) + "." + N((long long)cells[i + 1]) + ": this game's own map bit appeared; atMs="
-                 + N((long long)(at * 1000.0)) + " (performance clock, ms - the clock the kept-in-step test compares with the record-landed time)");
+        static swlogbudget::Gate s_qMineMark;   /* each area's mark lines: about 5 a minute */
+        const int markGate = QuietLogDecide(&s_qMineMark, "[ZONES] T-1351 area loaded mark SET", ((unsigned long long)(unsigned int)cells[i] << 32) | (unsigned long long)(unsigned int)cells[i + 1], 0);
+        if (markGate == kLogGateWrite) ++g_areaMineMarkLines; else ++g_areaMineMarkSuppressed;
+        if (markGate == kLogGateDrop) continue;
+        const std::string markLine = "[ZONES] T-1351 area loaded mark SET zone." + N((long long)cells[i]) + "." + N((long long)cells[i + 1]) + ": this game's own map bit appeared; atMs="
+                 + N((long long)(at * 1000.0)) + " (performance clock, ms - the clock the kept-in-step test compares with the record-landed time)";
+        if (markGate == kLogGateWrite) DebugLog(markLine); else HeldLineKeep(markLine);
     }
 }
 /* MAIN THREAD (ApplyRelayAreaMap): one line each time the set of frozen areas changes - x, y, holder triples. */
@@ -3032,4 +3206,29 @@ float P119EdgeDist(float x, float z)
     return best;
 }
 // PROBE-END: P119
+/* T-1550: the zone manager's loading field (+0x1681D8, loadedzones::kZoneMgrLoadingField) read now - 0 = not loading, 1..5 a load's
+   steps (decomp_a0e950.txt; it drops to 0 only at the load's real end, :57-61), -1 = it could not be read (no manager, a fault, a
+   value outside 0..5). The load's pause vote (store.cpp ClockLoadVoteTick, coopclock::LoadPauseTick) ends at a readable 0; an
+   unreadable field releases it once with no new vote until a readable 0 (review fold MED-1). MAIN THREAD. */
+/* T-1547 (F2376): THE LOADING MARK AT THE LOADER'S OWN PAUSE PRESS (store.cpp LoadKeepPressed) - before the load's long frames stop the
+   reports, one AREAS with the loading mark goes at once, naming what the last report on the wire named (the world server changes no
+   listing and no holder on a marked report; while this game's link is live it does not judge it gone by silence until its limit).
+   1 sent; 0 nothing to build on (no regular report of this world yet, or a leave owed); -1 the send failed (no link). MAIN THREAD. */
+int ZonesSendLoadingMark()
+{
+    if (g_regularThisWorld == 0 || g_areasLeaveOwed != 0) return 0;
+    const std::vector<int> xy = g_lastSentXY;
+    if (!StoreSendAreas(xy.empty() ? 0 : &xy[0], (int)(xy.size() / 2), g_earlyLastPs.empty() ? 0 : &g_earlyLastPs[0], (int)(g_earlyLastPs.size() / 2), 1)) return -1;
+    ++g_areasSent; ++g_areasSentLoading;
+    g_lastSentLoading = 1;
+    return 1;
+}
+int ZonesLoadField()
+{
+    void* const zm = ZoneManagerPtr();
+    if (!PlausiblePod(zm)) return -1;
+    int f = 0;
+    if (ReadZoneMgrFieldPod(zm, &f) == 0 || f < 0 || f > 5) return -1;
+    return f;
+}
 }

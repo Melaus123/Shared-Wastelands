@@ -391,6 +391,9 @@ inline int OwnerMovedStale(unsigned int copyGen, unsigned int msgGen) { return c
 const size_t kXferMemberSize = 48, kXferHead = 12;
 inline bool XferLengthOk(size_t n, unsigned int count) { return count >= 1 && count <= 64 && n == kXferHead + (size_t)count * (kXferMemberSize + 4); }
 inline size_t XferGenAt(unsigned int count) { return kXferHead + (size_t)count * kXferMemberSize; }
+/* T-1482 (game-to-game protocol 249): after the gen tail, one plan block per member in member order (src/common/aiplan.h) - the fixed
+   part (XferLengthOk) ends here and the plans start here; the receiver decodes exactly `count` blocks to the payload's end */
+inline size_t XferPlanAt(unsigned int count) { return kXferHead + (size_t)count * (kXferMemberSize + 4); }
 /* T-1122 lent flag (game-to-game protocol 224): the XFER's reason word carries, above its reason code (the low byte), the "lent squad -
    whole or none" bit - the receiver takes all of its people or none, judged from this message alone (the squad's raid block may have
    been dropped). Any other bit set: malformed. */
@@ -906,6 +909,14 @@ inline bool ReleaseDecode(const char* p, size_t n, ReleaseMsg* out)
     }
     return true;
 }
+/* T-1482 (game-to-game protocol 249): a RELEASE carries one plan block per row after its rows (src/common/aiplan.h; a REVOKE's are
+   empty) - ReleaseDecode reads the fixed part, this is its length from the row count (0 = shorter than its head or its rows) */
+inline size_t ReleaseFixedLen(const char* p, size_t n)
+{
+    if (p == 0 || n < kReleaseHead) return 0;
+    const size_t f = kReleaseHead + (size_t)(unsigned char)p[11] * kReleaseRowSize;
+    return f <= n ? f : 0;
+}
 struct ReleaseAckMsg { unsigned int id; std::vector<unsigned int> adopted, dropped, deferred; ReleaseAckMsg() : id(0) {} };
 inline bool ReleaseAckEncode(std::vector<char>* b, const ReleaseAckMsg& m)
 {
@@ -954,7 +965,11 @@ inline bool ReleaseAckDecode(const char* p, size_t n, ReleaseAckMsg* out)
    and the squad sleeps at that same position (Platoon::deactivate copies it to its sleeping spot). EngineKeepsAt asks that
    question with a margin: 1 = the area is loaded and, for each side, the neighbour is loaded or (x, z) is at least kEngineEdgeStrip +
    margin from that side; 0 = not kept; -1 = the area's own flag, or a side flag that would decide, unreadable (< 0).
-   minX / minZ = the area's low corner, size = its side (AreaMinUnits / kAreaSizeUnits); W = low x, E = high x, S = low z, N = high z. */
+   minX / minZ = the area's low corner, size = its side (AreaMinUnits / kAreaSizeUnits); W = low x, E = high x, S = low z, N = high z.
+   A SQUAD OF A STAND-IN FACTION (another player's characters copied here) is the one exception: the mod's hook on the keep check
+   (zones.cpp detour_SquadKeepCheck, KeepCheckSpare below) keeps it wherever it stands in its own loaded area, so the edge strip does not
+   apply to it - StandInKeepsAt is its rule (T-1008, owner 1971 road b; F2341 / F2342). A LENT RAID COPY whose lend is open is the
+   second (T-1356, KeepCheckSpareLent below; F2344): the same hook keeps it awake wherever it stands in its own loaded area. */
 const float kEngineEdgeStrip = 160.0f;    /* 170 narrowed - 10 widened (the engine's own constants) */
 const float kKeepMarginUnits = 250.0f;    /* tuned from the run's P119 samples (manager decision 2026-10-09) */
 const float kAreaSizeUnits = 4608.0f, kAreaOriginUnits = 147456.0f;   /* zones.cpp kSectorSize / kSectorOrigin */
@@ -972,6 +987,201 @@ inline int EngineKeepsAt(float x, float z, float minX, float minZ, float size, i
         if (side[i] < 0) unknown = 1; else return 0;
     }
     return unknown != 0 ? -1 : 1;
+}
+/* T-1008 (owner 1971 road b; F2342): would this game's engine, with the mod's keep-check hook, keep a squad of a STAND-IN faction whose
+   centre stands in an area: its own area loaded (selfLoaded, the area's +0xB1 / +0xB0 flags as EngineKeepsAt reads them) is the whole
+   answer, wherever in the area it stands. 1 = kept, 0 = not, -1 = the flag unreadable. */
+inline int StandInKeepsAt(int selfLoaded) { return selfLoaded < 0 ? -1 : (selfLoaded > 0 ? 1 : 0); }
+/* T-1008: THE KEEP-CHECK HOOK'S DECISION (zones.cpp detour_SquadKeepCheck). engineKeeps = the engine's own answer (1 keep, 0 put away);
+   standIn = the squad's faction is a stand-in (1), not (0), or unreadable (-1); liveCopy = the squad holds a LIVE copy of a connected
+   player's character - a member this game puppets for its owner's game (handoff.cpp SquadHoldsLiveCopy: the uid table's row, not mine,
+   a puppet; T-1008 fold, owner 1971 road b: the spare is for copies) (1), none (0), or the squad unreadable (-1); ownAreaLoaded = the area
+   at the squad's stored spot, the one the engine looked up, has its +0xB1 or +0xB0 flag set (1), not (0), or unreadable (-1). 1 = the
+   hook overrides the engine's put-away with the engine's own keep branch; 0 = the engine's answer stands. Only a put-away of a stand-in
+   squad holding a live copy whose own area is loaded is overridden: every other squad - a stand-in squad of an offline player's saved
+   characters, this game's own twins waiting in the twin queue - and any unreadable read keeps the engine's answer. */
+inline int KeepCheckSpare(int engineKeeps, int standIn, int liveCopy, int ownAreaLoaded)
+{
+    return (engineKeeps == 0 && standIn == 1 && liveCopy == 1 && ownAreaLoaded == 1) ? 1 : 0;
+}
+/* T-1356 (design A, F2343 / F2344): THE SAME HOOK FOR A LENT RAID COPY. Another game lent this game a sleeping raid squad of a real NPC
+   faction (store.cpp g_lentPlatoons, RaidLentHas); the engine put it away each time its 4 s grace ran out within 160 of a side this game
+   has not loaded, travelled it and woke it back in, and its walk took it back into the strip - a loop every ~1.1 s (T3204). engineKeeps
+   = the engine's own answer; lent = the squad's platoon is in this game's lend registry (1) or not (0); ended = its lend has ended here
+   (RETURN / DIED said, or the lender left: g_lentEnded) (1) or not (0); ownAreaLoaded as KeepCheckSpare. 1 = the hook overrides the
+   engine's put-away with the engine's own keep branch - only for a put-away of a lent copy whose lend is open and whose own area is
+   loaded; 0 = the engine's answer stands (not lent, an ended lend, its own area not loaded or unreadable). */
+inline int KeepCheckSpareLent(int engineKeeps, int lent, int ended, int ownAreaLoaded)
+{
+    return (engineKeeps == 0 && lent == 1 && ended == 0 && ownAreaLoaded == 1) ? 1 : 0;
+}
+/* T-1356 design H (F2365 / F2366): A LENT COPY IS SPARED ONLY WHILE IT MOVES. Design A spared it at every put-away answer while its lend
+   was open, so a copy that stopped in the strip stayed awake for good and its lend never ended (T3215: Western Hive_65548 at speed 0 from
+   1117 s to the end, 5 u inside its area's west side). The hook keeps, per lent copy, its stored point at the last put-away answer it
+   judged (LentMoveTable, MAIN THREAD only - the hook's spare runs on the main thread) and spares it again only when that point moved more
+   than kLentMoveMinUnits since; a copy that did not move gets the engine's answer (put away), and RaidLentAtSleep gives it back
+   (raidsq::kSlAtRestNoWake) so its lender lends it again further in.
+   THE THRESHOLD: the spare writes the engine's 4 s grace, so the next put-away answer for a copy still in the strip comes 4 s of GAME
+   time later (T3215: about 4.6 spares a second at game speed 20 = 4 s / 20 apart - Inferred). In those 4 s the slowest walk measured
+   travels 60 u (a wandering trader ~15 u/s; walkers ~27 u/s, runners 50-120 u/s - F-series speed reads), while a squad at rest moves
+   its stored point (rebuilt from its people each frame, decomp_4ff930) only by its people's shuffle - a few units (Inferred). 20 u is a
+   third of the slowest walk and four times F2366's 5 u guess: an error toward "at rest" only puts a slow walker away (it is given back
+   and lent again 410 u in), an error toward "moving" is the bug itself.
+   THE FIRST SIGHT: a copy with no row (or a row older than kLentMoveStaleMs - it left the strip, slept, or the pointer is another
+   squad's) is spared once and its point recorded, so it is judged on its next answer. THE BOUND: kLentMoveRows rows; a full table with
+   no free or stale row answers kLmFull and the hook gives the engine's answer (counted) - never an unbounded spare. A row is dropped when
+   its copy is put away (kLmStill) or its lend is read ended. */
+const int kLentMoveRows = 32;
+const float kLentMoveMinUnits = 20.0f;
+const unsigned long kLentMoveStaleMs = 20000;   /* real ms; the answers of a copy in the strip are 4 s of game time apart (4 s real at speed 1) */
+enum { kLmStill = 0, kLmMoved = 1, kLmFirst = 2, kLmFull = -1, kLmBadSpot = -3 };
+struct LentMoveRow { unsigned long long key; float x, z; unsigned long at; };
+struct LentMoveTable
+{
+    LentMoveRow rows[kLentMoveRows];
+    LentMoveTable() { for (int i = 0; i < kLentMoveRows; ++i) { rows[i].key = 0; rows[i].x = 0.0f; rows[i].z = 0.0f; rows[i].at = 0; } }
+};
+/* key: the copy's platoon pointer (0 is no key); x, z: its stored point now; now: a millisecond clock (wraps). kLmMoved = moved more than
+   kLentMoveMinUnits since its row (spare); kLmFirst = no fresh row - recorded (spare); kLmStill = moved kLentMoveMinUnits or less (the
+   engine's answer; the row is dropped); kLmFull = no row and no room (the engine's answer); kLmBadSpot = a NaN point or no key (the
+   engine's answer). */
+inline int LentMoveStep(LentMoveTable* t, unsigned long long key, float x, float z, unsigned long now)
+{
+    if (t == 0 || key == 0 || x != x || z != z) return kLmBadSpot;
+    int room = -1;
+    for (int i = 0; i < kLentMoveRows; ++i)
+    {
+        LentMoveRow& r = t->rows[i];
+        const int stale = (r.key == 0 || (unsigned long)(now - r.at) > kLentMoveStaleMs) ? 1 : 0;
+        if (r.key == key)
+        {
+            if (stale != 0) { r.x = x; r.z = z; r.at = now; return kLmFirst; }
+            const float dx = x - r.x, dz = z - r.z;
+            const int moved = (dx * dx + dz * dz > kLentMoveMinUnits * kLentMoveMinUnits) ? 1 : 0;
+            if (moved == 0) { r.key = 0; return kLmStill; }
+            r.x = x; r.z = z; r.at = now;
+            return kLmMoved;
+        }
+        if (stale != 0 && room < 0) room = i;
+    }
+    if (room < 0) return kLmFull;
+    LentMoveRow& r = t->rows[room];
+    r.key = key; r.x = x; r.z = z; r.at = now;
+    return kLmFirst;
+}
+/* drop a copy's row (its lend ended, or it was put away); 1 = a row was there */
+inline int LentMoveForget(LentMoveTable* t, unsigned long long key)
+{
+    if (t == 0 || key == 0) return 0;
+    for (int i = 0; i < kLentMoveRows; ++i) if (t->rows[i].key == key) { t->rows[i].key = 0; return 1; }
+    return 0;
+}
+/* T-1356 fold 1: THE LEND REGISTRY'S ENTRY, read (store.cpp g_lentPlatoons / g_lentEnded). anyLent = the registry holds any entry
+   (g_lentCount); found = an entry for this platoon pointer; marked = that entry's key starts with '!' - the engine destroyed the copy off
+   the main thread and the next tick finishes its lend (RaidLentGone), so the pointer no longer names that copy and a squad the engine
+   makes at the same address before that tick is NOT it; endedSet = its lend ended here (g_lentEnded).
+   LentEntryLent (RaidLentHas): 1 = the platoon at this pointer is a lent copy here - an entry, not marked; else 0.
+   LentEntryState (StoreRaidLentState): 1 = an entry (marked or not), *ended = its lend ended here or it is marked (a marked entry counts
+   as ended: the keep-check hook never spares it); 0 = no entry (*ended 0). */
+inline int LentEntryLent(int anyLent, int found, int marked)
+{
+    return (anyLent != 0 && found != 0 && marked == 0) ? 1 : 0;
+}
+inline int LentEntryState(int anyLent, int found, int marked, int endedSet, int* ended)
+{
+    *ended = 0;
+    if (anyLent == 0 || found == 0) return 0;
+    *ended = (endedSet != 0 || marked != 0) ? 1 : 0;
+    return 1;
+}
+/* T-1008: the stand-in read for the hook: inTable = the faction is a stand-in in this game's table (IsStandInFaction); recordSlot =
+   StandInRecordSlot (>= 0 a player's slot, -2 the old two-player id, -1 any other id, -3 unreadable). The table is empty just after a
+   world load until faction lookups refill it, so the record id counts too (spawn.cpp CarryBodyIsPlayers). 1 = a stand-in, 0 = not,
+   -1 = not in the table and its record id unreadable. */
+inline int KeepCheckStandIn(int inTable, int recordSlot)
+{
+    if (inTable) return 1;
+    if (recordSlot >= 0 || recordSlot == -2) return 1;
+    return recordSlot == -3 ? -1 : 0;
+}
+/* T-1356 fold 2: THE KEEP-CHECK HOOK'S ORDER (zones.cpp detour_SquadKeepCheck) as one pure step. The hook fills KeepCheckIn as it reads
+   (kKcUnread until a read is made) and asks KeepCheckStep again after each read: the answer is the next read to make (kKcNeed*) or the
+   verdict (kKcEngine = the engine's answer stands; kKcSpareStandIn / kKcSpareLent = the keep branch was written, answer 1). The order:
+   the engine's keep stands; off the main thread, or a squad that does not read, the engine's answer; the stand-in read FIRST - a stand-in
+   squad is never asked the lend; a non-stand-in squad (0, or -1 unreadable) not lent, or its lend ended, keeps the engine's answer before
+   any area read; then its own area (KeepCheckSpare / KeepCheckSpareLent's ownAreaLoaded); the live-copy walk only for a stand-in squad in
+   its own loaded area; then the area's own words must name the squad's area (areaNamed), a lent copy must have moved (moved, design H) and the keep branch must write. Values: onMain,
+   squadRead, areaNamed, written 1 / 0; standIn KeepCheckStandIn (0 when the platoon's faction is not plausible); lent / ended
+   StoreRaidLentState (LentEntryState); ownAreaLoaded and liveCopy as KeepCheckSpare. */
+const int kKcUnread = -2;
+enum { kKcEngine = 0, kKcSpareStandIn = 1, kKcSpareLent = 2, kKcStillLent = 3, kKcSpareLentSeen = 4, kKcNeedMain = 10, kKcNeedSquad, kKcNeedStandIn, kKcNeedLent,
+       kKcNeedOwnArea, kKcNeedLive, kKcNeedAreaNamed, kKcNeedWrite, kKcNeedMoved, kKcNeedPeerSeen };
+/* T-1356 design H: moved = LentMoveStep's answer for a lent copy (kLmMoved / kLmFirst spare; kLmStill, kLmFull, kLmBadSpot do not) -
+   asked after the area is named and before the keep branch is written; a lent copy that is not spared for it answers kKcStillLent (the
+   engine's answer stands: the hook returns the engine's answer and counts it - put away unless a member is on this game's own screen,
+   the engine's caller's +0x1A9 rule, F1274).
+   T-1356 review fold 1 (single-player parity: the engine keeps a squad a player's camera sees, but on this game only this game's camera
+   counts): peerSeen = a member stands where ANOTHER game's published camera sees it (handoff.cpp SquadSeenByPeerCamera ->
+   spawn.cpp FightDetailPeerCamSees, camview::AnyKeeps - T-1481's CAM_VIEW) (1), none (0), the squad unread (-1); asked only of a lent
+   copy the move did not spare. 1 = spared (kKcSpareLentSeen) as the fighting player's own game would keep it. */
+struct KeepCheckIn
+{
+    int engineKeeps, onMain, squadRead, standIn, lent, ended, ownAreaLoaded, liveCopy, areaNamed, written, moved, peerSeen;
+    KeepCheckIn() : engineKeeps(0), onMain(kKcUnread), squadRead(kKcUnread), standIn(kKcUnread), lent(kKcUnread), ended(kKcUnread),
+                    ownAreaLoaded(kKcUnread), liveCopy(kKcUnread), areaNamed(kKcUnread), written(kKcUnread), moved(kKcUnread), peerSeen(kKcUnread) {}
+};
+inline int KeepCheckStep(const KeepCheckIn& in)
+{
+    if (in.engineKeeps != 0) return kKcEngine;
+    if (in.onMain == kKcUnread) return kKcNeedMain;
+    if (in.onMain != 1) return kKcEngine;
+    if (in.squadRead == kKcUnread) return kKcNeedSquad;
+    if (in.squadRead != 1) return kKcEngine;
+    if (in.standIn == kKcUnread) return kKcNeedStandIn;
+    const int standIn = in.standIn == 1 ? 1 : 0;
+    if (standIn == 0)
+    {
+        if (in.lent == kKcUnread || in.ended == kKcUnread) return kKcNeedLent;
+        if (in.lent != 1 || in.ended != 0) return kKcEngine;
+    }
+    if (in.ownAreaLoaded == kKcUnread) return kKcNeedOwnArea;
+    if (in.ownAreaLoaded != 1) return kKcEngine;
+    int spare = 0;
+    if (standIn == 1)
+    {
+        if (in.liveCopy == kKcUnread) return kKcNeedLive;
+        spare = KeepCheckSpare(0, 1, in.liveCopy, in.ownAreaLoaded);
+    }
+    else spare = KeepCheckSpareLent(0, in.lent, in.ended, in.ownAreaLoaded);
+    if (spare == 0) return kKcEngine;
+    if (in.areaNamed == kKcUnread) return kKcNeedAreaNamed;
+    if (in.areaNamed != 1) return kKcEngine;
+    if (standIn == 0)
+    {   /* T-1356 design H: a lent copy is spared only while it moves */
+        if (in.moved == kKcUnread) return kKcNeedMoved;
+        if (in.moved != kLmMoved && in.moved != kLmFirst)
+        {   /* review fold 1: at rest, but another player's camera sees a member - kept, as that player's own game would */
+            if (in.peerSeen == kKcUnread) return kKcNeedPeerSeen;
+            if (in.peerSeen != 1) return kKcStillLent;
+        }
+    }
+    if (in.written == kKcUnread) return kKcNeedWrite;
+    if (in.written != 1) return kKcEngine;
+    return standIn == 1 ? kKcSpareStandIn : (in.peerSeen == 1 ? kKcSpareLentSeen : kKcSpareLent);
+}
+/* T-1008 fold (LOW-1): is a copy SPAWNed under a wire faction name made in a stand-in faction - the creation road's own answer
+   (playerfaction.cpp ResolveWireFaction), read without creating anything (WireFactionStandIn). named = the wire is not empty; worldUp =
+   the world and its faction directory read; legacy = a protocol-67 name; slotWire = an "@slot:" name; slot = its slot after the no-slot
+   fill (the relayed sender's, else the link peer's; -1 still unknown); mySlot = this game's (MySlotForWire); standInRoom = the stand-in
+   table holds that slot or has a free row (CreatePeer refuses otherwise); keyStandIn = for any other name, KeepCheckStandIn of the
+   faction the quiet key lookup found (0 when none was found). 1 = a stand-in, 0 = not - every road where ResolveWireFaction finds no
+   faction (no name, no world, a protocol-67 name, no slot known, my own slot, the table full, an unresolved name) answers 0. */
+inline int WireStandInDecide(int named, int worldUp, int legacy, int slotWire, int slot, int mySlot, int standInRoom, int keyStandIn)
+{
+    if (!named || !worldUp || legacy) return 0;
+    if (!slotWire) return keyStandIn == 1 ? 1 : 0;
+    if (slot < 0 || slot == mySlot) return 0;
+    return standInRoom ? 1 : 0;
 }
 /* T-1046 fix 2 review fold (review 4, cost): the keep question's receiver test is skipped when its answer is already known to be 0 -
    the link live (ReceiversFor's own first test), this game has a slot (AreaReceiverOrder's), and the fresh effective map shows no other

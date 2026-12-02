@@ -25,9 +25,11 @@ inline bool ValueOk(const std::string& key, const std::string& value)
     if (key == "basepolicy") return value == "shared" || value == "owner" || value == "locked";
     /* E40 / decision 45 - THE PACE IS A HOSTING OPTION, and it lives here with the base policy for the same
        reason: it is a rule about the WORLD, so it has to outlive whichever game happens to be running. */
-    if (key == "timemode") return coopclock::TimeModeOfWire(value.c_str()) >= 0;   /* fixed, consensus, vote, locked */
+    if (key == "timemode") return coopclock::TimeModeOfWire(value.c_str()) >= 0;   /* fixed, consensus, vote, locked, latest (T-1499) */
     /* T-1392 (owner 1722 / 1723): MENUS AND BUILDING - run / pause (absent = run, coopclock::kMenusPauseAbsent); an admin sets it (OnOptions) */
     if (key == coopclock::kMenusPauseKey) return coopclock::MenusPauseOfWire(value.c_str()) >= 0;
+    /* T-1550 (owner 1989): LOADING AREAS - run / pause (absent = run, coopclock::kLoadPauseAbsent); an admin sets it (OnOptions) */
+    if (key == coopclock::kLoadPauseKey) return coopclock::LoadPauseOfWire(value.c_str()) >= 0;
     /* settings2 S2 (docs/design-settings1.md section 2): THE WORLD'S ADVANCED OPTIONS (gp.*) and, accepted now so S4
        needs no notebook rebuild, its world-changing gameplay-tab values (gt.*). The authority alone may set them
        (OnOptions refuses every other game before this is asked), and it may REPLACE them whenever its own values

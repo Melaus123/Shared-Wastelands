@@ -76,6 +76,7 @@ std::map<std::string, long long> g_ownCommittedAt;   /* T-885 piece 2 review fol
 std::map<std::string, int> g_ownCommittedChars;   /* T-885 piece 1: key -> the last COMMITTED record's people count (its OWNREC PUT carries it); under g_ownCs */
 std::vector<std::string> g_ownUpNotes;   /* T-885 piece 1: keys committed (and the travelling text files written) since the uploader last looked; under g_ownCs, drained by OwnStoreUpNotes */
 std::string      g_ownIdWorld, g_ownIdProfile;              /* mmo2 fold: the index header's identity; under g_ownCs */
+std::string      g_ownIdWorldId;                            /* T-1505: the world id own.index's second line records; under g_ownCs */
 volatile LONG64  g_osRotated = 0, g_osRotateSkipped = 0, g_osTmpDeleted = 0, g_osTmpKept = 0;
 
 void OwnCsInit()
@@ -159,10 +160,9 @@ bool WriteIndex(const std::string& dir)
     std::string all;
     {   /* mmo2 fold (review-mmo2 item 5): the store's identity is the index's first line */
         ::EnterCriticalSection(&g_ownCs);
-        const std::string w = g_ownIdWorld, p = g_ownIdProfile;
+        const std::string w = g_ownIdWorld, p = g_ownIdProfile, wid = g_ownIdWorldId;
         ::LeaveCriticalSection(&g_ownCs);
-        std::string head;
-        if (coopown::EncodeIndexHeader(w, p, &head)) all = head;
+        all = coopown::IndexHeadText(w, p, wid);   /* T-1505: the identity line, then the world it belongs to, by id */
     }
     for (std::map<std::string, coopown::IndexLine>::const_iterator it = g_ownIndex.begin(); it != g_ownIndex.end(); ++it)
     {
@@ -353,7 +353,7 @@ void CleanTmp(const std::string& dir)
 
 }   // namespace
 
-bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLines, bool* indexHeld)
+bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLines, bool* indexHeld, bool idReplace)
 {
     OwnCsInit();
     *maxSeq = 0; *badLines = 0;
@@ -403,7 +403,19 @@ bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLi
         if (coopown::ParseIndexLine(lines[i], &l)) { g_ownIndex[l.key] = l; g_ownCommitted[l.key] = std::make_pair(l.len, l.crc); g_ownCommittedSeq[l.key] = l.seq; /* mmo6 */ g_ownCommittedChars[l.key] = l.chars; /* T-885 piece 1 */ g_ownCommittedAt[l.key] = l.writtenAt; }
     }
     g_ownDir = dir;
+    const std::string idWorld = g_ownIdWorld, idProfile = g_ownIdProfile, idWorldId = g_ownIdWorldId;
     ::LeaveCriticalSection(&g_ownCs);
+    {   /* T-1505: the world id recorded at the open (coopown::IndexIdWriteAtOpen) - the writer is idle and the index is ours (above) */
+        std::string hid;
+        const std::string text = ip.kind == coopstore::kFileReadable ? std::string(ip.bytes.begin(), ip.bytes.end()) : std::string();
+        if (coopown::IndexIdAtOpen(text, idWorld, idProfile, idWorldId, idReplace, &hid))
+        {
+            if (WriteIndex(dir)) DebugLog("[OWNSAVE] own.index in " + dir + " now records world id " + idWorldId + (hid.empty() ? std::string(" (it recorded none)")
+                                          : " in place of " + hid + " (the store is named for this world's id)") + " - written at the open");
+            else ErrorLog("[OWNSAVE] own.index in " + dir + " could not be rewritten at the open to record world id " + idWorldId
+                          + " - it is recorded at the next record write");
+        }
+    }
     if (g_ownThread == 0)
     {
         DWORD tid = 0;
@@ -605,11 +617,11 @@ void OwnStoreDrainFailLog()
                  + coopown::Hex8(n[2].err) + ") - the record file is newer than its line; logged once");
 }
 
-void OwnStoreSetIdentity(const std::string& world, const std::string& profile)
+void OwnStoreSetIdentity(const std::string& world, const std::string& profile, const std::string& worldId)
 {
     OwnCsInit();
     ::EnterCriticalSection(&g_ownCs);
-    g_ownIdWorld = world; g_ownIdProfile = profile;
+    g_ownIdWorld = world; g_ownIdProfile = profile; g_ownIdWorldId = worldId;
     ::LeaveCriticalSection(&g_ownCs);
 }
 

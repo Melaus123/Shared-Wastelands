@@ -578,6 +578,7 @@ void t755_copy_home_owed_and_load_override_keep();
 void t_b12_a_v6_index_line_upgrades_to_v7_with_seq_zero();
 void t_t1334_home_none_rehome_decide_and_load_order();
 void t_t1334_fold1_blank_runner_newer_owed_and_cleared_by();
+void t_t1508_copy_home_check_decide();
 void t_b12b_a_seq_echo_applies_to_a_known_key_and_is_counted_for_an_unknown_one();
 void t_b12a_the_door_drain_is_unchanged_by_the_outage_queue();
 void t_b12c_a_zero_sequence_carries_no_information();
@@ -949,6 +950,7 @@ void t_items9_stat_wire();
 void t_par24_world_relations_table();
 void t_par24_fold_standins_echo_operator_seed();
 void t_t616_node_writer_mine_op();
+void t_t1429_ground_diff();
 
 /* suite_part4.cpp */
 void t_t609_build_farm_kinds_apart();
@@ -1369,6 +1371,12 @@ void t_pp7_continue_choice();
 void t_t650_area_receiver_order();
 void t_t650_area_receiver_hold();
 void t_t650_engine_keeps_at();
+void t_t1008_standin_keep_check();
+void t_t1356_lent_keep_check();
+void t_t1356h_lent_moves();
+void t_t1356h_give_back();
+void t_t1356h_wiring();
+void t_t1008_lost_standin_rows();
 void t_t650_area_receiver_keeps();
 void t_t650_announce_hold();
 void t_t650_retire_withdraw_not_mine();
@@ -1808,6 +1816,7 @@ void t_t798_town_gate();
 void t_t798_group_fault();
 void t_t798_owed_files();
 void t_t1090_reopen_decide();
+void t_t1367_reopen_never_lived();
 void t_t804_portrait_hold();
 void t809_lever_window_pick();
 void t1170_spawncontainer_word();
@@ -1951,6 +1960,7 @@ void t_t926f2_spot_refusals();
 void t_t926f2_view_and_limit();
 void t_t922_spawn_sid_roundtrip();
 void t_t924f_town_move_decide();
+void t_t1551_town_move_identity();
 void t_t924f_fold1_refound_offmap_height();
 void t_t924f_fold4_pending_link();
 void t_t924f_fold2_refound_limits();
@@ -1996,6 +2006,9 @@ void t1097g_same_kind_one_or_neither();
 void t1097g_running_never_yields();
 void t1097g_pair_guard_holds_asleep();
 void t_townver_revision_rule();
+void t_t1429_townver_holder();
+void t_t1429_townver_held();
+void t_t1498_class_fix();
 void t_townver_key_and_gates();
 void t_townver_ignore_standings();
 void t_t1118_link_keep_window();
@@ -2034,6 +2047,10 @@ void t_t1178_origin_spot();   /* T-1178: an own spot at the world origin is not 
 void t_t1303_mark_list();   /* T-1303: the om3 mark's list, the overlay rule's branches, no mark -> the played flag */
 void t_t1303_rebuild();   /* T-1303 item (2): the head fill, the rebuild decision, the roster with the rebuilt squad, the wiring */
 void t_t1333_fold2();   /* T-1333 fold 2 (the re-check: one road, kept hits per wall, laid after the lay) */
+void t_t1554_bldglive_format();   /* T-1554 (F2385 design c): the building record's LIVE part - format 2 round trip, what it carries, the world server's keep */
+void t_t1554_bldglive_rules();   /* T-1554: the 5% / 1% steps, the kinds kept, the merge, the first write, the lay's halves */
+void t_t1554_bldglive_wiring();   /* T-1554: the writer, the first write, the lay, the log family, protocol 183 */
+void t_t1554_bldglive_bartake();   /* T-1554 review fold: the runner takes a town mine record's saved bar once at the lay; the age rule */
 void t_t1122_roller_rule();     /* T-1122 roller (owner 1577 c) */
 void t_t1122_roller_wiring();
 void t_t1122_roller_fold1();
@@ -2086,7 +2103,19 @@ void t_t36_piece_material();   /* T-36 (F1186): the [PIECECHECK] material verdic
 void t_t1429_statedump_v3();   /* T-1429 v3: the outline / 10-unit position forms and the lever v3 wiring */
 void t_t1429_statedump_town_name();   /* T-1429 (F1302): a town's dump name drops the engine's per-launch number */
 void t_t1429_statedump_format();   /* T-1429 step 2: the TEST-ONLY statedump lever's [DUMP] line format (escape, sort, #n repeats, totals) and its wiring */
+void t_t578_seat_wire();     /* T-578: POSE kind 4 (a seat) on the STATE wire */
+void t_t578_seat_decide();   /* T-578: the seat decisions - owner send, copy take / hold / full / unresolved, release */
+void t_t578_seat_wiring();   /* T-578: the seat wiring - owner read, copy step and releases, engine calls, snap gate, protocol 250 */
+void t_t1494_gametime();     /* T-1494: body limits in game units - m = 1 unchanged, m = 5 a 5x walk kept, m's window, the sender's scale */
+void t_t1494_wiring();       /* T-1494 fold S3: replicate.cpp / store.cpp source text - the sender's game-time cap, the receiver's m sites, the clock */
+void t_t1494_floor();        /* T-1494 attempt 2: the route-ask hold on the copy's own request, the sped-up send cadence, the delay's moving interval */
+void t_t1494_pathgap();      /* T-1494 measure (owner 1958 b): the drift bar = the distance from the owner's recent path (PathStretchDist)
+                                 - 0 on the stretch and ahead on it, behind = to the replay point, off = to the path, a held stop's leg */
+void t_t1494_reach();        /* T-1494 attempt 3: the goal's reach in game time (GoalReachDist), the keep-walking point unchanged, the 5x pick */
 void t_t1462_editor_tool();   /* T-1462: the Level Editor window and the rebuild_navmesh block in a multiplayer world */
+void t_t1505_rename_world();   /* T-1505: RENAME WORLD - its name check, world.txt line 1, the joined folder by id, its dialog and words */
+void t_t1547_loading_holder_kept();   /* T-1547: a connected loading holder keeps its areas up to the limit; the waiting reports before the area check after a stall */
+void t_t1429_cursor_answer();  /* T-1429: the build cursor's whole town answer `buildtest place` / `townpick place|hold` refuse with */
 
 }   /* namespace suite */
 

@@ -69,6 +69,11 @@ void ReleaseSuppression();
 ::Character* GetTarget();
 // H030: clear the watch if `obj` is the target (call from the destroy detour). Main thread only.
 void ForgetTarget(const void* obj);
+// T-1479 (F2050): true while a watched character is held, even one the engine no longer knows (GetTarget then answers 0). Main thread.
+bool TargetHeld();
+// T-1479 (F2050): " pick[held,target,autoCaptured,byVerb,forgotten]=... pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=..."
+// for the release [ZONES] REPORT line: what the auto pick holds and why it took nothing. Main thread, report time only.
+std::string PickReport();
 
 // M2b: suppress decisions for a SPECIFIC character (not just the captured target), so
 // several puppets can be gated at once. Idempotent.
@@ -76,6 +81,15 @@ void SuppressCharacter(::Character* c, bool on);
 // mirror1 fold (review-mirror1 #2): release the gate slot(s) opened for the character at this ADDRESS, never touching the
 // object (it may be gone). Called with the character's mirror row. Returns the slots freed. MAIN THREAD.
 int ReleaseGateForObject(const void* ch);
+
+// T-578 attempt 2 (F2179): the worker seat hold's table (common/seatworker.h). Set: copy c of uid is held on a seat at p / floor this
+// frame (spawn.cpp PoseSeatStep, after its SeatHoldPod placed it). Clear: every road a hold ends (PoseSeatRelease, the lost road, a
+// main-thread hold that did not place the copy). ForgetObject: a finished character's address (its mirror row went; not touched).
+// The world teardown empties the table (AiSpikeWorldTeardown). Token: the counters for the seat REPORT. All MAIN THREAD.
+void SeatWorkerHoldSet(unsigned int uid, const void* c, const float* p, int floor);
+void SeatWorkerHoldClear(unsigned int uid);
+void SeatWorkerHoldForgetObject(const void* c);
+std::string SeatWorkerToken();
 
 // M2b: let exactly ONE AI::periodicUpdate through for a suppressed character, so it can
 // consume the needGOAP flag an injected order raised (F081/F082) and adopt that order,

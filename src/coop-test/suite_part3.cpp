@@ -7,6 +7,7 @@
 #include "suite.h"
 #include "adminwords.h"   /* T-247 owner 1703: /login's not-an-admin line */
 #include "startprogress.h"   /* T-1403: the world server's start-up progress file and the HOST move watch */
+#include "grounddiff.h"   /* T-1429 (F2309 / F2310): the holder's shared-ground compare and the receiving game's near match */
 
 namespace suite {
 
@@ -473,6 +474,7 @@ bool Mp5NotebookOk(const std::string& k, const std::string& v)
     if (k == "recruitmult") return coopr::RecruitMultValueOk(v);
     if (k == "basepolicy") return v == "shared" || v == "owner" || v == "locked";
     if (k == "timemode") return coopclock::TimeModeOfWire(v.c_str()) >= 0;
+    if (k == coopclock::kLoadPauseKey) return coopclock::LoadPauseOfWire(v.c_str()) >= 0;   /* T-1550: the world server's own check (optionvalue.h) */
     if (k == coopclock::kMenusPauseKey) return coopclock::MenusPauseOfWire(v.c_str()) >= 0;   /* T-1392: the world server's own check (optionvalue.h) */
     if (k == "profilecap") return coopprof::CapValueOk(v) != 0;   /* ui5: store_main.cpp OptionValueOk's own check */
     if (swfee::IsOptionKey(k)) return swfee::OptionValueOk(k, v);   /* T-556: the world server's own check */
@@ -520,8 +522,9 @@ void t_mp5_game_options_rows()
         else if (k == "gt.limbloss") { wantLow = "0"; wantHigh = "2"; wantN = 3; }
         else if (k == "recruitmult") { wantLow = "auto"; wantHigh = "4"; wantN = 5; }
         else if (k == "basepolicy") { wantLow = "shared"; wantHigh = "locked"; wantN = 3; }
-        else if (k == "timemode") { wantLow = "fixed"; wantHigh = "locked"; wantN = 4; }
+        else if (k == "timemode") { wantLow = "fixed"; wantHigh = "locked"; wantN = 5; }   /* T-1499: + latest */
         else if (k == "menupause") { wantLow = "run"; wantHigh = "pause"; wantN = 2; }   /* T-1392 */
+        else if (k == "loadpause") { wantLow = "run"; wantHigh = "pause"; wantN = 2; }   /* T-1550 */
         else if (k == "profilecap") { wantLow = "1"; wantHigh = "16"; wantN = 16; }   /* ui5 */
         else if (k == "spimport") { wantLow = "all"; wantHigh = "off"; wantN = 3; }   /* T-1096 */
         else if (k == "spimportmoney" || k == "spimportresearch") { wantLow = "yes"; wantHigh = "no"; wantN = 2; }   /* T-1096 */
@@ -530,7 +533,7 @@ void t_mp5_game_options_rows()
             Fail(k + ": steps " + low + ".." + high + " (" + I(values) + ") - wanted " + wantLow + ".." + wantHigh + " (" + I(wantN) + ")");
         if (d.kind == coopui::kOptKindTick && (coopui::OptStep(i, "0", 1) != "1" || coopui::OptStep(i, "1", 1) != "0")) Fail(k + ": a tick box flips");
     }
-    if (perTab[0] != 9 || perTab[1] != 6 || perTab[2] != 11 || perTab[3] != 1)   /* T-1392: + MENUS AND BUILDING (on screen only under Slowest wins) */ Fail("rows per tab: " + I(perTab[0]) + "/" + I(perTab[1]) + "/" + I(perTab[2]) + "/" + I(perTab[3]));   /* T-247: MODS holds DIFFERENT MODS */
+    if (perTab[0] != 9 || perTab[1] != 6 || perTab[2] != 12 || perTab[3] != 1)   /* T-1550: + LOADING AREAS; T-1392: + MENUS AND BUILDING (on screen only under Slowest wins) */ Fail("rows per tab: " + I(perTab[0]) + "/" + I(perTab[1]) + "/" + I(perTab[2]) + "/" + I(perTab[3]));   /* T-247: MODS holds DIFFERENT MODS */
     for (int t = 0; t < coopui::kOptTabCount; ++t) if (perTab[t] > coopui::kOptRowsShown || coopui::OptIndexOf(t, perTab[t]) != -1) Fail("a tab has more rows than the screen");
     const int gdm = coopui::OptIndexOf(coopui::kOptTabDifficulty, 0);
     if (coopui::OptShown(gdm, "1") != "1.0x" || coopui::OptShown(gdm, "0.25") != "0.25x" || coopui::OptShown(gdm, "1.5") != "1.5x"
@@ -557,15 +560,17 @@ void t_t556f_fee_rows()
     const int on = coopui::OptIndexOfKey("resurrect"), fee = coopui::OptIndexOfKey("resurrectfee"), gr = coopui::OptIndexOfKey("resurrectgrowth");
     if (on < 0 || fee < 0 || gr < 0) { Fail("the three rows exist"); return; }
     /* T-1423: the rows on screen with the defaults - GAME SPEED CONTROL Slowest wins, so MENUS AND BUILDING is shown (screen row
-       index 3, under GAME SPEED CONTROL) and the three resurrection rows sit at screen row indexes 5, 6, 7 (the 6th, 7th, 8th rows) */
+       index 3, under GAME SPEED CONTROL), LOADING AREAS under it (T-1550, index 4), and the three resurrection rows sit at screen row
+       indexes 6, 7, 8 (the 7th, 8th, 9th rows) */
     std::string d0[coopui::kOptCount];
     for (int i = 0; i < coopui::kOptCount; ++i) d0[i] = coopui::OptCanon(i, coopui::OptDefs()[i].dflt);
     const int mp = coopui::OptIndexOfKey("menupause"), tm = coopui::OptIndexOfKey("timemode");
     if (mp < 0 || tm < 0 || d0[tm] != "consensus" || coopui::OptIndexShown(coopui::kOptTabCoop, 3, d0) != mp
-        || coopui::OptIndexShown(coopui::kOptTabCoop, 5, d0) != on || coopui::OptIndexShown(coopui::kOptTabCoop, 6, d0) != fee || coopui::OptIndexShown(coopui::kOptTabCoop, 7, d0) != gr
-        || coopui::OptRowShownOf(coopui::kOptTabCoop, fee, d0) != 6 || coopui::OptTabRows(coopui::kOptTabCoop) != 11)   /* T-1096: + the three import rows after them; T-1392: + MENUS AND BUILDING */
-        Fail("defaults (Slowest wins): MENUS AND BUILDING shown; RESURRECTION, RESURRECTION FEE, FEE GROWTH are the MULTIPLAYER tab's rows 6, 7, 8");
-    /* T-1392's hiding: GAME SPEED CONTROL Admin only - MENUS AND BUILDING absent, the three rows move up one, to indexes 4, 5, 6 */
+        || coopui::OptIndexShown(coopui::kOptTabCoop, 4, d0) != coopui::OptIndexOfKey("loadpause")
+        || coopui::OptIndexShown(coopui::kOptTabCoop, 6, d0) != on || coopui::OptIndexShown(coopui::kOptTabCoop, 7, d0) != fee || coopui::OptIndexShown(coopui::kOptTabCoop, 8, d0) != gr
+        || coopui::OptRowShownOf(coopui::kOptTabCoop, fee, d0) != 7 || coopui::OptTabRows(coopui::kOptTabCoop) != 12)   /* T-1096: + the three import rows after them; T-1392: + MENUS AND BUILDING; T-1550: + LOADING AREAS */
+        Fail("defaults (Slowest wins): MENUS AND BUILDING and LOADING AREAS shown; RESURRECTION, RESURRECTION FEE, FEE GROWTH are the MULTIPLAYER tab's rows 7, 8, 9");
+    /* T-1392's hiding: GAME SPEED CONTROL Admin only - MENUS AND BUILDING and LOADING AREAS absent, the three rows move up two, to indexes 4, 5, 6 */
     std::string dA[coopui::kOptCount];
     for (int i = 0; i < coopui::kOptCount; ++i) dA[i] = d0[i];
     if (tm >= 0) dA[tm] = "fixed";
@@ -657,12 +662,12 @@ void t_t556f_fee_rows()
     for (size_t k = 0; k < ch.size(); ++k) if (!swfee::OptionValueOk(ch[k].first, ch[k].second)) Fail("the world server refuses " + ch[k].first);
     /* the test driver reaches the tick box and the fee box */
     const coopui::UiDriveName* t = coopui::UiDriveFind("opttick", coopui::kDriveButton);
-    /* T-1392: the row on screen - T-1423: with the defaults (Slowest wins) RESURRECTION's tick is the sixth row's, opttickf;
+    /* T-1392: the row on screen - T-1423: with the defaults (Slowest wins) RESURRECTION's tick is the seventh row's, opttickg (T-1550: LOADING AREAS above it);
        with Admin only it is the fifth row's, optticke */
     const coopui::UiDriveName* te = coopui::UiDriveFind("opttick" + std::string(1, (char)('a' + coopui::OptRowShownOf(coopui::kOptTabCoop, on, was))), coopui::kDriveButton);
     const coopui::UiDriveName* teA = coopui::UiDriveFind("opttick" + std::string(1, (char)('a' + coopui::OptRowShownOf(coopui::kOptTabCoop, on, dA))), coopui::kDriveButton);
     const coopui::UiDriveName* fb = coopui::UiDriveFind("fee", coopui::kDriveEdit);
-    if (t != 0 || te == 0 || std::string(te->w1) != "CoopOptTick5" || teA == 0 || std::string(teA->w1) != "CoopOptTick4"
+    if (t != 0 || te == 0 || std::string(te->w1) != "CoopOptTick6" || teA == 0 || std::string(teA->w1) != "CoopOptTick4"
         || fb == 0 || std::string(fb->w1) != "SWOptFeeEdit") Fail("the driver's opttick / fee names");
 }
 
@@ -1504,7 +1509,7 @@ void t_t247_world_list()
         playermods::World n; n.hasList = 0; n.flags = playermods::kFlagTellAdmin;
         if (playermods::NoticeOfWorld(n, diff) != ModNoListAdminText()) Fail("t247: an admin is told the world has no list");
         n.flags = 0; if (!playermods::NoticeOfWorld(n, diff).empty()) Fail("t247: a player who is not an admin is told nothing about no list");
-        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 177u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 177");
+        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 187u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 187");
     }
 }
 
@@ -4264,9 +4269,9 @@ void t_ui5_panel_screens()
         || coopui::StanceChangedText("Anna", coopui::kStanceAlly) != "Anna now treats you as an ALLY."
         || coopui::StanceChangedText("Anna", coopui::kStanceNeutral) != "Anna now treats you as NEUTRAL.")
         Fail("ui5: an approved text for a later effort");
-    /* GAME OPTIONS: PROFILES PER PLAYER is the MULTIPLAYER tab's fourth row on screen with the default GAME SPEED CONTROL (the fifth in
-       the table since T-1392's MENUS AND BUILDING, which is on screen only under Slowest wins), 1-16, default 3 */
-    const int pc = coopui::OptIndexOf(coopui::kOptTabCoop, 4);
+    /* GAME OPTIONS: PROFILES PER PLAYER is the MULTIPLAYER tab's fourth row on screen with the default GAME SPEED CONTROL (the sixth in
+       the table since T-1392's MENUS AND BUILDING and T-1550's LOADING AREAS, on screen only under Slowest wins), 1-16, default 3 */
+    const int pc = coopui::OptIndexOf(coopui::kOptTabCoop, 5);
     if (pc < 0 || std::string(coopui::OptDefs()[pc].key) != "profilecap" || std::string(coopui::OptDefs()[pc].label) != "PROFILES PER PLAYER"
         || coopui::OptCanon(pc, coopui::OptDefs()[pc].dflt) != "3" || coopui::OptShown(pc, "16") != "16" || !coopui::OptCanon(pc, "17").empty())
         Fail("ui5: the PROFILES PER PLAYER row");
@@ -4706,11 +4711,12 @@ void t_reset_world_panel()
                 if (coopui::NoticeLinesFor(labs[li], (g.innerW - kb.h - coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW) != 1)
                     Fail(std::string("reset: the tick box's label does not fit one line beside it: ") + labs[li] + what);
         }
-        /* HOST GAME's four world buttons: each wide enough for its caption (GAME OPTIONS, the longest, at the text estimate) */
+        /* T-1505: HOST GAME's five world buttons (NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD) in one row, one width:
+           each holds a 12-character caption (GAME OPTIONS, RENAME WORLD, DELETE WORLD - the longest) at the text estimate */
         const int gap = coopui::PanelGapOf(g.rowH);
-        const int qw = coopui::PanelQuarterBtnW(g.innerW, gap);
-        if (4 * qw + 3 * gap > g.innerW) Fail("reset: the four world buttons overflow the panel at " + at);
-        if (qw < 12 * coopui::kPanelTextCharW + 2 * coopui::kPanelAddrBtnPadPx) Fail("reset: a world button is narrower than GAME OPTIONS at " + at);
+        const int fw = coopui::PanelFifthBtnW(g.innerW, gap);
+        if (5 * fw + 4 * gap > g.innerW || 5 * (fw + 1) + 4 * gap <= g.innerW) Fail("reset: the five world buttons do not fill the panel's row at " + at);
+        if (fw < 12 * coopui::kPanelTextCharW) Fail("reset: a world button is narrower than RENAME WORLD at " + at);
     }
     /* the driver: resetworld presses the button; resetcancel / resetok press the dialog's two only while they read CANCEL / RESET (the approved v3 confirm word) */
     const coopui::UiDriveName* rb = coopui::UiDriveFind("resetworld", coopui::kDriveButton);
@@ -8675,6 +8681,192 @@ void t_t616_node_writer_mine_op()
     const float w1 = coopfarm::FarmWorkSlice(0.75f, 1.0f / 60.0f, 1.25f, &amt);
     if (!(w1 > 0.0f) || amt > 1.25f + 1.0e-5f || w1 > 1.25f / 60.0f + 1.0e-6f) Fail("a MINE_OP slice exceeded one call's amount");
     if (coopfarm::FarmWorkSlice(0.75f, 0.0f, 1.25f, &amt) != 0.0f) Fail("a paused writer ran a MINE_OP slice");
+}
+
+/* T-1429 (F2309 / F2310 design B): the holder's shared-ground compare - what goes in the difference, the shared-list match and its
+   address-reuse guard, the rows' leaving, the base retry, the compare's mark - the receiving game's near match, and the name row a
+   GONE forgets (grounddiff.h, the header items.cpp compiles) */
+struct T1429GdKey { char k[coopground::kGroundKeyCap]; coopground::GroundKeyParts p; };
+static T1429GdKey T1429GdMakeSid(const char* sid, float x, float y, float z)
+{
+    T1429GdKey g;
+    g.k[0] = 0; g.p = coopground::GroundKeyParts();
+    if (coopground::GroundKeyCompose(g.k, (int)sizeof g.k, sid, 18, 31, x, y, z, &g.p) == 0) Fail("a test key did not compose");
+    return g;
+}
+static T1429GdKey T1429GdMake(float x, float y, float z) { return T1429GdMakeSid("4029-gamedata.base", x, y, z); }
+static coopgdiff::LiveRef T1429GdLive(const void* addr, const T1429GdKey& k) { coopgdiff::LiveRef r; r.addr = addr; r.cur = k.p; return r; }
+/* the address rules of the shared list, in a function of their own: inside t_t1429_ground_diff the VS2010 optimised build crashed
+   the suite in that function's first block once this block was added there */
+static void t_t1429_ground_diff_addr()
+{
+    using namespace coopgdiff;
+    int oBase = 0, oEgg = 0;
+    const T1429GdKey base = T1429GdMake(-61573.0f, 120.0f, -2021.0f);
+    const T1429GdKey egg = T1429GdMake(-61570.0f, 121.0f, -2025.0f);
+    {   /* SharedAdd's exact-key match when one side has no address, and one address, one row (SharedClearAddr) */
+        const T1429GdKey far8 = T1429GdMake(-61565.0f, 120.0f, -2021.0f);
+        std::vector<SharedRow> v;
+        SharedAdd(&v, &oBase, base.p, "", 1, 0);
+        if (SharedAdd(&v, 0, far8.p, "", 1, 0) != 1 || v.size() != 2 || v[1].addr != 0) Fail("an item of no known address 8 units away was not listed as its own row");
+        /* no address given, at a row's exact key: that row is refreshed and keeps its address */
+        if (SharedAdd(&v, 0, base.p, "", 2, 0) != 0 || v.size() != 2 || v[0].addr != &oBase || v[0].qty != 2) Fail("an addressless SharedAdd at a row's key did not refresh that row, or cleared its address");
+        /* a known address at an addressless row's exact key takes that row; the older row naming the address (8 away: a freed object) loses it */
+        if (SharedAdd(&v, &oBase, far8.p, "", 1, 0) != 0 || v.size() != 2 || v[1].addr != &oBase || v[0].addr != 0)
+            Fail("a known address did not take the addressless row at its key, or the older row kept naming the address");
+        std::vector<SharedRow> w;
+        SharedAppend(&w, &oEgg, base.p, "", 1, 0);
+        SharedAppend(&w, &oEgg, far8.p, "", 1, 0);
+        SharedAppend(&w, 0, egg.p, "", 1, 0);
+        if (SharedClearAddr(&w, &oEgg, 1) != 1 || w[0].addr != 0 || w[1].addr != &oEgg) Fail("SharedClearAddr did not clear the other row naming the address, or cleared the kept one");
+        if (SharedClearAddr(&w, 0, -1) != 0) Fail("SharedClearAddr cleared rows for address 0");
+        /* the base listing's order (GrdBaseList): cleared, then appended - one row names the address */
+        if (SharedClearAddr(&w, &oEgg, -1) != 1 || SharedAppend(&w, &oEgg, egg.p, "", 1, 0) != 1) Fail("the base listing's clear and append did not run");
+        int naming = 0;
+        for (size_t i = 0; i < w.size(); ++i) if (w[i].addr == &oEgg) ++naming;
+        if (naming != 1) Fail("after the base listing's clear and append, more than one row named one address");
+    }
+}
+void t_t1429_ground_diff()
+{
+    using namespace coopgdiff;
+    /* what goes in the difference: each branch */
+    if (DiffDecide(1, 0, 0, 0) != kDiffSkipNamed) Fail("an item carrying a shared name was sent");
+    if (DiffDecide(1, 1, 1, 1) != kDiffSkipNamed) Fail("a named item was not passed over by its name first");
+    if (DiffDecide(0, 1, 0, 0) != kDiffSkipHooked) Fail("an item a drop hook announced moments ago was sent");
+    if (DiffDecide(0, 0, 1, 0) != kDiffSkipShared) Fail("an item in the shared list (the base) was sent");
+    if (DiffDecide(0, 0, 0, 1) != kDiffSkipBusy) Fail("an item still handled here was sent");
+    if (DiffDecide(0, 0, 0, 0) != kDiffSend) Fail("a new unnamed item was not sent");
+
+    int oBase = 0, oEgg = 0, oOther = 0, oTwin = 0;
+    const T1429GdKey base = T1429GdMake(-61573.0f, 120.0f, -2021.0f);
+    const T1429GdKey settled = T1429GdMake(-61573.0f, 119.9f, -2020.0f);
+    const T1429GdKey far6 = T1429GdMake(-61567.0f, 120.0f, -2021.0f);
+    const T1429GdKey egg = T1429GdMake(-61570.0f, 121.0f, -2025.0f);
+    const T1429GdKey otherSid = T1429GdMakeSid("4030-gamedata.base", -61573.0f, 120.0f, -2020.0f);
+    std::vector<int> rowOf;
+    {   /* the shared list: by address while the item lies within 5 flat of the row; the row takes its new place */
+        std::vector<SharedRow> v;
+        if (SharedAdd(&v, &oBase, base.p, "", 1, 0) != 1 || v.size() != 1) Fail("a base item was not listed");
+        if (SharedAdd(&v, &oBase, base.p, "", 1, 0) != 0 || v.size() != 1) Fail("the same item was listed twice");
+        std::vector<LiveRef> live(1, T1429GdLive(&oBase, settled));
+        if (SharedMatchAll(&v, live, &rowOf) != 1 || rowOf[0] != 0) Fail("the base item, settled 1 unit away at the same address, did not match");
+        if (coopground::GroundKeySame(v[0].key, settled.p) == 0) Fail("a matched row did not take the item's current place");
+        /* a slow drift: 3 units a walk, 9 in all - still the same row (each match moves the row) */
+        for (int step = 1; step <= 3; ++step)
+        {
+            live[0] = T1429GdLive(&oBase, T1429GdMake(-61573.0f + 3.0f * (float)step, 120.0f, -2020.0f));
+            if (SharedMatchAll(&v, live, &rowOf) != 1 || rowOf[0] != 0) Fail("an item drifting 3 units a walk lost its row (it would be sent again)");
+        }
+    }
+    {   /* the reuse guard: the same address 6 units away, or of another sid, is another object */
+        std::vector<SharedRow> v;
+        SharedAdd(&v, &oBase, base.p, "", 1, 0);
+        std::vector<LiveRef> live(1, T1429GdLive(&oBase, far6));
+        if (SharedMatchAll(&v, live, &rowOf) != 0 || rowOf[0] != -1) Fail("the same address 6 units away matched");
+        live[0] = T1429GdLive(&oBase, otherSid);
+        if (SharedMatchAll(&v, live, &rowOf) != 0 || rowOf[0] != -1) Fail("the same address with another sid 1 unit away matched");
+        live[0] = T1429GdLive(&oOther, settled);
+        if (SharedMatchAll(&v, live, &rowOf) != 0 || rowOf[0] != -1) Fail("another address 1 unit from a base key matched");
+        if (SharedAdd(&v, &oBase, far6.p, "", 1, 0) != 1 || v.size() != 2 || v[0].addr != 0) Fail("a reused address kept naming the freed item's row");
+    }
+    {   /* a key-only match never stands for a different live object: the row's own item, found by address, keeps it */
+        std::vector<SharedRow> v;
+        SharedAdd(&v, &oBase, base.p, "", 1, 0);
+        std::vector<LiveRef> live;
+        live.push_back(T1429GdLive(&oTwin, base));
+        live.push_back(T1429GdLive(&oBase, settled));
+        if (SharedMatchAll(&v, live, &rowOf) != 1 || rowOf[1] != 0 || rowOf[0] != -1) Fail("a twin at the row's key took the row its own item holds");
+        /* ... and the exact key alone stands for the item once the row's own object is gone (a new address at the same place) */
+        std::vector<SharedRow> w;
+        SharedAdd(&w, &oBase, base.p, "", 1, 0);
+        std::vector<LiveRef> one(1, T1429GdLive(&oTwin, base));
+        if (SharedMatchAll(&w, one, &rowOf) != 1 || rowOf[0] != 0 || w[0].addr != &oTwin) Fail("the exact key of a gone object's row did not match the item lying there");
+        /* SharedAdd: the exact key with another known address is a new row */
+        if (SharedAdd(&w, &oOther, base.p, "", 1, 0) != 1 || w.size() != 2) Fail("SharedAdd took another address's row by its key");
+    }
+    t_t1429_ground_diff_addr();
+    {   /* the rows leaving: a compare row with its GONE, every other row without one, after two whole walks in a row */
+        std::vector<SharedRow> v;
+        SharedAdd(&v, &oBase, base.p, "", 1, 0);
+        if (SharedAdd(&v, &oEgg, egg.p, egg.k, 1, 1) != 1 || v.size() != 2) Fail("a compare-announced item was not listed");
+        if (RowStep(&v[0], 0, 1) != kRowKeep || RowStep(&v[0], 0, 1) != kRowDrop) Fail("a base row two whole walks missed was not dropped");
+        v[0].missed = 0;
+        if (RowStep(&v[1], 0, 1) != kRowKeep) Fail("one missed walk sent a GONE");
+        if (RowStep(&v[1], 1, 1) != kRowKeep || v[1].missed != 0) Fail("an item found again kept its miss");
+        if (RowStep(&v[1], 0, 0) != kRowKeep || v[1].missed != 0) Fail("a cut walk counted a miss");
+        if (RowStep(&v[1], 0, 1) != kRowKeep || RowStep(&v[1], 0, 1) != kRowGone) Fail("two whole walks in a row missing a compare row did not send its GONE");
+        SharedRow noName = v[1]; noName.name[0] = 0; noName.missed = 1;
+        if (RowStep(&noName, 0, 1) != kRowDrop) Fail("a compare row with no name was sent GONE");
+        /* the compare's mark: a refresh by another road keeps it; the compare's own refresh sets it on a row */
+        if (SharedAdd(&v, &oEgg, egg.p, egg.k, 1, 0) != 0 || v[1].fromDiff != 1) Fail("a refresh by another road lost the compare's mark");
+        if (SharedAdd(&v, &oBase, base.p, "", 1, 1) != 0 || v[0].fromDiff != 1) Fail("the compare's own refresh did not mark the row as the compare's");
+        if (SharedForgetName(&v, egg.k) != 1 || v.size() != 1) Fail("a name that left by a road telling the other games was not forgotten");
+    }
+    /* the base: a cut walk is tried again at the next pass; one line when it is listed after a retry */
+    int cuts = 0;
+    if (BaseDue(1, 0) != 1 || BaseDue(1, 1) != 0 || BaseDue(0, 0) != 0) Fail("BaseDue: a synced area with no base was not tried, or another was");
+    if (BaseStep(1, &cuts) != kBaseListed || cuts != 0) Fail("a whole first walk was not listed plainly");
+    if (BaseStep(0, &cuts) != kBaseCut || BaseStep(0, &cuts) != kBaseCut || cuts != 2) Fail("a cut walk listed the base");
+    if (BaseStep(1, &cuts) != kBaseListedRetried || cuts != 0) Fail("a base listed after cut walks did not say so");
+    /* the mark */
+    if (IsDiffAdd(0, kDiffAddMark) != 1 || IsDiffAdd(0, 0) != 0 || IsDiffAdd(1, kDiffAddMark) != 0) Fail("IsDiffAdd: the compare's ADD mark misread");
+
+    /* the receiving game's near match: the holder's key differs by 1 in height and a little flat */
+    coopgname::NameTable* t = new coopgname::NameTable;
+    coopgname::NameClear(t);
+    const T1429GdKey sent = T1429GdMake(-61573.0f, 120.0f, -2021.0f);
+    const T1429GdKey mine04 = T1429GdMake(-61572.6f, 120.1f, -2021.0f);
+    const T1429GdKey named03 = T1429GdMake(-61572.7f, 120.0f, -2021.0f);
+    const T1429GdKey far06 = T1429GdMake(-61572.4f, 120.0f, -2021.0f);
+    int oNamed = 0, oMine = 0, oFar = 0;
+    const T1429GdKey otherName = T1429GdMake(-61500.0f, 120.0f, -2000.0f);
+    if (coopgname::NameBind(t, &oNamed, otherName.k, named03.p, 1) < 0) Fail("the test's named item did not bind");
+    coopgname::LiveItem live[2];
+    live[0].addr = &oNamed; live[0].cur = named03.p; live[0].qty = 1; live[0].q100 = 100;
+    live[1].addr = &oMine; live[1].cur = mine04.p; live[1].qty = 1; live[1].q100 = 100;
+    int how = coopgname::kHowNone;
+    if (coopgname::NameLookup(*t, live, 2, sent.k, 1, 100, 1, &how) != -1) Fail("the exact road found an item 0.4 away (the old road built a second copy)");
+    int k = coopgname::NameLookup(*t, live, 2, sent.k, 1, 100, 0, &how);
+    const long long d2 = coopground::GroundKeyDist2XZ(mine04.p, sent.p), dy = coopground::GroundKeyDy(mine04.p, sent.p);
+    if (k != 1 || NearAdopt(1, k, how, 0, 0, 1, 100, 1, 100, d2, dy) != 1) Fail("a marked ADD: an unnamed item of the kind, count and quality within 0.5 flat and 0.1 in height was not adopted - a named one nearer must be passed over");
+    if (NearAdopt(0, k, how, 0, 0, 1, 100, 1, 100, d2, dy) != 0) Fail("an unmarked ADD (a drop hook's) took the near road");
+    if (NearAdopt(1, k, how, 1, 0, 1, 100, 1, 100, d2, dy) != 0) Fail("a named item was adopted");
+    if (NearAdopt(1, k, how, 0, 1, 1, 100, 1, 100, d2, dy) != 0) Fail("an item about to be removed was adopted");
+    if (NearAdopt(1, 0, coopgname::kHowKey, 0, 0, 1, 100, 1, 100, 0, 0) != 0) Fail("an exact-key answer was taken by the near road (the exact road passed it over)");
+    if (NearAdopt(1, k, how, 0, 0, 2, 100, 1, 100, d2, dy) != 0) Fail("an item of another count was adopted");
+    if (NearAdopt(1, k, how, 0, 0, 1, 90, 1, 100, d2, dy) != 0) Fail("an item of another quality was adopted");
+    if (NearAdopt(1, k, how, 0, 0, 1, 100, 1, 100, d2, kNearDyTenths) != 1 || NearAdopt(1, k, how, 0, 0, 1, 100, 1, 100, d2, kNearDyTenths + 1) != 0)
+        Fail("the height limit is not 2 units (an item 2.1 above adopted, or one 2.0 above refused)");
+    if (NearAdopt(1, k, how, 0, 0, 1, 100, 1, 100, 36, 0) != 0) Fail("an item 0.6 flat away was adopted (by the decision)");
+    /* the lookup ranks count before distance: an item of another count nearer is passed over for one of the same count */
+    live[0].addr = &oFar; live[0].cur = named03.p; live[0].qty = 3;
+    k = coopgname::NameLookup(*t, live, 2, sent.k, 1, 100, 0, &how);
+    if (k != 1) Fail("the near lookup preferred an item of another count");
+    live[1].qty = 2;
+    k = coopgname::NameLookup(*t, live, 2, sent.k, 1, 100, 0, &how);
+    if (k < 0 || NearAdopt(1, k, how, 0, 0, live[k].qty, live[k].q100, 1, 100, coopground::GroundKeyDist2XZ(live[k].cur, sent.p), coopground::GroundKeyDy(live[k].cur, sent.p)) != 0)
+        Fail("with no item of the ADD's count near, one of another count was adopted");
+    live[0].addr = &oNamed; live[0].qty = 1;
+    live[1].addr = &oFar; live[1].cur = far06.p; live[1].qty = 1;
+    how = coopgname::kHowNone;
+    k = coopgname::NameLookup(*t, live, 2, sent.k, 1, 100, 0, &how);
+    if (k >= 0 && NearAdopt(1, k, how, 0, 0, 1, 100, 1, 100, coopground::GroundKeyDist2XZ(live[k].cur, sent.p), coopground::GroundKeyDy(live[k].cur, sent.p)) != 0)
+        Fail("an item 0.6 flat away was adopted - it must be built fresh");
+
+    /* the name table through the address index: the reuse guard as coopgname::NameAt */
+    std::map<const void*, int> idx;
+    NameAddrIndex(*t, &idx);
+    const int nrow = coopgname::NameAtAddr(*t, &oNamed);
+    if (nrow < 0 || NameAtIndexed(*t, idx, &oNamed, named03.p) != nrow) Fail("the indexed name read missed a named item at its place");
+    if (NameAtIndexed(*t, idx, &oNamed, far6.p) != -1 || coopgname::NameAt(*t, &oNamed, far6.p) != -1) Fail("the indexed name read named an item 6 units from the row (a reused address)");
+    if (NameAtIndexed(*t, idx, &oMine, mine04.p) != -1) Fail("the indexed name read named an address with no row");
+    /* the name row a GONE forgets by address: its own name, or its own place; never another object at a reused address */
+    if (GoneRowAt(*t, &oNamed, otherName.k) != nrow) Fail("a GONE by the row's own name did not find its row");
+    if (GoneRowAt(*t, &oNamed, named03.k) != nrow) Fail("a GONE by the item's current key did not find its row");
+    if (GoneRowAt(*t, &oNamed, far6.k) != -1) Fail("a GONE of an item elsewhere forgot the row now at its reused address");
+    if (GoneRowAt(*t, 0, otherName.k) != -1 || GoneRowAt(*t, &oMine, mine04.k) != -1) Fail("a GONE with no address, or an address with no row, found a row");
+    delete t;
 }
 
 }   /* namespace suite */

@@ -32,7 +32,7 @@ struct OwnStoreStat
 /* MAIN THREAD. Makes the folder (and its parents), reads the index (the highest seq is returned in *maxSeq, unparsable
    lines in *badLines) and starts the writer thread once. Refuses (false) while a previous folder still has queued work, or (T-1280)
    while its index is held by another program - then *indexHeld (when given) is true, so the caller names that cause. */
-bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLines, bool* indexHeld = 0);
+bool OwnStoreOpen(const std::string& dir, unsigned long long* maxSeq, int* badLines, bool* indexHeld = 0, bool idReplace = false);   /* T-1505: idReplace = the store is named for this world's id (coopown::IndexIdWriteAtOpen) */
 /* owner 429: the store folder's format number - read only (swformat::FormatDecide's verdict; *found = its number, 0 = no file); and
    the conversion of an open store to this build's number, format.txt written last. MAIN THREAD. */
 int  OwnStoreFormatCheck(const std::string& dir, unsigned int* found, std::string* why = 0);   /* why: an unreadable file's reason */
@@ -55,8 +55,9 @@ bool OwnStoreLastWithSeq(const std::string& key, long long* len, unsigned int* c
    first failure of each kind as plain data and this writes the line. */
 void OwnStoreDrainFailLog();
 /* mmo2 fold (review-mmo2 item 5). MAIN THREAD. The world key and profile id the writer puts in own.index's first line
-   ("oh1", ownrec.h) at every index rewrite. An empty world writes no header (the overlay then refuses the store). */
-void OwnStoreSetIdentity(const std::string& world, const std::string& profile);
+   ("oh1", ownrec.h) at every index rewrite. An empty world writes no header (the overlay then refuses the store). T-1505: and the world
+   id its second line records (coopown::EncodeIndexWorldId; "" = none written). */
+void OwnStoreSetIdentity(const std::string& world, const std::string& profile, const std::string& worldId);
 
 /* ---- the engine half (store.cpp) ---- */
 void OwnTick();                                   /* MAIN THREAD, every frame, from StoreTick */

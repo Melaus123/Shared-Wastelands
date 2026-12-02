@@ -97,6 +97,11 @@
 #include <locale>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlRateLogged;   /* [net] Steam link */
+
 namespace coop {
 namespace net {
 
@@ -1604,8 +1609,8 @@ private:
         }
         ++g_stats.rateChanges;
         ++rateLogged_;
-        if (rateLogged_ <= kRateLogMax)
-            DebugLog("[net] Steam link: send rate " + N(rate_) + " -> " + N(next) + " bytes/s (" + relaysplit::SendRateReasonText(why)
+        if (const int sw_qd = QuietLogDecide(&s_rlRateLogged, "[net] Steam link", 0, 0))
+            RateLogOut(sw_qd, "[net] Steam link: send rate " + N(rate_) + " -> " + N(next) + " bytes/s (" + relaysplit::SendRateReasonText(why)
                      + ": quality local " + QualityText(st.qualityLocal) + " remote " + QualityText(st.qualityRemote) + ", ping "
                      + N(st.ping) + " ms, waiting " + N(waiting) + " bytes; Steam's own rate now "
                      + N(st.sendRateBytesPerSecond) + ")"

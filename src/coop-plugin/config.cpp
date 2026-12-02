@@ -717,6 +717,20 @@ std::string ConfigFileWorld() { std::string w; ConfigPeekFileWorld(&w); return w
 std::string ConfigFilePlayerName() { return g_playerName; }
 /* PP3b: what the panel's boxes start from - session.cfg's own fields, read live; it never arms anything at start. false = no
    session.cfg. MAIN THREAD. */
+/* T-1505: RENAME WORLD - the HOST GAME settings (session.cfg, role host) follow the world's new name when their world= names the
+   renamed world (its folder; no world= line = the default world). Every other field as session.cfg holds it; the player's id and
+   name as this game holds them (PanelGo's rule: a write that dropped the id would delete this install's stable name). false = not
+   written: no session.cfg, not a host's, another world, or the write failed (*err). MAIN THREAD. */
+bool ConfigRenameWorld(const std::string& oldName, const std::string& newName, std::string* err)
+{
+    coopcfg::CfgFields f;
+    if (!ConfigPanelPrefill(&f)) return false;
+    if (f.role != coopcfg::kCfgHost || !coopworld::WorldNamesCollide(coopworld::WorldOrDefault(f.world, 0), oldName)) return false;
+    f.world = newName;
+    f.playerId = ConfigPlayerId();
+    f.playerName = g_playerName;
+    return ConfigWrite(f, err, true);
+}
 bool ConfigPanelPrefill(coopcfg::CfgFields* out)
 {
     std::string s;

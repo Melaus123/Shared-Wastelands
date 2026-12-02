@@ -133,6 +133,11 @@ int ItemsTradeCursorHome(void* character);
 int ItemsTradeShowInventory(void* character, int* wasOpen, void** widget);
 // that window closed through ForgottenGUI::closeInventory's own entry, when it is up. 1 closed.
 int ItemsTradeCloseInventory(void* character);
+// T-1501 part 2 TEST-ONLY panelshow (DEV build): the character's window opened as an inspect opens it (every inventory window closed
+// first, then showInventory's own entry on its hand, copied into hand - 0x20 bytes); *window the InventoryGUI, *at50 1 = its owner is
+// that character. 1 called. ItemsPanelCloseHand: that window closed by the hand copy. 1 called.
+int ItemsPanelShowInventory(void* character, unsigned char* hand, void** window, int* at50);
+int ItemsPanelCloseHand(const unsigned char* hand);
 // TEST-ONLY (tradetest drop): the engine's mouse set to (x, y) around the HOOKED 0x712AD0 entry on the cursor - the mod's drop decision
 // runs as for a person's let-go - then put back. 1 called, 0 not (*why).
 int ItemsTradeDropLever(int x, int y, std::string* why);

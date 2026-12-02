@@ -86,6 +86,14 @@
 #include "game/TitleScreen.h"       /* P8i-b: TitleScreen::closeTheOtherBits - the ESC gate we detour */
 #include <stdint.h>   /* mig3: what <core/Functions.h> also brought in */
 #include "addresses.h"
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlImpListLines;   /* [UI] T-1383 */
+static swlogbudget::Gate s_rlPanelBuildLogs;   /* [UI] built CoopPanel */
+static swlogbudget::Gate s_rlQnOnLogged;   /* [UI] quietnotice ON */
+static swlogbudget::Gate s_rlEtLines;   /* [EDITOR] tip */
 /* These hook targets are our own address-table rows (coop::AddrAbs gives image base + RVA, or 0 when the
    row is unbound, which each call site below guards). */
 static unsigned long long kMig3CloseTheOtherBits = 0; static coop::AddrReg kMig3CloseTheOtherBits_reg("TitleScreen_closePanels", &kMig3CloseTheOtherBits);   /* Steam_1.0.65 0x913BC0 */
@@ -189,7 +197,7 @@ struct UiNames
     std::string worldLabel, worldEdit, slotLabel, slotEdit;
     std::string status, goBtn, closeBtn, notice, backdrop;
     std::string landGroup, nameLabel, nameEdit, nameHint, landBackBtn, screenTitle, tryBtn;   /* mp1 */
-    std::string worldsLabel, worldList, worldEmpty, newWorldBtn, optionsBtn, deleteBtn, resetBtn;   /* mp3; ui2: one scrolling list */
+    std::string worldsLabel, worldList, worldEmpty, newWorldBtn, optionsBtn, deleteBtn, resetBtn, renameBtn;   /* mp3; ui2: one scrolling list; T-1505 RENAME WORLD */
     std::string resetKeepTick, resetKeepLabel, resetTail;   /* RESET WORLD?'s keep-buildings tick box, its label, its last paragraph */
     std::string resetDeadTick, resetDeadLabel, resetRelTick, resetRelLabel;   /* T-1383: RESET WORLD?'s keep-dead and keep-relations tick boxes */
     std::string keepTick, keepLabel, keepNote;              /* HOST GAME's keep-running tick box, its label, its note */
@@ -260,7 +268,7 @@ struct UiNames
         /* ui3 (ui3-title-panel-look item 3): Kenshi's own panel captions ("LOAD GAME", "CHOOSE YOUR BEGINNING") are
            painted text with no box - kenshi_templates.xml Kenshi_TextboxPaintedText - not the beige value box. */
         skinCaption = "Kenshi_TextboxPaintedText";
-        newWorldBtn = "CoopNewWorldBtn"; optionsBtn = "CoopGameOptionsBtn"; deleteBtn = "CoopDeleteWorldBtn"; resetBtn = "SWResetWorldBtn";
+        newWorldBtn = "CoopNewWorldBtn"; optionsBtn = "CoopGameOptionsBtn"; deleteBtn = "CoopDeleteWorldBtn"; resetBtn = "SWResetWorldBtn"; renameBtn = "SWRenameWorldBtn";
         resetKeepTick = "SWResetKeepTick"; resetKeepLabel = "SWResetKeepLabel"; resetTail = "SWResetDlgTail";
         resetDeadTick = "SWResetDeadTick"; resetDeadLabel = "SWResetDeadLabel"; resetRelTick = "SWResetRelTick"; resetRelLabel = "SWResetRelLabel";   /* T-1383 */
         keepTick = "SWKeepRunTick"; keepLabel = "SWKeepRunLabel"; keepNote = "SWKeepRunNote";
@@ -595,7 +603,9 @@ enum UiActionCode
     kActModsUse = 84, kActModsYes = 85, kActModsNo = 86,              /* T-247: the MODS tab's USE MY MODS FOR THIS WORLD and its question's YES / NO */
     kActModsOrder = 87,                                               /* T-1375: the MODS tab's PUT MY MODS IN THE WORLD'S ORDER */
     kActOptDec10 = 88, kActOptInc10 = 89, kActOptTick10 = 90,         /* T-1392: GAME OPTIONS' eleventh row (MULTIPLAYER with MENUS AND BUILDING shown) */
-    kActResetDead = 91, kActResetRel = 92, kActImpDead = 93, kActImpRel = 94   /* T-1383's four tick boxes; T-1394 (F1117): were 83..86, the MODS tab's numbers, so GAME OPTIONS took their clicks */
+    kActResetDead = 91, kActResetRel = 92, kActImpDead = 93, kActImpRel = 94,   /* T-1383's four tick boxes; T-1394 (F1117): were 83..86, the MODS tab's numbers, so GAME OPTIONS took their clicks */
+    kActOptDec11 = 96, kActOptInc11 = 97, kActOptTick11 = 98,         /* T-1550: GAME OPTIONS' twelfth row (MULTIPLAYER with MENUS AND BUILDING and LOADING AREAS shown) */
+    kActRenameWorld = 95                                              /* T-1505: HOST GAME's RENAME WORLD */
 };
 /* T-1394 (F1117): EVERY CLICK CODE IS ONE NUMBER.  A switch may not hold two cases of one value (MSVC C2196), so two codes that share a
    number stop the build here.  Every UiActionCode name is a case, and every member of a range (GAME OPTIONS' rows 0..8, its first three
@@ -622,7 +632,8 @@ inline int UiActionCodesUnique(int a)
     case kActStartDec: case kActStartInc: case kActImpPick: case kActImpBox: case kActKeepTick:
     case kActOptTab3: case kActModsUse: case kActModsYes: case kActModsNo: case kActModsOrder:
     case kActOptDec10: case kActOptInc10: case kActOptTick10:
-    case kActResetDead: case kActResetRel: case kActImpDead: case kActImpRel:
+    case kActOptDec11: case kActOptInc11: case kActOptTick11:
+    case kActResetDead: case kActResetRel: case kActImpDead: case kActImpRel: case kActRenameWorld:
         return 1;
     }
     return 0;
@@ -632,7 +643,8 @@ typedef char OptActCodesAgree[(kActGameOptions == coopui::kOptActOpen && kActOpt
     && kActOptInc0 == coopui::kOptActInc0 && kActOptTick0 == coopui::kOptActTick0 && kActOptDone == coopui::kOptActDone
     && kActOptDec9 == coopui::kOptActDec9 && kActOptInc9 == coopui::kOptActInc9 && kActOptTick9 == coopui::kOptActTick9
     && kActOptTab3 == coopui::kOptActTab3 && kActModsOrder == coopui::kOptActModsOrder
-    && kActOptDec10 == coopui::kOptActDec10 && kActOptInc10 == coopui::kOptActInc10 && kActOptTick10 == coopui::kOptActTick10) ? 1 : -1];
+    && kActOptDec10 == coopui::kOptActDec10 && kActOptInc10 == coopui::kOptActInc10 && kActOptTick10 == coopui::kOptActTick10
+    && kActOptDec11 == coopui::kOptActDec11 && kActOptInc11 == coopui::kOptActInc11 && kActOptTick11 == coopui::kOptActTick11) ? 1 : -1];
 
 /* TITLE PUMP ONLY, and deliberately NOT behind a lock.  design-ui-panel 1.4.3 asks for a CRITICAL_SECTION.
    In U1 the only code that runs off the title pump is the click handlers, and they touch nothing but the
@@ -748,7 +760,9 @@ static int PanelKeepPickRunning() { return (!g_keepPickFolder.empty() && g_keepP
 static std::string g_keepOlderFolder, g_keepOlderToken, g_pressKeepFolder, g_pressKeepToken;
 static int PanelKeepPickOlder() { return keeprun::OlderRunningNow(PanelKeepPickRunning(), g_keepOlderFolder, g_keepOlderToken, g_keepPickFolder, g_keepPickToken); }
 static int PanelWorldRunningAt(size_t k) { return (k < g_worldRunning.size() && g_worldRunning[k] != 0) ? 1 : 0; }
-static HANDLE          g_resetProc = 0;        /* the world server running --reset-world for this panel (0 = none) */
+static HANDLE          g_resetProc = 0;        /* the world server running --reset-world (or T-1505 --rename-world) for this panel (0 = none) */
+static bool            g_resetRename = false;  /* T-1505: g_resetProc runs --rename-world (its end is PanelRenameEnd, not PanelResetEnd) */
+static std::string     g_renameTo;             /* T-1505: the name it gives the world g_resetName names */
 static std::string     g_resetName;            /* the world it resets */
 static std::string     g_resetSay;             /* the reset's last status line ("" = no reset pressed in this session) */
 static DWORD           g_resetLastPollMs = 0;
@@ -885,6 +899,7 @@ static void OnCoopWorldListPicked(MyGUI::MultiListBox*, size_t) { UiQueue(kActWo
 static void OnCoopNewWorldClicked(MyGUI::Widget*)     { UiQueue(kActNewWorld); }
 static void OnCoopDeleteWorldClicked(MyGUI::Widget*)  { UiQueue(kActDeleteWorld); }
 static void OnResetWorldClicked(MyGUI::Widget*)       { UiQueue(kActResetWorld); }
+static void OnRenameWorldClicked(MyGUI::Widget*)      { UiQueue(kActRenameWorld); }   /* T-1505 */
 static void OnResetKeepClicked(MyGUI::Widget*)        { UiQueue(kActResetKeep); }
 static void OnResetDeadClicked(MyGUI::Widget*)        { UiQueue(kActResetDead); }   /* T-1383 */
 static void OnResetRelClicked(MyGUI::Widget*)         { UiQueue(kActResetRel); }
@@ -913,12 +928,13 @@ COOP_OPT_CLICK(OnCoopOptDec9, kActOptDec9) COOP_OPT_CLICK(OnCoopOptInc9, kActOpt
 COOP_OPT_CLICK(OnCoopOptTab3, kActOptTab3) COOP_OPT_CLICK(OnCoopModsUse, kActModsUse) COOP_OPT_CLICK(OnCoopModsYes, kActModsYes) COOP_OPT_CLICK(OnCoopModsNo, kActModsNo)   /* T-247 */
 COOP_OPT_CLICK(OnCoopModsOrder, kActModsOrder)   /* T-1375 */
 COOP_OPT_CLICK(OnCoopOptDec10, kActOptDec10) COOP_OPT_CLICK(OnCoopOptInc10, kActOptInc10) COOP_OPT_CLICK(OnCoopOptTick10, kActOptTick10)   /* T-1392 */
+COOP_OPT_CLICK(OnCoopOptDec11, kActOptDec11) COOP_OPT_CLICK(OnCoopOptInc11, kActOptInc11) COOP_OPT_CLICK(OnCoopOptTick11, kActOptTick11)   /* T-1550 */
 #undef COOP_OPT_CLICK
 typedef void (*CoopClickFn)(MyGUI::Widget*);
 static const CoopClickFn kOptTabFns[coopui::kOptTabCount] = { OnCoopOptTab0, OnCoopOptTab1, OnCoopOptTab2, OnCoopOptTab3 };
-static const CoopClickFn kOptDecFns[coopui::kOptRowsShown] = { OnCoopOptDec0, OnCoopOptDec1, OnCoopOptDec2, OnCoopOptDec3, OnCoopOptDec4, OnCoopOptDec5, OnCoopOptDec6, OnCoopOptDec7, OnCoopOptDec8, OnCoopOptDec9, OnCoopOptDec10 };
-static const CoopClickFn kOptIncFns[coopui::kOptRowsShown] = { OnCoopOptInc0, OnCoopOptInc1, OnCoopOptInc2, OnCoopOptInc3, OnCoopOptInc4, OnCoopOptInc5, OnCoopOptInc6, OnCoopOptInc7, OnCoopOptInc8, OnCoopOptInc9, OnCoopOptInc10 };
-static const CoopClickFn kOptTickFns[coopui::kOptRowsShown] = { OnCoopOptTick0, OnCoopOptTick1, OnCoopOptTick2, OnCoopOptTick3, OnCoopOptTick4, OnCoopOptTick5, OnCoopOptTick6, OnCoopOptTick7, OnCoopOptTick8, OnCoopOptTick9, OnCoopOptTick10 };
+static const CoopClickFn kOptDecFns[coopui::kOptRowsShown] = { OnCoopOptDec0, OnCoopOptDec1, OnCoopOptDec2, OnCoopOptDec3, OnCoopOptDec4, OnCoopOptDec5, OnCoopOptDec6, OnCoopOptDec7, OnCoopOptDec8, OnCoopOptDec9, OnCoopOptDec10, OnCoopOptDec11 };
+static const CoopClickFn kOptIncFns[coopui::kOptRowsShown] = { OnCoopOptInc0, OnCoopOptInc1, OnCoopOptInc2, OnCoopOptInc3, OnCoopOptInc4, OnCoopOptInc5, OnCoopOptInc6, OnCoopOptInc7, OnCoopOptInc8, OnCoopOptInc9, OnCoopOptInc10, OnCoopOptInc11 };
+static const CoopClickFn kOptTickFns[coopui::kOptRowsShown] = { OnCoopOptTick0, OnCoopOptTick1, OnCoopOptTick2, OnCoopOptTick3, OnCoopOptTick4, OnCoopOptTick5, OnCoopOptTick6, OnCoopOptTick7, OnCoopOptTick8, OnCoopOptTick9, OnCoopOptTick10, OnCoopOptTick11 };
 /* prof3: the Your profiles screen's buttons, one handler each, and the Hosting screen's Choose my profile. */
 static void OnCoopProfListPicked(MyGUI::MultiListBox*, size_t) { UiQueue(kActProfPick); }   /* ui2: as the worlds list's */
 /* ui2b - THE COLUMN HEADS' SORT.  A click on a head sorts the list by that column with MultiListBox's own compare, a plain
@@ -1249,7 +1265,7 @@ static void LoadBegin(int mode);
 static const coopworld::WorldRow* PanelPickedRow();
 static int PanelResetLit();   /* RESET WORLD's lit rule (beside its press) */
 /* the dialog number PanelLayoutOf and PanelScreenTitle take: the world dialog's on screen 4, PROFILES' elsewhere */
-static int PanelDlgSub() { return g_panelScreen == 4 ? (int)g_worldDlg : (int)g_profDlg; }
+static int PanelDlgSub() { return (g_panelScreen == 3 || g_panelScreen == 4) ? (int)g_worldDlg : (int)g_profDlg; }   /* T-1505: screen 3 is NEW WORLD or RENAME WORLD */
 static int PanelHostProfChoice(coopprof::HostProfileChoice* c);
 static void PanelProfSelectLoad();
 static bool PanelReadProfilesFile(const std::string& folder, std::string* out);   /* T-368: CHANGE's NEW PROFILE reads the world's file */
@@ -1767,6 +1783,7 @@ static void PanelPushWorlds(MyGUI::Gui* gui)
     b = UiBtn(gui, n.deleteBtn);  if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0);
     if (b) b->setCaption(MyGUI::UString(PanelKeepPickRunning() != 0 ? keeprun::kStopBtn : "DELETE WORLD"));   /* STOP WORLD for a world running now */
     b = UiBtn(gui, n.resetBtn);   if (b) b->setEnabled(PanelResetLit() != 0);   /* greyed: no pick, this game hosts or has opened a world, or a reset runs */
+    b = UiBtn(gui, n.renameBtn);  if (b) b->setEnabled(PanelResetLit() != 0);   /* T-1505 (decision 1954): RESET WORLD's rule exactly */
     b = UiBtn(gui, n.optionsBtn); if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0);   /* mp5: Game options is for the picked world */
     PanelKeepPush(gui);
 }
@@ -1860,8 +1877,8 @@ static void PanelPushOptions(MyGUI::Gui* gui)
     const int adm = UiOptAdminNow();
     const int ctl = coopui::OptControlsLit(g_optInWorld, adm);   /* in a running world only an admin's controls work */
     for (int t = 0; t < coopui::kOptTabCount; ++t) { b = UiBtn(gui, n.optTab[t]); if (b) b->setStateSelected(t == (int)g_optTab); }
-    {   /* T-1392 review fix 4: main's ten row slots, eleven rows only while the open tab shows an eleventh (MULTIPLAYER with MENUS AND
-           BUILDING); with the admin line up the eleven share the band above it (panelfit.h PanelOptRowBand) */
+    {   /* T-1392 review fix 4: main's ten row slots, the tall rows (twelve since T-1550) only while the open tab shows more than ten
+           (MULTIPLAYER with MENUS AND BUILDING and LOADING AREAS); with the admin line up they share the band above it (panelfit.h PanelOptRowBand) */
         const int eleven = coopui::OptIndexShown((int)g_optTab, coopui::kOptRowSlots, g_optVal) >= 0 ? 1 : 0;
         const int noteUp = coopui::OptAdminOnlyLine(g_optInWorld, adm).empty() ? 0 : 1;
         if (g_optBuiltRowH > 0)
@@ -2072,10 +2089,10 @@ static void PanelPushStart(MyGUI::Gui* gui)
                 ml->setSubItemNameAt(1, k, MyGUI::UString(played.c_str()));
                 if (k < 8) shown += std::string(k ? " | " : "") + "'" + g_impSaves[k].first + "' = '" + played + "'";
             }
-            if (g_impListLines < 10)
+            if (const int sw_qd = QuietLogDecide(&s_rlImpListLines, "[UI] T-1383", 0, 0))
             {
                 ++g_impListLines;
-                DebugLog("[UI] T-1383: the import picker shows " + coopui::PanelNum((long long)g_impSaves.size()) + " row(s), first 8 (SAVE = LAST PLAYED): " + shown);
+                RateLogOut(sw_qd, "[UI] T-1383: the import picker shows " + coopui::PanelNum((long long)g_impSaves.size()) + " row(s)): " + shown);
             }
             g_impListShown = g_impListGen;
         }
@@ -2478,8 +2495,12 @@ static void PanelLayout(MyGUI::Gui* gui)
     PanelPlace(gui, n.dlgText,      0,         tb.top, W,         tb.h);
     PanelPlace(gui, n.dlgNameLabel, nr.labelX, nr.top, nr.labelW, nr.h);
     PanelPlace(gui, n.dlgNameEdit,  nr.boxX,   nr.top, nr.boxW,   nr.h);
-    PanelPlace(gui, n.dlgCancel,    0,         bb.top, btnW,      bb.h);   /* CANCEL bottom-left */
-    PanelPlace(gui, n.dlgOk,        W - btnW,  bb.top, btnW,      bb.h);   /* CREATE / DELETE ... bottom-right */
+    {   /* CANCEL bottom-left, the action (CREATE / DELETE ...) bottom-right - but RENAME WORLD shows RENAME before CANCEL (T-1505, the
+           approved page of decision 1954) */
+        const bool okFirst = g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename;
+        PanelPlace(gui, n.dlgCancel, okFirst ? W - btnW : 0, bb.top, btnW, bb.h);
+        PanelPlace(gui, n.dlgOk,     okFirst ? 0 : W - btnW, bb.top, btnW, bb.h);
+    }
     {   /* RESET WORLD?: the keep-buildings tick box square at the left of its row, its label after it, the last paragraph under them */
         const coopui::PanelBand kb = coopui::PanelSlotBand(lay, coopui::kSlotDlgTick, rowH, live);
         const coopui::PanelBand lb = coopui::PanelSlotBand(lay, coopui::kSlotDlgTail, rowH, live);
@@ -2618,17 +2639,32 @@ static void PanelLayout(MyGUI::Gui* gui)
     }
     if (hostLay != 0)   /* T-201 N1b: PanelBuild made these at kLayHost's rows */
     {
-        const int quarterW = coopui::PanelQuarterBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RESET WORLD, DELETE WORLD */
+        const int fifthW = coopui::PanelFifthBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD (T-1505) */
         const coopui::PanelBand lb = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH);
         const coopui::PanelBand kb = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH);
         const coopui::PanelPairRect pp = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotPortRow, rowH),
                                                                  coopui::PanelPortBoxW(W), 0);
         PanelPlace(gui, n.worldList,   0,                  lb.top,      W,         lb.h);
         PanelPlace(gui, n.worldEmpty,  12,                 lb.top + 40, W - 44,    rowH);
-        PanelPlace(gui, n.newWorldBtn, 0,                    kb.top,    quarterW,  kb.h);
-        PanelPlace(gui, n.optionsBtn,  quarterW + gap,       kb.top,    quarterW,  kb.h);
-        PanelPlace(gui, n.resetBtn,    2 * (quarterW + gap), kb.top,    quarterW,  kb.h);
-        PanelPlace(gui, n.deleteBtn,   3 * (quarterW + gap), kb.top,    quarterW,  kb.h);
+        PanelPlace(gui, n.newWorldBtn, 0,                  kb.top,    fifthW,    kb.h);
+        PanelPlace(gui, n.optionsBtn,  fifthW + gap,       kb.top,    fifthW,    kb.h);
+        PanelPlace(gui, n.renameBtn,   2 * (fifthW + gap), kb.top,    fifthW,    kb.h);
+        PanelPlace(gui, n.resetBtn,    3 * (fifthW + gap), kb.top,    fifthW,    kb.h);
+        PanelPlace(gui, n.deleteBtn,   4 * (fifthW + gap), kb.top,    fifthW,    kb.h);
+        {   /* T-1505: each world button's width beside its caption's drawn width (MyGUI TextBox::getTextSize, as the hover notes measure
+               theirs) - log only, said once per change of what it reads */
+            const std::string* const wb[5] = { &n.newWorldBtn, &n.optionsBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };
+            std::string fit = "[UI] world buttons fit: W=" + coopui::PanelNum((long long)W);
+            for (int k = 0; k < 5; ++k)
+            {
+                MyGUI::Button* fb = UiBtn(gui, *wb[k]);
+                if (fb == 0) { fit += " " + *wb[k] + "=missing"; continue; }
+                fit += " " + std::string(fb->getCaption().asUTF8_c_str()) + "=" + coopui::PanelNum((long long)fb->getWidth()) + "/"
+                     + coopui::PanelNum((long long)fb->getTextSize().width);
+            }
+            static std::string s_fitSaid;
+            if (fit != s_fitSaid) { s_fitSaid = fit; DebugLog(fit); }
+        }
         PanelPlace(gui, n.portLabel,   pp.labelX,          pp.top,      pp.labelW, pp.h);
         PanelPlace(gui, n.portEdit,    pp.boxX,            pp.top,      pp.boxW,   pp.h);
         const int profSideW = coopui::PanelSideBtnW(W);   /* T-201 PP6' (owner 141): PROFILE   <name>   [ CHANGE ] */
@@ -2731,7 +2767,7 @@ static void PanelPush(MyGUI::Gui* gui)
     e = UiEdit(gui, n.resetTail);   if (e) e->setCaption(MyGUI::UString(g_dlgTail.c_str()));   /* RESET WORLD?'s last paragraph */
 
     MyGUI::Button* b;
-    b = UiBtn(gui, n.dlgOk);       if (b) b->setCaption(MyGUI::UString(g_panelScreen == 4 ? (g_worldDlg == coopui::kWorldDlgReset ? "RESET" : g_worldDlg == coopui::kWorldDlgStop ? keeprun::kStopBtn : "DELETE WORLD") : (g_panelScreen == 7 && g_profDlg == 2) ? "DELETE PROFILE" : "CREATE"));   /* ui1 */
+    b = UiBtn(gui, n.dlgOk);       if (b) b->setCaption(MyGUI::UString(g_panelScreen == 4 ? (g_worldDlg == coopui::kWorldDlgReset ? "RESET" : g_worldDlg == coopui::kWorldDlgStop ? keeprun::kStopBtn : "DELETE WORLD") : (g_panelScreen == 7 && g_profDlg == 2) ? "DELETE PROFILE" : (g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename) ? "RENAME" : "CREATE"));   /* ui1; T-1505 */
     /* T-290: HOST GAME's PASSWORD box - stars, or its text while SHOW is pressed (the engine's password mode, set before the text) -
        and SHOW / HIDE; PASSWORD REQUIRED's box, always stars. */
     e = UiEdit(gui, n.hostPwEdit); if (e) { e->setEditPassword(g_hostPwShown == 0); e->setCaption(MyGUI::UString(coopui::PanelPwCaption(g_fHostPw).c_str())); }
@@ -3577,6 +3613,7 @@ static void PanelKeepPickRefresh()
         if (g_worlds[k].folder == g_worldSel && g_worldRunning[k] != running) { g_worldRunning[k] = running; ++g_worldListGen; }
 }
 
+static void PanelRenameFinishLook(const std::vector<coopworld::WorldFolderInput>& in);   /* T-1505 fold: below, beside RENAME WORLD */
 static void PanelScanWorlds()
 {
     ::InterlockedIncrement64(&g_worldScans);
@@ -3619,6 +3656,7 @@ static void PanelScanWorlds()
     }
     std::vector<std::string> skipped;
     g_worlds = coopworld::BuildWorldTable(in, &skipped);
+    PanelRenameFinishLook(in);   /* T-1505 fold: a rename that stopped half-way is noted; the next title tick finishes it (PanelPollReset) */
     ++g_worldListGen;   /* ui2: the list on screen is refilled on the next push */
     g_worldFresh.assign(g_worlds.size(), 0);
     g_worldRunning.assign(g_worlds.size(), 0);
@@ -3964,6 +4002,56 @@ static void PanelResetEnd(long long exitCode)
                                + " (its own 'reset:' lines are in the world's server log)") + " - status '" + g_resetSay + "'";
     if (exitCode == 0) DebugLog(line); else ErrorLog(line);
 }
+/* The world server started on the picked world in one of its run-and-end modes (--reset-world; T-1505 --rename-world): a child process
+   with the same --world / --root the HOST press gives it, then `tail`; it takes the world's lock itself. Its process handle is
+   g_resetProc, asked each title tick (PanelPollReset). what = the button's name for the log; tailSaid / pidSaid = the tail and its
+   settings as the log line says them. False = not started (its line says why). */
+static bool PanelWorldServerMode(const coopworld::WorldRow* r, const char* what, const std::wstring& tail, const std::string& tailSaid,
+                                 const std::string& pidSaid)
+{
+    const std::string head = std::string("[UI] ") + what + " '" + r->name + "': ";
+    if (coopworld::WorldFolderName(r->name) != r->folder)
+    {
+        ErrorLog(head + "its folder '" + r->folder + "' is not the one --world names - nothing started");
+        return false;
+    }
+    const std::string exe = PathNextToDll(swnames::kServerExe);
+    if (U8GetFileAttributes(exe.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        ErrorLog(head + "there is no world server program at " + exe + " - nothing started");
+        return false;
+    }
+    std::string dir = PathNextToDll("");
+    if (!dir.empty() && (dir[dir.size() - 1] == '\\' || dir[dir.size() - 1] == '/')) dir.erase(dir.size() - 1);
+    const std::string root = StoreTopDir();
+    const std::wstring wExe = U8W(exe.c_str()), wDir = U8W(dir.c_str()), wWorld = U8W(r->name.c_str()), wRoot = U8W(root.c_str());
+    wchar_t cmd[1024];   /* CreateProcessW writes into its command line: never a literal or a c_str() */
+    const int cmdLen = _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]) - 1, L"\"%ls\" --world \"%ls\" --root \"%ls\"%ls",
+                                  wExe.c_str(), wWorld.c_str(), wRoot.c_str(), tail.c_str());
+    cmd[sizeof(cmd) / sizeof(cmd[0]) - 1] = 0;
+    if (cmdLen < 0)
+    {
+        ErrorLog(head + "the world server's command line does not fit 1024 characters - nothing started");
+        return false;
+    }
+    STARTUPINFOW si;
+    ::ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    ::ZeroMemory(&pi, sizeof pi);
+    if (::CreateProcessW(wExe.c_str(), cmd, 0, 0, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, 0, wDir.c_str(), &si, &pi) == FALSE)
+    {
+        const DWORD e = ::GetLastError();
+        ErrorLog(head + "CreateProcess for the world server FAILED, Windows error " + coopui::PanelNum((long long)e) + " - nothing started");
+        return false;
+    }
+    ::CloseHandle(pi.hThread);
+    g_resetProc = pi.hProcess;
+    g_resetLastPollMs = ::GetTickCount();
+    DebugLog(head + "the world server runs (pid " + coopui::PanelNum((long long)pi.dwProcessId) + pidSaid + "): " + exe
+             + " --world \"" + r->name + "\" --root \"" + root + "\"" + tailSaid);
+    return true;
+}
 /* The dialog's RESET WORLD: the world server started on the picked world with --reset-world, and --keep-buildings when the dialog's
    tick box reads ticked as RESET WORLD is pressed (read from the widget here, not from anything kept earlier). */
 static void PanelResetConfirmed(MyGUI::Gui* gui)
@@ -3977,61 +4065,148 @@ static void PanelResetConfirmed(MyGUI::Gui* gui)
     if (r == 0) return;
     if (PanelResetLit() == 0) { DebugLog("[UI] RESET WORLD confirmed while greyed ('" + r->name + "') - nothing started"); return; }
     g_resetName = r->name;
-    if (coopworld::WorldFolderName(r->name) != r->folder)
-    {
-        ErrorLog("[UI] RESET WORLD '" + r->name + "': its folder '" + r->folder + "' is not the one --world names - nothing started");
-        PanelResetEnd(-1);
-        return;
-    }
-    const std::string exe = PathNextToDll(swnames::kServerExe);
-    if (U8GetFileAttributes(exe.c_str()) == INVALID_FILE_ATTRIBUTES)
-    {
-        ErrorLog("[UI] RESET WORLD '" + r->name + "': there is no world server program at " + exe + " - nothing started");
-        PanelResetEnd(-1);
-        return;
-    }
-    std::string dir = PathNextToDll("");
-    if (!dir.empty() && (dir[dir.size() - 1] == '\\' || dir[dir.size() - 1] == '/')) dir.erase(dir.size() - 1);
-    const std::string root = StoreTopDir();
-    const std::wstring wExe = U8W(exe.c_str()), wDir = U8W(dir.c_str()), wWorld = U8W(r->name.c_str()), wRoot = U8W(root.c_str());
-    wchar_t cmd[1024];   /* CreateProcessW writes into its command line: never a literal or a c_str() */
-    const int cmdLen = _snwprintf(cmd, sizeof(cmd) / sizeof(cmd[0]) - 1, L"\"%ls\" --world \"%ls\" --root \"%ls\" --reset-world%ls%ls%ls",
-                                  wExe.c_str(), wWorld.c_str(), wRoot.c_str(), keep != 0 ? L" --keep-buildings" : L"",
-                                  keepDead != 0 ? L" --keep-dead" : L"", keepRel != 0 ? L" --keep-relations" : L"");   /* T-1383: worldhist::kArgKeepDead / kArgKeepRelations */
-    cmd[sizeof(cmd) / sizeof(cmd[0]) - 1] = 0;
-    if (cmdLen < 0)
-    {
-        ErrorLog("[UI] RESET WORLD '" + r->name + "': the world server's command line does not fit 1024 characters - nothing started");
-        PanelResetEnd(-1);
-        return;
-    }
-    STARTUPINFOW si;
-    ::ZeroMemory(&si, sizeof si);
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi;
-    ::ZeroMemory(&pi, sizeof pi);
-    if (::CreateProcessW(wExe.c_str(), cmd, 0, 0, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, 0, wDir.c_str(), &si, &pi) == FALSE)
-    {
-        ErrorLog("[UI] RESET WORLD '" + r->name + "': CreateProcess for the world server FAILED, Windows error "
-                 + coopui::PanelNum((long long)::GetLastError()) + " - nothing started");
-        PanelResetEnd(-1);
-        return;
-    }
-    ::CloseHandle(pi.hThread);
-    g_resetProc = pi.hProcess;
-    g_resetLastPollMs = ::GetTickCount();
+    const std::wstring tail = std::wstring(L" --reset-world") + (keep != 0 ? L" --keep-buildings" : L"")
+                            + (keepDead != 0 ? L" --keep-dead" : L"") + (keepRel != 0 ? L" --keep-relations" : L"");   /* T-1383: worldhist::kArgKeepDead / kArgKeepRelations */
+    const std::string tailSaid = std::string(" --reset-world") + (keep != 0 ? " --keep-buildings" : "") + (keepDead != 0 ? " --keep-dead" : "")
+                               + (keepRel != 0 ? " --keep-relations" : "");
+    const std::string pidSaid = std::string(", keep=") + (keep != 0 ? "1" : "0") + " keepDead=" + (keepDead != 0 ? "1" : "0")
+                              + " keepRelations=" + (keepRel != 0 ? "1" : "0");
+    if (!PanelWorldServerMode(r, "RESET WORLD", tail, tailSaid, pidSaid)) { PanelResetEnd(-1); return; }
+    g_resetRename = false;
     g_resetSay = coopui::ResetWorldBusyText(r->name);
     PanelSetStatus(g_resetSay);
-    DebugLog("[UI] RESET WORLD '" + r->name + "': the world server runs (pid " + coopui::PanelNum((long long)pi.dwProcessId) + ", keep=" + (keep != 0 ? "1" : "0")
-             + " keepDead=" + (keepDead != 0 ? "1" : "0") + " keepRelations=" + (keepRel != 0 ? "1" : "0") + "): " + exe
-             + " --world \"" + r->name + "\" --root \"" + root + "\" --reset-world" + (keep != 0 ? " --keep-buildings" : "") + (keepDead != 0 ? " --keep-dead" : "")
-             + (keepRel != 0 ? " --keep-relations" : ""));
+}
+/* T-1505 RENAME WORLD (HOST GAME; the approved page, decision 1954): NEW WORLD's dialog in its rename mode - titled RENAME WORLD, its
+   WORLD NAME box (NEW WORLD's, 48 characters) filled with the picked world's name, RENAME and CANCEL. Lit by RESET WORLD's rule
+   (PanelResetLit); while it runs, everything a reset greys is greyed (g_resetProc). The press changes nothing. */
+static std::string g_renameFolder;   /* the world the dialog was opened for (its folder) */
+/* T-1505 fold: A RENAME THAT STOPPED HALF-WAY IS FINISHED ONCE THE HOST GAME LIST HAS BEEN READ. Each read of the list (PanelScanWorlds:
+   HOST GAME opened, and after each NEW WORLD, DELETE WORLD, RESET WORLD and RENAME WORLD) notes a folder whose world.txt names a world
+   with no folder of its own (coopworld::WorldRenameUnfinished); the next title tick with no reset or rename running (PanelPollReset)
+   starts the world server's --rename-world with that name on it - the same command's resume (store_main.cpp KeepRenameWorld: under the
+   world's lock, only the folder rename left). Once per folder per Kenshi session, never a loop; its end (PanelRenameEnd) reads the list
+   again, the world back in it, and says nothing to the player (the log does). */
+static bool g_renameFinishing = false;               /* g_resetProc finishes a rename that stopped half-way */
+static std::string g_renameFinishFolder, g_renameFinishTo;   /* the one noted, waiting for its tick ("" = none) */
+static std::vector<std::string> g_renameFinishTried;         /* the folders a finish was started for in this Kenshi session */
+static bool PanelRenameFinishTried(const std::string& lf)
+{
+    for (size_t i = 0; i < g_renameFinishTried.size(); ++i) if (g_renameFinishTried[i] == lf) return true;
+    return false;
+}
+static void PanelRenameFinishLook(const std::vector<coopworld::WorldFolderInput>& in)
+{
+    if (!g_renameFinishFolder.empty()) return;
+    std::vector<std::string> folders;
+    for (size_t i = 0; i < in.size(); ++i) folders.push_back(in[i].folder);
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        std::string to;
+        if (!coopworld::WorldRenameUnfinished(in[i].folder, in[i].worldTxt, folders, &to)) continue;
+        const std::string lf = coopcfg::CfgLower(in[i].folder);
+        if (PanelRenameFinishTried(lf)) continue;
+        g_renameFinishFolder = lf;
+        g_renameFinishTo = to;
+        DebugLog("[UI] RENAME WORLD: folder '" + lf + "' has a world.txt naming '" + to + "' and no folder of that name - a rename that stopped"
+                 " half-way; it is finished next");
+        return;
+    }
+}
+/* Title tick, no reset or rename running: the noted finish started. 1 = started (the panel is pushed: the world buttons grey). */
+static int PanelRenameFinishStart()
+{
+    if (g_resetProc != 0 || g_renameFinishFolder.empty()) return 0;
+    const std::string lf = g_renameFinishFolder, to = g_renameFinishTo;
+    g_renameFinishFolder.clear(); g_renameFinishTo.clear();
+    if (PanelRenameFinishTried(lf)) return 0;
+    g_renameFinishTried.push_back(lf);
+    coopworld::WorldRow r;
+    r.name = lf; r.folder = lf; r.lastPlayedUnix = 0;   /* --world names the folder as it is */
+    g_resetName = lf;
+    g_renameTo = to;
+    if (!PanelWorldServerMode(&r, "RENAME WORLD (finishing)", L" --rename-world \"" + U8W(to.c_str()) + L"\"", " --rename-world \"" + to + "\"",
+                              std::string()))
+        return 0;
+    g_resetRename = true;
+    g_renameFinishing = true;
+    return 1;
+}
+static void PanelRenamePress()
+{
+    const coopworld::WorldRow* r = PanelPickedRow();
+    if (g_panelScreen != 1 || r == 0) return;
+    if (PanelResetLit() == 0) { DebugLog("[UI] RENAME WORLD pressed while greyed ('" + r->name + "') - nothing opened"); return; }
+    g_renameFolder = r->folder;
+    g_fNewWorld = r->name;
+    g_dlgText.clear();
+    g_worldDlg = coopui::kWorldDlgRename;
+    g_panelScreen = 3;
+    g_layShown = -1;   /* RENAME before CANCEL: the dialog's buttons placed again (PanelLayout keeps a layout it has placed) */
+    DebugLog("[UI] RENAME WORLD opened for '" + r->name + "'");
+}
+/* The rename's end. 0: the world list read again with the world still picked under its new name; the HOST GAME settings and the
+   panel's world follow it when they named it (ConfigRenameWorld). swformat::kServerExitWorldLocked (a world server holds the world's
+   lock, or a program has a file in its folder open): RESET WORLD's files-in-use line with "rename". Any other code (a refusal, a
+   failed write, a crash code, -1 = not started) is said in the log. */
+static void PanelRenameEnd(long long exitCode)
+{
+    g_resetRename = false;
+    const bool finishing = g_renameFinishing;
+    g_renameFinishing = false;
+    std::string cfgSaid;
+    if (exitCode == 0)
+    {
+        if (!finishing) g_worldSel = coopworld::WorldFolderName(g_renameTo);   /* PanelScanWorlds keeps a pick it lists */
+        if (coopworld::WorldNamesCollide(g_fWorld, g_resetName)) g_fWorld = g_renameTo;
+        std::string err;
+        if (ConfigRenameWorld(g_resetName, g_renameTo, &err)) cfgSaid = "; the HOST GAME settings now name '" + g_renameTo + "'";
+    }
+    PanelScanWorlds();
+    const std::string say = finishing ? std::string() : coopui::RenameWorldOutcomeText(g_resetName, exitCode);   /* a finish nobody pressed says nothing */
+    if (!say.empty()) PanelSetStatus(say);
+    const std::string line = "[UI] RENAME WORLD " + std::string(finishing ? "(finishing a rename that stopped half-way) " : "") + "'" + g_resetName
+                             + "' to '" + g_renameTo + "': "
+                             + (exitCode < 0 ? std::string("the world server was not started")
+                                             : "the world server's --rename-world ended with exit code " + coopui::PanelNum(exitCode)
+                                               + " (its own 'rename:' lines are in the world's server log)") + cfgSaid;
+    if (exitCode == 0) DebugLog(line); else ErrorLog(line);
+}
+/* The dialog's RENAME: NEW WORLD's name checks (coopworld::WorldRenameCheck) - a name refused or another world's keeps the dialog open
+   and says why; the name exactly as it is closes it and changes nothing; a change of capital letters only is a rename. The rename is the
+   world server's --rename-world on the picked world (store_main.cpp KeepRenameWorld: under the world's lock, with the reset's steps). */
+static void PanelRenameConfirmed()
+{
+    const std::string name = coopcfg::CfgTrim(g_fNewWorld);
+    const coopworld::WorldRow* r = PanelPickedRow();
+    if (r == 0 || r->folder != g_renameFolder)
+    {
+        DebugLog("[UI] RENAME WORLD confirmed but the world it was opened for is not picked - nothing renamed");
+        g_panelScreen = 1; g_worldDlg = 0;
+        return;
+    }
+    std::vector<std::string> others;
+    for (size_t i = 0; i < g_worlds.size(); ++i) if (g_worlds[i].folder != r->folder) others.push_back(g_worlds[i].name);
+    std::string why; size_t at = 0;
+    const int v = coopworld::WorldRenameCheck(r->name, name, others, &why, &at);
+    if (v == coopworld::kRenameBad) { g_dlgText = why; return; }   /* the dialog stays open and says why, as NEW WORLD's */
+    if (v == coopworld::kRenameTaken) { g_dlgText = coopui::RenameWorldTakenText(others[at]); return; }
+    g_panelScreen = 1;
+    g_worldDlg = 0;
+    if (v == coopworld::kRenameSame) { DebugLog("[UI] RENAME WORLD '" + r->name + "': the name is unchanged - nothing to do"); return; }
+    if (PanelResetLit() == 0) { DebugLog("[UI] RENAME WORLD confirmed while greyed ('" + r->name + "') - nothing started"); return; }
+    g_resetName = r->name;
+    g_renameTo = name;
+    const std::wstring tail = L" --rename-world \"" + U8W(name.c_str()) + L"\"";
+    if (!PanelWorldServerMode(r, "RENAME WORLD", tail, " --rename-world \"" + name + "\"",
+                              v == coopworld::kRenameCaseOnly ? std::string(", capital letters only") : std::string()))
+    { PanelRenameEnd(-1); return; }
+    g_resetRename = true;
 }
 /* Title tick: has the reset's world server ended? Asked at most every kPanelStatusMs (a cost throttle, as PanelPollNotebook's); its
    end is the process handle signalled, never a time. 1 = it ended now (the panel is pushed). */
 static int PanelPollReset()
 {
-    if (g_resetProc == 0) return 0;
+    if (g_resetProc == 0) return PanelRenameFinishStart();   /* T-1505 fold */
     const DWORD nowMs = ::GetTickCount();
     if ((DWORD)(nowMs - g_resetLastPollMs) < kPanelStatusMs) return 0;
     g_resetLastPollMs = nowMs;
@@ -4040,7 +4215,7 @@ static int PanelPollReset()
     const long long exitCode = ::GetExitCodeProcess(g_resetProc, &code) != 0 ? (long long)code : -1;   /* the DWORD as it is */
     ::CloseHandle(g_resetProc);
     g_resetProc = 0;
-    PanelResetEnd(exitCode);
+    if (g_resetRename) PanelRenameEnd(exitCode); else PanelResetEnd(exitCode);   /* T-1505: the same world server, run to rename */
     return 1;
 }
 
@@ -4518,6 +4693,16 @@ static int LoadTick()
     return 1;
 }
 
+/* T-1488 (log only): the screen's size as MyGUI's render manager gives it ("?x?" unread), and the NEW GAME window's root (the root
+   that held its BEGIN button at the last look, UiNewGameWindowShown) as x,y,wxh - for the window-up line. Reads only. */
+static std::string UiScreenSizeText()
+{
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (rm == 0) return "?x?";
+    const MyGUI::IntSize& vs = rm->getViewSize();
+    return coopui::PanelNum((long long)vs.width) + "x" + coopui::PanelNum((long long)vs.height);
+}
+static std::string UiNewGameWindowGeomText();   /* below, beside g_ngRoot */
 /* Title pump, every tick: the prepared role is cancelled when the panel and its steps are done and the title is back with no world on
    its way (coopui::PrepStep) - the NEW GAME window closed, the panel closed, or the posted load refused. The window is looked for only
    when nothing else decides. */
@@ -4544,7 +4729,8 @@ static void PrepTick(MyGUI::Gui* gui)
     {
         g_prepPhase = coopui::kPrepWindowSeen;
         ::InterlockedIncrement64(&g_prepSeen);
-        DebugLog("[UI] the NEW GAME window is up - the " + what + " stays prepared while it shows and is cancelled if it closes without starting a world");
+        DebugLog("[UI] the NEW GAME window is up - the " + what + " stays prepared while it shows and is cancelled if it closes without starting a world"
+                 " screen=" + UiScreenSizeText() + " window=" + UiNewGameWindowGeomText());   /* T-1488: once per opening (the phase moves on) */
         return;
     }
     if (step == coopui::kPrepUnread)
@@ -5674,11 +5860,14 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             if (g_resetProc != 0) { DebugLog("[UI] NEW WORLD pressed while a reset runs - nothing opened"); return; }
             g_fNewWorld = "World 1";   /* words1 (owner 2026-09-27: "World 1"); owner decision 249/250 (2026-09-30): world names may hold single spaces */
             g_dlgText.clear();
+            g_worldDlg = 0;            /* T-1505: screen 3 as NEW WORLD, not RENAME WORLD */
+            g_layShown = -1;           /* its buttons placed again: CANCEL before CREATE */
             g_panelScreen = 3;
             if (havePanel) PanelPush(gui);
             return;
         case kActDeleteWorld:  PanelDeletePress();      if (havePanel) PanelPush(gui); return;
         case kActResetWorld:   PanelResetPress(havePanel ? gui : 0); if (havePanel) PanelPush(gui); return;
+        case kActRenameWorld:  PanelRenamePress();      if (havePanel) PanelPush(gui); return;   /* T-1505 */
         case kActResetKeep:    PanelResetKeepToggle(havePanel ? gui : 0); return;
         case kActResetDead:    PanelResetTickToggle(havePanel ? gui : 0, NM().resetDeadTick, "keep named characters who died"); return;   /* T-1383 */
         case kActResetRel:     PanelResetTickToggle(havePanel ? gui : 0, NM().resetRelTick, "keep how the factions feel about each other"); return;
@@ -5724,6 +5913,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             return;
         case kActDlgOk:
             if (g_panelScreen == 8)      PanelPwJoin();   /* T-290: PASSWORD REQUIRED's JOIN */
+            else if (g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename) PanelRenameConfirmed();   /* T-1505 */
             else if (g_panelScreen == 3) PanelCreateWorld();
             else if (g_panelScreen == 4 && g_worldDlg == coopui::kWorldDlgReset) PanelResetConfirmed(havePanel ? gui : 0);
             else if (g_panelScreen == 4 && g_worldDlg == coopui::kWorldDlgStop) PanelStopWorldConfirmed();
@@ -6009,11 +6199,12 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         Mk(hg, n.typeMulti,  n.skinMulti,   0,                  lb.top,      W,         lb.h, n.worldList);
         /* ...and the empty-list line over the list's first rows (created after it), shown only with no worlds. */
         Mk(hg, n.typeEdit,   n.skinWrap,    12,                 lb.top + 40, W - 44,    rowH, n.worldEmpty);
-        const int quarterW = coopui::PanelQuarterBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RESET WORLD, DELETE WORLD */
-        Mk(hg, n.typeButton, n.skinBtn1,    0,                    kb.top,    quarterW,  kb.h, n.newWorldBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    quarterW + gap,       kb.top,    quarterW,  kb.h, n.optionsBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    2 * (quarterW + gap), kb.top,    quarterW,  kb.h, n.resetBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    3 * (quarterW + gap), kb.top,    quarterW,  kb.h, n.deleteBtn);
+        const int fifthW = coopui::PanelFifthBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD (T-1505) */
+        Mk(hg, n.typeButton, n.skinBtn1,    0,                  kb.top,    fifthW,    kb.h, n.newWorldBtn);
+        Mk(hg, n.typeButton, n.skinBtn1,    fifthW + gap,       kb.top,    fifthW,    kb.h, n.optionsBtn);
+        Mk(hg, n.typeButton, n.skinBtn1,    2 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.renameBtn);
+        Mk(hg, n.typeButton, n.skinBtn1,    3 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.resetBtn);
+        Mk(hg, n.typeButton, n.skinBtn1,    4 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.deleteBtn);
         Mk(hg, n.typeText,   n.skinCaption, pp.labelX,          pp.top,      pp.labelW, pp.h, n.portLabel);
         Mk(hg, n.typeEdit,   n.skinEdit,    pp.boxX,            pp.top,      pp.boxW,   pp.h, n.portEdit);
         /* T-201 PP6' (owner 141/143): PROFILE   <name>   [ CHANGE ] under PORT.  T568: PanelLayout placed and PanelPush filled
@@ -6409,6 +6600,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     }
     b = UiBtn(gui, n.deleteBtn);   if (b) { b->setCaption(MyGUI::UString("DELETE WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopDeleteWorldClicked); }
     b = UiBtn(gui, n.resetBtn);    if (b) { b->setCaption(MyGUI::UString("RESET WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnResetWorldClicked); }
+    b = UiBtn(gui, n.renameBtn);   if (b) { b->setCaption(MyGUI::UString("RENAME WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnRenameWorldClicked); }   /* T-1505 */
     b = UiBtn(gui, n.resetKeepTick); if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetKeepClicked);   /* RESET WORLD?'s keep-buildings tick box */
     b = UiBtn(gui, n.resetDeadTick); if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetDeadClicked);   /* T-1383 */
     b = UiBtn(gui, n.resetRelTick);  if (b) b->eventMouseButtonClick += MyGUI::newDelegate(OnResetRelClicked);
@@ -6524,7 +6716,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     ::InterlockedExchange(&g_panelBuiltOk, 1);
     g_panelFailStreak = 0;
 
-    if (g_panelBuildLogs < 4)
+    if (const int sw_qd = QuietLogDecide(&s_rlPanelBuildLogs, "[UI] built CoopPanel", 0, 0))
     {
         ++g_panelBuildLogs;
         /* The evidence line prints its INPUTS (6a lesson 12): a status area that is off the bottom of
@@ -6542,7 +6734,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
            << " threadId=" << (long long)::GetCurrentThreadId()
            << " - U2: the button WRITES shared_wastelands.cfg and then asks config.cpp to re-read it and arm on"
               " the next title tick. This file opens no socket itself.";
-        DebugLog(ss.str());
+        RateLogOut(sw_qd, ss.str());
     }
 }
 
@@ -8916,14 +9108,13 @@ static int  g_etUp = 0, g_etTipUp = 0, g_etTipFails = 0;
 static bool g_etDead = false;
 static long long g_etCount[6] = { 0, 0, 0, 0, 0, 0 };   /* opened, 'Regenerate sector' presses, closes, notes shown, faults, not built */
 static long long g_etLines = 0;
-static const long long kEtLineCap = 40;
 void BdRegenSectorPress();   /* build.cpp (build.h) */
 static void OnEditorToolRegen(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etRegenClicked, 1); }
 static void OnEditorToolClose(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_etCloseClicked, 1); }
 static void UiEtLine(const std::string& s)
 {
-    if (++g_etLines > kEtLineCap) return;
-    DebugLog(s + (g_etLines == kEtLineCap ? " (line cap reached - counted only from here)" : ""));
+    ++g_etLines;
+    SW_RATELOG(s_rlEtLines, "[EDITOR] tip", LogKindKey(s), 0, s);   /* T-1546 g: the family names the tag its lines carry */
 }
 static void UiEtTipDrop(MyGUI::Gui* gui)
 {
@@ -9282,12 +9473,13 @@ static std::string UiLoadingScreenText(MyGUI::Gui* gui)
 }
 static void UiQuietOnLog(MyGUI::Gui* gui, MyGUI::Widget* raw, int textW)
 {
-    if (g_qnOnLogged >= kQnOnLogCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlQnOnLogged, "[UI] quietnotice ON", 0, 0)) == kLogGateDrop) return;
     ++g_qnOnLogged;
     const std::string ls = UiLoadingScreenText(gui);
     MyGUI::ILayer* ly = raw->getLayer();
     const MyGUI::IntCoord c = raw->getAbsoluteCoord();
-    DebugLog(std::string("[UI] quietnotice ON: layer='") + (ly != 0 ? ly->getName() : std::string("none")) + "' visible=" + (raw->getVisible() ? "1" : "0")
+    RateLogOut(sw_qd, std::string("[UI] quietnotice ON: layer='") + (ly != 0 ? ly->getName() : std::string("none")) + "' visible=" + (raw->getVisible() ? "1" : "0")
              + " x=" + coopui::PanelNum((long long)c.left) + " y=" + coopui::PanelNum((long long)c.top) + " w=" + coopui::PanelNum((long long)c.width)
              + " h=" + coopui::PanelNum((long long)c.height) + " textW=" + coopui::PanelNum((long long)textW) + " | loading screen: " + ls
              + " (ON line " + coopui::PanelNum((long long)g_qnOnLogged) + " of at most " + coopui::PanelNum((long long)kQnOnLogCap) + ")");
@@ -10290,24 +10482,169 @@ bool UiFactionTabRename(const std::string& name)
     }
     catch (...) { DebugLog("[UI] renamemyfaction tab '" + name + "' - a C++ exception; nothing more done"); return false; }
 }
-/* T-368: the FACTION tab's name box (FactionNameText) shows `name` - called after the world gave this game's player faction a name, so
-   the box never keeps a name the world refused or replaced. MAIN THREAD. False = no GUI or no such box yet (nothing to update). */
-bool UiFactionTabCaption(const std::string& name)
+/* THE FACTION TAB'S NAME BOX, KEPT: the engine's FACTION screen builder (0x493550, hooked in playerfaction.cpp) puts the box at
+   screen+0x48 and fills it once; its hook, and the FACTION tab's handler (whose call proves the screen alive), hand the box here. The
+   screen can go away without a call this code sees, and a freed box's memory can still hold its old contents, so before each use the
+   kept box must be reachable from the GUI's roots (a bounded walk like the search's, comparing addresses only: nothing of the kept box
+   is read until it is found there), carry the layout name FactionNameText and be a text box; else it is dropped. A world torn down
+   drops it (team.cpp's TeamTabForget). With no kept box the box is found by the bounded search: always with no builder row; with the
+   builder hooked (set when the hook is installed) once after the kept box was dropped or a world torn down, and never before the
+   builder's first call (there is no FACTION screen to find). After that one search the next box comes from the builder or the
+   FACTION tab's handler, so no tick walks the widgets again and again. The box that search found is used while it stays live (the
+   same checks as the kept box), so a FACTION screen that outlived a world keeps its box without a new search; it is never counted
+   as the screen's own (it may be a second FactionNameText). */
+static void* g_facBox = 0;
+static void* g_facBoxFound = 0;
+static bool g_facBoxHooked = false, g_facBoxSearchOwed = false;
+static long long g_facBoxKept = 0, g_facBoxDropped = 0;
+static bool UiFacBoxPlaus(const void* p) { return p != 0 && (unsigned long long)p > 0x10000ull && (unsigned long long)p < 0x00007FFFFFFFFFFFull; }
+void UiFactionTabBoxHooked() { g_facBoxHooked = true; }
+/* true = a box not kept before */
+bool UiFactionTabBoxMade(void* box)
 {
+    void* const was = g_facBox;
+    g_facBox = UiFacBoxPlaus(box) ? box : 0;
+    if (g_facBox != 0) { ++g_facBoxKept; g_facBoxSearchOwed = false; g_facBoxFound = 0; }
+    return g_facBox != 0 && g_facBox != was;
+}
+void UiFactionTabBoxForget() { if (g_facBox != 0 || g_facBoxFound != 0) g_facBoxSearchOwed = true; g_facBox = 0; g_facBoxFound = 0; }
+static void UiFacBoxDrop() { g_facBox = 0; ++g_facBoxDropped; g_facBoxSearchOwed = true; }
+/* the kept box among the live widgets: depth-first over every root, bounded as UiDriveEngineWalk (64 levels, 20000 widgets) */
+static void UiFacBoxWalk(MyGUI::Widget* w, const MyGUI::Widget* target, int depth, int* budget, bool* hit)
+{
+    if (w == 0 || *hit || depth > 64 || *budget <= 0) return;
+    --*budget;
+    if (w == target) { *hit = true; return; }
+    const size_t n = w->getChildCount();
+    for (size_t i = 0; i < n && !*hit; ++i) UiFacBoxWalk(w->getChildAt(i), target, depth + 1, budget, hit);
+}
+static bool UiFacBoxReachable(MyGUI::Gui* gui, const MyGUI::Widget* target)
+{
+    bool hit = false;
+    int budget = 20000;
+    MyGUI::EnumeratorWidgetPtr roots = gui->getEnumerator();
+    while (!hit && roots.next()) UiFacBoxWalk(roots.current(), target, 0, &budget, &hit);
+    return hit;
+}
+/* the box (kept, or searched), 0 = none; *why says why none; *wait = none until the builder or the FACTION tab's handler hands one;
+   *kept = the box is the kept one (the screen's own), not one the search found. spend = this use takes the one search owed after a
+   drop or a teardown (a read-only look searches without taking it). C++ exceptions are the caller's. */
+static MyGUI::EditBox* UiFactionTabBox(std::string* why, bool* wait, bool* kept, bool spend)
+{
+    if (wait != 0) *wait = false;
+    if (kept != 0) *kept = false;
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) { if (why != 0) *why = "no GUI yet"; return 0; }
+    if (g_facBox != 0)
+    {
+        MyGUI::Widget* k = static_cast<MyGUI::Widget*>(static_cast<MyGUI::EditBox*>(g_facBox));
+        MyGUI::EditBox* ke = UiFacBoxReachable(gui, k) && NameCarriesLayoutSuffix(k->getName(), "FactionNameText") ? k->castType<MyGUI::EditBox>(false) : 0;
+        if (ke != 0) { if (kept != 0) *kept = true; return ke; }
+        UiFacBoxDrop();   /* gone with its screen, or not the FACTION tab's name box any more: one search below */
+    }
+    if (g_facBoxFound != 0)
+    {   /* the box the one search found, while it is still live */
+        MyGUI::Widget* f = static_cast<MyGUI::Widget*>(static_cast<MyGUI::EditBox*>(g_facBoxFound));
+        MyGUI::EditBox* fe = UiFacBoxReachable(gui, f) && NameCarriesLayoutSuffix(f->getName(), "FactionNameText") ? f->castType<MyGUI::EditBox>(false) : 0;
+        if (fe != 0) return fe;
+        g_facBoxFound = 0;
+    }
+    if (g_facBoxHooked && !g_facBoxSearchOwed)
+    {
+        if (why != 0) *why = g_facBoxKept == 0 ? "no FACTION screen made yet" : "its FACTION screen is gone - the next box comes from the builder or the FACTION tab's handler";
+        if (wait != 0) *wait = true;
+        return 0;
+    }
+    if (spend) g_facBoxSearchOwed = false;
+    MyGUI::Widget* w = UiDriveEngine(gui, "FactionNameText", 0, why);
+    MyGUI::EditBox* e = w != 0 ? w->castType<MyGUI::EditBox>(false) : 0;
+    if (w != 0 && e == 0 && why != 0) *why = "the widget is not a text box";
+    if (e != 0) g_facBoxFound = e;
+    if (e == 0 && wait != 0) *wait = g_facBoxHooked && !g_facBoxSearchOwed;
+    return e;
+}
+/* T-368: the FACTION tab's name box (FactionNameText) shows `name` - after the world gave this game's player faction a name, so the
+   box never keeps a name the world refused or replaced, and the team's shown name (team.cpp). MAIN THREAD. False = no GUI or no such
+   box yet (nothing to update). */
+bool UiFactionTabCaption(const std::string& name, bool* kept)
+{
+    if (kept != 0) *kept = false;
     try
     {
-        MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
-        if (gui == 0) return false;
         std::string why;
-        MyGUI::Widget* w = UiDriveEngine(gui, "FactionNameText", 0, &why);
-        if (w == 0) { DebugLog("[UI] the FACTION tab's name box was not set to '" + name + "' (" + why + ")"); return false; }
-        MyGUI::EditBox* e = w->castType<MyGUI::EditBox>(false);
-        if (e == 0) { DebugLog("[UI] the FACTION tab's name box was not set to '" + name + "' (the widget is not a text box)"); return false; }
+        MyGUI::EditBox* e = UiFactionTabBox(&why, 0, kept, true);
+        if (e == 0) { DebugLog("[UI] the FACTION tab's name box was not set to '" + name + "' (" + why + ")"); return false; }
         e->setCaption(MyGUI::UString(name.c_str()));
-        DebugLog("[UI] the FACTION tab's name box " + w->getName() + " shows '" + name + "'");
+        DebugLog("[UI] the FACTION tab's name box " + e->getName() + " shows '" + name + "'");
         return true;
     }
     catch (...) { DebugLog("[UI] the FACTION tab's name box - a C++ exception setting '" + name + "'; nothing more done"); return false; }
+}
+/* the box's text as the player sees it (the kept box); the team's shown-name keeper (team.cpp) writes the box only when this differs,
+   and the FACTION tab's handler reads it (playerfaction.cpp) */
+int UiFactionTabCaptionNow(std::string* text)
+{
+    if (text == 0) return 0;
+    text->clear();
+    try
+    {
+        MyGUI::EditBox* e = UiFactionTabBox(0, 0, 0, false);
+        if (e == 0) return 0;
+        const char* c = e->getCaption().asUTF8_c_str();
+        if (c != 0) *text = c;
+        return 1;
+    }
+    catch (...) { return -1; }
+}
+/* the team's shown-name keeper (team.cpp TeamTabTick): the box found once, read, and written only when it differs */
+int UiFactionTabShow(const std::string& name, bool* kept)
+{
+    if (kept != 0) *kept = false;
+    try
+    {
+        std::string why;
+        bool wait = false, k = false;
+        MyGUI::EditBox* e = UiFactionTabBox(&why, &wait, &k, true);
+        if (e == 0) return wait ? -2 : 0;
+        if (kept != 0) *kept = k;
+        const char* c = e->getCaption().asUTF8_c_str();
+        if (name == std::string(c != 0 ? c : "")) return 1;
+        e->setCaption(MyGUI::UString(name.c_str()));
+        DebugLog("[UI] the FACTION tab's name box " + e->getName() + " shows '" + name + "'" + (k ? std::string() : std::string(" (a box the search found)")));
+        return 2;
+    }
+    catch (...) { DebugLog("[UI] the FACTION tab's name box - a C++ exception showing '" + name + "'; nothing more done"); return -1; }
+}
+/* a live text box the caller holds (the FACTION tab's handler: the box its screen reads, screen+0x48), read or written directly */
+static MyGUI::EditBox* UiEditBoxOf(void* box)
+{
+    if (!UiFacBoxPlaus(box)) return 0;
+    return static_cast<MyGUI::Widget*>(static_cast<MyGUI::EditBox*>(box))->castType<MyGUI::EditBox>(false);
+}
+int UiEditBoxText(void* box, std::string* text)
+{
+    if (text == 0) return 0;
+    text->clear();
+    try
+    {
+        MyGUI::EditBox* e = UiEditBoxOf(box);
+        if (e == 0) return 0;
+        const char* c = e->getCaption().asUTF8_c_str();
+        if (c != 0) *text = c;
+        return 1;
+    }
+    catch (...) { return -1; }
+}
+bool UiEditBoxSetText(void* box, const std::string& text)
+{
+    try
+    {
+        MyGUI::EditBox* e = UiEditBoxOf(box);
+        if (e == 0) return false;
+        e->setCaption(MyGUI::UString(text.c_str()));
+        return true;
+    }
+    catch (...) { return false; }
 }
 static std::string UiDriveFlags(MyGUI::Widget* w)
 {
@@ -11605,7 +11942,7 @@ static bool UiEngineNewGameClick(const char* why)
     MyGUI::Widget* w = gui != 0 ? UiDriveEngine(gui, "NewGameButton", 0, &miss) : 0;
     if (w == 0) { ErrorLog(std::string("[UI] NEW GAME window NOT shown (") + why + "): the NEW GAME button was not found - " + miss); return false; }
     w->eventMouseButtonClick(w);   /* the button's own delegate - Confirmed by run T568: this click opened Kenshi's NEW GAME window (the joiner's one-press NEW GAME); that the delegate is NewGameWindow's show 0x916080 is still not read in a decompile */
-    DebugLog(std::string("[UI] NewGameWindow shown by ") + why);
+    DebugLog(std::string("[UI] NewGameWindow shown by ") + why + " screen=" + UiScreenSizeText());   /* T-1488: the screen size, once per click */
     return true;
 }
 /* IS KENSHI'S NEW GAME WINDOW UP? Its BEGIN button (a widget whose layout name ends in BeginButton) visible with every parent. The
@@ -11623,6 +11960,20 @@ static void UiBeginWalk(MyGUI::Widget* w, int depth, int* budget, int* found, in
     }
     const size_t n = w->getChildCount();
     for (size_t i = 0; i < n && *shown == 0; ++i) UiBeginWalk(w->getChildAt(i), depth + 1, budget, found, shown);
+}
+static std::string UiNewGameWindowGeomText()
+{
+    if (g_ngRoot == 0) return "(unread)";
+    /* the remembered root is followed only when it is one of the live roots now (it is otherwise never followed) */
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return "(unread)";
+    bool live = false;
+    MyGUI::EnumeratorWidgetPtr roots = gui->getEnumerator();
+    while (!live && roots.next()) live = roots.current() == g_ngRoot;
+    if (!live) return "(unread)";
+    const MyGUI::IntCoord c = g_ngRoot->getAbsoluteCoord();
+    return coopui::PanelNum((long long)c.left) + "," + coopui::PanelNum((long long)c.top) + "," + coopui::PanelNum((long long)c.width) + "x"
+           + coopui::PanelNum((long long)c.height);
 }
 static int UiNewGameWindowShown(MyGUI::Gui* gui)
 {

@@ -17,12 +17,16 @@
        (its value is written back each watcher pass when the engine counted below it), so A's engine does not put the copy carrier
        away - and end the carry - before the hand-over is decided. It ends only on events: the answer (taken / refused / the flight
        abandoned by its own send count), the carrier's game gone, the carry ending here. Never a timer of its own. Only a squad whose
-       member carries a body A runs (not a player's) is ever held; every other squad's countdown is untouched.
+       member carries a body A runs (a player's character by THE PLAYER CARRY HOLD below) is ever held; every other squad's countdown is untouched.
      - THE TAKE (B): taken only when B has a copy of it and a character B runs carries it, and B's engine keeps its spot (live reads).
        While that character still carries it, B's squad pass leaves it out (no follow-leader / position hand-over straight back).
      - THE WATCHER (A): a carried body handed to the carrier's game is forgotten without a carry break.
      - OWNER AWAY (A): A's copy of a carrier holding a body A runs is not removed by the 'owner in an area not loaded here' rule while
        the body's hand-over is undecided.
+     - A PLAYER'S CHARACTER CARRIED (T-1520): it is never handed to another game, so its carry is kept on both games instead. B's
+       announce pass keeps the carrier announced while the body's game is linked; A holds the copy carrier's squad countdown while that
+       copy carries A's own player character, and OWNER AWAY keeps that copy. Ends are events only: the carry's end, the other game gone,
+       A reporting the carrier's area (B's hold), the copy gone or its countdown unreadable (A's hold). Never a timer.
    Pure decisions, no engine reads. C++03. */
 #ifndef COOP_COMMON_CARRYHAND_H
 #define COOP_COMMON_CARRYHAND_H
@@ -76,7 +80,7 @@ inline int CountdownRuns(int prevRead, float prev, int nowRead, float now)
 
 /* THE COUNTDOWN HOLD (A, every watcher pass while the carry is kept here, read live). bodyMine / carriedByCopy: as the trigger;
    handState: this carry's state; offerInFlight: this game's offer of the body still awaits its answer (the flight is open);
-   carrierSlot: the carrier's game (-1 gone); bodyIsPlayers: as the trigger (a player's character: never held - no hand-over exists);
+   carrierSlot: the carrier's game (-1 gone); bodyIsPlayers: as the trigger (a player's character: never held by this hold - no hand-over exists; PlayerCarryGraceHold below holds it);
    graceRead: the squad's +0xB0 was read; carrierSpotLoaded: the copy carrier's own live spot is in an area this game has loaded (1), not (0),
    unread (-1). 1 = hold the copy carrier's squad countdown. Ends on events only: the answer settles the state (given / refused, or the
    flight abandoned by its own send count -> refused), the carrier's game goes, the carry ends here, or (fold LOW-3: resends that fail while
@@ -88,6 +92,19 @@ inline int GraceHold(int bodyMine, int carriedByCopy, int handState, int offerIn
     if (bodyMine == 0 || carriedByCopy == 0 || carrierSlot < 0 || graceRead == 0) return 0;
     if (carrierSpotLoaded == 0) return 0;
     return (handState == kHandOpen && offerInFlight != 0) ? 1 : 0;
+}
+/* THE PLAYER CARRY HOLD (A, T-1520, every watcher pass while the carry is kept here, read live): a copy carrier (another game's character)
+   carries this game's own player character. No hand-over exists for it, so the copy carrier's squad countdown is held for as long as the
+   copy carries it here. bodyMine / carriedByCopy / carrierSlot / graceRead: as GraceHold; bodyIsPlayers: 1 a player's character, 0 not,
+   -1 unread (no hold); countdown: the engine is seen counting the squad down this pass (CountdownRuns); holding: this hold already holds.
+   1 = hold. It starts on a running countdown and then holds on (its write-back keeps the engine's count from reading as running).
+   Ends on events only: the carry ends here, the copy goes (the watcher forgets the carry), the carrier's game goes, or the squad's
+   countdown is unreadable. The copy carrier's own spot outside every area loaded here is NOT an end: that is the case this hold is for. */
+inline int PlayerCarryGraceHold(int bodyMine, int carriedByCopy, int bodyIsPlayers, int carrierSlot, int graceRead, int countdown, int holding)
+{
+    if (bodyMine == 0 || carriedByCopy == 0 || bodyIsPlayers != 1) return 0;
+    if (carrierSlot < 0 || graceRead == 0) return 0;
+    return (countdown != 0 || holding != 0) ? 1 : 0;
 }
 /* the value a hold keeps: held >= 0 the value this hold froze; else (its first pass) the value read now, raised to kGraceHoldFloor when
    lower (a hold that starts late in a countdown is not put away by the engine's next subtraction - one frame's game time at speed 3 is
@@ -129,12 +146,17 @@ inline int TakenKeep(int bodyMine, int sameCarrierCarries, int carrierMine)
 
 /* THE HOLD (B's announce pass, read live at the decision). wouldUnload: the pass's rule says withdraw (cooplive::kAnnUnload);
    carriedUid: what the character carries (0 nothing); bodyMine: B runs that body; bodyOwnerSlot: the slot of the game that runs it
-   (-1 none - its game is gone); refusedHere: B refused this body's carry hand-over during this carry; bodyIsPlayers: the body is a
-   player's character (no hand-over exists for it, so no hold). 1 = hold (nothing sent, the character stays announced). */
+   (-1 none - its game is gone); refusedHere: B refused this body's carry hand-over during this carry; bodyIsPlayers: 1 the body is a
+   player's character, 0 not, -1 unread. 1 = hold (nothing sent, the character stays announced).
+   A PLAYER'S CHARACTER (T-1520): it is never handed over, so no refusal exists for it - the carrier stays announced while the body's game
+   is linked. That hold ends on events: the pass no longer says withdraw (the body's game reports the carrier's area), the carry ends, or
+   the body's game is gone. An unread body (-1): no hold. */
 inline int CarrierHold(int wouldUnload, unsigned int carriedUid, int bodyMine, int bodyOwnerSlot, int refusedHere, int bodyIsPlayers)
 {
-    if (wouldUnload == 0 || carriedUid == 0u || bodyIsPlayers != 0) return 0;   /* a player's character is never handed: no hold, as before */
+    if (wouldUnload == 0 || carriedUid == 0u) return 0;
+    if (bodyIsPlayers != 0 && bodyIsPlayers != 1) return 0;   /* unread: no hold */
     if (bodyMine != 0 || bodyOwnerSlot < 0) return 0;
+    if (bodyIsPlayers == 1) return 1;   /* no hand-over exists for a player's character: nothing to refuse */
     return refusedHere != 0 ? 0 : 1;
 }
 
@@ -152,11 +174,14 @@ inline int WatchAct(int bodyHere, int carrierHere, int mine, int carries, int ha
 }
 
 /* OWNER AWAY (A): 1 = A's copy of a carrier is NOT removed by the 'owner in an area not loaded here' rule - it carries a body A runs
-   (carriesBodyRunHere, read live) whose carry hand-over is not refused. Once the body is given it is no longer A's, and the rule
-   applies again; once refused, the rule applies as before this change. */
+   (carriesBodyRunHere, read live) whose carry hand-over is not refused, or that is A's own player character (T-1520: never handed over,
+   so kept while the copy carries it). bodyIsPlayers: 1 a player's, 0 not, -1 unread (no keep). Once the body is given it is no longer
+   A's, and the rule applies again; once refused, the rule applies as before this change. */
 inline int FarRetireKeep(int carriesBodyRunHere, int handState, int bodyIsPlayers)
 {
-    return (carriesBodyRunHere != 0 && handState != kHandRefused && bodyIsPlayers == 0) ? 1 : 0;
+    if (carriesBodyRunHere == 0) return 0;
+    if (bodyIsPlayers == 1) return 1;
+    return (bodyIsPlayers == 0 && handState != kHandRefused) ? 1 : 0;
 }
 
 }  // namespace carryhand

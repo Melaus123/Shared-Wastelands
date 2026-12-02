@@ -26,7 +26,7 @@
 namespace playermods {
 
 const unsigned int kMsgPlayerMods = 104u;   /* down only */
-const unsigned int kProtocol = 177u;        /* the world-server protocol that carries PLAYER_MODS */
+const unsigned int kProtocol = 187u;        /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries PLAYER_MODS */
 const size_t kNameMax = 128, kByMax = 128, kAtMax = 16, kDetailMax = 4096;
 
 enum Kind { kKindWorld = 1, kKindPlayer = 2 };

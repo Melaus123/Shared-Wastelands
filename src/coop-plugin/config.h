@@ -128,6 +128,7 @@ std::string ConfigFilePlayerName();     // mp1: the playername= shared_wasteland
 bool ConfigWritePlayerName(const std::string& name, std::string* err);   // mp1: the file rewritten with this name, every other kept line carried; no write when unchanged. MAIN THREAD
 std::string ConfigFileWorld();          // W3-f (M5): the world shared_wastelands.cfg NAMES (never an adopted one), "" = none. MAIN THREAD - the panel's world box
 bool        ConfigPanelPrefill(coopcfg::CfgFields* out);   // PP3b: session.cfg's fields for the panel's boxes (it arms nothing at start); false = no file. MAIN THREAD
+bool        ConfigRenameWorld(const std::string& oldName, const std::string& newName, std::string* err);   // T-1505: session.cfg's world= follows RENAME WORLD when it names that world (a host's). MAIN THREAD
 std::string ConfigLastJoinAddr();                          // PP3b: player.cfg's last JOINED <address>:<port>, "" = none (never 0.0.0.0). MAIN THREAD
 long long   ConfigWorldAdoptedEarly();  // adoptions made from the host's session WELCOME (the early hint)
 

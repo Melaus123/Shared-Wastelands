@@ -273,6 +273,17 @@ int ReHomeOwedStep(int stillBound, int recordIsKey, int isRunner, int liveSame, 
     return buildingLoaded != 0 ? kReOwedGive : kReOwedWait;
 }
 int HomeBlankListed(int bound, int isRunner) { return (bound != 0 && isRunner != 0) ? 1 : 0; }
+/* see storemeta.h - T-1508 */
+int CopyHomeCheckDecide(int buildingSent, int bound, int recordState, int owedListed, int isRunner, int liveRead)
+{
+    if (buildingSent != 0) return kCopyCheckSent;
+    if (bound == 0) return kCopyCheckUnbound;
+    if (recordState != kRecHomeKey) return kCopyCheckNoKey;
+    if (owedListed != 0) return kCopyCheckOwed;
+    if (isRunner != 0) return kCopyCheckRunner;
+    if (liveRead < 0) return kCopyCheckUnread;
+    return liveRead != 0 ? kCopyCheckHoused : kCopyCheckQueue;
+}
 
 bool MetaParse(const std::string& line, MetaLine* out)
 {

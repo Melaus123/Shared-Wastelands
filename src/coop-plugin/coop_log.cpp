@@ -19,6 +19,7 @@
 #include "../common/names.h"   /* the on-disk names (mod folder, files, window texts) */
 #include "../common/modversion.h"   /* the mod's version, the log's first line */
 #include "../common/linekeep.h"   /* T-910: the [KEEPER] lines kept in memory for the bug report */
+#include "../common/heldlines.h"   /* the recent held-back lines, kept for a bug report or a crash */
 #include "../common/crashkeep.h"   /* a launch that did not quit normally, kept in the crashes folder at the next start */
 #include "../common/crashline.h"   /* T-1374: the [CRASH] line's own pieces - its time written with no C runtime call */
 #include "../common/winrecords_read.h"   /* T-1344: how that launch ended, from Windows' own records - one more [CRASHKEEP] line */
@@ -974,10 +975,17 @@ namespace
    C runtime call (the heap may be what crashed). The caller built the line in its own stack buffer `buf` (cap bytes) after
    kCrashLinePrefixGap bytes left free; the usual "Error <time> KenshiCoop: " prefix goes into that gap, against the text, and
    CRLF after it (the text is cut to make room), and the whole line goes to the file in ONE WriteFile - no second line-sized
-   buffer here (a stack overflow leaves little stack, crashwatch.cpp). The log lock is taken only if it comes free within about
-   50 ms - the crashed thread may hold it (a critical section its own thread holds is entered again at once); the handle is
-   append-only, so a write without the lock still lands whole at the end. A file that is not open drops the line. */
+   buffer here (a stack overflow leaves little stack, crashwatch.cpp). The log lock is taken only if it comes free within 50 tries
+   with Sleep(1) between them (about 50 ms at a 1 ms system timer, up to about 0.8 s at Windows' default 15.6 ms tick) - the
+   crashed thread may hold it (a critical section its own thread holds is entered again at once); the handle is append-only, so a
+   write without the lock still lands whole at the end. A file that is not open drops the line. tryLock false: the caller holds
+   the lock already, or tried for it and gave up - no second wait. */
+static void CrashLogWriteLine(char* buf, size_t cap, size_t textLen, bool tryLock);
 void CrashLogWriteRaw(char* buf, size_t cap, size_t textLen)
+{
+    CrashLogWriteLine(buf, cap, textLen, true);
+}
+static void CrashLogWriteLine(char* buf, size_t cap, size_t textLen, bool tryLock)
 {
     if (buf == 0 || cap < kCrashLinePrefixGap + 3) return;
     char timeStr[32];
@@ -995,7 +1003,7 @@ void CrashLogWriteRaw(char* buf, size_t cap, size_t textLen)
     buf[n++] = '\r';
     buf[n++] = '\n';
     bool locked = false;
-    if (g_lockState == 2)
+    if (tryLock && g_lockState == 2)
         for (int i = 0; i < 50 && !locked; ++i)
         {
             if (::TryEnterCriticalSection(&g_lock)) locked = true;
@@ -1006,6 +1014,89 @@ void CrashLogWriteRaw(char* buf, size_t cap, size_t textLen)
         DWORD written = 0;
         ::WriteFile(g_file, buf + start, (DWORD)(n - start), &written, NULL);
         if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->bytes, (LONG64)written);
+    }
+    if (locked) ::LeaveCriticalSection(&g_lock);
+}
+
+/* THE RECENT HELD-BACK LINES (coop_log.h HeldLineKeep; src/common/heldlines.h). One record per process, made at the first held
+   line of a recorded family: one VirtualAlloc of heldlines::kBytes of text and heldlines::kLines entries, never freed or moved, so
+   the crash handler reads it with no allocation. Every change to it is made under g_lock; g_heldReady turns 1 only once the record
+   is whole, and the crash handler reads nothing before that. */
+namespace
+{
+    swheldlines::Recorder g_held;                  /* zeroed until made */
+    volatile LONG g_heldReady = 0;                 /* 1 = g_held is made and may be read */
+    int g_heldFailed = 0;                          /* under g_lock: 1 = its memory could not be had; not asked again */
+    volatile LONG g_heldOnCrash = 0;               /* 1 once a crash handler took the crash section */
+    volatile LONG g_heldSectionsReport = 0, g_heldSectionsCrash = 0;
+    volatile LONG g_logHeld = 0, g_logRefilled = 0;   /* lines a gate held; full lines past a key's first 5 (the refill) */
+
+    /* Caller holds g_lock. Milliseconds since the first log call; starts that clock when no line was written yet. */
+    unsigned long long LogNowMsLocked()
+    {
+        LARGE_INTEGER now;
+        ::QueryPerformanceCounter(&now);
+        if (!g_haveStart)
+        {
+            ::QueryPerformanceFrequency(&g_freq);
+            g_start = now;
+            g_haveStart = 1;
+        }
+        return ElapsedMs(now);
+    }
+
+    /* Caller holds g_lock: the record, made at its first use; false when its memory could not be had. */
+    bool HeldReadyLocked()
+    {
+        if (g_heldReady == 1) return true;
+        if (g_heldFailed) return false;
+        const SIZE_T size = (SIZE_T)swheldlines::kBytes + (SIZE_T)swheldlines::kLines * sizeof(swheldlines::Entry);
+        char* mem = (char*)::VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (mem == 0) { g_heldFailed = 1; return false; }
+        swheldlines::Init(&g_held, mem, swheldlines::kBytes, (swheldlines::Entry*)(mem + swheldlines::kBytes), (unsigned int)swheldlines::kLines);
+        ::InterlockedExchange(&g_heldReady, 1);
+        return true;
+    }
+
+}
+
+/* The log lock is tried ONCE here, for the header, the ring pieces and the footer (the same 50 tries as CrashLogWriteLine: at most
+   about 0.8 s at Windows' default timer tick); the two lines are written with no second wait. */
+void CrashLogWriteHeld()
+{
+    if (::InterlockedCompareExchange(&g_heldOnCrash, 1, 0) != 0) return;
+    bool locked = false;
+    if (g_lockState == 2)
+        for (int i = 0; i < 50 && !locked; ++i)
+        {
+            if (::TryEnterCriticalSection(&g_lock)) locked = true;
+            else ::Sleep(1);
+        }
+    if (g_fileState == 1 && g_file != INVALID_HANDLE_VALUE)
+    {
+        LARGE_INTEGER now;
+        ::QueryPerformanceCounter(&now);
+        const unsigned int ms = (unsigned int)ElapsedMs(now);
+        unsigned int off = 0, bytes = 0, lines = 0, leftOut = 0;
+        const bool have = g_heldReady == 1;
+        if (have) swheldlines::Span(&g_held, ms, swheldlines::kSectionMaxBytes, &off, &bytes, &lines, &leftOut);
+        char line[kCrashLinePrefixGap + 640 + 2];
+        size_t len = swheldlines::HeadText(line + kCrashLinePrefixGap, 640, "at a crash", lines, bytes, leftOut, g_held, locked ? 0 : 1);
+        CrashLogWriteLine(line, sizeof(line), len, false);
+        if (have && bytes != 0 && g_fileState == 1 && g_file != INVALID_HANDLE_VALUE)
+        {
+            const char* p1 = 0;
+            const char* p2 = 0;
+            unsigned int n1 = 0, n2 = 0;
+            swheldlines::Pieces(&g_held, off, bytes, &p1, &n1, &p2, &n2);
+            DWORD written = 0;
+            if (n1 != 0) { ::WriteFile(g_file, p1, (DWORD)n1, &written, NULL); if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->bytes, (LONG64)written); }
+            written = 0;
+            if (n2 != 0) { ::WriteFile(g_file, p2, (DWORD)n2, &written, NULL); if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->bytes, (LONG64)written); }
+        }
+        len = swheldlines::FootText(line + kCrashLinePrefixGap, 640, lines);
+        CrashLogWriteLine(line, sizeof(line), len, false);
+        ::InterlockedIncrement(&g_heldSectionsCrash);
     }
     if (locked) ::LeaveCriticalSection(&g_lock);
 }
@@ -1074,6 +1165,121 @@ std::string CrashKeepSaveRootLook(const std::wstring& saveRoot, bool last)
     }
 }
 
+/* The held-back lines' keeping, the bug-report section and the report fields: outside the crash line's road (they use the
+   C runtime and C++ objects); the crash handler's own writer, CrashLogWriteHeld, stays inside it. */
+namespace
+{
+    void HeldKeep(const char* msg, size_t len)
+    {
+        /* OUTSIDE the lock: the caller's text is copied first (WriteLine's rule: a fault reading it leaves no lock held); one
+           character past the cut is copied so Add counts the line as cut */
+        std::string copy;
+        try
+        {
+            const size_t most = (size_t)swheldlines::kLineCap + 1;
+            if (msg != 0) copy.assign(msg, len > most ? most : len);
+        }
+        catch (...)
+        {
+            return;   /* out of memory: the line is not kept */
+        }
+        EnsureLock();
+        ::EnterCriticalSection(&g_lock);
+        if (HeldReadyLocked())
+        {
+            const unsigned long long ms = LogNowMsLocked();
+            char prefix[48];
+            _snprintf_s(prefix, sizeof(prefix), _TRUNCATE, "%llu.%03llu held: ", ms / 1000ull, ms % 1000ull);
+            swheldlines::Add(&g_held, (unsigned int)ms, prefix, (unsigned int)strlen(prefix), copy.data(), (unsigned int)copy.size());
+        }
+        ::LeaveCriticalSection(&g_lock);
+    }
+}
+
+void HeldLineKeep(const std::string& text) { HeldKeep(text.data(), text.size()); }
+void HeldLineKeep(const char* text)        { if (text) HeldKeep(text, strlen(text)); }
+void HeldLineKeep(const std::wstring& text)
+{
+    std::string narrow;
+    try { narrow.assign(text.begin(), text.end()); }   /* each wchar_t cut to a char, as WriteWide does */
+    catch (...) { return; }
+    HeldKeep(narrow.data(), narrow.size());
+}
+
+/* The section at a bug report. g_lock is held across the whole section, so no other thread's line lands inside it; the header and
+   footer go through WriteLine, which takes the lock again (a critical section is entered again at once by the thread holding
+   it). In the release build the 10 MB ceiling is asked first for the whole section, so it starts a new part when the current one
+   cannot hold it, and lands whole in one part (it is at most heldlines::kSectionMaxBytes, under a part's 4 MB). */
+void LogHeldLinesSection()
+{
+    EnsureLock();
+    ::EnterCriticalSection(&g_lock);
+    try
+    {
+        unsigned int off = 0, bytes = 0, lines = 0, leftOut = 0;
+        const unsigned long long ms = LogNowMsLocked();
+        if (g_heldReady == 1)
+        {
+            swheldlines::Prune(&g_held, (unsigned int)ms);
+            swheldlines::Span(&g_held, (unsigned int)ms, swheldlines::kSectionMaxBytes, &off, &bytes, &lines, &leftOut);
+        }
+        char head[640], foot[96];
+        const size_t hn = swheldlines::HeadText(head, sizeof(head), "at a bug report", lines, bytes, leftOut, g_held, 0);
+        const size_t fn = swheldlines::FootText(foot, sizeof(foot), lines);
+        EnsureFile();
+#ifndef SW_DEV_BUILD
+        if (g_fileState == 1)
+        {
+            char timeStr[48];
+            FormatTime(timeStr, sizeof(timeStr));
+            if (g_shared != 0 && g_shared->gen != g_myGen) ReopenAfterCut();   /* another copy cut the log */
+            if (g_fileState == 1) CeilingBeforeWrite((DWORD)(hn + (size_t)bytes + fn + 2 * kPrefixGap + 64), timeStr);
+        }
+#endif
+        if (g_fileState == 1)
+        {
+            WriteLine(false, head, hn);
+            if (g_fileState == 1 && bytes != 0)
+            {
+                const char* p1 = 0;
+                const char* p2 = 0;
+                unsigned int n1 = 0, n2 = 0;
+                swheldlines::Pieces(&g_held, off, bytes, &p1, &n1, &p2, &n2);
+                if (n1 != 0) WriteCounted(p1, (DWORD)n1);
+                if (n2 != 0) WriteCounted(p2, (DWORD)n2);
+            }
+            WriteLine(false, foot, fn);
+            ::InterlockedIncrement(&g_heldSectionsReport);
+        }
+    }
+    catch (...)
+    {
+        /* out of memory while opening the file or naming a part: no section */
+    }
+    ::LeaveCriticalSection(&g_lock);
+}
+
+/* The section at a crash (crashwatch.cpp, after the [CRASH] line), once per process. Inside a crash handler: no allocation, no C++
+   object, no C runtime call. The record's memory was set aside when it was made and is never freed; it is read in place, and its
+   fields are read once and clamped (heldlines.h Span, Pieces), so a record another thread is changing gives at worst a torn line,
+   never a read outside it. The log lock is taken only if it comes free within about 50 ms - the crashed thread may hold it (then
+   it is entered again at once) or another thread may; without it the header says so. The header and footer go through
+   CrashLogWriteRaw (its own line, built in the stack buffer here); the lines go to the file straight from the record. */
+std::string LogHeldFields()
+{
+    unsigned long long kept = 0, old = 0, room = 0;
+    unsigned int bytes = 0;
+    EnsureLock();
+    ::EnterCriticalSection(&g_lock);
+    kept = g_held.kept; old = g_held.droppedOld; room = g_held.droppedRoom; bytes = g_held.byteUsed;
+    ::LeaveCriticalSection(&g_lock);
+    char b[320];
+    _snprintf_s(b, sizeof(b), _TRUNCATE, " logHeld=%ld logRefilled=%ld heldKept=%llu heldDropped=%llu+%llu heldBytes=%u heldSections=%ld+%ld",
+                (long)g_logHeld, (long)g_logRefilled, kept, old, room, bytes, (long)g_heldSectionsReport, (long)g_heldSectionsCrash);
+    try { return std::string(b); }
+    catch (...) { return std::string(); }
+}
+
 void DebugLog(const std::wstring& message) { WriteWide(false, message); }
 void DebugLog(const std::string& message)  { WriteLine(false, message.data(), message.size()); }
 void DebugLog(const char* message)         { if (message) WriteLine(false, message, strlen(message)); else WriteLine(false, "", 0); }
@@ -1114,7 +1320,7 @@ namespace
 {
     /* Every gate QuietLogPass has seen, with its family's words (callers pass literals), so QuietLogFlush can reach the gates
        each file keeps to itself. A gate past the table is not flushed; its own count lines still come. */
-    enum { kQuietGates = 64 };
+    enum { kQuietGates = 1024 };   /* T-1546 d: every file's converted sites have gates of their own (about 500) */
     swlogbudget::Gate* volatile g_quietGates[kQuietGates];
     const char* volatile g_quietFamily[kQuietGates];
     volatile LONG g_quietGateCount = 0;
@@ -1132,28 +1338,52 @@ namespace
         g_quietGates[i] = gate;   /* a flush that reads the slot before this line skips it */
     }
 
-    void QuietCountLine(const char* family, const char* keyText, unsigned long long key, unsigned int held, unsigned int spanMs)
+    /* One key's count line, named by its words (name), its uid in decimal (uid != 0: as the site's own lines say it) or else
+       its key in hex */
+    void QuietCountLine(const char* family, const char* name, int uid, unsigned long long key, unsigned int held, unsigned int spanMs)
     {
-        char keyHex[32];
-        keyHex[0] = 0;
-        if ((keyText == 0 || keyText[0] == 0) && key != 0) _snprintf_s(keyHex, sizeof(keyHex), _TRUNCATE, "key %llx", key);
-        const char* k = keyText && keyText[0] ? keyText : keyHex;
+        char keyWords[48];
+        keyWords[0] = 0;
+        if (uid != 0) _snprintf_s(keyWords, sizeof(keyWords), _TRUNCATE, "uid=%llu", key);
+        else if ((name == 0 || name[0] == 0) && key != 0) _snprintf_s(keyWords, sizeof(keyWords), _TRUNCATE, "key %llx", key);
+        const char* k = uid == 0 && name && name[0] ? name : keyWords;
         char line[400];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "%s%s%s%s: %u more lines like this in the last %u s were not written (the release "
-                    "build writes the first %d in full, then this count at most once a minute)", family ? family : "?",
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "%s%s%s%s: %u more lines like this in the last %u s were not written (each key "
+                    "writes up to %d a minute in full, then this count at most once a minute)", family ? family : "?",
                     k[0] ? " [" : "", k, k[0] ? "]" : "", held, spanMs / 1000u, (int)swlogbudget::kFullLines);
         DebugLog(line);
     }
 }
 
-bool QuietLogPass(swlogbudget::Gate* gate, const char* family, unsigned long long key, const char* keyText)
+int QuietLogDecide(swlogbudget::Gate* gate, const char* family, unsigned long long key, const char* keyText)
 {
-    if (gate == 0) return true;
+    if (gate == 0) return kLogGateWrite;
     QuietRegister(gate, family);
     unsigned int held = 0, spanMs = 0;
-    const bool full = swlogbudget::Pass(gate, key, ::GetTickCount(), &held, &spanMs);
-    if (held != 0) QuietCountLine(family, keyText, key, held, spanMs);
-    return full;
+    int refilled = 0;
+    swlogbudget::Gone gone;
+    const swlogbudget::Slot* used = 0;
+    const bool full = swlogbudget::PassEx(gate, key, ::GetTickCount(), &held, &spanMs, &refilled, keyText, &gone, &used);
+    if (gone.held != 0) QuietCountLine(family, gone.name, gone.uid, gone.key, gone.held, gone.spanMs);   /* the key whose slot this one took */
+    const int uid = (keyText != 0 && keyText[0] == swlogbudget::kUidMark) ? 1 : 0;
+    if (held != 0)
+    {
+        if (used == &gate->overflow) QuietCountLine(family, used->name, used->uid, used->key, held, spanMs);   /* the shared count names itself */
+        else QuietCountLine(family, uid ? 0 : keyText, uid, key, held, spanMs);
+    }
+    if (full)
+    {
+        if (refilled != 0) ::InterlockedIncrement(&g_logRefilled);
+        return kLogGateWrite;
+    }
+    ::InterlockedIncrement(&g_logHeld);
+    if (gate->record == 0) gate->record = swheldlines::RecordedFamily(family) ? 1 : 2;   /* asked once per gate */
+    return gate->record == 1 ? kLogGateRecord : kLogGateDrop;
+}
+
+bool QuietLogPass(swlogbudget::Gate* gate, const char* family, unsigned long long key, const char* keyText)
+{
+    return QuietLogDecide(gate, family, key, keyText) == kLogGateWrite;
 }
 
 namespace
@@ -1285,7 +1515,8 @@ void QuietLogFlush(bool periodic)
         int cursor = 0;
         unsigned long long key = 0;
         unsigned int held = 0, spanMs = 0;
-        while (swlogbudget::TakeHeld(g, &cursor, now, &key, &held, &spanMs)) QuietCountLine(g_quietFamily[i], 0, key, held, spanMs);
+        const swlogbudget::Slot* s = 0;
+        while (swlogbudget::TakeHeld(g, &cursor, now, &key, &held, &spanMs, &s)) QuietCountLine(g_quietFamily[i], s->name, s->uid, key, held, spanMs);
     }
 }
 

@@ -3926,6 +3926,36 @@ inline int BuildDeadHandlesIgnore(const BuildDeadHandleIn& x)
                                                                    piece of the row's record anywhere in the house keeps the hold (-1 too) */
     return 1;
 }
+/* T-1429 (owner 1972, LOG ONLY): the first condition of BuildDeadHandlesIgnore that failed, in its own order, as the restore hold line
+   names it; "none" = every condition held (BuildDeadHandlesIgnore 1). Decides nothing. */
+inline const char* BuildDeadHandlesFailWord(const BuildDeadHandleIn& x)
+{
+    if (x.listed < 0) return "listUnread";                                             /* (a) */
+    if (x.n != x.listed || x.cut != 0) return "listCut";                               /* (a) */
+    if (x.torn != 0) return "listTorn";                                                /* (a) */
+    if (x.typed < 0 || x.good < 0) return "countsUnread";                              /* (a) */
+    if (x.hits != 0) return "pieceAtKey";                                              /* (a) */
+    if (x.other != 0) return "handleNotDead";                                          /* (a) */
+    if (x.good + x.dead != x.typed) return "countsMismatch";                           /* (a) */
+    if (x.dead <= 0) return "noDeadHandle";                                            /* (b) */
+    if (x.areaLoaded == 0) return "areaNotLoaded";                                     /* (c) */
+    if (x.setAge < kBuildDeadHandleWait) return "deadSetTooNew";                       /* (d) */
+    if (x.regRow != 0) return "registryRow";                                           /* (e) */
+    if (x.removedMark != 0) return "removedMark";                                      /* (e) */
+    if (x.copyListRow != 0 && x.copyRowPlain == 0) return "copyRowNotPlain";           /* (e) */
+    if (x.copyListRow != 0 && x.goodMayBeCopy != 0) return "goodMayBeCopy";            /* (e) */
+    return "none";
+}
+/* T-1429 (owner 1972, LOG ONLY): the first condition of BuildDeadHandlesEntryOk that failed, in its own order; "none" = it answers 1 */
+inline const char* BuildDeadHandlesEntryFailWord(int restore, int recMake, int ownRowsState, int ownRowKnown, int madeHere)
+{
+    if (restore == 0) return "none";
+    if (recMake == 0) return "notFromRecord";
+    if (ownRowsState <= 0) return "ownRowsNotRead";
+    if (ownRowKnown != 0) return "ownRowOfKey";
+    if (madeHere != 0) return "madeHere";
+    return "none";
+}
 /* T-1343 review: one 'good' piece on the host's list, for BuildDeadHandleIn::goodMayBeCopy - 1 = it may be the row's own copy standing
    under another key: its record id equals the row's (sameSid 1) or did not read (-1), and its own key has no registry row and no
    copy-list row here (a piece this game already accounts for - another copy of the same type - is not it). The record id is per TYPE,

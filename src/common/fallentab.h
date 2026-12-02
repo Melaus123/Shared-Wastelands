@@ -148,8 +148,9 @@ struct Row
     unsigned int uid;      /* the dead character's uid: the row's key */
     std::string name;
     int setoOrBigBo;
+    int unique;            /* T-1492: a named (unique) character - the REMOVE box says it stays dead */
     std::string cell[kColumns];
-    Row() : uid(0), setoOrBigBo(0) {}
+    Row() : uid(0), setoOrBigBo(0), unique(0) {}
 };
 inline Row RowFor(const swfallen::Fallen& f)
 {
@@ -157,6 +158,7 @@ inline Row RowFor(const swfallen::Fallen& f)
     r.uid = f.uid;
     r.name = swfallen::FallenName(f);
     r.setoOrBigBo = SetoOrBigBo(f.unique, f.templateName, f.name);
+    r.unique = f.unique ? 1 : 0;
     r.cell[0] = r.name;
     r.cell[1] = (f.race.empty() || f.race == "?") ? f.templateName : f.race;
     r.cell[2] = DayWords(f.day);
@@ -265,6 +267,22 @@ inline std::string BoxTextCamera(const std::string& name, long long amount, int 
 {
     return BoxTextWhere(name, "where your camera is looking", amount, growth, alive, setoOrBigBo);
 }
+
+/* ---- T-1492 (decision 1920; the approved page build/pages/fallen-remove-mockup.html): REMOVE, its box and its lines ----
+   REMOVE sits in the middle of the bottom row and acts on the selected row; its box is BRING BACK's box with these words. */
+const char* const kRemoveCaption = "REMOVE";
+const char* const kRemoveBoxTitle = "REMOVE";
+const char* const kRemoveBoxConfirm = "REMOVE";
+/* the box's text; a named (unique) character gets a further line */
+inline std::string RemoveBoxText(const std::string& name, int unique)
+{
+    std::string t = "Remove " + name + " from the list? You will not be able to bring " + name + " back. Their body and gear stay where they fell.";
+    if (unique) t += "\n" + name + " stays dead in this world.";
+    return t;
+}
+inline std::string RemovedLine(const std::string& name) { return name + " was removed from the list."; }
+inline std::string RemoveFailedLine(const std::string& name) { return "Couldn't reach the world. " + name + " is still on the list."; }
+const int kRemNone = 0, kRemDone = 1, kRemFailed = 2;   /* the caption a remove's answer leaves */
 
 /* ---- while it happens, after, and the refusals ---- */
 inline std::string ProgressLine(const std::string& name) { return "Bringing " + name + " back..."; }
@@ -461,6 +479,8 @@ const int kCapSelect = 1;    /* SelectLine() */
 const int kCapRefusal = 2;   /* RefusalWords(refusal, ...) */
 const int kCapBusy = 3;      /* ProgressLine() */
 const int kCapCamera = 4;    /* CameraRoadLine() */
+const int kCapRemoved = 5;   /* RemovedLine() - T-1492 */
+const int kCapRemoveFailed = 6;   /* RemoveFailedLine() - T-1492 */
 struct ViewIn
 {
     int on, rows, selected, mates, busy, note;   /* note: the refusal the last press left (kRefNone none) */
@@ -469,14 +489,17 @@ struct ViewIn
     int boxUp;                                    /* the confirm box is open */
     int cameraRoad;                               /* no living character of this player: the camera road (CameraRoadOffered) */
     int atLimit;                                  /* 1: the faction is at the game's character limit (AtCharacterLimit) */
-    ViewIn() : on(0), rows(0), selected(0), mates(0), busy(0), note(kRefNone), price(0), money(0), moneyRead(0), boxUp(0), cameraRoad(0), atLimit(0) {}
+    int removing;                                 /* T-1492: a REMOVE sent, not yet answered */
+    int removeNote;                               /* T-1492: the caption its answer left (kRemNone / kRemDone / kRemFailed) */
+    ViewIn() : on(0), rows(0), selected(0), mates(0), busy(0), note(kRefNone), price(0), money(0), moneyRead(0), boxUp(0), cameraRoad(0), atLimit(0), removing(0), removeNote(kRemNone) {}
 };
 struct View
 {
     int priceShown, emptyShown, pickShown, dropShown, pickEnabled, btnEnabled, caption, refusal;   /* pickShown: the label and the button; dropShown: the drop-down */
-    View() : priceShown(0), emptyShown(0), pickShown(0), dropShown(0), pickEnabled(0), btnEnabled(0), caption(kCapNone), refusal(kRefNone) {}
+    int removeEnabled;   /* T-1492: REMOVE lit (it shows with the button row, pickShown) */
+    View() : priceShown(0), emptyShown(0), pickShown(0), dropShown(0), pickEnabled(0), btnEnabled(0), caption(kCapNone), refusal(kRefNone), removeEnabled(0) {}
 };
-inline View ViewFor(const ViewIn& in)
+inline View ViewForBringBack(const ViewIn& in)
 {
     View v;
     v.priceShown = in.on ? 1 : 0;
@@ -497,16 +520,47 @@ inline View ViewFor(const ViewIn& in)
     else if (in.cameraRoad) v.caption = kCapCamera;
     return v;
 }
+/* T-1492: REMOVE is lit while a row is selected and nothing waits - no bring-back running, no REMOVE unanswered, no box up.
+   It does not ask for the price, the purse, a squadmate, the limit or the host's option (removing frees nothing and costs
+   nothing). A remove's answer is said on the caption line until the selection changes or another press. */
+inline View ViewFor(const ViewIn& in)
+{
+    View v = ViewForBringBack(in);
+    v.removeEnabled = (in.selected && !in.busy && !in.removing && !in.boxUp) ? 1 : 0;
+    if (in.removeNote == kRemDone) { v.caption = kCapRemoved; v.refusal = kRefNone; }
+    else if (in.removeNote == kRemFailed) { v.caption = kCapRemoveFailed; v.refusal = kRefNone; }
+    return v;
+}
 
-/* ---- the TEST lever: `resurrect tab open | select <row> | mate <i> | press | confirm | cancel | report` ---- */
+/* ---- the TEST lever: `resurrect tab open | select <row> | mate <i> | press | confirm | cancel | report | remove <row|uid>` ----
+   remove <row|uid> (T-1492): a number below the list's row count is a row, else a row's uid; the row is selected, REMOVE pressed
+   and the box's REMOVE confirmed, each as a click would. */
 const int kLeverBad = 0, kLeverOpen = 1, kLeverSelect = 2, kLeverMate = 3, kLeverPress = 4, kLeverConfirm = 5, kLeverCancel = 6, kLeverReport = 7;
-struct Lever { int kind; int n; Lever() : kind(kLeverBad), n(-1) {} };
+const int kLeverRemove = 8;
+struct Lever { int kind; int n; unsigned int u; Lever() : kind(kLeverBad), n(-1), u(0) {} };
+/* the row a `remove <v>` names: v as a row index when below rows, else the row whose uid is v; -1 none */
+inline int LeverRemoveRow(unsigned int v, const std::vector<unsigned int>& uids)
+{
+    if (v < uids.size()) return (int)v;
+    for (size_t i = 0; i < uids.size(); ++i) if (uids[i] == v && v != 0) return (int)i;
+    return -1;
+}
 inline Lever ParseLever(const std::string& args)
 {
     std::istringstream is(args);
     std::string w, extra;
     Lever l;
     if (!(is >> w)) { l.kind = kLeverReport; return l; }
+    if (w == "remove")
+    {
+        std::string v;
+        if (!(is >> v) || (is >> extra) || v.empty() || v.size() > 10) return l;
+        unsigned long long x = 0;
+        for (size_t i = 0; i < v.size(); ++i) { if (v[i] < '0' || v[i] > '9') return l; x = x * 10 + (unsigned long long)(v[i] - '0'); }
+        if (x > 0xFFFFFFFFull) return l;
+        l.kind = kLeverRemove; l.u = (unsigned int)x;
+        return l;
+    }
     if (w == "select" || w == "mate")
     {
         int n = -1;

@@ -550,6 +550,47 @@ inline std::string WorldTxtRenamed(const std::string& text, const std::string& n
     const std::string::size_type tab = line.find('\t', 3);   /* WorldTxtParse: "v1<TAB><name><TAB><created>", and a name holds no tab */
     return "v1\t" + newName + line.substr(tab) + (end == std::string::npos ? std::string() : text.substr(end));
 }
+/* T-1505: RENAME WORLD'S NAME CHECK - NEW WORLD's rules (WorldNameOk) and its one-folder-per-name rule. curName = the picked world's name
+   as world.txt holds it; others = every OTHER listed world's name. kRenameSame = the name exactly as it is: nothing to do. kRenameBad =
+   not a world name (*why = WorldNameOk's words). kRenameTaken = another world has that name, capital letters ignored (*takenAt = its
+   index in others). kRenameCaseOnly = only capital letters differ: the folder (the name lower-cased) keeps its name, only world.txt
+   line 1 changes. kRenameOk = a new folder name. */
+/* T-1505 fold: A RENAME THAT STOPPED HALF-WAY (store_main.cpp KeepRenameWorld: world.txt line 1 given the new name, the folder not yet
+   renamed): a world folder whose world.txt names a world that is not this folder while no folder for that name is there (folders =
+   every folder in the worlds top, as listed). Never a reset's or an import's own folder - <world>.resetting, <world>.importing,
+   <world>.before-import-<time> (worldreset::kResetStagingSuffix, worldkeep) - nor a folder with a reset stage beside it (the reset's own
+   half-way, which ResetFinishStaging finishes). *newName = the name its world.txt holds: --rename-world on this folder finishes it. */
+inline bool WorldRenameUnfinished(const std::string& folder, const std::string& worldTxt, const std::vector<std::string>& folders,
+                                  std::string* newName)
+{
+    std::string name;
+    if (!WorldTxtParse(worldTxt, &name, 0) || !WorldNameOk(folder, 0) || WorldNamesCollide(name, folder)) return false;
+    const std::string lf = coopcfg::CfgLower(folder), want = WorldFolderName(name);
+    const char* const stages[2] = { ".resetting", ".importing" };
+    for (int k = 0; k < 2; ++k)
+    {
+        const std::string s(stages[k]);
+        if (lf.size() > s.size() && lf.compare(lf.size() - s.size(), s.size(), s) == 0) return false;
+    }
+    if (lf.find(".before-import-") != std::string::npos) return false;
+    for (size_t i = 0; i < folders.size(); ++i)
+    {
+        const std::string o = coopcfg::CfgLower(folders[i]);
+        if (o == want || o == lf + ".resetting") return false;
+    }
+    if (newName != 0) *newName = name;
+    return true;
+}
+enum WorldRenameVerdict { kRenameOk = 0, kRenameSame = 1, kRenameBad = 2, kRenameTaken = 3, kRenameCaseOnly = 4 };
+inline int WorldRenameCheck(const std::string& curName, const std::string& newName, const std::vector<std::string>& others, std::string* why,
+                            size_t* takenAt)
+{
+    if (newName == curName) return kRenameSame;
+    if (!WorldNameOk(newName, why)) return kRenameBad;
+    for (size_t i = 0; i < others.size(); ++i)
+        if (WorldNamesCollide(others[i], newName)) { if (takenAt != 0) *takenAt = i; return kRenameTaken; }
+    return WorldNamesCollide(curName, newName) ? kRenameCaseOnly : kRenameOk;
+}
 /* THE CREATION TIME A NEW WORLD ID CARRIES, and whether the id is upgraded. No world.txt: the oldest record file's time when the folder
    already holds records (a world older than this start - upgraded), else now (born). A world.txt from before ids: its line-1 created
    time, or the oldest record's when that is earlier (a migrated folder's line 1 can postdate its records) - upgraded. 0 = unknown. */
@@ -631,6 +672,21 @@ inline std::string JoinedDirIn(const std::string& joinedTop, const std::string& 
     std::string top(joinedTop);
     if (top[top.size() - 1] == '\\' || top[top.size() - 1] == '/') top.erase(top.size() - 1);
     return top + "\\" + JoinedFolderName(worldName, worldId);
+}
+/* T-1505: A JOINED FOLDER OF THIS WORLD UNDER ANY NAME. A world its host renamed (RENAME WORLD) keeps its id, but a joining game's
+   folder keeps the name it was made under: <name>~<8 hex of the id>. True when folder is one of those for worldId, *name = its name
+   part (lower-cased, as every joined folder is). The 8 hex alone could be another world's: JoinedDirChosen uses such a folder only
+   when its kept record table names the FULL id (JoinedFolderPick). */
+inline bool JoinedFolderIdBase(const std::string& folder, const std::string& worldId, std::string* name)
+{
+    const std::string hex = WorldIdHex(worldId);
+    if (hex.empty() || folder.size() < hex.size() + 2) return false;
+    const std::string::size_type cut = folder.size() - hex.size() - 1;
+    if (folder[cut] != '~' || coopcfg::CfgLower(folder.substr(cut + 1)) != hex) return false;
+    const std::string base = folder.substr(0, cut);
+    if (!WorldNameOk(base, 0)) return false;
+    if (name != 0) *name = base;
+    return true;
 }
 /* T-1390 (design B): A JOINED WORLD'S KEPT COPY UNDER AN EARLIER NAME OF THE WORLD. A world keeps its id when its name changes (RESET
    WORLD renames the world as it was "<name> - before reset <n>", worldreset.h), but a joining game's folder is named

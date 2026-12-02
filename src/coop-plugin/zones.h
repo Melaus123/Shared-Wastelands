@@ -95,6 +95,9 @@ void ZonesInitLocks();
 /* T-1442 step 1b (F1421): the area update hook 0xA0A960 (preload, main thread; logs its state) and the unload hook's mark (items.cpp
    detour_zoneDeactivate, ANY THREAD - two interlocked writes): the area report is owed and ZonesTick sends it at its next run */
 void InstallZonesAreaUpdate();
+/* T-1008 (owner 1971 road b): the squad keep check hook 0x4FEBD0 (preload, main thread; logs its state) - a stand-in squad standing in its own
+   loaded area is kept at an area side this game has not loaded (zones.cpp detour_SquadKeepCheck) */
+void InstallSquadKeepCheck();
 void ZonesAreaUnloadBegin();   /* fold 1b-3: at the unload hook's entry - the event (unnamed outside the area update) and the unload in flight */
 void ZonesAreaUnloadEnd();     /* fold 1b-3: at the unload hook's return (both arms' __finally) */
 /* P6j (verify-p6c HIGH-2): MAIN THREAD - the notebook process's player-sector table and its clock, dropped. Called
@@ -131,6 +134,8 @@ int  HostHoldsSectorTS(const Sector& s);
 int  OtherLoadedTS(const Sector& s);      /* T215: any thread; 1 another game has this area LOADED, 0 not, -1 no fresh relay map */
 int  HeldByOtherTS(const Sector& s);      /* decision 31(b): any thread, either side; 1 held by another player, 0 not, -1 no fresh map */   // P4b: any thread; 1 held by the host, 0 not, -1 no fresh map (client side)
 int  MineHeldTS(const Sector& s);         /* decision 35: any thread; 1 = I hold this area myself, 0 = I do not, -1 = no fresh map */
+void ZonesKeepLentForget(void* platoon);   /* T-1356 review fold 4: a lent copy's row in the keep-check hook's move table goes (its copy destroyed). MAIN THREAD */
+void ZonesKeepLentForgetAll(const char* why);   /* T-1356 review fold 4: the whole move table goes (world teardown, session end). MAIN THREAD */
 void ZonesSlotsSeenReset(const char* why);   /* review-recruit3 5b: forget the slots seen (world teardown, a new notebook link); any thread */
 int  ZonesSlotsSeen();   /* recruit3: player slots seen in this world (the relay's sector table, sticky, plus my own slot); any thread */
 std::string RecruitListCommand(const std::string& arg);   /* recruit3 `recruitlist <x> <z> <r>`: read-only, loaded characters near a point by faction; MAIN THREAD */
@@ -226,5 +231,7 @@ int  HolderLoadedTS(const Sector& s);   /* T-1261 fold (review LOW 4): ANY THREA
 int  SlotMapLoadedTS(const Sector& s, int slot);   /* inv4 fold: ANY THREAD - `slot`'s bit in the notebook's effective loaded map; 1 / 0 / -1 no fresh map */
 int  AreaSquadViewTS(const Sector& s, int* holderOut, int* slots, int* bits, int cap, int* nOut, int* sideBits = 0);   /* T-650 fold 1 (review L1): ANY THREAD - ONE locked read of the area's holder and every seated slot's loaded bit; 1 fresh, 0 not, -1 off the grid. sideBits (cap * 4, may be 0) = each row's bit in the W, E, S, N side neighbours (off the grid = 1) */
 double MyMapLoadedSinceTS(const Sector& s);       /* inv4 fold: ANY THREAD - when my bit appeared in that cell (0 = clear) */
+int ZonesSendLoadingMark();   /* T-1547: MAIN THREAD - one AREAS with the loading mark now (the last report's list); 1 sent, 0 nothing to build on, -1 send failed */
+int ZonesLoadField();   /* T-1550: MAIN THREAD - the zone manager's loading field (0 not loading, 1..5 a load's steps; -1 unreadable) */
 
 } // namespace coop

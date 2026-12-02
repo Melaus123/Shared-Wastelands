@@ -5,6 +5,7 @@
 // on the main thread, so there is no worker-thread path into this at all.
 
 #include "worldsync.h"
+#include "../common/uidkeep.h"   /* T-1508 fold: LoadGapCloses */
 #include "spawn.h"
 #include "../common/orphanpurge.h"   /* P97 (p97-announce): AnnounceArea - the announce sweep's area answer, a pure function */
 #include "zones.h"   // M-A step 2: OtherHasSector - announce only into sectors the peer holds
@@ -49,7 +50,17 @@
 #include <locale>
 #include <cmath>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlAnnOwnSpotLines;   /* [P033] announce own spot */
+static swlogbudget::Gate s_rlAnnUnshownLines;   /* [WORLD] shown to slot */
+static swlogbudget::Gate s_rlCatchupOriginLines;   /* [P033] catch-up own spot */
+static swlogbudget::Gate s_rlGivenRemakeLogged;   /* [P033] sweep */
+static swlogbudget::Gate s_rlUnloadSentWhy;   /* [M1] - */
+
 namespace coop { bool DestroyLocalObject(void* obj); }   /* T-1318 a4 fold 1: worldgen.cpp (worldgen.h) - the mod's own destroy of one object */
+namespace coop { bool UidKeepWaitedOn(const void* c); }   /* T-1429 s17: spawn.cpp - a body waiting for the writer register's answer before it gets a uid */
 namespace coop { void TraderSpawnNoteAdopted(unsigned int uid, ::Character* c); }   /* T-1416 TEST-ONLY: items.cpp - the traderspawn squad form names a member when this sweep gives it its uid */
 namespace coop {
 
@@ -139,6 +150,8 @@ bool g_sweepComplete = false;
 static long long g_sweepOwnAdopted = 0;        /* this game's own player-faction characters the sweep adopted (REPORT) */
 static long long g_sweepWorldAdopted = 0;      /* every other character the sweep adopted (REPORT) */
 static long long g_sweepOwnThisLoad = 0;       /* the same two, this world load only: the once-per-load line's counts */
+static bool g_loadGapClosed = false;   /* T-1508 fold: the load gap - open until the first world of the process is up (WorldsyncLoadGapClosed, below at the teardown) */
+static long long g_loadGapCloses = 0;
 static long long g_sweepWorldThisLoad = 0;
 static bool g_sweepLoadLogged = false;         /* that line was written for this world load */
 bool g_refusedClient = false;   // host-only guard, reported once
@@ -479,11 +492,11 @@ static void GivenRemakeDrain()
         if (step != coopsquad::kGrDestroy) { ++g_givenRemakeNotWoke; continue; }
         const bool ok = DestroyLocalObject((void*)live[i]);
         if (ok) ++g_givenRemakeRemoved; else ++g_givenRemakeFailed;
-        if (g_givenRemakeLogged < 20)
+        if (const int sw_qd = QuietLogDecide(&s_rlGivenRemakeLogged, "[P033] sweep", 0, 0))
         {
             ++g_givenRemakeLogged;
-            DebugLog(std::string("[P033] sweep: a re-made body of a squad woken here with given people, whose own hand is GIVEN (another game runs the person), ") + (ok ? "REMOVED" : "NOT removed (no world / hook)")
-                     + " - no person shown on two games (T-1318 a4 fold 1; givenRemake removed=" + S(g_givenRemakeRemoved) + " failed=" + S(g_givenRemakeFailed) + "; the first 20)");
+            RateLogOut(sw_qd, std::string("[P033] sweep: a re-made body of a squad woken here with given people, whose own hand is GIVEN (another game runs the person), ") + (ok ? "REMOVED" : "NOT removed (no world / hook)")
+                     + " - no person shown on two games (T-1318 a4 fold 1; givenRemake removed=" + S(g_givenRemakeRemoved) + " failed=" + S(g_givenRemakeFailed) + ")");
         }
     }
 }
@@ -592,6 +605,15 @@ static void RetireWithdrawNote(unsigned int uid, int ev)
     else it->second = next;
 }
 
+/* T-1429 s17: a uid adopted again for a new body (spawn.cpp AdoptExisting, from its squad's record): a withdrawal still owed for its old
+   body would withdraw the new one, and a hold for the old body's hand-over is void. MAIN THREAD. */
+void WorldsyncUidRevived(unsigned int uid)
+{
+    if (uid == 0) return;
+    g_retireWithdraw.erase(uid);
+    g_annHeld.erase(uid);
+}
+
 /* The GAUGE, not a total: how many uids are owed a withdrawal right now. */
 static long long RetireWithdrawPending()
 {
@@ -608,7 +630,7 @@ static void UnloadSentNote(unsigned int uid, int why)
 {
     static const char* const kWhy[kUnloadWhyCount] = { "put-away", "reloaded", "held-settled", "retire", "announce" };
     if (why < 0 || why >= kUnloadWhyCount) why = kUnloadWhyPutAway;
-    if (g_unloadSentWhy[why]++ < 20) DebugLog("[M1] -> UNLOAD uid=" + S(uid) + " why=" + kWhy[why] + " (the first 20 of each why are logged, the rest counted in unloadSent)");
+    if (const int sw_qd = (g_unloadSentWhy[why]++, QuietLogDecide(&s_rlUnloadSentWhy, "[M1] -", (unsigned long long)(uid), SW_UIDKEY))) RateLogOut(sw_qd, "[M1] -> UNLOAD uid=" + S(uid) + " why=" + kWhy[why] + "");
 }
 
 /* THE DRAIN.  No event the drain applies can return kAbsent, so no entry is erased here and mutating
@@ -682,16 +704,21 @@ bool AnnouncedToPeer(unsigned int uid)
 /* A copy of a character that is not standing lies down only when its owner's STATE reaches it: the SPAWN's knocked-out word
    holds its looks but does not lay it down, and it covers only unconscious or a running wake clock (one playing dead, crippled
    or staying low reads ko=0 there). So the SPAWN of a character whose pose is not NORMAL (PoseState 0), or whose SPAWN word
-   says knocked out or dead, is followed by its STATE at once instead of at its turn in the periodic refresh (a dead copy's kill
+   says knocked out or dead, or that carries someone, is followed by its STATE at once instead of at its turn in the periodic refresh (a dead copy's kill
    from that STATE still waits for its first look: ApplyOwnerDeath holds while SpawnDeathLookWanted). Called after
    g_announced[uid] = 1: StatePush sends only for an announced character. MAIN THREAD. */
 static long long g_downStatePushed = 0;
+static long long g_carryStatePushed = 0;   /* of those: sent because the character carries someone (its STATE names the body) */
 static void PushStateIfDown(unsigned int uid, ::Character* c)
 {
     if (c == 0) return;
     const bool down = (int)c->poseState() != 0
                    || (SpawnOwnerFlags(c) & (coopspawn::kSpawnFlagKo | coopspawn::kSpawnFlagDead)) != 0;
-    if (down && StatePush(uid)) ++g_downStatePushed;
+    /* a carrier's STATE names the body it carries, and the other game re-applies a carry only from a STATE: a copy remade while
+       its owner still carries would otherwise lie on the ground until the carrier's turn in the periodic refresh, which can come
+       after the copy is withdrawn again */
+    const bool carrying = !down && CarryingUidOf(uid) != 0;
+    if ((down || carrying) && StatePush(uid)) { ++g_downStatePushed; if (carrying) ++g_carryStatePushed; }
 }
 
 // E9 - called from spawn.cpp's NotifyDespawn on an unload-destroy, while the uid is still in hand. Deliberately
@@ -964,7 +991,7 @@ static int AnnounceJudgeSpot(::Character* c, unsigned int uid, const Ogre::Vecto
     const int ch = cooplive::AnnounceSpotChoice(ownRoad, atOrigin, sqRead);
     if (ch == cooplive::kAnnSpotSquad) { judge->x = sqx; judge->z = sqz; ++g_annOwnSpotSquad; }
     else if (ch == cooplive::kAnnSpotKeep) ++g_annOwnSpotKept;
-    if (ch != cooplive::kAnnSpotOwn && g_annOwnSpotLines < kAnnOwnSpotLinesMax)
+    if (ch != cooplive::kAnnSpotOwn && QuietLogPass(&s_rlAnnOwnSpotLines, "[P033] announce own spot", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_annOwnSpotLines;
         int builtWhy = -1;
@@ -1142,14 +1169,60 @@ static void AnnUnshownNote(unsigned int uid, ::Character* c, bool shown, bool he
     if (shown) g_annUnshown.erase(it);
     else if (why == said || (DWORD)(now - it->second.sinceMs) < kAnnUnshownSayMs) return;
     else it->second.saidWhy = why;
-    if ((shown && said < 0) || g_annUnshownLines >= kAnnUnshownLinesMax) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((shown && said < 0) || (sw_qd = QuietLogDecide(&s_rlAnnUnshownLines, "[WORLD] shown to slot", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_annUnshownLines;
     std::string name;
     if (!NameOf(c, &name)) name = "?";
     if (name.size() > 40) name.resize(40);
-    if (shown) { DebugLog("[WORLD] shown to slot " + slots + ": '" + name + "' uid=" + S((long long)uid)); return; }
-    DebugLog("[WORLD] not shown to slot " + slots + ": '" + name + "' uid=" + S((long long)uid) + " why="
+    if (shown) { RateLogOut(sw_qd, "[WORLD] shown to slot " + slots + ": '" + name + "' uid=" + S((long long)uid)); return; }
+    RateLogOut(sw_qd, "[WORLD] not shown to slot " + slots + ": '" + name + "' uid=" + S((long long)uid) + " why="
              + (why == 0 ? "no other game has this area loaded" : why == 1 ? "this game has not loaded this area" : "its announce has not gone out yet"));
+}
+
+/* T-1520 (carryhand.h CarrierHold): a character this game runs kept announced because it carries another game's PLAYER character (never
+   handed over) - one start line per hold, one end line with its reason. g_playerCarryHolding: the carrier uids held now. MAIN THREAD. */
+static std::set<unsigned int> g_playerCarryHolding;
+static long long g_playerCarryHoldStarts = 0, g_playerCarryHoldEnds = 0;
+static void PlayerCarryHoldLine(const std::string& s)
+{   /* about 5 lines a minute per carrier (every caller names "carrier uid=") */
+    static swlogbudget::Gate s_qPlayerCarryHold;
+    char kt[32];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "carrier uid=", kt, sizeof(kt));
+    SW_RATELOG(s_qPlayerCarryHold, "[CARRYHAND] player carry hold", k, kt[0] != 0 ? kt : (const char*)0, s);
+}
+static void PlayerCarryHoldNote(unsigned int carrier, unsigned int body)
+{
+    if (!g_playerCarryHolding.insert(carrier).second) return;
+    ++g_playerCarryHoldStarts;
+    PlayerCarryHoldLine("[CARRYHAND] player carry hold carrier uid=" + S((long long)carrier) + " body uid=" + S((long long)body) + " (run by slot " + S((long long)net::OwnerSlotOf(body))
+                        + ") - this game's pass would withdraw the carrier, but it carries another game's player character (never handed over): it stays announced while that game is linked (playerCarryHoldStarts "
+                        + S(g_playerCarryHoldStarts) + ")");
+}
+/* after the pass: a held carrier the pass judged without holding it, no longer this game's, or gone here ends, its reason read live;
+   one the pass did not judge this time stays held. judged: held carriers the pass judged -> its rule (cooplive::kAnn*); heldNow: held again */
+static void PlayerCarryHoldSweep(const std::map<unsigned int, int>& judged, const std::set<unsigned int>& heldNow)
+{
+    for (std::set<unsigned int>::iterator h = g_playerCarryHolding.begin(); h != g_playerCarryHolding.end(); )
+    {
+        const unsigned int uid = *h;
+        if (heldNow.find(uid) != heldNow.end()) { ++h; continue; }
+        const bool mine = net::IsUidMine(uid);
+        const bool here = FindSpawned(uid) != 0;
+        const std::map<unsigned int, int>::const_iterator j = judged.find(uid);
+        if (mine && here && j == judged.end()) { ++h; continue; }
+        const unsigned int body = (mine && here) ? CarryingUidOf(uid) : 0u;
+        const char* why = !mine ? "the carrier is no longer this game's"
+                        : (!here ? "the carrier is gone here"
+                        : (body == 0 ? "it carries nothing now (the carry ended)"
+                        : (net::OwnerSlotOf(body) < 0 ? "the body's game is gone"
+                        : (j->second != cooplive::kAnnUnload ? "the pass no longer withdraws it (another game reports its area)"
+                        : "the hold no longer applies (the body no longer reads as another game's player character, or its squad's hand-over decides the withdrawal)"))));
+        ++g_playerCarryHoldEnds;
+        PlayerCarryHoldLine("[CARRYHAND] player carry hold ENDS carrier uid=" + S((long long)uid) + " - " + std::string(why)
+                            + " (playerCarryHoldStarts " + S(g_playerCarryHoldStarts) + " playerCarryHoldEnds " + S(g_playerCarryHoldEnds) + ")");
+        g_playerCarryHolding.erase(h++);
+    }
 }
 
 static void AnnouncePass()
@@ -1168,6 +1241,8 @@ static void AnnouncePass()
        is NO live source of who has which area loaded. The pass then neither withdraws nor re-announces anything: it
        returns here and each frozen pass is counted announceStale; the W1-b effective map is carried unchanged; the
        writer ladder answers NO-ANSWER for anything it cannot decide without the notebook. */
+    std::map<unsigned int, int> judged;   /* T-1520: carriers held for a player's character the pass judged -> its rule */
+    std::set<unsigned int> heldNow;        /* T-1520: those held again this pass */
     for (int i = 0; i < g_adoptedCount; ++i)
     {
         const unsigned int uid = g_adoptedRows[i].uid;
@@ -1223,15 +1298,21 @@ static void AnnouncePass()
         AnnUnshownNote(uid, c, state == 1, held, mineLoaded);   /* T-1055: the release log's not shown / shown line (log only) */
         /* T-1467 (owner 1864 a; src/common/carryhand.h CarrierHold): a character this game runs that carries a body another game runs is not
            withdrawn - its UNLOAD waits for the body's hand-over. Read live here, from what it carries now; the hold ends only on events: the body
-           handed here (then this game's own), this game refusing the hand-over, the carry's end, or the body's game gone (its copy goes) */
+           handed here (then this game's own), this game refusing the hand-over, the carry's end, or the body's game gone (its copy goes).
+           T-1520: a body that is another game's PLAYER character is never handed over, so its carrier stays announced while that game is
+           linked; that hold ends when the pass no longer says withdraw (the body's game reports the area), the carry ends, or the body's
+           game is gone (PlayerCarryHoldSweep logs the end). An unread body: no hold, as before */
+        if (g_playerCarryHolding.find(uid) != g_playerCarryHolding.end()) judged[uid] = ann;
         if (ann == cooplive::kAnnUnload && !ReleasePendingHas(uid))
         {
             const unsigned int carried = CarryingUidOf(uid);
+            const int bodyPlayers = carried != 0 ? CarryBodyIsPlayers(carried) : 0;   /* 1 a player's, 0 not, -1 unread */
             if (carryhand::CarrierHold(1, carried, (carried != 0 && net::IsUidMine(carried)) ? 1 : 0, carried != 0 ? net::OwnerSlotOf(carried) : -1,
-                                       HandoffCarryRefusedHere(carried, uid), carried != 0 && CarryBodyIsPlayers(carried) != 0 ? 1 : 0) != 0)
+                                       HandoffCarryRefusedHere(carried, uid), bodyPlayers) != 0)
             {
                 if (it == g_announced.end()) g_announced[uid] = 1;   /* stays marked announced: its UNLOAD goes once the hold ends */
-                HandoffCarryHoldNote(uid, carried);
+                if (bodyPlayers == 1) { heldNow.insert(uid); PlayerCarryHoldNote(uid, carried); }
+                else HandoffCarryHoldNote(uid, carried);
                 continue;
             }
         }
@@ -1259,6 +1340,7 @@ static void AnnouncePass()
             if (net::SendSpawn(uid, gd->name, pos.x, pos.y, pos.z, WireFactionName(f, true), false, c)) { WatchLocalRoll(uid); g_announced[uid] = 1; ++g_reannouncedOnReload; PushStateIfDown(uid, c); }
         }
     }
+    PlayerCarryHoldSweep(judged, heldNow);   /* T-1520: the player carry holds that ended this pass */
 }
 
 /* stand1 fold (review-stand1 1d): this game's slot has just arrived - every row goes again through the link-up edge's own path; a
@@ -1761,6 +1843,16 @@ void WorldSyncTick()
                 }
                 g_skippedTooFar = tooFar;
             }
+            /* T-1508 fold: the load gap closes at the first pass with nothing left while a world is up and no load runs; the SPAWNs held in
+               it are asked again (each such pass, while any is held - a body that waited for its uid has either taken it or minted its own) */
+            if (uidkeep::LoadGapCloses(EngineWritesBlocked() ? 0 : 1, 1, g_loadGapClosed ? 1 : 0) == 1)
+            {
+                g_loadGapClosed = true; ++g_loadGapCloses;
+                static swlogbudget::Gate s_qGapClosed;
+                SW_RATELOG(s_qGapClosed, "[WORLDSYNC] load gap closed", 0, 0, "[WORLDSYNC] load gap closed: a world is up, no load runs and this sweep found nothing left to adopt (own "
+                           + S(g_sweepOwnThisLoad) + ", world " + S(g_sweepWorldThisLoad) + " this load) - another game's SPAWN may release a person this game ran once (loadGapCloses=" + S(g_loadGapCloses) + ")");
+            }
+            if (g_loadGapClosed) net::UidKeepHeldSpawnRetry();
             // Nothing left. Say so ONCE - a sweep that has finished and one that never started
             // look identical in a log otherwise, and this runs every tick.
             if (!g_sweepComplete)
@@ -1796,6 +1888,7 @@ void WorldSyncTick()
            (both counted in AllocateUid). No other character can be adopted this tick either; `best` is not marked, the sweep
            is not called complete, and a later tick retries it. */
         if (uid == 0 && noUid) return;
+        if (uid == 0 && !tablesFull && UidKeepWaitedOn(best)) { refusedThisTick[(const void*)best] = 1; continue; }   /* T-1429 s17: waits for the writer register's answer - not picked again this tick */
         if (uid == 0 && !tablesFull)
         {
             // "Already ours", or a retired entry that was restored because the character came back.
@@ -2237,7 +2330,8 @@ void ReportWorldSync()
              + " retireWithdraw[pending,sent,deferredLinkDown,cancelledByRestore,notAnnounced]="
              + S(RetireWithdrawPending()) + "," + S(g_rwSent) + "," + S(g_rwDeferredLinkDown) + ","
              + S(g_rwCancelledByRestore) + "," + S(g_rwNotAnnounced) + " rwNotMine=" + S(g_rwNotMine)
-             + " downStatePushed=" + S(g_downStatePushed)   /* STATEs sent right after the SPAWN of a character that is not standing */
+             + " downStatePushed=" + S(g_downStatePushed)   /* STATEs sent right after the SPAWN of a character that is not standing or carries someone */
+             + " carryStatePushed=" + S(g_carryStatePushed)   /* of those: for a carrier, so the other game's remade copy picks its body up again */
              + " | radius=" + F1(g_adoptRadius)
              // F302 - the SOURCE by name, not a bool. DEFAULT-unlimited is the compiled-in default
              // (0 = unlimited, decision 36) and says so; "client-viewDistance" is the only correct
@@ -2307,10 +2401,17 @@ void WorldsyncWorldTeardown()
     g_retireWithdraw.clear();
     g_sweepAdoptGen.clear();   /* inv7e2: the world these adoptions came from is gone */
     g_sweepOwnThisLoad = 0; g_sweepWorldThisLoad = 0; g_sweepLoadLogged = false;   /* the sweep's line is once per world load */
+    g_loadGapClosed = false;   /* T-1508 fold: the load gap opens - no release until the next world is up and swept */
+    net::UidKeepHeldForget("the world teardown");   /* T-1508 fold: the CONTEXTs and SPAWNs held for the world that is going */
 
     SW_DEVLOG("[P033] world teardown: forgot " + S((long long)rows)
              + " adopted liveness rows and " + S((long long)announced) + " announce marks");
 }
+/* T-1508 fold (spawn.cpp UidKeepLoadReRegistered): THE LOAD GAP. Open from the process start and from each world teardown (a person this
+   game runs has no body until the sweep re-registers it); closed at the first sweep pass that finds nothing left to adopt while a world is
+   up and no load runs (uidkeep::LoadGapCloses over !EngineWritesBlocked()) - a save load, a new game, a new-game join, the first world.
+   MAIN THREAD. */
+bool WorldsyncLoadGapClosed() { return g_loadGapClosed; }
 
 int AreaKeyAt(float x, float z) { const Sector s = SectorOf(x, z); return cooplive::AreaKey(s.x, s.y); }
 /* A character's area is read only from a checked body. Character::worldPosition goes through the AnimationClass at
@@ -2382,10 +2483,10 @@ static bool CatchupCharReads(unsigned int uid, ::Character** c, Ogre::Vector3* p
     if (cooplive::CatchupSpotUsable(1, atOrigin) == 0)
     {
         ++g_catchupOriginHeld;
-        if (g_catchupOriginLines < kCatchupOriginLinesMax)
+        if (const int sw_qd = QuietLogDecide(&s_rlCatchupOriginLines, "[P033] catch-up own spot", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_catchupOriginLines;
-            DebugLog("[P033] catch-up own spot at the world origin uid=" + S((long long)uid) + " - not sent this round, nothing withdrawn (F-T2357-ORIGINSPOT) (#"
+            RateLogOut(sw_qd, "[P033] catch-up own spot at the world origin uid=" + S((long long)uid) + " - not sent this round, nothing withdrawn (F-T2357-ORIGINSPOT) (#"
                      + S(g_catchupOriginLines) + "/" + S(kCatchupOriginLinesMax) + ")");
         }
         return false;

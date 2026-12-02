@@ -39,6 +39,21 @@
 #include <vector>
 #include <set>   /* par24 */
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlEvLines;   /* [REL] ev line */
+static swlogbudget::Gate s_rlP083Lines;   /* [REL] P083 ev */
+static swlogbudget::Gate s_rlRefusedNotSender;   /* [REL] REFUSED */
+static swlogbudget::Gate s_rlRefusedOwnedHere;   /* [REL] REFUSED */
+static swlogbudget::Gate s_rlRelTeamQuiet;   /* [RELATE] their change not */
+static swlogbudget::Gate s_rlRelationsL310;   /* [REL] P081 reverted */
+static swlogbudget::Gate s_rlUnresolved;   /* [REL] unresolved */
+static swlogbudget::Gate s_rlWrAppliedLines;   /* [WREL] applied */
+static swlogbudget::Gate s_rlWrMalformed;   /* [WREL] a malformed WORLD_REL */
+static swlogbudget::Gate s_rlWrOnSession;   /* [REL] REFUSED */
+static swlogbudget::Gate s_rlWrSeedMoveLines;   /* [WREL] seed rows written */
+
 namespace coop { void TeamMarkOwn(::Faction* owner, ::Faction* other); }   /* T-546 step 5: defined with the shared standing below */
 namespace {
 unsigned long long kAffectRva = 0; static coop::AddrReg kAffectRva_reg("Affect", &kAffectRva);   /* P8h: the address table fills this. Steam_1.0.65 0x6B2B50 */
@@ -307,7 +322,7 @@ int RevertPair(::Faction* owner, ::Faction* other, bool noticed)
         P081Pair& pp = g_p081[pair];
         ++pp.n; pp.sum += d;
         if (d < 0.01f && d > -0.01f) ++pp.small;
-        else if (pp.lines < 3 && g_p081.size() <= 20)
+        else if (QuietLogPass(&s_rlRelationsL310, "[REL] P081 reverted", LogKeyOf(pair), LogKeyText(pair)) && g_p081.size() <= 20)
         {
             ++pp.lines;
             DebugLog("[REL] P081 reverted " + pair + " engine=" + S(engine.relation) + " owner=" + S(it->second.relation)
@@ -490,10 +505,11 @@ std::string P083Val(int rd, const Entry& e) { return rd == 1 ? S(e.relation) : s
 void P083Log(void* self, ::Faction* f, int ev, float mult, int rdB, const Entry& b, int rdA, const Entry& a)
 {
     if (rdB == 1 && rdA == 1 && a.relation != b.relation) ++g_p083Moved;
-    if (g_p083Lines >= 60) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlP083Lines, "[REL] P083 ev", 0, 0)) == kLogGateDrop) return;
     ++g_p083Lines;
     ::Faction* owner = OwnerOf(self);
-    DebugLog("[REL] P083 ev=" + S(ev) + " mult=" + S(mult) + " pair=" + SidOf(owner) + "->" + SidOf(f)
+    RateLogOut(sw_qd, "[REL] P083 ev=" + S(ev) + " mult=" + S(mult) + " pair=" + SidOf(owner) + "->" + SidOf(f)
              + " before=" + P083Val(rdB, b) + " after=" + P083Val(rdA, a) + " applying=" + S(g_applying ? 1 : 0));
 }
 // PROBE-END: P083
@@ -520,8 +536,8 @@ volatile LONG64 g_evCaptured = 0, g_evCapDropped = 0;
 long long g_evSent = 0, g_evNoRoad = 0, g_evDropped = 0, g_evRecv = 0, g_evApplied = 0, g_evRefused = 0, g_evDup = 0, g_evDeferred = 0,
           g_evInDropped = 0, g_evFaulted = 0;
 int g_evLines = 0;
-const int kEvLineCap = 40;
-void EvLog(const std::string& line) { if (g_evLines >= kEvLineCap) return; ++g_evLines; DebugLog(line); }
+void EvLog(const std::string& line) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlEvLines, "[REL] ev line", LogKindKey(line), 0)) == kLogGateDrop) return; ++g_evLines; RateLogOut(sw_qd, line); }
 
 /* A copy's own declareDead: a thread-local mark (TlsAlloc - the DLL is loaded after the process started), allocated at install. */
 volatile LONG g_copyDeathTls = (LONG)TLS_OUT_OF_INDEXES;
@@ -744,7 +760,7 @@ int WorldRelApplyRow(const std::string& key, const coopwrel::Row& r, bool bulk) 
         ++g_wrMovesAll;
         if (g_wrMovesN < 12) { ++g_wrMovesN; g_wrMoves += std::string(g_wrMoves.empty() ? "" : " ") + a + "->" + b + " " + (rd == 1 ? S(cur.relation) : std::string("n/a")) + "->" + S(r.relation); }
     }
-    if (!bulk && g_wrAppliedLines < 20)
+    if (!bulk && QuietLogPass(&s_rlWrAppliedLines, "[WREL] applied", 0, 0))
     {
         ++g_wrAppliedLines;
         DebugLog("[WREL] applied " + a + "->" + b + " relation " + (rd == 1 ? S(cur.relation) : std::string("n/a")) + " -> " + S(r.relation)
@@ -1075,16 +1091,16 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
                   owning = coopslot::PairOwnerSlot(coopslot::StandInIdAsSlotWire(ownerSid, me), coopslot::StandInIdAsSlotWire(otherSid, me));
         if (sender >= 0 && owning >= 0 && owning != sender)
         {
-            if (++g_refusedNotSender <= 5) DebugLog("[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' from slot " + S(sender) + ": that standing is slot " + S(owning) + "'s (M5b)");
+            if (const int sw_qd = (++g_refusedNotSender, QuietLogDecide(&s_rlRefusedNotSender, "[REL] REFUSED", 0, 0))) RateLogOut(sw_qd, "[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' from slot " + S(sender) + ": that standing is slot " + S(owning) + "'s (M5b)");
             return;
         }
     }
     ::Faction* owner = FactionOf(ownerSid); ::Faction* other = FactionOf(otherSid);
-    if (!Plaus(owner) || !Plaus(other)) { if (++g_unresolved <= 5) DebugLog("[REL] unresolved '" + ownerSid + "' -> '" + otherSid + "' (owner " + S((const void*)owner) + ", other " + S((const void*)other) + ")"); return; }
+    if (!Plaus(owner) || !Plaus(other)) { if (const int sw_qd = (++g_unresolved, QuietLogDecide(&s_rlUnresolved, "[REL] unresolved", 0, 0))) RateLogOut(sw_qd, "[REL] unresolved '" + ownerSid + "' -> '" + otherSid + "' (owner " + S((const void*)owner) + ", other " + S((const void*)other) + ")"); return; }
     /* par24: a world-vs-world pair is the NOTEBOOK's (WORLD_REL) - never taken from the session link (a pre-par24 host sent them) */
     if (WorldPair(owner, other))
     {
-        if (++g_wrOnSession <= 5) DebugLog("[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' on the session link: world-vs-world standings are the notebook's table (par24)");
+        if (const int sw_qd = (++g_wrOnSession, QuietLogDecide(&s_rlWrOnSession, "[REL] REFUSED", 0, 0))) RateLogOut(sw_qd, "[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' on the session link: world-vs-world standings are the notebook's table (par24)");
         return;
     }
     /* rel1 (2026-09-24, .modding/investigations/faction-relations.md R2): a pair THIS game owns is never written from the
@@ -1094,7 +1110,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
        counted instead. */
     if (Owned(owner, other))
     {
-        if (++g_refusedOwnedHere <= 5) DebugLog("[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "': this game owns that standing (rel1) - a remote write would overwrite it");
+        if (const int sw_qd = (++g_refusedOwnedHere, QuietLogDecide(&s_rlRefusedOwnedHere, "[REL] REFUSED", 0, 0))) RateLogOut(sw_qd, "[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "': this game owns that standing (rel1) - a remote write would overwrite it");
         return;
     }
     void* rel = RelationsOfPod(owner);
@@ -1130,7 +1146,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
         {
             ++g_relTeamQuiet;
             g_noticeBook.Quiet(key, relation, (flags & 1u) != 0);
-            if (g_relTeamQuiet <= 40) DebugLog("[RELATE] their change not shown: slot " + S(ownerSlot) + "'s side " + S(before.relation) + " -> " + S(relation)
+            if (const int sw_qd = QuietLogDecide(&s_rlRelTeamQuiet, "[RELATE] their change not", 0, 0)) RateLogOut(sw_qd, "[RELATE] their change not shown: slot " + S(ownerSlot) + "'s side " + S(before.relation) + " -> " + S(relation)
                                                + " is the team's own write (teammates, or joined / parted moments ago) (quiet " + S(g_relTeamQuiet) + ")");
         }
         else if (reason != 0 || rb != 1) g_noticeBook.Quiet(key, relation, (flags & 1u) != 0);
@@ -1138,6 +1154,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
         {
             std::string name = coop::StandInDisplayName(owner);
             if (name.empty()) name = owner->getName();
+            name = coop::TeamShownNameOfFaction(owner, name);   /* the faction name players see: the team's while that player is in one */
             const std::vector<std::string> lines = g_noticeBook.Live(key, before.relation, (before.flags & 1u) != 0, relation, (flags & 1u) != 0, name);
             for (size_t i = 0; i < lines.size(); ++i)
             {
@@ -1228,6 +1245,8 @@ std::string RelationProbe(const std::string& sid)
              + RelationPairText(me, peer, "me->peer") + RelationPairText(peer, me, "peer->me") + " (P079 read-only probe)");   /* rel3: the player pair */
     return "ok relation";
 }
+/* THE ALLY SWITCH IS ONLY THE PART OF TEAM MEMBERSHIP THAT TOUCHES STANDINGS: to players a member is IN the team's faction
+   (team.h); nothing here makes a separate faction acceptable anywhere a player can see or feel it. */
 /* ally1 (T343; user decision 2026-09-26: joining another player's faction starts with "a simple ally switch").
    THE ENGINE'S OWN ALLY TEST (FactionRelations 0x6B22E0, reached from Character::isAllyOf 0x791830 through 0x6B2460) reads the
    entry's ally FLAG (+0) first and otherwise answers ally when relation >= 50.0 (.rdata 0x1682170, Confirmed from the exe bytes).
@@ -2018,7 +2037,7 @@ void WorldRelNoteRows(const std::vector<char>& payload)
 {
     int kind = 0; std::vector<coopwrel::WireRow> in;
     if (coopwrel::Decode(payload.empty() ? 0 : &payload[0], payload.size(), &kind, &in) == 0)
-    { if (++g_wrMalformed <= 5) DebugLog("[WREL] a malformed WORLD_REL from the notebook - ignored"); return; }
+    { if (const int sw_qd = (++g_wrMalformed, QuietLogDecide(&s_rlWrMalformed, "[WREL] a malformed WORLD_REL", 0, 0))) RateLogOut(sw_qd, "[WREL] a malformed WORLD_REL from the notebook - ignored"); return; }
     for (size_t i = 0; i < in.size(); ++i)
     {
         ++g_wrRowsIn;
@@ -2061,7 +2080,7 @@ void WorldRelSafePointDrain()
             coopwrel::Table::const_iterator r = g_wr.find(*it); if (r != g_wr.end()) WorldRelCountApply(WorldRelApplyRow(r->first, r->second, g_wrPendingChange.count(*it) == 0));
         }
         g_wrPending.swap(keep); g_wrPendingChange.swap(keepChange);
-        if (g_wrMovesAll > 0 && g_wrSeedMoveLines < 5)
+        if (g_wrMovesAll > 0 && QuietLogPass(&s_rlWrSeedMoveLines, "[WREL] seed rows written", 0, 0))
         {   /* T-1383: another game's seed rows (counted, not logged per row) - the first few it moved here, capped */
             ++g_wrSeedMoveLines;
             DebugLog("[WREL] seed rows written: moved[first " + S(g_wrMovesN) + " of " + S(g_wrMovesAll) + "]=" + g_wrMoves);

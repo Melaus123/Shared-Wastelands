@@ -45,7 +45,7 @@
 
 namespace coopgrec {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries ground records and GROUND_REFUSE (format-3 records: rows and gone rows, T-1429 s16) */
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries ground records and GROUND_REFUSE (format-3 records: rows and gone rows, T-1429 s16) */
 
 
 
@@ -221,6 +221,38 @@ inline int GroundRecIdParse(const std::string& id, int* sx, int* sy)
 /* ---- validity ---- */
 inline bool GrFloatOk(float f) { return coopbag::BagFloatOk(f); }
 inline bool GrCoordOk(float f) { return GrFloatOk(f) && f > -kGrMaxCoord && f < kGrMaxCoord; }
+
+/* T-1429 (F2336): a ground item's turn - the row's rot (Ogre quaternion w, x, y, z), filled by the writer from the item's own
+   rotation (RootObject +0xB0) and handed to Item::activate when a row is laid. A turn is usable when its four numbers are numbers
+   and it is a unit quaternion (squared length within kGrTurnSlack of 1); anything else - a read fault, an all-zero turn, a record
+   written before the turn was filled (it carries the identity) - is the identity, so such a row is laid unturned, as before. */
+const double kGrTurnSlack = 0.02;
+inline int GrTurnUsable(const float* q)
+{
+    if (q == 0) return 0;
+    double n = 0.0;
+    for (int i = 0; i < 4; ++i) { if (!GrFloatOk(q[i])) return 0; n += (double)q[i] * (double)q[i]; }
+    return (n > 1.0 - kGrTurnSlack && n < 1.0 + kGrTurnSlack) ? 1 : 0;
+}
+/* the turn to write or to lay: q when have != 0 and q is usable, else the identity */
+inline void GrTurnPick(int have, const float* q, float* out)
+{
+    const int ok = (have != 0 && GrTurnUsable(q) != 0) ? 1 : 0;
+    for (int i = 0; i < 4; ++i) out[i] = ok != 0 ? q[i] : (i == 0 ? 1.0f : 0.0f);
+}
+/* 1 = q turns the item (not the identity, q or -q, within 0.001 on each number) - for the log line only */
+inline int GrTurnTurned(const float* q)
+{
+    int same = 1, flip = 1;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float id = (i == 0) ? 1.0f : 0.0f;
+        const float a = q[i] - id, b = q[i] + id;
+        if (!(a <= 0.001f && a >= -0.001f)) same = 0;
+        if (!(b <= 0.001f && b >= -0.001f)) flip = 0;
+    }
+    return (same != 0 || flip != 0) ? 0 : 1;
+}
 inline bool GrNameOk(const std::string& s)
 {
     if (s.empty() || s.size() >= (size_t)coopground::kGroundKeyCap) return false;

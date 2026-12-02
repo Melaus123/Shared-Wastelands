@@ -40,6 +40,7 @@
 #include <vector>
 #include <map>
 #include <set>
+#include "poskey.h"   /* T-1367 review fold: a building key's spot and the near match every key search allows (BoxKeyNearKey's rule) */
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -47,7 +48,7 @@
 namespace owedpop {
 
 const unsigned kMsgOwed = 63;
-const unsigned kProtocol = 177;   /* the world-server protocol that carries OWED */
+const unsigned kProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries OWED */
 
 
 
@@ -657,10 +658,20 @@ inline int AddIsDone(const DoneSet& d, unsigned kind, const std::string& key) { 
 // owed_done.txt) and the REOPEN is stored as the ADD it carries - the holder then claims and makes the row like any owed row, and a
 // later DONE made marks it filled again. Refused: GONE with the reason (ReopenRefusalWhy); the mark stays. A REOPEN for a building not
 // on the filled list is a plain ADD (nothing to lift).
-const int kReopenAccepted = 0, kReopenNotHolder = 1, kReopenTownLoss = 2, kReopenLivingHome = 3, kReopenUnknown = 4, kReopenVerdicts = 5;
-inline int ReopenDecide(int holder, int who, int lossKnown, unsigned losses, int livingHomes)
+// T-1367 (F2110 / F2115 design a, owner 1905): lived = the world server's 'people lived here' mark of the building (LivedSet): 1 = a
+// record naming the building as its group's home was stored (ever, or since its last accepted REOPEN), 0 = none, -1 = could not
+// tell (owed_lived.txt on disk and unreadable). A filled building with no mark had its residents rolled and the roll made nobody -
+// 'made, came out empty' - which a live check cannot tell from 'never made'; as in single player that roll is used up, so it is
+// refused NEVER LIVED and answered GONE has (the game keeps its repaired mark and does not ask again this session). Only a building
+// people lived in is judged as before (holder, town losses, living homes), so T-1090's refill of a building whose people left still
+// works. Owner 1908: a building filled before this update carries no mark until a record homed there is stored again - with none it
+// counts as final (refused).
+const int kReopenAccepted = 0, kReopenNotHolder = 1, kReopenTownLoss = 2, kReopenLivingHome = 3, kReopenUnknown = 4, kReopenNeverLived = 5, kReopenVerdicts = 6;
+inline int ReopenDecide(int holder, int who, int lossKnown, unsigned losses, int livingHomes, int lived)
 {
     if (who <= 0 || holder != who) return kReopenNotHolder;
+    if (lived < 0) return kReopenUnknown;
+    if (lived == 0) return kReopenNeverLived;
     if (lossKnown == 0) return kReopenUnknown;
     if (losses > 0) return kReopenTownLoss;
     if (livingHomes < 0) return kReopenUnknown;
@@ -674,12 +685,15 @@ inline const char* ReopenName(int v)
     if (v == kReopenTownLoss) return "townLoss";
     if (v == kReopenLivingHome) return "livingHome";
     if (v == kReopenUnknown) return "unknown";
+    if (v == kReopenNeverLived) return "neverLived";
     return "?";
 }
-// the GONE reason a refused verdict answers with (0 for accepted: nothing is answered GONE)
+// the GONE reason a refused verdict answers with (0 for accepted: nothing is answered GONE). NEVER LIVED answers has, the existing
+// 'already filled' answer: the game keeps its repaired mark (towngen.cpp OwedArrive), so the used-up roll is not asked for again.
 inline unsigned ReopenRefusalWhy(int v)
 {
     if (v == kReopenAccepted) return 0;
+    if (v == kReopenNeverLived) return kWhyHas;
     if (v == kReopenNotHolder) return kWhyReopenNotHolder;
     if (v == kReopenTownLoss) return kWhyReopenTownLoss;
     if (v == kReopenLivingHome) return kWhyReopenLivingHome;
@@ -693,6 +707,53 @@ inline int ReopenApply(DoneSet* d, unsigned kind, const std::string& key, int ve
     if (verdict != kReopenAccepted) return 0;
     return d->erase(TableKey(kind, key)) != 0 ? 1 : 0;
 }
+// T-1367 (F2115 design a): THE 'PEOPLE LIVED HERE' MARKS - building keys (a record's home, the residents row's key; not TableKey) for
+// which a record naming the building as its group's home was stored. Kept in owed_lived.txt, one "l1 <key>" line each, rewritten
+// whole on change and moved to the old world at a world reset, like owed_done.txt.
+// A building's key drifts slightly across a reload (a layout key's x / z tenths), so a mark answers for its building by the exact key
+// or a NEAR one - the rule the game's BoxKeyNearKey applies to homes (store.cpp ReHomeTick): the same text up to the key's last '@'
+// (record and sector), x and z within poskey::kTwinDrift tenths, the record in either sid form (poskey::SameSpotSameRecord). The exact
+// key is the fast path; a near one is looked for only among the marks sharing that text.
+typedef std::set<std::string> LivedSet;
+// the mark answering for `key`, exact or near: its iterator, or s.end()
+inline LivedSet::const_iterator LivedFind(const LivedSet& s, const std::string& key)
+{
+    const LivedSet::const_iterator ex = s.find(key);
+    if (ex != s.end()) return ex;
+    const std::string::size_type at2 = key.rfind('@');
+    if (at2 == std::string::npos || at2 == 0) return s.end();
+    const std::string prefix = key.substr(0, at2 + 1);
+    char ws[poskey::kSidRoom]; int wsx = 0, wsy = 0; long wx = 0, wz = 0;
+    if (poskey::ParseKeySpot(key.c_str(), ws, (int)sizeof ws, &wsx, &wsy, &wx, &wz) == 0) return s.end();
+    for (LivedSet::const_iterator it = s.lower_bound(prefix); it != s.end() && it->compare(0, prefix.size(), prefix) == 0; ++it)
+    {
+        char hs[poskey::kSidRoom]; int hsx = 0, hsy = 0; long hx = 0, hz = 0;
+        if (poskey::ParseKeySpot(it->c_str(), hs, (int)sizeof hs, &hsx, &hsy, &hx, &hz) == 0) continue;
+        if (poskey::SameSpotSameRecord(hs, hsx, hsy, hx, hz, ws, wsx, wsy, wx, wz, poskey::kTwinDrift) != 0) return it;
+    }
+    return s.end();
+}
+// a stored record's home marks its building: 1 = the mark is new (the file is rewritten); 0 = no home, a gone record, an unwritable
+// key, or the building already marked (by this key or a near one)
+inline int LivedNote(LivedSet* s, const std::string& home, int gone)
+{
+    if (gone != 0 || !StrOk(home) || LivedFind(*s, home) != s->end()) return 0;
+    s->insert(home);
+    return 1;
+}
+// the mark a REOPEN reads: 1 = marked (exact or near); 0 = not; -1 = not marked here and the file was on disk and unreadable at start
+// (could not tell)
+inline int LivedRead(const LivedSet& s, const std::string& key, int loadDeferred) { return LivedFind(s, key) != s.end() ? 1 : (loadDeferred != 0 ? -1 : 0); }
+// an accepted REOPEN clears the building's mark - every mark answering for its key, exact or near - so a second roll that also makes
+// nobody is final. The number of marks cleared (0 = none)
+inline int LivedClear(LivedSet* s, const std::string& key, int verdict)
+{
+    if (verdict != kReopenAccepted) return 0;
+    int n = 0;
+    for (LivedSet::const_iterator it = LivedFind(*s, key); it != s->end(); it = LivedFind(*s, key)) { s->erase(it); ++n; }
+    return n;
+}
+inline std::string LivedLineOf(const std::string& key) { return StrOk(key) ? "l1\t" + key + "\n" : std::string(); }
 // a REOPEN whose mark was lifted but whose row could not be stored (the sender's table is full): the mark goes back, because the
 // sender then makes the people itself and no row will ever report the building done. 1 = the mark was put back
 inline int ReopenUndoOnFull(DoneSet* d, unsigned kind, const std::string& key, int lifted, int addResult)
@@ -724,6 +785,14 @@ inline int ParseDoneLine(const std::string& line, DoneSet* d)
     const unsigned long kind = std::strtoul(f[1].c_str(), &e, 10); if (e == f[1].c_str() || *e != 0) return 0;
     if (!KindOk((unsigned)kind) || !StrOk(f[2])) return 0;
     d->insert(TableKey((unsigned)kind, f[2]));
+    return 1;
+}
+// T-1367: 1 = a 'people lived here' mark was read into the set, 0 = not a usable l1 line
+inline int ParseLivedLine(const std::string& line, LivedSet* s)
+{
+    std::vector<std::string> f; LineFields(line, &f);
+    if (f.size() != 2 || f[0] != "l1" || !StrOk(f[1])) return 0;
+    s->insert(f[1]);
     return 1;
 }
 // owed_meta.txt: one "m1 <kind> <key> <adder> <gones> <faults> <empties> <seconds of retry spacing left>" line per row - what

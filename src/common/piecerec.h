@@ -46,7 +46,11 @@
        protocol 165 refuses a part with bit 8 (an unknown bit).
        T-1429 s3 (world-server protocol 171): flags bit 9 (kPrLiveFlagPauseKnown) says the building's CONSTRUCTION PAUSE (+0x161, the
        'PAUSE CONSTRUCTION' button's byte) is known, and bit 10 (kPrLiveFlagPaused) that it is set; no bytes follow for it. Bit 10 without
-       bit 9 is refused. A part without bit 9 leaves the pause NOT KNOWN. A peer before protocol 171 refuses bits 9-10 (unknown bits). A format-1 record carries no LIVE
+       bit 9 is refused. A part without bit 9 leaves the pause NOT KNOWN. A peer before protocol 171 refuses bits 9-10 (unknown bits).
+       T-1429 (world-server protocol 181): flags bit 11 (kPrLiveFlagLock) adds, after everything else, u32 THE PIECE'S OWN LOCK LEVEL
+       0..kPrLiveLockLevelMax - the level the engine rolls once, when the piece is made (UseableStuff 0x2A08C0: the owning faction's lock
+       values), read on the owner's game from its own piece; carried for a cage (a chest's lock is its box record's). A part without bit
+       11 leaves the level NOT KNOWN (a copy keeps its own). A peer before protocol 181 refuses bit 11 (an unknown bit). A format-1 record carries no LIVE
  *       part: its live values are NOT KNOWN (never "off"). A removal mark is always format 1.
  *   BODY, a removal mark: u32 reason (buildwire.h kBuildReasonDismantled / kBuildReasonDestroyed) and nothing else.
  *   Nothing may follow the body. The whole record is at most kPrMaxBytes.
@@ -78,7 +82,7 @@
 
 namespace piecerec {
 
-const unsigned int kProtocol = 177;               /* the world-server protocol that carries piece records and PIECE_REFUSE (116: the LIVE part's outpost link, bit 5; a player farm's crop, bit 6) */
+const unsigned int kProtocol = 187;               /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries piece records and PIECE_REFUSE (116: the LIVE part's outpost link, bit 5; a player farm's crop, bit 6) */
 
 
 
@@ -90,10 +94,11 @@ const unsigned int kPrMarker = 0x31454350u;       /* 'P','C','E','1' little-endi
 const unsigned int kPrFormat = 1u;                /* a record with no LIVE part */
 const unsigned int kPrFormatLive = 2u;            /* a live piece's record with its LIVE part (switch, gets battery, battery, input stocks) */
 const unsigned int kPrLiveMaxStocks = 16u;        /* a piece's input records carried (powerwire.h kPowerMaxStocks) */
-const unsigned int kPrLiveFlagOn = 1u, kPrLiveFlagGets = 2u, kPrLiveFlagBar = 4u, kPrLiveFlagDoors = 8u, kPrLiveFlagNoPower = 16u, kPrLiveFlagTown = 32u, kPrLiveFlagFarm = 64u, kPrLiveFlagCraft = 128u, kPrLiveFlagTownFact = 256u, kPrLiveFlagPauseKnown = 512u, kPrLiveFlagPaused = 1024u, kPrLiveFlagsAll = 2047u;   /* bit 2 = the bar and work state follow the stocks; bit 3 = the doors part follows them; bit 4 = no power values (else they are the piece's); bit 5 = the outpost link ends the part (T-1047 step 5) */
+const unsigned int kPrLiveFlagOn = 1u, kPrLiveFlagGets = 2u, kPrLiveFlagBar = 4u, kPrLiveFlagDoors = 8u, kPrLiveFlagNoPower = 16u, kPrLiveFlagTown = 32u, kPrLiveFlagFarm = 64u, kPrLiveFlagCraft = 128u, kPrLiveFlagTownFact = 256u, kPrLiveFlagPauseKnown = 512u, kPrLiveFlagPaused = 1024u, kPrLiveFlagLock = 2048u, kPrLiveFlagsAll = 4095u;   /* bit 2 = the bar and work state follow the stocks; bit 3 = the doors part follows them; bit 4 = no power values (else they are the piece's); bit 5 = the outpost link ends the part (T-1047 step 5) */
 const unsigned int kPrLiveFlagsBeforeTown = 31u;  /* the bits a peer before T-1047 step 5 (protocol 115) reads: it refuses any other */
 const unsigned int kPrLiveFlagsBeforeFarm = 63u;  /* the bits a peer before protocol 132 reads: it refuses a part with a farm's crop */
 const unsigned int kPrLiveFlagsBeforeTownFact = 255u;   /* T-1427 fold 1: the bits a peer before protocol 165 reads: it refuses a part with the builder's world town / 'Nowhere' */
+const unsigned int kPrLiveFlagsBeforeLock = 2047u;   /* the bits a peer before world-server protocol 181 reads: it refuses a part with a piece's own lock level (bit 11) */
 const unsigned int kPrLiveFlagsBeforePause = 511u;   /* T-1429 s3: the bits a peer before world-server protocol 171 reads: it refuses a part with a building's construction pause (bits 9-10) */
 const unsigned int kPrTownFactWorld = 1u, kPrTownFactNowhere = 2u;   /* bit 8's kind: a world (NPC) town by its stringID; the wilderness town */
 const unsigned int kPrTownSidMax = 64u;            /* a world town's stringID carried: 1..this bytes */
@@ -119,7 +124,7 @@ const unsigned int kPrLiveMaxDoors = 16u;         /* a piece's doors carried, by
 const unsigned int kPrLiveDoorBroken = 1u, kPrLiveDoorLockBroken = 2u, kPrLiveDoorHasLock = 4u, kPrLiveDoorFlagsAll = 7u;   /* a door's flags word */
 const int kPrLiveLockLevelMax = 100;              /* a lock level carried: 0..100 */
 const unsigned int kPrLiveMaxBytes = 12u + 4u * kPrLiveMaxStocks + 8u + 4u + 12u * kPrLiveMaxDoors + 4u + 20u
-                                    + kPrCraftFixedBytes + kPrCraftMax * kPrCraftEntryMaxBytes + 4u + kPrTownSidMax;   /* T-1427 fold 1: a world town's fact (8 + its id) in place of the 4-byte outpost link - never both */   /* 20: a farm's crop and its clock minute; then a bench's craft part */
+                                    + kPrCraftFixedBytes + kPrCraftMax * kPrCraftEntryMaxBytes + 4u + kPrTownSidMax + 4u;   /* T-1427 fold 1: a world town's fact (8 + its id) in place of the 4-byte outpost link - never both */   /* 20: a farm's crop and its clock minute; then a bench's craft part */
 const int kPieceLiveDoorBands = 20;               /* a door's health is written when it crosses a twentieth of its max */
 const float kPrLiveBarLimit = 2.0f;               /* T-1047 step 2b: a production bar carried: [0, 2] */
 const int kPrLiveStateMax = 3;                    /* T-1047 step 2b: a work state +0x468 carried: 0..3 (2 working, 1 blocked; T-1192: 3 a crafting bench with an empty list, 0x2B5640) */
@@ -197,9 +202,10 @@ struct PieceLive
     int craftIn, craftTotal;                  /* the input sections; the entries the bench holds (the first kPrCraftMax carried) */
     std::vector<PieceCraftEntry> craft;
     int hasPause, paused;                     /* T-1429 s3 (flag bits 9 / 10): 1 = the building's construction pause (+0x161) is known; then paused 0 / 1 */
+    int hasLock, lockLevel;                   /* flag bit 11: 1 = the piece's own lock level (its DoorLock +0x00) is known; then 0..kPrLiveLockLevelMax */
     PieceLive() : have(0), hasPower(1), on(0), gets(0), n(0), battery(0.0f), hasBar(0), state(0), bar(0.0f), hasDoors(0), nd(0), hasTown(0), town(0u), townFact(0u),
                   hasFarm(0), farmGrowth(0.0f), farmDeath(0.0f), farmStart(0.0f), farmHarvested(0), farmAt(0u),
-                  hasCraft(0), craftFlags(0u), craftInOn(0u), craftIn(0), craftTotal(0), hasPause(0), paused(0)
+                  hasCraft(0), craftFlags(0u), craftInOn(0u), craftIn(0), craftTotal(0), hasPause(0), paused(0), hasLock(0), lockLevel(0)
     {
         for (unsigned int i = 0; i < kPrLiveMaxStocks; ++i) stock[i] = 0.0f;
         for (unsigned int i = 0; i < kPrLiveMaxDoors; ++i) { doorHealth[i] = 0.0f; doorLevel[i] = 0; doorFlags[i] = 0u; }
@@ -291,6 +297,7 @@ inline bool PieceLiveValid(const PieceLive& l)
     }
     else if (l.farmGrowth != 0.0f || l.farmDeath != 0.0f || l.farmStart != 0.0f || l.farmHarvested != 0 || l.farmAt != 0u) return false;   /* not known: nothing carried */
     if ((l.hasPause != 0 && l.hasPause != 1) || (l.paused != 0 && l.paused != 1) || (l.hasPause == 0 && l.paused != 0)) return false;   /* T-1429 s3: a pause is carried only when known */
+    if ((l.hasLock != 0 && l.hasLock != 1) || l.lockLevel < 0 || l.lockLevel > kPrLiveLockLevelMax || (l.hasLock == 0 && l.lockLevel != 0)) return false;   /* a lock level is carried only when known */
     return PieceCraftValid(l);
 }
 inline void PrPutF32(std::vector<char>* b, float v) { unsigned int u = 0; std::memcpy(&u, &v, 4); coopbrec::BrPutU32(b, u); }
@@ -299,7 +306,8 @@ inline void PieceLivePut(std::vector<char>* out, const PieceLive& l)
     coopbrec::BrPutU32(out, (l.on != 0 ? kPrLiveFlagOn : 0u) | (l.gets != 0 ? kPrLiveFlagGets : 0u) | (l.hasBar != 0 ? kPrLiveFlagBar : 0u)
                             | (l.hasDoors != 0 ? kPrLiveFlagDoors : 0u) | (l.hasPower == 0 ? kPrLiveFlagNoPower : 0u) | (l.hasTown != 0 ? kPrLiveFlagTown : 0u)
                             | (l.hasFarm != 0 ? kPrLiveFlagFarm : 0u) | (l.hasCraft != 0 ? kPrLiveFlagCraft : 0u) | (l.townFact != 0u ? kPrLiveFlagTownFact : 0u)
-                            | (l.hasPause != 0 ? kPrLiveFlagPauseKnown : 0u) | (l.hasPause != 0 && l.paused != 0 ? kPrLiveFlagPaused : 0u));   /* T-1429 s3: flags only, no bytes */
+                            | (l.hasPause != 0 ? kPrLiveFlagPauseKnown : 0u) | (l.hasPause != 0 && l.paused != 0 ? kPrLiveFlagPaused : 0u)   /* T-1429 s3: flags only, no bytes */
+                            | (l.hasLock != 0 ? kPrLiveFlagLock : 0u));
     PrPutF32(out, l.battery);
     coopbrec::BrPutU32(out, (unsigned int)l.n);
     for (int i = 0; i < l.n; ++i) PrPutF32(out, l.stock[i]);
@@ -337,6 +345,7 @@ inline void PieceLivePut(std::vector<char>* out, const PieceLive& l)
         coopbrec::BrPutU32(out, l.townFact);
         if (l.townFact == kPrTownFactWorld) { coopbrec::BrPutU32(out, (unsigned int)l.townSid.size()); out->insert(out->end(), l.townSid.begin(), l.townSid.end()); }
     }
+    if (l.hasLock != 0) coopbrec::BrPutU32(out, (unsigned int)l.lockLevel);   /* the piece's own lock level ends the part */
 }
 /* 1 = the bytes are exactly one LIVE part in range (into *out, have 1); 0 = refused, *out untouched. T-1047 step 2b: flag bit 2 adds the
    bar (f32) and the work state (i32) after the stocks; a part without it reads with the bar not known (hasBar 0); any other unknown bit,
@@ -355,7 +364,8 @@ inline int PieceLiveGet(const char* p, size_t size, PieceLive* out)
     const size_t farmAt = ((fl & kPrLiveFlagFarm) != 0) ? 20u : 0u;    /* a player farm's crop and its clock minute, last */
     const size_t craftAt = ((fl & kPrLiveFlagCraft) != 0) ? (size_t)kPrCraftFixedBytes : 0u;   /* T-1192: a bench's craft part, last (its entries measured as read) */
     const size_t factAt = ((fl & kPrLiveFlagTownFact) != 0) ? 4u : 0u; /* T-1427 fold 1: the town fact's kind, last (a world town's id measured as read) */
-    const size_t townAt = townAt0 + farmAt + craftAt + factAt;         /* the bytes after the doors (at least, with a craft part or a town fact) */
+    const size_t lockAt = ((fl & kPrLiveFlagLock) != 0) ? 4u : 0u;     /* the piece's own lock level, last of all */
+    const size_t townAt = townAt0 + farmAt + craftAt + factAt + lockAt;         /* the bytes after the doors (at least, with a craft part or a town fact) */
     const int varTail = (craftAt != 0 || factAt != 0) ? 1 : 0;         /* a part whose size is known only as it is read */
     if ((fl & ~kPrLiveFlagsAll) != 0 || n > kPrLiveMaxStocks) return 0;
     if (doorsAt == 0 ? (varTail == 0 ? (size - at != (size_t)n * 4u + tail + townAt) : (size - at < (size_t)n * 4u + tail + townAt))
@@ -422,6 +432,12 @@ inline int PieceLiveGet(const char* p, size_t size, PieceLive* out)
             l.townSid.assign(p + at, len); at += len;
         }
         l.townFact = kind;
+    }
+    if (lockAt != 0)
+    {   /* the piece's own lock level (out of range refused by PieceLiveValid below) */
+        unsigned int lv = 0;
+        if (!coopbrec::BrGet4(p, size, &at, &lv)) return 0;
+        l.hasLock = 1; l.lockLevel = (lv <= (unsigned int)kPrLiveLockLevelMax) ? (int)lv : -1;
     }
     if (at != size) return 0;
     l.hasPause = (fl & kPrLiveFlagPauseKnown) != 0 ? 1 : 0; l.paused = (fl & kPrLiveFlagPaused) != 0 ? 1 : 0;   /* T-1429 s3 (paused without known: refused by PieceLiveValid) */
@@ -1642,6 +1658,45 @@ inline int PieceLiveApplyChoice(int removed, int bodyOk, int haveLive, int seenS
     if (choice == kPaUnreadable || choice == kPaRemove) return kPlaNone;
     return choice == kPaMake ? kPlaOwe : kPlaNow;
 }
+/* A PIECE'S OWN LOCK LEVEL (flag bit 11). The engine rolls it once, when the piece is made, from the OWNING faction's lock values
+   (UseableStuff 0x2A08C0 -> Faction::getRandomLockLevel 0x29D820), so only the owner's own piece holds the real level: a copy made under a
+   stand-in faction rolls its own (0 from a blank faction record). Carried for a cage only (a chest's lock is its box record's).
+   THE WRITE: what a write of the piece carries - the stored record's level once it is known (nothing changes it after the make; a new
+   placement starts from a removal mark, which carries none), else the owner's own cage's level read now, else nothing (another game's
+   copy never supplies it). */
+const int kPlkNone = 0, kPlkKept = 1, kPlkLive = 2;
+inline int PieceLockSource(int keptKnown, int ownPiece, int cage, int liveRead, int ownFact)
+{
+    if (keptKnown != 0) return kPlkKept;
+    return (ownPiece != 0 && cage != 0 && liveRead != 0 && ownFact != 0) ? kPlkLive : kPlkNone;   /* ownFact 0: the area file laid a level the owner has no own fact for */
+}
+/* THE FIRST SIGHT on the owner's game: a stored record of its own standing cage that does not know the level yet (written before the level
+   was carried) is written again by its writer, once, so the level reaches every game. 1 = mark one write */
+inline int PieceLockMarkRule(int ownPiece, int writerHere, int removed, int keptKnown, int cage, int liveRead, int ownFact, int marked)
+{
+    return (ownPiece != 0 && writerHere != 0 && removed == 0 && keptKnown == 0 && cage != 0 && liveRead != 0 && ownFact != 0 && marked == 0) ? 1 : 0;
+}
+/* THE AREA FILE'S LAY of a cage's own lock (the kept lay, written by whichever game held the area - a copy's level when another player's
+   game saved it). Once the record knows the level, the record's is laid over it (kPkkRecord). Before that, on the owner's own cage the
+   level the cage held just before the lay (the engine's load of the owner's piece, or its constructor's roll under the owning faction)
+   is the owner's own fact: it is put back where the lay changed it (kPkkRestore). None above 0 (kPkkNoFact): the level stays NOT KNOWN
+   for this cage - the area file's level is never stored as the owner's. Another game's copy: nothing (kPkkNone) */
+const int kPkkNone = 0, kPkkRecord = 1, kPkkSame = 2, kPkkRestore = 3, kPkkNoFact = 4;
+inline int PieceLockKeptLayRule(int keptKnown, int ownPiece, int cage, int preLevel, int laidLevel)
+{
+    if (keptKnown != 0) return kPkkRecord;
+    if (ownPiece == 0 || cage == 0) return kPkkNone;
+    if (preLevel <= 0) return kPkkNoFact;
+    return (preLevel == laidLevel) ? kPkkSame : kPkkRestore;
+}
+/* THE LAY, on the piece standing here (the record's apply chose to lay its LIVE part - PieceLiveApplyChoice): the record's level written
+   where the piece's lock differs. kPllNoLock: not known, the piece no cage, or it has no lock - nothing written */
+const int kPllNoLock = 0, kPllSame = 1, kPllWrite = 2;
+inline int PieceLockLayRule(int keptKnown, int cage, int lockHere, int liveLevel, int keptLevel)
+{
+    if (keptKnown == 0 || cage == 0 || lockHere == 0) return kPllNoLock;
+    return (liveLevel == keptLevel) ? kPllSame : kPllWrite;
+}
 /* THE APPLY SIDE'S STATE of a player's piece. landed = the area's records are applied here (areaDone) and the record's LIVE values do not
    wait for the piece: not queued or owed (waits), not dropped at a full queue (dropped: still to come - the piece shows the area save's
    values until an apply lands or the area reloads), and the apply not given up (failed). Only a landed piece takes its switch from the
@@ -1745,6 +1800,23 @@ inline int PieceLiveNewerThanMine(int haveSent, unsigned int sentGen, unsigned i
 inline int PieceLiveBarTake(int moment, int runnerHere, int recHasBar, int pieceHasBar, int writerOther, int newerThanMine)
 {
     return (moment != 0 && runnerHere != 0 && recHasBar != 0 && pieceHasBar != 0 && writerOther != 0 && newerThanMine != 0) ? 1 : 0;
+}
+/* T-1554 review fold: the whole take decision from a kept record's header - its writer (writerSlot against this game's mySlot: another
+   game wrote it), its generation (gen) against this game's own last write (haveSent / sentGen) and the generation last taken here
+   (takenGen) - and the machine age rule's answer (ageWins 0: a record older than this game's own loaded save never wins). The piece
+   record's take (build.cpp PwBarTakeOk) and a town building record's (TbBarTakeOk) both ask it. 1 = take the bar now.
+   T-1554 re-check fold: moment kBarTakeAtLoad (the first apply after this game loaded its save of the area) is decided by AGE alone - the
+   record is taken when it is newer than this game's own loaded save, whoever wrote it, so a runner that wrote a record and then crashed
+   gets its own last bar back at the relaunch (its sent / taken generations, kept in memory only, are not asked). Any other moment
+   (kBarTakeInPlay: the runner answer turned 'here', the take-over window) keeps the rule 'another game wrote it after my last write' */
+const int kBarTakeNone = 0, kBarTakeInPlay = 1, kBarTakeAtLoad = 2;
+inline int PieceLiveBarTakeOf(int moment, int runnerHere, int recHasBar, int pieceHasBar, int writerSlot, int mySlot, int haveSent, unsigned int sentGen,
+                              unsigned int takenGen, unsigned int gen, int ageWins)
+{
+    if (moment == kBarTakeAtLoad) return (runnerHere != 0 && recHasBar != 0 && pieceHasBar != 0 && ageWins != 0) ? 1 : 0;
+    const int other = (mySlot >= 0 && writerSlot != mySlot) ? 1 : 0;
+    if (PieceLiveBarTake(moment, runnerHere, recHasBar, pieceHasBar, other, PieceLiveNewerThanMine(haveSent, sentGen, takenGen, gen)) == 0) return 0;
+    return ageWins != 0 ? 1 : 0;
 }
 /* fold 1: 1 = another player's piece's LIVE write goes on the box rule's answer at its last LIVE book or mark (wallLast) instead of asking
    it now - its area unloaded here (unload, no piece here to ask), or the writing left this game (handOff: asked now the box rule names the

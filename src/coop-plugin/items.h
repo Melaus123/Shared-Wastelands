@@ -548,6 +548,8 @@ std::string BoxRecordReport();
    last-written contents and what each box was are dropped (they name the world that is going; the generations written stay). */
 void BoxRecMark(const std::string& key);
 void BoxRecMarkC(const char* key);
+void BoxRecMarkFill(const std::string& key);   /* MAIN THREAD: an engine fill's change of the box - owed as BoxRecMark, never a change seen (coopbrec::BoxSeenNote) */
+void BoxRecSeenMove(const std::string& key);   /* MAIN THREAD (ApplyItemMove): another game's move applied to this game's copy of a box - a change seen here (coopbrec::BoxRoleSeenWait) */
 /* this game's own take or put on a box was just asked of its writer (the ask path, at the send): a player's box another game writes
    remembers the newest generation kept or in the box at that moment, so an ask answered between two scans is still waited for */
 void BoxAskOpened(const char* key);
@@ -633,6 +635,12 @@ void GroundUndoTake(void* item, const float* pos, const char* key, int goneTold,
                     unsigned int id, const char* why);   /* MAIN THREAD, from ItRollbackTake: an undone ground TAKE - back on the ground, ADD to the others */
 void GroundPutBack(void* item, const float* pos, const char* why);   /* MAIN THREAD, from ItRollbackTake: a kept ground item goes back */
 void GroundNoteKeptPlaced();                                /* MAIN THREAD, from ApplyItemPlaced */
+const int kGroundDiffSave = 1, kGroundDiffWrite = 2, kGroundDiffCamp = 3, kGroundDiffSpawn = 4, kGroundDiffSecond = 5, kGroundDiffLease = 6;   /* why the holder's shared-ground compare ran (its [GRDIFF] line's reason=): an area save, a holder's WRITE, a camp step, a squad made, the once-a-second scan, a creation-lease upload */
+void GroundDiffDue(int sx, int sy, int reason);      /* ANY THREAD (a camp step, a squad made): area (sx, sy) is compared at the next once-a-second scan */
+void GroundDiffOffThreadSave();                      /* ANY THREAD (store.cpp: the engine's area save off the main thread): counted - no compare and no record there */
+int GroundGiveUpWrite(int sx, int sy, int reason);   /* MAIN THREAD (store.cpp: the WRITE round, the engine's area save): the compare, then the area's ground record from the live ground; rows, -1 = none */
+const int kBoxFlushWrite = 1, kBoxFlushSave = 2;   /* why BoxRecFlushArea ran: the area's WRITE round, the engine's save of the area (its unload) */
+int BoxRecFlushArea(int sx, int sy, int road);       /* MAIN THREAD (store.cpp: the WRITE round before the area file, the engine's area save): the area's owed box changes (no player's box) written from the live boxes now; boxes written */
 std::string GroundAroundSay(float x, float z, float r, int sx, int sy, int maxKeys, int* n);   /* T-1429 s15 / s16: MAIN THREAD - the loaded ground items within r of (x, z), or in area (sx, sy) when sx >= 0, for log lines: count, made-during-play count, top sids */
 void GroundWorldTeardown();                                 /* MAIN THREAD, from ItemsWorldTeardown (inv5p1 fold): the request rows, the unconfirmed drops and the detours' queue name the world that is going */
 std::string ItemTestRefuseNextCommand(const std::string& arg);   /* T-1 B4-1: TEST-ONLY `itemtest refusenext [n] [reason]` - the HOLDER refuses the next n priced shop requests */
@@ -642,6 +650,7 @@ std::string BoxMoveCommand(const std::string& arg);
 std::string HoldTestCommand(const std::string& arg);   /* P105 build 2: TEST-ONLY `holdtest delay <s> [n] | refusenext <gone|busy|policy> | list` - the writer keeps the next n HOLD / LAND requests unprocessed for s seconds (released in arrival order), refuses the next HOLD, or lists its rows */
 void ItemsHoldSave(int phase, int onMainThread);       /* P105 build 2, the save pre-hooks (store.cpp): phase 0 before saveGame (every kept item back into its own square), 1 after it returns (lifted out again), 2 a saveLevelData outside a game save (a zone write: every hold put back and ended) */       /* p105h: TEST-ONLY `boxmove <boxKey> <section> <fx> <fy> <tx> <ty> [n]` - a move of n units (all when omitted) inside one box through the engine's own take-out + add */
 std::string ItemTestBjRefuseCommand(const std::string& arg);   /* T-1346: TEST-ONLY `itemtest bjrefuse <0..100>` - as a box's holder, refuse the next n journal asks received (one log line each) */
+std::string ItemTestAreaMovedCommand(const std::string& arg);   /* TEST-ONLY `itemtest areamoved next|off` - the next box take put back (not escrowed) reads its box as written by nobody, so the area-changed road runs */
 std::string ItemTestUndoFailCommand(const std::string& arg);   /* T-1266: TEST-ONLY `itemtest undofail [off]` - the next plain take from another game's character finds its source square taken at the put-back (a placeholder), so the put-back exit's ending runs */
 std::string ItemTestRefuseHereCommand(const std::string& arg);   /* T-164 B4-2: TEST-ONLY `itemtest refusehere <gate> [n]` - the REQUESTER takes that refusal exit after the early put-back (and refunds) */
 std::string ItemTestPackItemCommand(const std::string& arg);   /* T-215 (owner 177 a): TEST-ONLY `itemtest packitem [n]` - n sellable single items into this game's own seller's general grid */
@@ -711,6 +720,9 @@ void BoxTakeDrain();                                        /* the boxtake move 
 const int kLootWhyClose = 0, kLootWhyUnload = 1, kLootWhyAnswer = 2, kLootWhyServe = 3, kLootWhyPush = 4, kLootWhySave = 5;
 void ItemsLootZoneOffThread();                              /* ANY THREAD - a zone deactivate off the main thread with copies registered: counted (retractMissedOffThread) */
 void BoxLedgerServe(const std::string& key, int slot, unsigned long long askId, const std::vector<coopbrec::BoxLedgerEntry>& carry, int add);   /* a served journalled ask into the box's ledger (add 1), or out of it when put back (add 0) */
+int BoxLedgerServable(const std::string& key);   /* T-1533: can BoxLedgerServe record an entry for this box now - 1 it can (asked before a RETURN is placed) */
+int HovRetBoxReady(const std::string& key, void* b);   /* T-1533: the box past its stored record as this game writes it - coopret::kPr* (kPrReady 0) */
+int BoxLedgerRetIn(const std::string& key, int slot, unsigned long long id, int foundOnly = 0);   /* T-1533: is a RETURN's id in the box's ledger (this game's view as its writer) - 1 in */
 void ItemsBoxJrnBeforeSave(int onMainThread);              /* the saveGame / saveLevelData pre-hooks: a box change parked only for the box's swap gates is undone on the character before anything is serialised (off the main thread: counted only) */
 std::string ItemsBoxOwedAsk(long long* n0);                /* the save request: the box changes this save holds unresolved, as the bytes of the file beside it ("" none) */
 void ItemsBoxOwedNote(int onMainThread);                   /* the saveGame pre-hook (after ItemsBoxJrnBeforeSave): those rows as this save is written */

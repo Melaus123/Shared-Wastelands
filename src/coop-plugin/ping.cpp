@@ -64,6 +64,11 @@
 #include <Windows.h>
 #include <intrin.h>                        /* _ReturnAddress - the Controls list's spacer call is told by its return address */
 #include "hooks.h"                         /* coop::AddHook - T-1437's two hooks */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlPingL151;   /* [PING] */
 #pragma intrinsic(_ReturnAddress)
 
 namespace coop {
@@ -148,7 +153,7 @@ std::string N(long long v) { char b[32]; _snprintf(b, 31, "%lld", v); b[31] = 0;
 std::string F(float v) { char b[48]; _snprintf(b, 47, "%.1f", v); b[47] = 0; return std::string(b); }
 void Log(const std::string& s)
 {
-    if (g_logs < kLogCap) { ++g_logs; DebugLog(s); return; }
+    if (const int sw_qd = QuietLogDecide(&s_rlPingL151, "[PING]", LogKindKey(s), 0)) { ++g_logs; RateLogOut(sw_qd, s); return; }
     if (g_logs == kLogCap) { ++g_logs; DebugLog("[PING] capped - further [PING] lines are not logged this run (" + N(kLogCap) + ")"); }
 }
 std::string Who(int slot) { return (slot < 0 || slot == StoreMySlot()) ? std::string("this player") : "player " + N(slot); }   /* T2480: this game's own slot is "this player" in [PING] lines */
@@ -1167,6 +1172,29 @@ std::string PingTestCommand(const std::string& args)
     (void)args;
     return "error pingtest: a TEST-ONLY lever of the DEV build";
 #endif
+}
+
+/* T-1481 (ping.h; common/camview.h): this game's camera in world space - the eye (Ogre's ray origin through the screen's top-left
+   corner, plus the scene's relative origin: the engine's own eye, decomp_5c94d0:41-47) and the four corner directions (top-left,
+   top-right, bottom-right, bottom-left), from the same Camera::getCameraToViewportRay on the same camera a ping's ray uses. MAIN
+   THREAD. 1 read, 0 no camera / row / export / scene origin, -1 faulted. Reads only. */
+int PingCameraCorners(float* eye, float* dir12)
+{
+    static const float kCx[4] = { 0.0f, 1.0f, 1.0f, 0.0f }, kCy[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    const CamRayFn fn = CamRay();
+    float o[3] = { 0, 0, 0 };
+    for (int k = 0; k < 4; ++k)
+    {
+        float ok[3] = { 0, 0, 0 }, d[3] = { 0, 0, 0 };
+        const int r = RayPod(fn, kCx[k], kCy[k], ok, d);
+        if (r != 1) return r;
+        if (k == 0) { o[0] = ok[0]; o[1] = ok[1]; o[2] = ok[2]; }
+        dir12[3 * k] = d[0]; dir12[3 * k + 1] = d[1]; dir12[3 * k + 2] = d[2];
+    }
+    float sx = 0, sy = 0, sz = 0;
+    if (!TagsSceneOrigin(&sx, &sy, &sz)) return 0;
+    eye[0] = o[0] + sx; eye[1] = o[1] + sy; eye[2] = o[2] + sz;
+    return 1;
 }
 
 }   /* namespace coop */

@@ -76,6 +76,8 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "newworld",      kDriveButton, "CoopNewWorldBtn",       0 },
         { "deleteworld",   kDriveButton, "CoopDeleteWorldBtn",    0 },
         { "resetworld",    kDriveButton, "SWResetWorldBtn",       0 },
+        { "renameworld",   kDriveButton, "SWRenameWorldBtn",      0 },   /* T-1505: HOST GAME's RENAME WORLD */
+        { "renameok",      kDriveButton, "CoopDlgOkBtn",          0, "RENAME" },   /* T-1505: RENAME WORLD's RENAME, pressed only while it reads that */
         /* the RESET WORLD? dialog's CANCEL and RESET WORLD - each pressed only while it reads that - and its keep-buildings tick box */
         { "resetcancel",   kDriveButton, "CoopDlgCancelBtn",      0, "CANCEL" },
         { "resetok",       kDriveButton, "CoopDlgOkBtn",          0, "RESET" },   /* T-1383 fold: the approved page v3's confirm word */
@@ -161,6 +163,10 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "optdeck",       kDriveButton, "CoopOptDec10",          0 },
         { "optinck",       kDriveButton, "CoopOptInc10",          0 },
         { "opttickk",      kDriveButton, "CoopOptTick10",         0 },
+        /* T-1550: the twelfth row (the MULTIPLAYER tab while MENUS AND BUILDING and LOADING AREAS are shown) */
+        { "optdecl",       kDriveButton, "CoopOptDec11",          0 },
+        { "optincl",       kDriveButton, "CoopOptInc11",          0 },
+        { "opttickl",      kDriveButton, "CoopOptTick11",         0 },
         /* T-220: the panel's two close routes that are not a button of ours - the title-bar X and the Escape key */
         { "close",         kDriveWindowClose, "CoopPanel",         0 },
         { "escape",        kDriveEscape,      "CoopPanel",         0 },

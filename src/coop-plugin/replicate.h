@@ -2,6 +2,7 @@
 #pragma once
 #include <string>
 #include <vector>   /* M7a A1 build 1: PuppetUidsSnapshot */
+#include "../common/aiplan.h"   /* T-1482: the character's plan at a hand-over */
 
 class Character;   // F239: InjectAttackOrder takes two of them; nothing here dereferences one
 namespace Ogre { class Vector3; }
@@ -58,7 +59,16 @@ void ApplyRemoteMoveStop(unsigned int uid, float x, float y, float z, unsigned i
 void FollowOwnForget(unsigned int uid);
 
 // H019 / M-C - the authority's CURRENT GOAL for a puppet (stored per puppet; refused for uids we do not puppet).
-void ApplyRemoteIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority);
+void ApplyRemoteIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority, const aiplan::Plan* plan = 0, unsigned int giver = 0);   /* T-1482 (protocol 249): + the plan the INTENT carries (0: none) and the sender's owner key (net::LastHeardFromSec) */
+/* protocol 253 (owner 1966 b): a Move order's INTENT - with a walk-end block the copy's goal is the walk end it carries (none: no
+   goal), never the ordered point; with no block (walk 0: an NPC's) the ordered point (x, z) is the goal, as before. Another task
+   leaves the goal as it is. Right after ApplyRemoteIntent. */
+void ApplyRemoteWalkEnd(unsigned int uid, int taskType, float x, float z, const aiplan::WalkEnd* walk);
+/* T-1482 (owner 1896, src/common/aiplan.h): the giver's plan snapshot at the normal hand-over (handoff.cpp BuildMembers), the plan an
+   XFER / RELEASE carries (the snapshot, or read now), and the taker's newest plan heard for a copy (road 1 INTENT, 2 hand-over). MAIN THREAD. */
+void AiPlanSnapshot(unsigned int uid);
+void AiPlanForHandover(unsigned int uid, aiplan::Plan* out);
+void AiPlanArrived(unsigned int uid, const aiplan::Plan& p, int road, unsigned int giver = 0);   /* giver: the sender's owner key (road 1) */
 // P25 fold 2: the owner's word (MSG_INSIDE) on which building its character is in - stored on the puppet row, read by
 // InteriorKeepTick. Refused (counted) unless we hold a puppet for uid. MAIN THREAD (the session pump).
 void ApplyRemoteInside(unsigned int uid, int inside, const std::string& key);
@@ -76,7 +86,7 @@ int  HandoffAuto(int maxCount);
 bool ReadAuthorityIntent(::Character* c, int* type, unsigned int* subj, float* x, float* y, float* z);
 bool IntentResendOwned(unsigned int uid);   /* M7a2 item 9 [m7a2-rh1]: the catch-up's INTENT, MAIN THREAD */
 bool ReadAuthorityFacing(::Character* c, float* fx, float* fz);
-void UnpuppetForOwnership(unsigned int uid);
+void UnpuppetForOwnership(unsigned int uid, int planTake = 0);   /* T-1482: planTake 1 the leaving-player take, 2 the hand-over take (it empties the queue itself) - both restore the giver's plan; 0 (UNLOAD, hire) none, and a pending one goes (replicate.cpp) */
 // T-918 fold 1: the default goal set of a character this game took over, filled by the engine's setupAI when goal 32 is missing -
 // K2 safe point (combat.cpp detour_tsRagdollUpdates), MAIN THREAD, the AI worker paused.
 void GoalRefillSafePointDrain();

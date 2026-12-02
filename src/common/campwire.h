@@ -52,7 +52,7 @@
 namespace campl {
 
 const unsigned int kMsgCamp = 93u;      /* 28-93, 94 (T-1167's TRADE), 95 (T-1383's WORLD_START), 97-103 are taken on the world-server link; 96-103 are admincmd's reserve */
-const unsigned int kProtocol = 177u;    /* the world-server protocol that carries CAMP */
+const unsigned int kProtocol = 187u;    /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries CAMP */
 
 
 const char* const kCampFile = "camps.txt";

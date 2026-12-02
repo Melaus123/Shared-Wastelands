@@ -183,4 +183,10 @@ std::string SquadCatsReport();                          // " squadCats[...]=..."
 // whose members are ALL copies of characters the other game runs, with one member on ground loaded here, gets its
 // stay-awake timer (ActivePlatoon+0xB0) refreshed to 4.0 s. MAIN THREAD, once a second per faction.
 void CopySquadKeepAwake(void* faction);
+/* T-1008 fold (MED-2): 1 = the awake squad `ap` holds a live copy of another player's character (a member the uid table names, not mine,
+   puppeted here - HasPuppet), 0 = none read, -1 = the squad does not read. MAIN THREAD, nothing allocated (handoff.cpp). */
+int SquadHoldsLiveCopy(void* ap);
+/* T-1356 review fold 1: 1 = a member of the awake squad `ap` stands where another game's published camera sees it (FightDetailPeerCamSees),
+   0 = none read, -1 = the squad does not read. MAIN THREAD, nothing allocated (handoff.cpp). */
+int SquadSeenByPeerCamera(void* ap);
 }

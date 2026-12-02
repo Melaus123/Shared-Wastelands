@@ -135,12 +135,23 @@
 #include "../common/tradewire.h"  /* T-1167 piece 2: the answers to the other player's ASK (tradew::Answer) */
 
 #include "../common/takeone.h"    /* T-1199: cooptake1::DoorOpenRefuse / OpenRefuse / OtherPlayerOwner - the pure decisions */
+#include "../common/raidroll.h"   /* T-1555 F2391: CampOwnerSlot - the owner slot of a raid campaign's target faction */
 #include <Windows.h>
 #include <intrin.h>   /* _ReturnAddress: which of OwnedByAPlayerFaction's sixteen callers is asking */
 #include <sstream>
 #include <cstdio>
 #include <cmath>    /* T-1122: std::sqrt - the [RAIDCAMP] team-near line's distance */
 #include <cstring>   /* strcmp: the stand-in guard compares the faction's OWN string id, not only its address */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlAssaultSaid;   /* [RAIDCAMP] assault gate */
+static swlogbudget::Gate s_rlInvSaid;   /* [POLICY] inv line */
+static swlogbudget::Gate s_rlNodeLeftSaid;   /* [POLICY] T-1222 world-node left */
+static swlogbudget::Gate s_rlPolicyL2353;   /* [POLICY] box open refused */
+static swlogbudget::Gate s_rlTeamLeftSaid;   /* [POLICY] T-1250 teammate left */
+static swlogbudget::Gate s_rlTrSaid;   /* [POLICY] tr line */
 
 namespace {
 
@@ -2009,6 +2020,148 @@ void RaidNearTeam(int site, void* owner, void* list, void* centre, float radius,
     ::InterlockedIncrement64(&g_raidNearTeamFound[site]);
     RaidNearRecord(site, owner, ownerSlot, cand[firstK], slot[firstK], own[firstK], before, total - before, centre, list, firstAt, radius);
 }
+/* ---- T-1497 (owner rule 1579 a; H-T1497-ownerlogin, F2206 / F2207 design B): A WAITING RAID STARTS WHEN A TEAM PLAYER'S CAMERA IS NEAR
+   The announcement update (row TaskMakeAnnouncement_update, 1.0.65 0x355710 / 1.0.68 0x355770) asks this game's camera point (row
+   GameWorld_cameraCenter, 0x785450 / 0x785F90: GameWorld+0x580 the PlayerInterface, 0x7F1DC0 its camera's centre node) and starts the
+   talk only when `Ogre::Vector3::distance(speaker, point) <= 2500` (decomp_355710:89-92) AND the owner test 0x354930 answers yes
+   (:94). The holding game's own camera is far from an absent player's base, so the owner logging in never started a waiting raid
+   (F2206). THE FIX (teamstub::RaidCam*): the update is hooked and marks this thread with a context (a second thread slot); the camera
+   read is hooked and acts only under that mark and only for the update's own call (its return address inside the update's 685 bytes),
+   once per mark. When this game's own point passes, nothing changes. When it fails and a FRESH camera of another game (spawn.cpp
+   FightDetailCamsAnyThread, the T-1481 CAM_VIEW cameras) has its estimated point within 2500 by the same comparison, the read answers
+   the speaker's own position (so the engine's comparison passes) and keeps those cameras' slots; inside the owner test the find-near
+   (marked 'announce', T-1122 above) names the base owner's faction, and teamstub::RaidCamTeamPick keeps the answer only when one of
+   those cameras is the owner's or a teammate's; otherwise - an NPC town, an owner in no team, a non-team player's camera, or an owner
+   test that answered without asking the find-near - the owner test answers no, as the engine's own camera test would have. ANY
+   THREAD (the AI worker). A team camera that started the talk (the task's +0x78 set, decomp_355710:101) is recorded; the first
+   kRaidNearRecs a session are printed on the main thread as [RAIDCAMP] lines, then only counted (the REPORT's raidTeamCam). */
+unsigned long long kRaidAnnounceRva = 0;   static AddrReg kRaidAnnounceRva_reg("TaskMakeAnnouncement_update", &kRaidAnnounceRva);   /* Steam_1.0.65 0x355710 */
+unsigned long long kRaidCamPointRva = 0;   static AddrReg kRaidCamPointRva_reg("GameWorld_cameraCenter", &kRaidCamPointRva);        /* Steam_1.0.65 0x785450 */
+const unsigned long long kRaidAnnounceLen = 685;   /* the update's whole function, the same 685 bytes on 1.0.65 and 1.0.68 (capstone); its camera read returns at +0x213 */
+const size_t kRaidTaskStartedOff = 0x78;           /* the task's 'talk started' byte (decomp_355710:101) */
+typedef void (*RaidAnnounceFn)(void* task, void* speaker);
+typedef float* (*RaidCamPointFn)(void* gameWorld, float* out);
+typedef float* (*RaidSpeakerPosFn)(void* obj, float* out);   /* vt+0x38: the speaker's spot, as the update reads it (decomp_355710:90) */
+RaidAnnounceFn orig_RaidAnnounce = 0;
+RaidCamPointFn orig_RaidCamPoint = 0;
+DWORD g_raidCamTls = TLS_OUT_OF_INDEXES;
+uintptr_t g_raidAnnounceAt = 0;
+int g_raidCamHooked = 0;   /* 1 both hooked, -1 an AddHook failed, -2 no row, -3 the T-1122 owner test is not hooked, -4 no thread slot */
+volatile LONGLONG g_raidCamTests = 0, g_raidCamOwn = 0, g_raidCamNear = 0, g_raidCamNotTeam = 0, g_raidCamTeam = 0, g_raidCamStarted = 0, g_raidCamFaults = 0;
+struct RaidCamCtx
+{
+    void* task; void* speaker; int asked, nearN, decided, pick, ownerYes, ownerSlot; void* owner; float sp[3];
+    int slot[teamstub::kRaidCamMax]; unsigned team[teamstub::kRaidCamMax]; float dist[teamstub::kRaidCamMax];
+};
+struct RaidCamRec { volatile LONG ready; int slot, ownerSlot; float dist; float sp[3]; void* speaker; char owner[64]; };
+RaidCamRec g_raidCamRec[kRaidNearRecs];
+volatile LONG g_raidCamClaimed = 0;
+int g_raidCamPrinted = 0;   /* MAIN THREAD */
+
+/* the speaker's spot (vt+0x38), guarded. 1 read, 0 faulted. */
+int RaidSpeakerPosPod(void* speaker, float* p)
+{
+    __try
+    {
+        if (!Plaus(speaker)) return 0;
+        float o[3] = { 0, 0, 0 };
+        const float* q = ((RaidSpeakerPosFn)((*(void***)speaker)[7]))(speaker, o);
+        if (q == 0) return 0;
+        p[0] = q[0]; p[1] = q[1]; p[2] = q[2];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the task's 'talk started' byte, guarded: 1 set, 0 clear, -1 faulted */
+int RaidTaskStartedPod(const void* task)
+{
+    __try { return *((const unsigned char*)task + kRaidTaskStartedOff) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* ANY THREAD, the update's own camera read under its mark: step 1 (teamstub::RaidCamNear). `q` is the engine's own result (the
+   update's stack vector); written only when this game's point fails and another game's fresh camera is near. */
+void RaidCamStep1(RaidCamCtx* c, float* q)
+{
+    ::InterlockedIncrement64(&g_raidCamTests);
+    if (q == 0 || RaidSpeakerPosPod(c->speaker, c->sp) != 1) { ::InterlockedIncrement64(&g_raidCamFaults); return; }
+    const float own[3] = { q[0], q[1], q[2] };
+    if (teamstub::RaidCamPasses(teamstub::RaidCamDist(c->sp, own)) != 0) { ::InterlockedIncrement64(&g_raidCamOwn); return; }
+    int slot[teamstub::kRaidCamMax]; float eye[3 * teamstub::kRaidCamMax], fwd[3 * teamstub::kRaidCamMax]; unsigned long at[teamstub::kRaidCamMax];
+    const int n = coop::FightDetailCamsAnyThread(slot, eye, fwd, at, teamstub::kRaidCamMax);
+    int in[teamstub::kRaidCamMax]; float dist[teamstub::kRaidCamMax];
+    const int m = teamstub::RaidCamNear(c->sp, eye, fwd, at, n, (unsigned long)::GetTickCount(), in, dist, teamstub::kRaidCamMax);
+    if (m <= 0) return;
+    for (int i = 0; i < m; ++i) { c->slot[i] = slot[in[i]]; c->team[i] = coop::TeamNoOfSlotAnyThread(slot[in[i]]); c->dist[i] = dist[i]; }
+    c->nearN = m;
+    q[0] = c->sp[0]; q[1] = c->sp[1]; q[2] = c->sp[2];   /* the engine's comparison passes; the owner test decides whether it stands */
+    ::InterlockedIncrement64(&g_raidCamNear);
+}
+/* ANY THREAD, inside the owner test (the find-near's 'announce' call): step 2 - is a near camera the owner's or a teammate's? */
+void RaidCamStep2(void* owner)
+{
+    if (g_raidCamTls == TLS_OUT_OF_INDEXES) return;
+    RaidCamCtx* const c = (RaidCamCtx*)::TlsGetValue(g_raidCamTls);
+    if (c == 0 || c->nearN <= 0 || c->decided != 0) return;
+    c->decided = 1;
+    c->owner = owner;
+    void* pi = 0;
+    const int piRead = IsPlayerFieldPod(owner, &pi);
+    if (piRead == -1) { ::InterlockedIncrement64(&g_raidCamFaults); return; }
+    c->ownerSlot = (piRead == 1 && pi != 0) ? coop::MySlotForWire() : StandInSlotAnyPod(owner);
+    c->pick = teamstub::RaidCamTeamPick(c->ownerSlot, coop::TeamNoOfSlotAnyThread(c->ownerSlot), c->slot, c->team, c->nearN);
+}
+/* ANY THREAD: the owner test's answer under a near-camera mark - kept only for a team camera */
+bool RaidCamOwnerAnswer(void* task, bool ans)
+{
+    if (g_raidCamTls == TLS_OUT_OF_INDEXES) return ans;
+    RaidCamCtx* const c = (RaidCamCtx*)::TlsGetValue(g_raidCamTls);
+    if (c == 0 || c->nearN <= 0 || c->task != task) return ans;
+    if (c->pick < 0) { ::InterlockedIncrement64(&g_raidCamNotTeam); return false; }   /* the engine's own camera test said no: it stands */
+    ::InterlockedIncrement64(&g_raidCamTeam);
+    c->ownerYes = ans ? 1 : 0;
+    return ans;
+}
+/* ANY THREAD: the announcement a team camera started - kept for the main thread's line (the first kRaidNearRecs a session) */
+void RaidCamRecord(const RaidCamCtx* c)
+{
+    const LONG i = ::InterlockedIncrement(&g_raidCamClaimed) - 1;
+    if (i < 0 || i >= kRaidNearRecs) return;
+    RaidCamRec& r = g_raidCamRec[i];
+    r.slot = c->slot[c->pick]; r.dist = c->dist[c->pick]; r.ownerSlot = c->ownerSlot; r.speaker = c->speaker;
+    r.sp[0] = c->sp[0]; r.sp[1] = c->sp[1]; r.sp[2] = c->sp[2];
+    r.owner[0] = 0;
+    if (c->owner != 0) ShopFacNamePod(c->owner, r.owner, (int)sizeof r.owner);
+    ::InterlockedExchange(&r.ready, 1);
+}
+/* ANY THREAD: the announcement update, its thread marked with this call's context; a team camera's start recorded */
+void detour_RaidAnnounce(void* task, void* speaker)
+{
+    RaidCamCtx c;
+    std::memset(&c, 0, sizeof c);
+    c.task = task; c.speaker = speaker; c.pick = -1; c.ownerSlot = -1;
+    LPVOID prev = ::TlsGetValue(g_raidCamTls);
+    ::TlsSetValue(g_raidCamTls, (LPVOID)&c);
+    __try { orig_RaidAnnounce(task, speaker); }
+    __finally { ::TlsSetValue(g_raidCamTls, prev); }
+    if (c.nearN > 0 && c.pick >= 0 && c.ownerYes != 0 && RaidTaskStartedPod(task) == 1)
+    {
+        ::InterlockedIncrement64(&g_raidCamStarted);
+        RaidCamRecord(&c);
+    }
+}
+/* ANY THREAD: the camera point read - the engine's own; for the update's own call under its mark (once), step 1 */
+float* detour_RaidCamPoint(void* gameWorld, float* out)
+{
+    float* const q = orig_RaidCamPoint(gameWorld, out);
+    if (g_raidCamTls == TLS_OUT_OF_INDEXES) return q;
+    RaidCamCtx* const c = (RaidCamCtx*)::TlsGetValue(g_raidCamTls);
+    if (c == 0 || c->asked != 0) return q;
+    const unsigned long long ret = (unsigned long long)(uintptr_t)_ReturnAddress();
+    if (teamstub::RaidNearCallInside(ret, (unsigned long long)g_raidAnnounceAt, kRaidAnnounceLen) == 0) return q;
+    c->asked = 1;
+    RaidCamStep1(c, q);
+    return q;
+}
 /* ANY THREAD: the three sites - the engine's own, with this thread marked with the site for its length */
 bool detour_RaidOwnerNear(void* task, void* obj, void* speaker, unsigned long long a4)
 {
@@ -2018,7 +2171,7 @@ bool detour_RaidOwnerNear(void* task, void* obj, void* speaker, unsigned long lo
     bool ans = false;
     __try { ans = orig_RaidOwnerNear(task, obj, speaker, a4); }
     __finally { ::TlsSetValue(g_raidNearTls, prev); }
-    return ans;
+    return RaidCamOwnerAnswer(task, ans);   /* T-1497: under a near-camera mark, kept only for a team camera */
 }
 unsigned long long detour_RaidAssaultStart(void* package, unsigned long long a2, unsigned long long a3, unsigned long long a4)
 {
@@ -2050,6 +2203,7 @@ void detour_RaidFindNear(void* faction, void* list, void* centre, float radius, 
     const unsigned long long ret = (unsigned long long)(uintptr_t)_ReturnAddress();
     if (teamstub::RaidNearCallInside(ret, (unsigned long long)g_raidSiteAt[site], kRaidSiteLen[site]) == 0) { ::InterlockedIncrement64(&g_raidNearOutside); return; }
     ::TlsSetValue(g_raidNearTls, (LPVOID)0);   /* the site's one search; the site's __finally puts the mark back as it was */
+    if (site == teamstub::kRaidSiteAnnounce) RaidCamStep2(faction);   /* T-1497: whose team a near camera must be on */
     int n = 0;
     if (list == 0 || RaidListCountPod(list, &n) != 1) { ::InterlockedIncrement64(&g_raidNearFaults); return; }
     if (teamstub::RaidNearWiden(site, n != 0 ? 1 : 0) == 0) { ::InterlockedIncrement64(&g_raidNearEngine[site]); return; }
@@ -2070,7 +2224,7 @@ std::string RaidNearSiteText(int site)
 /* MAIN THREAD (PolicyKitTick): each recorded call's line, in order, site by site */
 void RaidNearLook()
 {
-    if (g_assaultCells != 0 && g_assaultSaid < kAssaultSayCap)
+    if (g_assaultCells != 0 && QuietLogPass(&s_rlAssaultSaid, "[RAIDCAMP] assault gate", 0, 0))
     {   /* the assault gate: a line when its teammate count rose (looked at once a second), kAssaultSayCap lines a session */
         const DWORD now = ::GetTickCount();
         if ((DWORD)(now - g_assaultLookAt) >= 1000u)
@@ -2082,7 +2236,7 @@ void RaidNearLook()
                 g_assaultSaidAt = h;
                 ++g_assaultSaid;
                 DebugLog("[RAIDCAMP] assault gate: a teammate's town passed the assault-start test's player-town gate (Package_PassingByTownAssault 0x290410) as this player's own, opened "
-                         + PN(h) + " so far (owner 1499)" + (g_assaultSaid == kAssaultSayCap ? " - the last such line this session; the REPORT's assaultGateTeam counts the rest" : ""));
+                         + PN(h) + " so far (owner 1499)");
             }
         }
     }
@@ -2104,6 +2258,16 @@ void RaidNearLook()
                      + " - counted as the owner's (owner 1499) (#" + PN((long long)g_raidNearPrinted[site]) + " for this site"
                      + (g_raidNearPrinted[site] == kRaidNearRecs ? "; the last such line this session, the REPORT's raidTeamNear counts the rest)" : ")"));
         }
+    while (g_raidCamPrinted < kRaidNearRecs && g_raidCamRec[g_raidCamPrinted].ready != 0)
+    {   /* T-1497: an announcement a team player's camera started (owner rule 1579 a) */
+        const RaidCamRec& r = g_raidCamRec[g_raidCamPrinted];
+        ++g_raidCamPrinted;
+        DebugLog("[RAIDCAMP] announcement started by a team camera: slot=" + PN((long long)r.slot) + " dist=" + RaidNearF(r.dist)
+                 + " leader=" + PH((long long)(uintptr_t)r.speaker) + " at " + RaidNearF(r.sp[0]) + "," + RaidNearF(r.sp[2])
+                 + " town=the base of '" + std::string(r.owner) + "' (" + RaidNearWho(r.ownerSlot) + ") - this game's own camera was further than "
+                 + RaidNearF(teamstub::kRaidCamRadius) + " (owner rule 1579 a) (#" + PN((long long)g_raidCamPrinted)
+                 + (g_raidCamPrinted == kRaidNearRecs ? "; the last such line this session, the REPORT's raidTeamCam counts the rest)" : ")"));
+    }
 }
 
 
@@ -2197,14 +2361,14 @@ void detour_KitShowTrade(void* gui, void* player, void* other, int type)
         if (other != 0 && coop::PolicyBoxOpenRefused(other, &oslot) != 0)
         {
             const long long n = (long long)::InterlockedIncrement64(&g_ownOnlyOpenRefused);
-            if (n <= 16)
+            if (const int sw_qd = QuietLogDecide(&s_rlPolicyL2353, "[POLICY] box open refused", 0, 0))
             {
                 char b[360];
                 _snprintf(b, 359, "[POLICY] box open refused obj=%p owner=slot%d type=%d n=%lld - Owner only: another player's chest or machine"
                                   " (not a teammate's), its owner in the world or not (T-1199 fold 1, design B): the loot window did not open,"
                                   " no text shown", other, oslot, type, n);
                 b[359] = 0;
-                DebugLog(b);
+                RateLogOut(sw_qd, b);
             }
             return;
         }
@@ -2792,7 +2956,6 @@ int g_trHooks = 0;
 std::string g_trWhy = "not tried";
 const size_t kTrKo = 0x5B9, kTrDead = 0x5BC;           /* Character: knocked out / dead bytes (hire.cpp KoDeadPod) */
 const size_t kTrStrSize = 0x10, kTrStrCap = 0x18;      /* the engine's std::string: text inline under 16, else a pointer at +0 */
-const int kTrSayCap = 40;                              /* [TRADE] precheck / divert lines a game prints; the rest are counted */
 volatile LONG64 g_trMenuAsked = 0, g_trMenuOffered = 0, g_trAdded = 0, g_trAddFault = 0, g_trLabels = 0, g_trLabelFault = 0;
 volatile LONG64 g_trPrechecks = 0, g_trWindow = 0, g_trRefused = 0, g_trEngine = 0, g_trOffMain = 0, g_trDiverts = 0, g_trDivertNone = 0, g_trDivertLoot = 0, g_trMenuNoOwnSel = 0;
 int g_trSaid = 0, g_trUnsaid = 0;
@@ -2911,9 +3074,10 @@ int TrInRange(void* a, void* b, int* read)
 }
 void TrSay(const std::string& line)
 {
-    if (g_trSaid >= kTrSayCap) { ++g_trUnsaid; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlTrSaid, "[POLICY] tr line", LogKindKey(line), 0)) == kLogGateDrop) { ++g_trUnsaid; return; }
     ++g_trSaid;
-    DebugLog(line + (g_trSaid == kTrSayCap ? std::string(" (the last such line this game prints; the rest are counted on the REPORT line)") : std::string()));
+    RateLogOut(sw_qd, line);
 }
 /* the decision for order 26 from `actor` on `target`, acted on: the window opened, or the range words shown. MAIN THREAD. `road` =
    "precheck" or "divert". Returns swteamord::kClick*. */
@@ -3140,7 +3304,6 @@ typedef void (*GuiRefreshSelFn)(void* gui);
 NewPlayerTaskFn orig_newPlayerTask = 0;
 int g_invHooks = 0;                                    /* the click hook (the entry and the word ride the menu's and Trade's) */
 std::string g_invWhy = "not tried";
-const int kInvSayCap = 40;                             /* [INVITE] lines a game prints; the rest are counted */
 const size_t kInvHandType = 8;                         /* hand: its type (+8), 1 = a character (0x7F9AB0 reads the same field) */
 volatile LONG64 g_invAsked = 0, g_invOffered = 0, g_invNoTrade = 0, g_invNoRule = 0, g_invNoHooks = 0, g_invAdded = 0, g_invAddFault = 0;
 volatile LONG64 g_invLabels = 0, g_invLabelFault = 0, g_invClicks = 0, g_invSent = 0, g_invNotSent = 0, g_invNoTarget = 0, g_invCloseFault = 0;
@@ -3148,9 +3311,10 @@ int g_invSaid = 0, g_invUnsaid = 0;
 
 void InvSay(const std::string& line)
 {
-    if (g_invSaid >= kInvSayCap) { ++g_invUnsaid; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlInvSaid, "[POLICY] inv line", LogKindKey(line), 0)) == kLogGateDrop) { ++g_invUnsaid; return; }
     ++g_invSaid;
-    DebugLog(line + (g_invSaid == kInvSayCap ? std::string(" (the last such line this game prints; the rest are counted on the REPORT line)") : std::string()));
+    RateLogOut(sw_qd, line);
 }
 /* every piece the entry needs is in: the menu's build and fill hooks, Trade's word hook, the click hook, and the engine functions */
 bool InviteHooksAll()
@@ -3729,6 +3893,20 @@ void InstallPolicy()
             g_raidNearHooked[site] = (coop::AddHook((void*)g_raidSiteAt[site], det[site], orig[site]) == coop::SUCCESS) ? 1 : -1;
         }
     }
+    /* T-1497: the announcement's camera test also passes for a team player's camera (needs the T-1122 owner test and find-near) */
+    if (kRaidAnnounceRva == 0 || kRaidCamPointRva == 0) g_raidCamHooked = -2;
+    else if (g_raidNearHooked[0] != 1 || g_raidNearHooked[teamstub::kRaidSiteAnnounce] != 1) g_raidCamHooked = -3;
+    else if ((g_raidCamTls = ::TlsAlloc()) == TLS_OUT_OF_INDEXES) g_raidCamHooked = -4;
+    else
+    {
+        g_raidAnnounceAt = g_base + (uintptr_t)kRaidAnnounceRva;   /* before the hooks: the camera read checks its caller against it */
+        g_raidCamHooked = (coop::AddHook((void*)g_raidAnnounceAt, (void*)&detour_RaidAnnounce, (void**)&orig_RaidAnnounce) == coop::SUCCESS
+                           && coop::AddHook((void*)(g_base + (uintptr_t)kRaidCamPointRva), (void*)&detour_RaidCamPoint, (void**)&orig_RaidCamPoint) == coop::SUCCESS) ? 1 : -1;
+    }
+    DebugLog(std::string("[POLICY] T-1497 raid announcement camera test (update 1.0.65 0x355710, camera point 0x785450): ") + PN((long long)g_raidCamHooked)
+             + " (1 hooked, -1 AddHook failed, -2 no row, -3 the T-1122 owner test not hooked, -4 no thread slot)"
+             + (g_raidCamHooked == 1 ? " - a raid waiting at a base also starts its talk when the camera of a player on the base owner's team (the owner or a teammate) is within 2500 of its leader; NPC towns and non-team cameras as before"
+                                     : " - a raid waiting at a base starts its talk only near this game's own camera"));
     /* T-1122: the assault-start test's player-town gate - a teammate's town passes as a player's */
     if (kAssaultTownTestRva == 0) g_assaultWhy = "no address row";
     else Test8Patch(g_base + (uintptr_t)kAssaultTownTestRva, kAssaultTownTestOrig, g_assaultCells, g_assaultWhy);
@@ -4476,12 +4654,13 @@ int NodeWindowPod(void* b, void** win)
 void NodeLeftSay(void* b, int gate, int shown, void* win)
 {
     const DWORD now = ::GetTickCount();
-    if (g_nodeLeftSaid >= kNodeLeftSayCap && (DWORD)(now - g_nodeLeftSaidAt) < kNodeLeftSayGapMs) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlNodeLeftSaid, "[POLICY] T-1222 world-node left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_nodeLeftSaidAt) < kNodeLeftSayGapMs) return;
     ++g_nodeLeftSaid;
     g_nodeLeftSaidAt = now;
     char k[160]; k[0] = 0;
     if (ObjectPositionKey(b, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
-    DebugLog("[POLICY] T-1222 world-node left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " - the world-node open fired: "
+    RateLogOut(sw_qd, "[POLICY] T-1222 world-node left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " - the world-node open fired: "
              + (shown == 1 ? std::string("window shown (") + (win != 0 ? "a window" : "no window") + " returned)" : std::string("the window call FAULTED"))
              + "; the engine's own gate was " + PN((long long)gate) + " (0 = it opened nothing); opens " + PN(g_worldNodeLeftOpen)
              + " faults " + PN(g_nodeLeftFault) + (g_nodeLeftSaid == kNodeLeftSayCap ? " - from here at most one line every 30 s; the report keeps counting" : ""));
@@ -4508,38 +4687,57 @@ int TeamLeftFacPod(void* b, void** fac)
 void TeamLeftSay(void* b, int gate, int shown, void* win)
 {
     const DWORD now = ::GetTickCount();
-    if (g_teamLeftSaid >= kNodeLeftSayCap && (DWORD)(now - g_teamLeftSaidAt) < kNodeLeftSayGapMs) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlTeamLeftSaid, "[POLICY] T-1250 teammate left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_teamLeftSaidAt) < kNodeLeftSayGapMs) return;
     ++g_teamLeftSaid;
     g_teamLeftSaidAt = now;
     char k[160]; k[0] = 0;
     if (ObjectPositionKey(b, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
-    DebugLog("[POLICY] T-1250 teammate left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " (a teammate's) - its window "
+    RateLogOut(sw_qd, "[POLICY] T-1250 teammate left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " (a teammate's) - its window "
              + (shown == 1 ? std::string("shown (") + (win != 0 ? "a window" : "no window") + " returned)" : std::string("call FAULTED"))
              + "; the engine's own gate was " + PN((long long)gate) + " (0 = it opened nothing); opened " + PN(g_teamLeftOpen)
              + " faults " + PN(g_teamLeftFault) + (g_teamLeftSaid == kNodeLeftSayCap ? " - from here at most one line every 30 s; the report keeps counting" : ""));
 }
-void TeamLeftOpen(void* b)
+/* T-1488 (log only): returns the teammate test's answer for the left-select log line - 1 a teammate's building, 0 not (or no
+   team), -1 not read (another thread, or the owner faction's read faulted); what the function does is unchanged */
+int TeamLeftOpen(void* b)
 {
-    if (g_kitMatesN <= 0) return;   /* no team: nothing is read */
+    if (g_kitMatesN <= 0) return 0;   /* no team: nothing is read */
     const unsigned long m = coop::StoreMainThreadId();
-    if (m != 0 && ::GetCurrentThreadId() != (DWORD)m) { ::InterlockedIncrement64(&g_teamLeftOffMain); return; }
+    if (m != 0 && ::GetCurrentThreadId() != (DWORD)m) { ::InterlockedIncrement64(&g_teamLeftOffMain); return -1; }
     void* fac = 0;
-    if (TeamLeftFacPod(b, &fac) != 1) return;
+    if (TeamLeftFacPod(b, &fac) != 1) return -1;
     const int mate = teamstub::MateCellsHas(g_kitMates, g_kitMatesN, fac);
-    if (mate != 1) { ::InterlockedIncrement64(&g_teamLeftNotMate); return; }
+    if (mate != 1) { ::InterlockedIncrement64(&g_teamLeftNotMate); return mate; }
     const int gate = SelectGatePod(b);
-    if (!swaccess::TeamLeftOpens(mate, BuiltBytePod(b), gate)) return;
+    if (!swaccess::TeamLeftOpens(mate, BuiltBytePod(b), gate)) return mate;
     void* win = 0;
     const int shown = NodeWindowPod(b, &win);
     ::InterlockedIncrement64(shown == 1 ? &g_teamLeftOpen : &g_teamLeftFault);
     TeamLeftSay(b, gate, shown, win);
+    return mate;
+}
+/* T-1488 (log only): one line per left select of a building - its position key, whether it is a world node and whether it is a
+   teammate's; keyed per building, the first lines of each in full, then a count a minute (coop_log.h SW_QUIETLOG). Main thread only
+   (the key is built from the building's position, as NodeLeftSay / TeamLeftSay build it). */
+swlogbudget::Gate g_qLeftSelect;
+void LeftSelectLog(void* b, int node, int mate)
+{
+    const unsigned long m = coop::StoreMainThreadId();
+    if (m != 0 && ::GetCurrentThreadId() != (DWORD)m) return;
+    char k[160]; k[0] = 0;
+    if (ObjectPositionKey(b, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
+    SW_QUIETLOG(g_qLeftSelect, "[POLICY] left select building", swlogbudget::KeyOf(k), k,
+                "[POLICY] left select building key=" + std::string(k[0] != 0 ? k : "(key unread)") + " node=" + PN((long long)node)
+                + " mate=" + PN((long long)mate));
 }
 void detour_BuildingOnSelect(void* b)
 {
     orig_BuildingOnSelect(b);
     if (g_base == 0 || kNodeWindowRva == 0 || kNodeGuiRva == 0 || !Plaus(b)) return;
     const int node = coop::WorldNodeLiveAnyThread(b);
-    if (node != 1) { TeamLeftOpen(b); return; }   /* T-1250: a teammate's building; every other building: the engine's select alone */
+    if (node != 1) { const int mate = TeamLeftOpen(b); LeftSelectLog(b, node, mate); return; }   /* T-1250: a teammate's building; every other building: the engine's select alone */
+    LeftSelectLog(b, node, -1);   /* T-1488 (log only): a world node - the teammate test is not made on this road */
     const unsigned long m = coop::StoreMainThreadId();
     if (m != 0 && ::GetCurrentThreadId() != (DWORD)m) { ::InterlockedIncrement64(&g_nodeLeftOffMain); return; }
     const int gate = SelectGatePod(b);
@@ -4819,6 +5017,8 @@ std::string PolicyReport()
          + "," + PN((long long)g_mineHits) + "," + PN((long long)g_mineCage) + "," + PN((long long)g_mineFaults)
          + " assaultGateTeam[patched,cellsHeld,opened]=" + PN(g_assaultCells != 0 ? 1 : 0) + "," + PN((long long)g_assaultHeld) + "," + PN(g_assaultCells != 0 ? (long long)g_assaultCells->hits : 0)
          + " raidTeamNearOther[findNearHooked,faults,outside]=" + PN((long long)g_raidNearHooked[0]) + "," + PN((long long)g_raidNearFaults) + "," + PN((long long)g_raidNearOutside)
+         + " raidTeamCam[hooked,tests,ownNear,otherNear,notTeam,team,started,faults]=" + PN((long long)g_raidCamHooked) + "," + PN((long long)g_raidCamTests) + "," + PN((long long)g_raidCamOwn)
+         + "," + PN((long long)g_raidCamNear) + "," + PN((long long)g_raidCamNotTeam) + "," + PN((long long)g_raidCamTeam) + "," + PN((long long)g_raidCamStarted) + "," + PN((long long)g_raidCamFaults)
          + " ownedByPeerAnswered=" + PN(g_ownedByPeerAnswered)
          + " ownedByPeerAnsweredClick=" + PN(g_ownedByPeerAnsweredClick)
          + " doors1[ownedByPeerStranger,cursorStranger,doorCursorStranger]=" + PN(g_ownedByPeerStranger) + "," + PN(g_cursorStranger) + "," + PN(g_doorCursorStranger)
@@ -4875,5 +5075,15 @@ int PolicyTeamBaseFactions(void** facs, int* slots, int cap)
     }
     return m;
 }
-int PolicyFactionSlot(void* faction) { return StandInSlotAnyPod(faction); }
+/* T-1555 F2391: the raid roller's and the raid record's owner of a target faction - THIS game's own player faction is this game's slot
+   (a raid on this player's own base), as MemberRequest decides it; the address test cannot mistake a stand-in for it (the stand-in
+   test runs first, and LocalPlayerFaction answering a stand-in is refused). */
+int PolicyFactionSlot(void* faction)
+{
+    const int s = StandInSlotAnyPod(faction);
+    if (s >= 0 || !Plaus(faction)) return s;
+    void* const mine = (void*)coop::LocalPlayerFaction();
+    const int isMine = (mine != 0 && mine == faction && !coop::IsStandInFaction((::Faction*)mine)) ? 1 : 0;
+    return raidroll::CampOwnerSlot(s, isMine, coop::MySlotForWire());
+}
 }   /* namespace coop */

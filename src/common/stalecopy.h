@@ -40,12 +40,15 @@ inline int RepeatSpawnDecide(int uidMine, int twin, int copyLive, float distXZ, 
 
 /* Why a stale copy (rule 1) is kept rather than retired: the checks rule 2 makes before its load test. moveDrives: 1 the copy
    stands or crawls, 0 knocked down. ragdolled, gaveUp (the puppet drive gave up placing it), attachedOrUnread (carried, in a cage,
-   bed or building slot, or that read failed): 0 or 1. The first reason that holds is returned; kKeepNone = the copy may be
-   retired. */
-enum { kKeepNone = 0, kKeepDown = 1, kKeepRagdoll = 2, kKeepGaveUp = 3, kKeepAttached = 4 };
+   bed or building slot, or that read failed): 0 or 1. carriesBodyRunHere (T-1483): 1 = the copy carries a body this game runs
+   whose carry hand-over is not refused (spawn.cpp CarryFarKeepHere, the check OWNER AWAY and the far branch already make, T-1467):
+   destroying it would end that carry here and send the break that makes the carrier's game drop the body (F2059) - it is asked
+   first, so the kept line names the carry. The first reason that holds is returned; kKeepNone = the copy may be retired. */
+enum { kKeepNone = 0, kKeepDown = 1, kKeepRagdoll = 2, kKeepGaveUp = 3, kKeepAttached = 4, kKeepCarrying = 5 };
 
-inline int StaleCopyKeep(int moveDrives, int ragdolled, int gaveUp, int attachedOrUnread)
+inline int StaleCopyKeep(int moveDrives, int ragdolled, int gaveUp, int attachedOrUnread, int carriesBodyRunHere = 0)
 {
+    if (carriesBodyRunHere != 0) return kKeepCarrying;
     if (moveDrives == 0) return kKeepDown;
     if (ragdolled != 0) return kKeepRagdoll;
     if (gaveUp != 0) return kKeepGaveUp;
@@ -62,6 +65,7 @@ inline const char* StaleCopyKeepName(int keep)
     case kKeepRagdoll:  return "ragdolled";
     case kKeepGaveUp:   return "the puppet drive gave up placing it";
     case kKeepAttached: return "carried, in a cage, bed or building slot, or its state could not be read";
+    case kKeepCarrying: return "it carries a body this game runs, its hand-over undecided";
     default:            return "unknown reason";
     }
 }

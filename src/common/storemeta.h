@@ -262,6 +262,20 @@ int ReHomeOwedStep(int stillBound, int recordIsKey, int isRunner, int liveSame, 
 /* T-1334 fold 1 (review MED 1): a home the engine blanked is listed for this game's "-" write only on the game that writes the group (the
    runner); on any other game nothing is listed - its record's home is put back instead (ReHomeTick). 1 = listed. */
 int HomeBlankListed(int bound, int isRunner);
+/* T-1508: A COPY WITH NO HOME, CHECKED AGAINST THIS GAME'S OWN COPY OF ITS RECORD (store.cpp CopyHomeCheckTick, MAIN THREAD). Three roads
+   can leave a copy of another game's group with no home while the record held here names one: the copy built from an announcement that
+   named no building (the sender read the group's live home before it was given - F2347), a record arriving with the home text already held
+   (the T-1334 rule queues only a CHANGED home), and a later announcement for a copy already here (its building is not applied there). Each
+   lists the world id; this decides whether the T-1334 re-home check (ReHomeOne - its owed list, its runner skip) is queued for it. In the
+   order read: buildingSent - the announcement named a building, which its own owed-home road (CopyHomeOwe) handles, not a second road here;
+   bound - a live copy is bound here under that world id; recordState - RecHomeState of the record's home (unknown or "-": no new home);
+   owedListed - the copy is on the owed-home list already (its building is not loaded yet); isRunner - this game runs the group (the source,
+   never touched); liveRead - TownGenPlatoonHomeKey: 1 a home (housed: a different home is the T-1334 change rule's), 0 none, -1 unread.
+   An input after the one that decides is not read, so a caller may skip the engine reads (isRunner, liveRead) once an earlier one decides.
+   kCopyCheckQueue: queue the re-home check; every other answer names why not. */
+const int kCopyCheckQueue = 0, kCopyCheckSent = 1, kCopyCheckUnbound = 2, kCopyCheckNoKey = 3, kCopyCheckOwed = 4, kCopyCheckRunner = 5,
+          kCopyCheckHoused = 6, kCopyCheckUnread = 7;
+int CopyHomeCheckDecide(int buildingSent, int bound, int recordState, int owedListed, int isRunner, int liveRead);
 
 /* P8d. WHAT ONE FILE IS, IN THREE ANSWERS, AND THE ONLY THREE THERE ARE. Every reader in the notebook
    produces one of these and nothing else, so no caller can invent a fourth meaning by collapsing two.

@@ -20,7 +20,11 @@ void TownVerTeardownDone();                             // MAIN THREAD (after th
 void TownVerWelcome();                                  // MAIN THREAD (store pump, at a WELCOME): one from another world drops the last world's records, pending writes and stops
 void TownVerFeedBegin();                                // MAIN THREAD (store pump): the record feed's first page begins - the list follows it
 void TownVerFeedPageEnd();                              // MAIN THREAD (store pump): a feed page ended - after a BEGIN, the whole list is here
+void TownVerAreaMap();                                  // MAIN THREAD (store pump): an area map was applied - decides the held town changes (T-1429 review fold 1)
 void TownVerTick();                                     // MAIN THREAD, every frame: records onto towns whose area is not loaded here; old-world seeds
+#ifdef SW_DEV_BUILD
+std::string TownVerRaidCheck(const std::string& factionSid);   // T-1498 class fix, TEST-ONLY `raidcheck <faction id>`, MAIN THREAD: each raid kind's finder / score / start answers and its special leaders' world and own values ([TOWNOV] raidcheck lines); read only
+#endif
 std::string TownVerReportToken();                       // townOv[...] for the [P032] REPORT line
 // T-640 D1, MAIN THREAD (the towns2 walk): the engine's own version test, read-only, for each other version of a loaded town -
 // coopt2::kVaApplies (one would apply now) / kVaNone / kVaUnread (*why says why). *tested / *would: versions tested / that hold.

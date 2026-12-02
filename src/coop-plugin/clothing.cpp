@@ -40,6 +40,13 @@
 #include <cstring>
 #include <cstdio>   /* quality1: the summary's quality */
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlLimbEvLogged;   /* [LIMBS] event uid */
+static swlogbudget::Gate s_rlLimbOwnLogged;   /* [LIMBS] owned uid */
+static swlogbudget::Gate s_rlToolOtherClassLogged;   /* [POSE] work tool */
+
 namespace coop {
 
 namespace {
@@ -1460,9 +1467,9 @@ void LimbOwnWatchTick()
         k->second = sig;
         const bool sent = StatePush(uid);
         if (sent) ++g_limbOwnPushed;
-        if (++g_limbOwnLogged <= 16)
-            DebugLog("[LIMBS] owned uid=" + S((long long)uid) + " limbs changed - STATE " + (sent ? "pushed" : "NOT pushed (no road)")
-                     + " (first 16 logged)");
+        if (const int sw_qd = (++g_limbOwnLogged, QuietLogDecide(&s_rlLimbOwnLogged, "[LIMBS] owned uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[LIMBS] owned uid=" + S((long long)uid) + " limbs changed - STATE " + (sent ? "pushed" : "NOT pushed (no road)")
+                     + "");
     }
     s_limbOwnCursor = (s_limbOwnCursor + n) % mine.size();
 }
@@ -1504,13 +1511,13 @@ void LimbEventDrainTick()
         const bool sent = StatePush(uid);
         if (cooplimbev::LimbEvStores(v, sent ? 1 : 0)) s_limbOwnSig[uid] = sig;
         if (sent) ++g_limbEvPushed; else ++g_limbEvNotSent;
-        if (++g_limbEvLogged <= cooplimbev::kLimbEvLogCap)
-            DebugLog("[LIMBS] event uid=" + S((long long)uid) + " limbs now=" + LimbStatesText(st) + " (watch "
+        if (const int sw_qd = (++g_limbEvLogged, QuietLogDecide(&s_rlLimbEvLogged, "[LIMBS] event uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[LIMBS] event uid=" + S((long long)uid) + " limbs now=" + LimbStatesText(st) + " (watch "
                      + (have ? "had another fingerprint" : "had not seen it yet") + ") - STATE "
                      + (sent ? "pushed at the amputation"
                              : (have ? "NOT pushed (the watch keeps its old fingerprint and sends it on its next look)"
                                      : "NOT pushed (the watch's first look records it without sending; the periodic STATE refresh carries it)"))
-                     + " (line " + S(g_limbEvLogged) + " of " + S(cooplimbev::kLimbEvLogCap) + ")");
+                     + " (line " + S(g_limbEvLogged) + ")");
     }
 }
 
@@ -1707,10 +1714,10 @@ static int ToolJobItemOf(::Character* c, void** item)
         if (!coopstate::PoseToolTaskClass(cls))
         {
             s_toolOtherVt.insert(vt);
-            if (g_toolOtherClassLogged < 16)
+            if (const int sw_qd = QuietLogDecide(&s_rlToolOtherClassLogged, "[POSE] work tool", 0, 0))
             {
                 ++g_toolOtherClassLogged;
-                DebugLog(std::string("[POSE] work tool: a character's current task is class '") + cls
+                RateLogOut(sw_qd, std::string("[POSE] work tool: a character's current task is class '") + cls
                          + "', not the operate-machine task - no tool is read from it (one line per class)");
             }
             return 0;
@@ -1721,6 +1728,27 @@ static int ToolJobItemOf(::Character* c, void** item)
     if (ToolTaskItemPod(task, &it) < 0) return -1;
     if (!Obj(it)) return 0;
     *item = it;
+    return 1;
+}
+
+/* T-578 SEATS, OWNER SIDE, MAIN THREAD, AI worker idle (spawn.cpp PoseUsingOwnerRead): whether c's current task (CharBody +0x68) is
+   the engine's operate-machine job - the job that registers a seat's user and holds it there (decomp_35b3d0:64, decomp_35bc30:54-68).
+   The class is matched as ToolJobItemOf matches it (one RTTI read per task vtable). 1 it is, 0 another task or none, -1 a read faulted. */
+int PoseOperateJobNow(::Character* c)
+{
+    if (!Obj(c)) return 0;
+    void* task = 0;
+    if (ToolCurrentTaskPod(c, &task) < 0) return -1;
+    if (!Obj(task)) return 0;
+    const unsigned int vt = PolicyVtableRvaPod(task);
+    if (vt == 0) return 0;
+    if (vt == s_toolTaskVt) return 1;
+    if (s_toolOtherVt.find(vt) != s_toolOtherVt.end()) return 0;
+    char cls[96];
+    cls[0] = 0;
+    if (PolicyClassNamePod(vt, cls, (int)sizeof cls) == 0) return 0;
+    if (!coopstate::PoseToolTaskClass(cls)) { s_toolOtherVt.insert(vt); return 0; }
+    s_toolTaskVt = vt;
     return 1;
 }
 

@@ -67,9 +67,30 @@
 #include "../common/tradewinguard.h"   /* T-1230: the trade window never calls through a freed trader */
 #include "../common/talklog.h"        /* T-978 (owner 1410 c): the conversation window log's lines and cap */
 #include "../common/talkonewin.h"     /* T-978 (owner 1445 a): one conversation in the window at a time (B2 / B1) */
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlBhLogged;   /* [TALK] T-978 bubble */
+static swlogbudget::Gate s_rlFrzLogged;   /* [TALK] T-978 A */
+static swlogbudget::Gate s_rlNpcSayLogged;   /* [TALK] npc say */
+static swlogbudget::Gate s_rlOwHeldLogged;   /* [TALK] T-978 D */
+static swlogbudget::Gate s_rlOwLogged;   /* [TALK] T-978 */
+static swlogbudget::Gate s_rlPrLogged;   /* [TALK] portrait refresh slot */
+static swlogbudget::Gate s_rlTalkMissLines, s_rlTalkStartLines, s_rlTalkOffStartLines;   /* [TALK] not-started / started / off-thread start (T-1546 e) */
+static swlogbudget::Gate s_rlSayLogged;   /* [SAY] */
+static swlogbudget::Gate s_rlTcSubLineRefused;   /* [TALK] caged NPC uid */
+static swlogbudget::Gate s_rlTcSubPicked;   /* [TALK] caged NPC uid */
+static swlogbudget::Gate s_rlTcSubSquadSkip;   /* [TALK] caged NPC uid */
+static swlogbudget::Gate s_rlTwgLogged;   /* [SHOP] trade window guard */
+static swlogbudget::Gate s_rlWgLogged;   /* [TALK] window guard */
+static swlogbudget::Gate s_rlTkLogged;   /* [TALK] line */
+static swlogbudget::Gate s_rlTkFailLogged;   /* [TALK] fail */
+static swlogbudget::Gate s_rlP214Prints;   /* [P214] line */
+
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213
 #include "../common/p213trace.h"      /* PROBE P213: one tested condition, the conditions field, the print cap */
+
 // PROBE-END: P213
 #endif
 #ifdef SW_DEV_BUILD
@@ -148,7 +169,6 @@ volatile LONG64 g_sayUnknownUid         = 0;   /* arriving: no copy here for tha
 volatile LONG64 g_sayNoDialogue         = 0;   /* arriving: the copy's Dialogue pointer was not plausible (or say has no address) */
 volatile LONG64 g_sayMalformed          = 0;   /* arriving: the payload did not decode */
 long long g_sayLogged = 0;
-const long long kSayLogLimit = 20;
 
 int SayOnMainThread()
 {
@@ -205,11 +225,12 @@ void SayDropClearLine(void* dlg, void* line)
 
 void SayLog(const char* dir, unsigned int uid, const std::string& text)
 {
-    if (g_sayLogged >= kSayLogLimit) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlSayLogged, "[SAY]", 0, 0)) == kLogGateDrop) return;
     ++g_sayLogged;
     char b[64];
     std::sprintf(b, " uid=%u len=%u text='", uid, (unsigned int)text.size());
-    DebugLog(std::string("[SAY] ") + dir + b + text.substr(0, 120) + "'");
+    RateLogOut(sw_qd, std::string("[SAY] ") + dir + b + text.substr(0, 120) + "'");
 }
 
 void SaySend(unsigned int uid, const std::string& text, volatile LONG64* sentCounter)
@@ -364,8 +385,6 @@ int g_startConvHook = 0;          /* 1 installed, -1 AddHook FAILED, -2 no table
 int g_startPlayerConvHook = 0;    /* same states */
 const size_t kDlgReplyBegin = 0x238;   /* Dialogue: std::vector<std::string> reply ids - begin (67f6a0:177) */
 const size_t kDlgReplyEnd   = 0x240;   /* ... end */
-const long long kTalkStartLogLimit = 40;      /* [TALK] lines for started conversations */
-const long long kTalkMissLogLimit  = 10;      /* [TALK] lines for a start that returned false with a line in hand */
 const float kTalkNearMax = 3000.0f;           /* talktest near: the file's lever radius */
 int g_talkCurEvent = -1;          /* MAIN THREAD: the event of the sendEvent call running now (-1 none) */
 int g_talkLever = 0;              /* MAIN THREAD: 1 only around talktest's own sendEvent call */
@@ -389,7 +408,6 @@ long long g_copyEvByEvent[coopsay::kTalkEventBuckets];   /* sendEventWouldBlock 
    startPlayerConversation takes its event from a per-thread (TLS) slot that detour_sendEvent sets around its OFF-thread call
    (g_talkCurEvent is main-thread only). */
 const LONG kTalkOffRing = 1024;                 /* ring slots; a power of two */
-const long long kTalkOffStartLogLimit = 40;     /* [TALK] lines for off-thread starts */
 const int kTalkOffKinds = 7;                    /* coopsay::TalkTargetKind 0..5, then 6 = stale (not a live character at the drain) */
 struct TalkOffEntry { volatile LONG state; int ev; int player; unsigned long tid; void* dlg; void* me; void* who; void* line; };   /* state: 0 free, 1 writing, 2 ready */
 struct TalkOffItem { int ev; int player; unsigned long tid; void* dlg; void* me; void* who; void* line; };   /* one drained entry (MAIN THREAD) */
@@ -814,12 +832,13 @@ void TalkNote(int player, void* dlg, void* who, void* line, int ev, unsigned lon
 // PROBE-END: P214
 #endif
     const int started = (ret & 0xFF) != 0 ? 1 : 0;
+    int sw_qdT = kLogGateWrite;   /* T-1546 e: the talktest / talksight lines are always written */
     ++g_talkCalls;
     if (!started)
     {
         ++g_talkNotStarted;
         if (line == 0) { ++g_talkNoLine; return; }   /* _chooseDialog found no line - the common case, never logged */
-        if (g_talkMissLogged >= kTalkMissLogLimit && !g_talkLever) return;
+        if (!g_talkLever && (sw_qdT = QuietLogDecide(&s_rlTalkMissLines, "[TALK] not-started", 0, 0)) == kLogGateDrop) return;   /* T-1546 e */
     }
     ::Character* me = (::Character*)SayReadPtr(dlg, kDlgMe);
     unsigned int suid = 0, tuid = 0;
@@ -841,7 +860,7 @@ void TalkNote(int player, void* dlg, void* who, void* line, int ev, unsigned lon
         if (window) ++g_talkWindow;
         if (ev < 0) ++g_talkDirect; else ++g_talkByEvent[coopsay::TalkEventBucket(ev)];
         if (!player && me != 0 && (sk == coopsay::kTalkTargetNpcCopy || sk == coopsay::kTalkTargetPartnerCopy)) CopyOwnQueue(dlg, me, suid, ev);   /* T-719 */
-        if (g_talkStartLogged >= kTalkStartLogLimit && !g_talkLever && !g_talkSightCall) return;   /* P26 stage 6: talksight's starts always logged */
+        if (!g_talkLever && !g_talkSightCall && (sw_qdT = QuietLogDecide(&s_rlTalkStartLines, "[TALK] started", 0, 0)) == kLogGateDrop) return;   /* P26 stage 6: talksight's starts always logged */
         if (!g_talkLever && !g_talkSightCall) ++g_talkStartLogged;
     }
     else if (!g_talkLever) ++g_talkMissLogged;
@@ -853,7 +872,7 @@ void TalkNote(int player, void* dlg, void* who, void* line, int ev, unsigned lon
                  player ? "startPlayerConversation" : "startConversation", started ? "STARTED" : "not-started", evs,
                  suid, coopsay::TalkTargetName(sk), sn, tuid, coopsay::TalkTargetName(tk), tn, line,
                  player ? "replies" : "replyVec", replies, window, net::SessionIsHost() ? 1 : 0, g_talkLever ? " (talktest)" : (g_talkSightCall ? " (talksight)" : ""));
-    DebugLog(std::string(b));
+    RateLogOut(sw_qdT, std::string(b));
 }
 
 /* P26 stage 0 fold 1: one start OFF the main thread, AFTER the original ran. Interlocked counts and plain values only - no lock,
@@ -1110,11 +1129,9 @@ const size_t kDlgBubble         = 0x228;   /* T-978 BUBBLE: Dialogue's speech bu
 const size_t kDlgBubbleTimer    = 0x230;   /* T-978 BUBBLE: float, the bubble's text timer: say writes 2.0 + 0.12 x the text's length (decomp_67f2f0:90-122); Dialogue::update subtracts the frame's step when the pause byte is clear and, with it and +0x234 both below 0, ends the conversation or advances the line (decomp_684600:96-122) */
 const size_t kWinDialogue       = 0xD0;    /* P26s1 fold 1: DialogueWindow's Dialogue: show writes it (0x726D4A), hide(dlg) clears it only when it is dlg (0x7213F9 / 0x72141F) */
 const size_t kWinShownChar      = 0xF0;    /* DialogueWindow's stored character: show writes the Dialogue's speaker 1 (getSpeaker(dlg, 1), 0x726CF0), the portrait refresh can set it, hide(dlg) clears it; the per-frame update 0x726FF0 calls its virtual +0x1B8 every frame while +0xD0 is set */
-const long long kTkFailLogCap = 40;       /* P26s1 fold 1 L5: 'NOT forwarded' / 'NOT shown' lines */
 const size_t kTkInboundPromptCap = 64, kTkInboundCap = 256;   /* P26s1 fold 1 L4 */
 const LONG kTkPromptMaxAge = 8;           /* P26s1 fold 1 L4: safe points a PROMPT may wait (it waits only while the world is blocked) */
 const int kTkMarks = 32;
-const long long kTkLogCap = 80;
 
 struct TkMark { void* volatile dlg; void* volatile me; volatile LONG state; volatile LONG gen;
                 volatile LONG engEnded; };   /* P26s5 fold 4: engEnded 1 = TkConv.engineEnded (the engine ended it; this game's side still open) - any thread */   /* state 0 free, 1 starting, 2 open, 3 ending off-thread, 4 ending by us,
@@ -1302,17 +1319,15 @@ int g_p25StartSeen = 0, g_p25StartHadLine = 0;   /* P25 fold 2: A, MAIN THREAD -
 
 void TkLog(const std::string& s)
 {
-    if (g_tkLogged >= kTkLogCap) return;
     ++g_tkLogged;
-    DebugLog(s);
+    SW_RATELOG(s_rlTkLogged, "[TALK] line", LogKindKey(s), 0, s);
 }
 
 /* P26s1 fold 1 L5: a refusal line has its own cap, so a busy session's ordinary lines never hide why something was not done. */
 void TkLogFail(const std::string& s)
 {
-    if (g_tkFailLogged >= kTkFailLogCap) return;
     ++g_tkFailLogged;
-    DebugLog(s);
+    SW_RATELOG(s_rlTkFailLogged, "[TALK] fail", LogKindKey(s), 0, s);
 }
 
 /* T-726: the P25 request lines (request sent, NOT requested, NOT started on either game, no answer) - a throttle per kind (the first 5,
@@ -2243,7 +2258,8 @@ std::string TalkLogPlace(void* ret)
                           m != 0 ? 1 : 0);
 }
 
-volatile LONG g_talkLogEarlyLines = 0;   /* EARLY END lines this launch (talklog::EarlyCapStep) */
+volatile LONG g_talkLogEarlyLines = 0;   /* EARLY END lines this launch its gate let through (T-1546 e) */
+static swlogbudget::Gate s_rlTalkLogEarlyLines;   /* [TALKLOG] EARLY END */
 
 /* detour_endDialogue, ANY THREAD. ret: the end's caller (detour_endDialogue's return address - the engine's call site; the thunk is
    a plain jmp). The window's own conversation ending within 1 s of opening also gets one EARLY END line (T-1380: what cut it). */
@@ -2256,14 +2272,14 @@ void TalkLogEnd(void* dlg, bool fin, void* ret)
     if (g_talkLogWin.dlg == dlg && g_talkLogWin.n == w.n) ++g_talkLogWin.ends;
     TalkLogUnlock();
     TalkLogLine(talklog::EndLine((long)w.n, TalkLogSince(w.openMs), fin ? 1 : 0, TalkLogByMod(dlg), TalkLogPaused(), TalkLogMain()));
-    if (!talklog::EarlyEnd((unsigned int)::GetTickCount(), (unsigned int)w.openMs) || g_talkLogEarlyLines >= talklog::kEarlyCap) return;
-    const int step = talklog::EarlyCapStep((long)::InterlockedIncrement(&g_talkLogEarlyLines));
-    if (step == 0) return;
+    if (!talklog::EarlyEnd((unsigned int)::GetTickCount(), (unsigned int)w.openMs)) return;
+    const int sw_qd = QuietLogDecide(&s_rlTalkLogEarlyLines, "[TALKLOG] EARLY END", 0, 0);   /* T-1546 e: refills, about 5 a minute */
+    if (sw_qd == kLogGateDrop) return;
+    ::InterlockedIncrement(&g_talkLogEarlyLines);
     const DWORD le = ::GetLastError();   /* off the main thread the engine's caller may still read it */
     const unsigned long tid = (unsigned long)::GetCurrentThreadId();
-    DebugLog(talklog::EarlyEndLine((long)w.n, TalkLogSince(w.openMs), fin ? 1 : 0, TalkLogPlace(ret), tid, EngineThreadNameOf(tid), TalkLogPaused(),
+    RateLogOut(sw_qd, talklog::EarlyEndLine((long)w.n, TalkLogSince(w.openMs), fin ? 1 : 0, TalkLogPlace(ret), tid, EngineThreadNameOf(tid), TalkLogPaused(),
                                    TalkLogMain()));
-    if (step == 2) DebugLog(talklog::EarlyCapLine());
     ::SetLastError(le);
 }
 
@@ -2353,14 +2369,14 @@ static void OwFrzLetGo(const talkonewin::Frozen& f, int road, int fwd)
     if (act == talkonewin::kActRelease) { freed = ReleaseGateForObject(f.npc); if (fwd) g_fwdFreed += freed; else g_frzFreed += freed; }
     else if (fwd) ++g_fwdForgot; else ++g_frzForgot;
     ++g_frzRel[road];
-    if (++g_frzLogged <= 40)
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
     {
         char b[360];
         std::sprintf(b, "[TALK] T-978 A: the NPC (uid %u) talked to%s decides again - %s; %s", f.uid,
                      fwd ? " (its conversation forwarded to the other player)" : "", OwRoadName(road),
                      act == talkonewin::kActRelease ? (freed > 0 ? "its hold released" : "no hold was left to release")
                      : (road == talkonewin::kRelTeardown ? "the world's own teardown freed every hold" : "no longer this game's own: its hold is left to the copy gate"));
-        DebugLog(std::string(b));
+        RateLogOut(sw_qd, std::string(b));
     }
 }
 
@@ -2417,23 +2433,23 @@ void OwFwdAfterForward(void* dlg, void* npc, unsigned int uid)
     if (freeSlot < 0)
     {
         ++g_fwdFull;
-        if (++g_frzLogged <= 40) DebugLog(std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation is not held - every forwarded slot is in use; it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation is not held - every forwarded slot is in use; it keeps deciding");
         return;
     }
     SuppressCharacter((::Character*)npc, true);
     if (!IsSuppressed((::Character*)npc))   /* the gate refused: nothing to release later */
     {
         ++g_fwdGateRefused;
-        if (++g_frzLogged <= 40) DebugLog(std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation could not be held (the decisions gate refused) - it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation could not be held (the decisions gate refused) - it keeps deciding");
         return;
     }
     g_frzFwd[freeSlot].dlg = dlg; g_frzFwd[freeSlot].npc = npc; g_frzFwd[freeSlot].uid = uid; g_frzFwd[freeSlot].set = 1;
-    if (++g_frzLogged <= 40)
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
     {
         char b[320];
         std::sprintf(b, "[TALK] T-978 A: the NPC '%s' (uid %u) stops deciding while its conversation with the other player's character is open"
                      " (forwarded; that player's window shows it)", nn, uid);
-        DebugLog(std::string(b));
+        RateLogOut(sw_qd, std::string(b));
     }
 }
 
@@ -2488,17 +2504,17 @@ static void OwFrzAfterOpen(void* dlg)
     if (!IsSuppressed((::Character*)npc))   /* the gate refused (no slot left, or its brain did not read): nothing to release later */
     {
         ++g_frzGateRefused;
-        if (++g_frzLogged <= 40) DebugLog(std::string("[TALK] T-978 A: the NPC '") + nn + "' talked to could not be held (the decisions gate refused) - it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' talked to could not be held (the decisions gate refused) - it keeps deciding");
         return;
     }
     g_frz.dlg = dlg; g_frz.npc = npc; g_frz.uid = uid; g_frz.set = 1;
     ::InterlockedExchangePointer(&g_frzDlgAny, dlg);
-    if (++g_frzLogged <= 40)
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
     {
         char b[320];
         std::sprintf(b, "[TALK] T-978 A: the NPC '%s' (uid %u) being talked to stops deciding while the window shows the conversation"
                      " (speed as the hold began %.2f; a walk already under way is not stopped)", nn, uid, (double)spd);
-        DebugLog(std::string(b));
+        RateLogOut(sw_qd, std::string(b));
     }
 }
 
@@ -2554,7 +2570,7 @@ static void OwBubbleApply(talkonewin::BubbleHold* h, void* dlg, int on, float no
     if (h->wrote) return;
     h->wrote = 1;
     if (fwd) ++g_bhFwdHeld; else ++g_bhWinHeld;
-    if (++g_bhLogged <= 20)
+    if (const int sw_qd = (++g_bhLogged, QuietLogDecide(&s_rlBhLogged, "[TALK] T-978 bubble", 0, 0)))
     {
         char nn[48];
         TalkName((::Character*)SayReadPtr(dlg, kDlgMe), nn);
@@ -2562,7 +2578,7 @@ static void OwBubbleApply(talkonewin::BubbleHold* h, void* dlg, int on, float no
         std::sprintf(b, "[TALK] T-978 bubble: the speech bubble '%s' said before this conversation no longer ends it - its timer (%.2f s left) is held"
                      " at %.2f s (conversation event %d) while %s", nn, (double)now, (double)put, ev,
                      fwd ? "its conversation is forwarded to the other player's window" : "this game's window shows the conversation");
-        DebugLog(std::string(b));
+        RateLogOut(sw_qd, std::string(b));
     }
 }
 
@@ -2667,7 +2683,7 @@ static int OwRefuseOpen(void* dlg)
     for (; k < kOwEndLaterSlots; ++k) if (g_owEndLater[k].dlg == dlg || g_owEndLater[k].dlg == 0) break;
     if (k < kOwEndLaterSlots) { g_owEndLater[k].dlg = dlg; g_owEndLater[k].me = me; TkHandWordsPod(who, kCharHand, g_owEndLater[k].tgt); }
     else ++g_owOpenEndFull;
-    if (++g_owLogged <= 40)
+    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK] T-978", 0, 0)))
     {
         char nn[48], wn[48], b[360];
         TalkName((::Character*)me, nn);
@@ -2675,7 +2691,7 @@ static int OwRefuseOpen(void* dlg)
         std::sprintf(b, "[TALK] T-978: a second conversation's window open is refused (npc '%s' -> '%s'): the window shows another live conversation"
                      " (two starts in one frame) - it is queued and %s", nn, wn,
                      k < kOwEndLaterSlots ? "ends at the next safe point" : "NOT ended (no room to remember it; B1 keeps it out of the window)");
-        DebugLog(std::string(b));
+        RateLogOut(sw_qd, std::string(b));
     }
     return 1;
 }
@@ -2799,12 +2815,12 @@ void detour_replyClicked(void* dlg, int index)
     if (g_owInStep && SayOnMainThread() != 0 && talkonewin::HeldDrop(&g_owHeld, 1))   /* T-978 D: the window step's click of a press older than the window */
     {
         ++g_owHeldDropped;
-        if (++g_owHeldLogged <= 20)
+        if (const int sw_qd = (++g_owHeldLogged, QuietLogDecide(&s_rlOwHeldLogged, "[TALK] T-978 D", 0, 0)))
         {
             char b[240];
             std::sprintf(b, "[TALK] T-978 D: a reply click (reply %d) whose press began before the conversation window showed this conversation"
                          " is ignored - the window stays open", index);
-            DebugLog(std::string(b));
+            RateLogOut(sw_qd, std::string(b));
         }
         return;
     }
@@ -3535,12 +3551,12 @@ int TkTalkerActSent(unsigned int uid, const std::vector<int>& types, const std::
     return moved;
 }
 
-/* A reply-list mismatch's two id lists, for the first kTkIdsLogCap mismatches (then nothing). MAIN THREAD. */
-const int kTkIdsLogCap = 16;
+/* A reply-list mismatch's two id lists, about 5 a minute (T-1546 e: the gate refills; a mismatch it holds gets none). MAIN THREAD. */
 int g_tkIdsLogged = 0;
+static swlogbudget::Gate s_rlTkIdsLines;   /* [TALK] reply ids */
 std::string TkIdsMismatch(const std::vector<std::string>& here, const std::vector<std::string>& prompt)
 {
-    if (g_tkIdsLogged >= kTkIdsLogCap) return std::string();
+    if (!QuietLogPass(&s_rlTkIdsLines, "[TALK] reply ids", 0, 0)) return std::string();
     ++g_tkIdsLogged;
     std::string s = "; ids here [";
     for (size_t k = 0; k < here.size(); ++k) { if (k) s += ","; s += here[k]; }
@@ -3569,14 +3585,15 @@ int TkS6NpcOurs(void* dlg)
 }
 
 /* P26s6 fold 1: 1 = the line carries something to run - actions (+0x210 count), givesItem (+0xB0), factionRelationEffects (map size
-   +0x2F0) - the fields TkLineActsPod / TkRunViewPod use; unreadable = 1 (fails closed). No C++ object. NOT covered (re-check 2026-09-30, LOW): _doActions also reads campaignTriggers +0x28, crowdTrigger +0x2C8, playerInterruptionDialog +0x310, line locks +0x288/+0x2A0/+0x2B8, +0x230 and the squad's said-line note +0x1D8 - a speaker-2 line carrying only those still goes to B's copy and runs them on A against the copy's Dialogue (layouts unread; see the P26 row). */
+   +0x2F0) - the fields TkLineActsPod / TkRunViewPod use; unreadable = 1 (fails closed). No C++ object. NOT covered (re-check 2026-09-30, LOW): _doActions also reads campaignTriggers +0x28, crowdTrigger +0x2C8, playerInterruptionDialog +0x310, +0x230 and the squad's said-line note +0x1D8 - a speaker-2 line carrying only those still goes to B's copy and runs them on A against the copy's Dialogue (layouts unread; see the P26 row). Line locks: since T-1429 s14 (owner 1846) the lock rows a line changes on the NPC's own game travel by the world server's DLG_LOCK table (dlglock.cpp), but a lock written on a COPY's Dialogue is not sent (counted notMine) - so (F1907 SHOULD-FIX 4) the three lock lists (+0x288 locks / +0x2A0 unlocks / +0x2B8 unlock-but-keep-me counts, the fields TkRunViewPod empties for side 1) count as something to run here too: a speaker-2 line carrying them is not given the copy (the spoken chain ends, as before stage 6) instead of locking on the copy and being dropped. Effect 0x24 'lock this dialog' is an action (+0x210). */
 int TkS6LineHasActs(const void* line)
 {
     if (line == 0) return 0;
     __try
     {
         const char* L = (const char*)line;
-        return (*(const unsigned int*)(L + 0x210) != 0 || *(const int*)(L + 0xB0) != 0 || *(const unsigned long long*)(L + 0x2F0) != 0) ? 1 : 0;
+        return (*(const unsigned int*)(L + 0x210) != 0 || *(const int*)(L + 0xB0) != 0 || *(const unsigned long long*)(L + 0x2F0) != 0
+            || *(const unsigned int*)(L + 0x288) != 0 || *(const unsigned int*)(L + 0x2A0) != 0 || *(const unsigned int*)(L + 0x2B8) != 0) ? 1 : 0;   /* F1907 SHOULD-FIX 4: the lock lists too */
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
 }
@@ -4109,9 +4126,10 @@ void P214FormatActs(const P214Work& w, char* out, size_t cap)
 }
 void P214Print(const char* line)
 {
-    if (g_p214Prints >= kP214PrintCap) { ++g_p214Capped; return; }
+    const int sw_qd = QuietLogDecide(&s_rlP214Prints, "[P214] line", LogKindKey(line), 0);
+    if (sw_qd == kLogGateDrop) { ++g_p214Capped; return; }
     ++g_p214Prints;
-    DebugLog(line);
+    RateLogOut(sw_qd, line);
 }
 /* MAIN THREAD, at the top of TalkOrderDrain: the watch list refreshed every second, the noted records printed in order, the REPORT
    every 30 s once one was noted */
@@ -4425,7 +4443,6 @@ volatile LONG64 g_prNoHandle = 0;      /* a refresh to hold whose character's ha
 volatile LONG64 g_prSuperseded = 0;    /* a held refresh emptied by a newer refresh for its slot run at once */
 long long g_prApplied = 0, g_prDropWindow = 0, g_prDropChar = 0, g_prDropHidden = 0, g_prFaulted = 0;   /* MAIN THREAD: the replays */
 long long g_prLogged = 0;
-const long long kPrLogCap = 10;        /* the first 10 held-and-replayed refreshes are logged; the rest only counted */
 
 void PrLock() { while (::InterlockedCompareExchange(&g_prLock, 1, 0) != 0) YieldProcessor(); }
 void PrUnlock() { ::InterlockedExchange(&g_prLock, 0); }
@@ -5072,7 +5089,8 @@ static void TalkOffDrain()
         ++g_talkOffByTarget[tk];
         if (!b.player && b.me != 0 && (sk == coopsay::kTalkTargetNpcCopy || sk == coopsay::kTalkTargetPartnerCopy)) CopyOwnQueue(b.dlg, b.me, suid, b.ev);   /* T-719 */
         if (b.player) TkFromRing(b.dlg, b.who, b.ev, (b.me != 0 && sk != stale && tk != stale) ? 1 : 0);   /* P26 stages 1-3 */
-        if (g_talkOffStartLogged >= kTalkOffStartLogLimit) continue;
+        const int sw_qdO = QuietLogDecide(&s_rlTalkOffStartLines, "[TALK] off-thread start", 0, 0);   /* T-1546 e */
+        if (sw_qdO == kLogGateDrop) continue;
         ++g_talkOffStartLogged;
         char sn[48], tn[48], evs[16], lb[640];
         if (sk == stale) std::strcpy(sn, "stale"); else TalkName((::Character*)b.me, sn);
@@ -5081,7 +5099,7 @@ static void TalkOffDrain()
         std::sprintf(lb, "[TALK] %s STARTED offThread=1 tid=%lu ev=%s speaker uid=%u %s '%s' -> target uid=%u %s '%s' line=%p"
                      " replies=n/a host=%d", b.player ? "startPlayerConversation" : "startConversation", b.tid, evs,
                      suid, TalkOffKindName(sk), sn, tuid, TalkOffKindName(tk), tn, b.line, net::SessionIsHost() ? 1 : 0);
-        DebugLog(std::string(lb));
+        RateLogOut(sw_qdO, std::string(lb));
     }
 }
 
@@ -6464,7 +6482,8 @@ static void TkP25NotStarted(const cooptalk::TalkMsg& m, unsigned int peer, int w
 }
 
 static void* TkOrdHandChar(const void* h);   /* below, beside TkOrderGates */
-volatile LONG g_tkBusyLines = 0;   /* T-1379: busy refusal lines this launch (cooptalk::TalkBusyCapStep) */
+volatile LONG g_tkBusyLines = 0;   /* T-1379: busy refusal lines this launch its gate let through (T-1546 e) */
+static swlogbudget::Gate s_rlTkBusyLines;   /* [TALK] P25 busy refusal */
 
 /* T-1379: one capped line for a REQUEST refused busy - which of the four tests refused it, and the NPC's current conversation: its
    event (+0x188), ended flag (+0x148), current line (+0x198), the partner its target hand (+0x158) names (this game's player, the
@@ -6472,9 +6491,9 @@ volatile LONG g_tkBusyLines = 0;   /* T-1379: busy refusal lines this launch (co
    start; the other player: its REQUEST's mark; else the NPC / the game). MAIN THREAD (the K2 drain; the hand lookup). */
 static void TkBusyRefusalLine(unsigned int reqId, unsigned int npcUid, void* dlg, int npcInTalk, int winNpc, int npcMarked, int talkerInTalk)
 {
-    if (g_tkBusyLines >= cooptalk::kTalkBusyLogCap) return;
-    const int step = cooptalk::TalkBusyCapStep((long)::InterlockedIncrement(&g_tkBusyLines));
-    if (step == 0) return;
+    const int sw_qd = QuietLogDecide(&s_rlTkBusyLines, "[TALK] P25 busy refusal", (unsigned long long)npcUid, SW_UIDKEY);   /* T-1546 e */
+    if (sw_qd == kLogGateDrop) return;
+    ::InterlockedIncrement(&g_tkBusyLines);
     unsigned int hw[5];
     void* partner = 0;
     if (dlg != 0 && TkHandWordsPod(dlg, kDlgTargetHand, hw) && (hw[0] | hw[1] | hw[2] | hw[3] | hw[4]) != 0)
@@ -6483,9 +6502,8 @@ static void TkBusyRefusalLine(unsigned int reqId, unsigned int npcUid, void* dlg
                         : (TkOrderIsMine(partner) ? cooptalk::kTalkWhoThisPlayer : (TkPeerTarget(partner) ? cooptalk::kTalkWhoOtherPlayer : cooptalk::kTalkWhoNpc));
     const int startedBy = (dlg == 0) ? cooptalk::kTalkWhoNone
                         : ((winNpc || g_talkLogStartDlg == dlg) ? cooptalk::kTalkWhoThisPlayer : (npcMarked ? cooptalk::kTalkWhoOtherPlayer : cooptalk::kTalkWhoNpc));
-    DebugLog(cooptalk::TalkBusyLine(reqId, npcUid, npcInTalk, winNpc, npcMarked, talkerInTalk, TkReadIntPod(dlg, kDlgConvEvent), TkReadBytePod(dlg, kDlgEnded),
+    RateLogOut(sw_qd, cooptalk::TalkBusyLine(reqId, npcUid, npcInTalk, winNpc, npcMarked, talkerInTalk, TkReadIntPod(dlg, kDlgConvEvent), TkReadBytePod(dlg, kDlgEnded),
                                     SayReadPtr(dlg, kDlgCurLine) != 0 ? 1 : 0, partner != 0 ? TkNameStr(partner) : std::string(), partnerIs, startedBy));
-    if (step == 2) DebugLog(cooptalk::TalkBusyCapLine());
 }
 
 /* P25: A - the other game's player clicked this game's NPC (its copy there): start the conversation HERE on the real NPC with this
@@ -9101,6 +9119,52 @@ static bool LeverNameKeyMatches(::Character* ch, const char* shown, const std::s
     return best;
 }
 
+/* T-578 (F2147 / F2149) TEST-ONLY, read-only `tasks near <x> <z> [<r>]` - see speech.h. MAIN THREAD. */
+std::string TasksNearCommand(const std::string& rest)
+{
+    float x = 0.0f, z = 0.0f, r = 0.0f;
+    std::string why;
+    if (!leverpick::TasksNearParse(rest, &x, &z, &r, &why)) { DebugLog("[M1] tasks near refused: " + why); return "error tasks near: " + why; }
+    if (coop::GameWorldPtr() == 0 || EngineWritesBlocked()) { DebugLog("[M1] tasks near refused: no world"); return "error tasks near: no world"; }
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) { DebugLog("[M1] tasks near refused: the loaded-character list is implausible"); return "error tasks near: the character list is implausible"; }
+    std::vector<std::pair<float, ::Character*> > inR;
+    int loaded = 0, noPos = 0;
+    for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        ::Character* ch = *it; Ogre::Vector3 q;
+        if (ch == 0 || SayPlausiblePtr(ch) == 0) continue;
+        ++loaded;
+        if (!SafeReadPosition(ch, &q)) { ++noPos; continue; }
+        const float dx = q.x - x, dz = q.z - z, d = sqrtf(dx * dx + dz * dz);
+        if (d <= r) inR.push_back(std::make_pair(d, ch));
+    }
+    std::sort(inR.begin(), inR.end());
+    int own = 0, copies = 0, noUid = 0, printed = 0;
+    for (size_t i = 0; i < inR.size(); ++i)
+    {
+        ::Character* ch = inR[i].second;
+        const unsigned int u = FindSpawnedUid(ch);
+        const int mine = (u == 0 || net::IsUidMine(u)) ? 1 : 0;   /* no uid = this game's own, not replicated */
+        if (u == 0) ++noUid; else if (mine != 0) ++own; else ++copies;
+        if (printed >= leverpick::kTasksNearPrintMax) continue;
+        ++printed;
+        Ogre::Vector3 q;
+        SafeReadPosition(ch, &q);
+        char l[300];
+        _snprintf_s(l, sizeof(l), _TRUNCATE, "[M1] tasks near #%d uid=%u mine=%d dist=%.2f pos=%.1f,%.1f,%.1f%s", printed, u, mine,
+                    inR[i].first, q.x, q.y, q.z, u == 0 ? " (no uid on this game: not replicated, no tasks reading)" : "");
+        DebugLog(std::string(l));
+        if (u != 0) ReportTask(u);
+    }
+    char t[300];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "[M1] tasks near tally centre=%.1f,%.1f r=%.1f loaded=%d noPos=%d inRange=%d printed=%d own=%d copies=%d noUid=%d",
+                x, z, r, loaded, noPos, (int)inR.size(), printed, own, copies, noUid);
+    DebugLog(std::string(t));
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "ok tasks near %.1f %.1f r=%.1f inRange=%d printed=%d", x, z, r, (int)inR.size(), printed);
+    return std::string(t);
+}
+
 // MAIN THREAD (the command channel through TalkNearPoint, and TalkWaitTick's re-checks). Counts no refusal (the callers do);
 // g_tsNotLoaded = 1 when it failed only because the character is not loaded yet.
 static bool TsNearCheck(const std::string& arg, float* x, float* z, std::string* why)
@@ -10251,7 +10315,7 @@ static void PortraitDrain()
         else if (v == cooppd::kDropWindow) ++g_prDropWindow;
         else if (v == cooppd::kDropHidden) ++g_prDropHidden;
         else ++g_prDropChar;
-        if (g_prLogged < kPrLogCap)
+        if (const int sw_qd = QuietLogDecide(&s_rlPrLogged, "[TALK] portrait refresh slot", 0, 0))
         {
             ++g_prLogged;
             const char* const what = (v == cooppd::kApply) ? (ran ? "replayed" : "replay FAULTED")
@@ -10259,12 +10323,12 @@ static void PortraitDrain()
                                    : (v == cooppd::kDropHidden) ? "dropped (the window is not visible)"
                                    : e.hadWho ? "dropped (the character is gone)" : "dropped (no character)";
             char b[320];
-            std::sprintf(b, "[TALK] portrait refresh slot=%d npc uid=%u held (%s) -> %s at the safe point (logged %lldx of %lld;"
+            std::sprintf(b, "[TALK] portrait refresh slot=%d npc uid=%u held (%s) -> %s at the safe point (logged %lldx;"
                          " portrait[...] on the REPORT line)",
                          e.slot, (whoNow != 0) ? FindSpawnedUid(whoNow) : 0u,
                          (e.why == cooppd::kWhyWorkerBusy) ? "main thread, AI worker running" : "off the main thread",
-                         what, g_prLogged, kPrLogCap);
-            DebugLog(std::string(b));
+                         what, g_prLogged);
+            RateLogOut(sw_qd, std::string(b));
         }
     }
 }
@@ -10384,7 +10448,8 @@ static void WgAct(void* win, void* dlg, void* me, void* target, int v, unsigned 
     const int still = (TkWindowDlg() == dlg) ? 1 : 0;
     int cleared = 0;
     if (winguard::ClearShown(still, shownLive)) { cleared = WgClearShownPod(win); if (cleared) ++g_wgShownCleared; }
-    if (g_wgLogged >= kWgLogCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlWgLogged, "[TALK] window guard", 0, 0)) == kLogGateDrop) return;
     ++g_wgLogged;
     const char* const what = (v == winguard::kHide) ? (ended ? "the window closed through its own hide (the Dialogue, maybe freed with its owner, is not read)"
                                                              : "the window's hide FAULTED")
@@ -10394,7 +10459,7 @@ static void WgAct(void* win, void* dlg, void* me, void* target, int v, unsigned 
     std::sprintf(b, "; window still shows it=%d, stored character cleared=%d; npc uid=%u target uid=%u (logged %lldx of %lld;"
                  " winGuard[...] on the REPORT line)", still, cleared, (v == winguard::kEnd) ? FindSpawnedUid(me) : 0u,
                  (target != 0) ? FindSpawnedUid(target) : 0u, g_wgLogged, kWgLogCap);
-    DebugLog(std::string("[TALK] window guard (") + when + "): the shown conversation's " + WgParts(gone) + " gone - " + what + b);
+    RateLogOut(sw_qd, std::string("[TALK] window guard (") + when + "): the shown conversation's " + WgParts(gone) + " gone - " + what + b);
 }
 
 /* MAIN THREAD, AI worker paused (TalkTestDrain at the K2 safe point), every safe point while the window shows a conversation.
@@ -10515,7 +10580,8 @@ static void TwgClose(int road, unsigned int uid, const char* reason)
     else ++g_twgBackstop;
     if (back == 1) ++g_twgCursorBack; else if (back == 0) ++g_twgCursorKept;
     g_twgSeenTrader = 0; g_twgSeenUid = 0;
-    if (g_twgLogged >= kTwgLogCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlTwgLogged, "[SHOP] trade window guard", 0, 0)) == kLogGateDrop) return;
     ++g_twgLogged;
     const char* const curText = (cur == tradewinguard::kCurNone) ? "none held"
                               : (back == 1) ? ((cur == tradewinguard::kCurShopCopy) ? "returned (the shop's copy, back to the shop unbought, under the shop guard)"
@@ -10526,7 +10592,7 @@ static void TwgClose(int road, unsigned int uid, const char* reason)
     std::sprintf(b, " - the window %s; trader uid=%u; cursor item: %s (logged %lldx of %lld; tradeWinGuard[...] on the talk REPORT line)",
                  closed ? "closed through closeAllInventories" : "close FAILED (no CloseInventories row, or it faulted)", uid, curText,
                  g_twgLogged, kTwgLogCap);
-    DebugLog(std::string("[SHOP] trade window guard: ") + TwgRoadName(road)
+    RateLogOut(sw_qd, std::string("[SHOP] trade window guard: ") + TwgRoadName(road)
              + ((reason != 0 && reason[0] != 0) ? std::string(" (reason='") + reason + "')" : std::string()) + b);
 }
 
@@ -10919,7 +10985,7 @@ static void TalkOneWinDrain()
                      : ls == talkonewin::kLineThere ? "its parked line (still parked)" : (put ? "its parked line (put back)" : "its parked line (the write FAULTED)"),
                      called ? (res ? "true" : "false") : "FAULTED", opened ? "opened" : "not opened (the engine's own checks)");
     }
-    if (++g_owLogged <= 40) DebugLog(std::string(b));
+    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK] T-978 window", 0, 0))) RateLogOut(sw_qd, std::string(b));
 }
 
 static std::string TalkOneWinCountsString()
@@ -10982,7 +11048,7 @@ unsigned int g_npcSayUid = 0;   /* armed by the verb, said at the next K2 safe p
 std::string g_npcSayText;
 long long g_npcSayArmed = 0, g_npcSaid = 0, g_npcSayRefused = 0, g_npcSayLogged = 0;
 
-void NpcSayLog(const std::string& s) { if (++g_npcSayLogged <= kNpcSayLogCap) DebugLog(s); }
+void NpcSayLog(const std::string& s) { if (const int sw_qd = (++g_npcSayLogged, QuietLogDecide(&s_rlNpcSayLogged, "[TALK] npc say", LogKindKey(s), 0))) RateLogOut(sw_qd, s); }
 
 /* the engine's own say at its entry (through the hook, so detour_say classifies the line); 1 called, 0 faulted. No C++ object
    (C2712). */
@@ -11730,8 +11796,8 @@ static void* TcCagedRepick(void* dlg, void* list, void* talker, char flag, void*
     const int squadReads = TcListSquadReadsPod(list, 0, &budget);
     if (squadReads != 0)
     {
-        if (++g_tcSubSquadSkip <= 20)
-            DebugLog("[TALK] caged NPC uid=" + TkU(nu) + ": not picked again for talker uid=" + TkU(tu) + " - "
+        if (const int sw_qd = (++g_tcSubSquadSkip, QuietLogDecide(&s_rlTcSubSquadSkip, "[TALK] caged NPC uid", 0, 0)))
+            RateLogOut(sw_qd, "[TALK] caged NPC uid=" + TkU(nu) + ": not picked again for talker uid=" + TkU(tu) + " - "
                      + (squadReads > 0 ? std::string("a line names the listener's squad mates (its test can add a character to the talker's side)")
                                        : std::string("the line lists are unreadable or too large"))
                      + " (#" + TkI(g_tcSubSquadSkip) + ")");
@@ -11743,14 +11809,14 @@ static void* TcCagedRepick(void* dlg, void* list, void* talker, char flag, void*
     const int reads = TcLineListenerReadsPod(line), top = TcInTopListPod(list, line);
     if (!cooptalk::TalkCagedLineKeep(reads, top))
     {
-        if (++g_tcSubLineRefused <= 20)
-            DebugLog("[TALK] caged NPC uid=" + TkU(nu) + ": line " + TkLineSid(line) + " found for talker uid=" + TkU(tu) + " - not used: "
+        if (const int sw_qd = (++g_tcSubLineRefused, QuietLogDecide(&s_rlTcSubLineRefused, "[TALK] caged NPC uid", 0, 0)))
+            RateLogOut(sw_qd, "[TALK] caged NPC uid=" + TkU(nu) + ": line " + TkLineSid(line) + " found for talker uid=" + TkU(tu) + " - not used: "
                      + (top != 1 ? std::string("not one of the list's own lines") : std::string("it reads more of the listener than its faction"))
                      + " (refused #" + TkI(g_tcSubLineRefused) + ")");
         return first;
     }
-    if (++g_tcSubPicked <= 20)
-        DebugLog("[TALK] caged NPC uid=" + TkU(nu) + ": line " + TkLineSid(line) + " for talker uid=" + TkU(tu)
+    if (const int sw_qd = (++g_tcSubPicked, QuietLogDecide(&s_rlTcSubPicked, "[TALK] caged NPC uid", 0, 0)))
+        RateLogOut(sw_qd, "[TALK] caged NPC uid=" + TkU(nu) + ": line " + TkLineSid(line) + " for talker uid=" + TkU(tu)
                  + " - its faction test answered as this game's player faction, its conditions asked about the talker (picked #"
                  + TkI(g_tcSubPicked) + ")");
     return line;

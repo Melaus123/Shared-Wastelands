@@ -87,6 +87,13 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlMalformed;   /* [ADMIN] an ADMIN_LOGIN of */
+static swlogbudget::Gate s_rlOlderChallenges;   /* [ADMIN] a CHALLENGE for */
+static swlogbudget::Gate s_rlUnasked;   /* [ADMIN] a CHALLENGE came */
+
 namespace {
 
 std::string N(long long v) { std::ostringstream o; o.imbue(std::locale::classic()); o << v; return o.str(); }
@@ -197,7 +204,7 @@ void OnChallenge(const char* p, size_t n)
     if (g_pendingPw.empty() || g_pendingGen != gen)
     {
         ++g_unasked;
-        if (g_unasked <= 5) DebugLog("[ADMIN] a CHALLENGE came with no /login waiting on this link - ignored (" + N(g_unasked) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlUnasked, "[ADMIN] a CHALLENGE came", 0, 0)) RateLogOut(sw_qd, "[ADMIN] a CHALLENGE came with no /login waiting on this link - ignored (" + N(g_unasked) + ")");
         return;
     }
     unsigned char nonce[adminauth::kNonceBytes], salt[adminauth::kSaltBytes];
@@ -214,7 +221,7 @@ void OnChallenge(const char* p, size_t n)
     if (!adminauth::ChallengeIsLatest(askNo, g_askNo))
     {   /* the answer to an earlier /login, overtaken by a newer one: the newer one's CHALLENGE comes next */
         ++g_olderChallenges;
-        if (g_olderChallenges <= 5) DebugLog("[ADMIN] a CHALLENGE for an earlier /login came after a newer one was asked - ignored, the newer one's is awaited (" + N(g_olderChallenges) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlOlderChallenges, "[ADMIN] a CHALLENGE for", 0, 0)) RateLogOut(sw_qd, "[ADMIN] a CHALLENGE for an earlier /login came after a newer one was asked - ignored, the newer one's is awaited (" + N(g_olderChallenges) + ")");
         return;
     }
     unsigned char key[adminauth::kKeyBytes], proof[adminauth::kProofBytes];
@@ -937,7 +944,7 @@ void AdminArrive(unsigned type, const std::vector<char>& payload)
     const int kind = adminauth::KindOf(p, n);
     if (kind == adminauth::kKindChallenge) OnChallenge(p, n);
     else if (kind == adminauth::kKindResult) OnResult(p, n);
-    else { ++g_malformed; if (g_malformed <= 5) ErrorLog("[ADMIN] an ADMIN_LOGIN of kind " + N((long long)kind) + " came down - ignored"); }
+    else { ++g_malformed; if (const int sw_qd = QuietLogDecide(&s_rlMalformed, "[ADMIN] an ADMIN_LOGIN of", 0, 0)) RateLogErr(sw_qd, "[ADMIN] an ADMIN_LOGIN of kind " + N((long long)kind) + " came down - ignored"); }
 }
 
 void AdminTick()

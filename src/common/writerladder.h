@@ -107,9 +107,15 @@ enum { kSpanPeerUnknown = 1,   /* R2 could not answer; the tie-break decided ins
  * peer answer - and the r2PeerUnknown span printed beside it is what tells the two apart.
  *
  * *rungOut is always written (kRungNone is never returned). *spansOut may be 0. */
+/*   mapStale        : T-1533 (F2389): 1 = this game's area map is not fresh (StoreAreaPictureVerdict is not kPicFresh - the 30 s test,
+ *                     store.cpp kAreaMapStaleMs). A STALE MAP IS AN OUTAGE FOR THE WRITER DECISION, before the link timeout: R2 (read
+ *                     from that map) does not answer, and R3 takes decision 52's road - REFUSE, so the change is queued and judged when
+ *                     a fresh map or the relink comes - never the player-list stand-in ordering (MySlotLowerEx's roster arm), which
+ *                     named a game that did not even have the box loaded. R1 (this game's own live read) still answers. 0 (the
+ *                     default) leaves every rung as before. */
 int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int slotDecided,
                  long long notebookDownMs, long long refuseAfterMs, int forBox,
-                 int* rungOut, int* spansOut = 0);
+                 int* rungOut, int* spansOut = 0, int mapStale = 0);
 
 /* ============ B10 (audit C11, design-e46-store 3.4) - WHO WRITES THE ZONE FILE ====================
    WHAT STOOD HERE. store.cpp`s ZoneWriteIsMine opened with
@@ -142,10 +148,38 @@ enum { kZonePathSingle = 0,      /* a never-co-op save - vanilla, and no ladder 
                                     written here as this game's own save, not sent; the link-up push / held wait / stale roads carry it and
                                     the world server judges it (holder, then base). Never refused, never journaled. */
        kZonePathCount = 5 };
+/* mapStale: passed straight to the ladder (T-1533) - a zone with no named holder and a stale map is refused and queued (decision 52). */
 int ZoneWriterDecide(int roleIsSingle, int held, int mine, int loadedHereSector,
                      int peerSectorLoaded, int mySlotLower, int slotDecided,
                      long long notebookDownMs, long long refuseAfterMs,
-                     int* pathOut, int* rungOut, int* spansOut = 0);
+                     int* pathOut, int* rungOut, int* spansOut = 0, int mapStale = 0);
+
+/* T-1533 (F2389): A WRITER ANSWER REACHED WITHOUT A FRESH AREA MAP IS NO ANSWER FOR AN OWED CHANGE. mapFresh: the picture verdict is
+   kPicFresh; answerMine: the answer was "this game writes it"; answerOutage: the answer was the outage refusal (kBoxNoNotebook) or "no
+   answer". 1 = the owed change stays owed and waits for a fresh map (never cleared, never handed to another game as asks); 0 = the
+   answer stands (a 'mine' always stands - this game writing its own change loses nothing). */
+int OwedWaitsForFreshMap(int mapFresh, int answerMine, int answerOutage);
+
+/* T-1533 (re-check of 0161348f8): WHEN THE OUTAGE JOURNAL IS SENT - THE EVENT THAT ENDS THE REFUSAL. Two refusals queue a change
+   while the link is up: (1) the area map reads stale (the picture's 30 s test) - the queued writes go at the first fresh VERDICT
+   after a stale one; (2) the picture still reads fresh but no fresh holder answer exists (AreaViewTS's 5 s heldFresh - a zone save
+   refused by ZoneWriteIsMine's no-answer flag) - the picture never reads stale, so (1) never fires: the queued writes go when the
+   next area map LANDS (its apply number moves), which is what makes the holder answer fresh again. Each edge sends once. Never twice
+   with another full replay: a replay that ran after the refusal (the relink push, a door re-ask at a map, edge (1)) disarms (2); a
+   link down, a relink push pending or a load disarms (2) (the relink push / the load's own send carries the journal).
+   pic: 0 fresh, 1 stale, 2 no world server (link down), 3 loading. replays: a count of full journal replays (StoreQueueReplayTick). */
+struct OutageSendEdge { int picWasStale; int holderArmed; unsigned armSeq; long long armReplays; };
+enum { kEdgePicFresh = 0, kEdgePicStale = 1, kEdgePicNoNotebook = 2, kEdgePicLoading = 3 };
+/* (1) the verdict step, once per frame where the picture verdict is taken: 1 = send the journal now (the first fresh verdict after
+   a stale one, the link up, something queued, no relink push pending) */
+int OutageEdgeVerdict(OutageSendEdge* e, int pic, int linkUp, int repushPending, int queued);
+/* (2) a change refused and queued for want of a fresh holder answer over a fresh picture: armed with the map apply number and the
+   replay count at the refusal */
+void OutageEdgeHolderRefused(OutageSendEdge* e, unsigned mapSeqNow, long long replaysNow);
+/* (2) the check after the frame's link pump (every area map of the frame applied, before the frame's item drain): 1 = a new map has
+   landed since the refusal, the picture is fresh, the link up, something queued, no relink push pending and no full replay ran
+   since - send the journal now. Disarms once the edge resolves either way. */
+int OutageEdgeAfterPump(OutageSendEdge* e, unsigned mapSeqNow, long long replaysNow, int pic, int linkUp, int repushPending, int queued);
 
 /* ============ inv7d (e47-inv7-replan 6; inv4 phase P5) - THE OWNER'S ARRIVAL ASKS FOR ITS STORAGE ============
    While the owner was away the area's holder wrote the owner's boxes (the owner rung answered "absent -> area rule"), so the

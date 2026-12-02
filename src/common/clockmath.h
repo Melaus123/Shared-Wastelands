@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace coopclock {
@@ -91,6 +92,11 @@ int ClockSpeedIsValid(float speed);
 /* A SPEEDVOTE of this value is not a speed: the sending game's world closed, and the world server drops that game's choice as it
    does at a disconnect (world-server protocol 136). ClockSpeedIsValid refuses it, so it can never be read as a choice. */
 const float kSpeedVoteWithdrawn = -1.0f;
+/* T-1499 (owner 1929 a, world-server protocol 179): a SPEEDVOTE of this value is not a speed either - it is an unpause under Latest
+   choice wins, and the world server answers it with the speed the world ran at before its last pause (LatestSpeedPress). A game
+   sends it only under that mode; under any other mode an unpause sends the presser's own last speed, as before. ClockSpeedIsValid
+   refuses it. */
+const float kSpeedVoteResume = -2.0f;
 /* 1 for the four speeds the engine's own buttons set (0, 1, 2, 5) - for log text only; nothing is refused by it. */
 int ClockSpeedIsBuiltIn(float speed);
 
@@ -206,18 +212,20 @@ float EffectiveSpeedFrom(const std::vector<void*>& order,
                          int consensus, float lastRealSpeed);
 
 /* THE GAME SPEED CONTROL RULE (the world's `timemode`) as the CLOCK's mode byte carries it. rules.txt and GAME OPTIONS name
-   the four by their words (rulesfile.h Words): fixed "Admin only", consensus "Slowest wins", vote "Everyone agrees",
-   locked "Normal speed only". */
+   the five by their words (rulesfile.h Words): fixed "Admin only", consensus "Slowest wins", vote "Everyone agrees",
+   latest "Latest choice wins", locked "Normal speed only". */
 const int kTimeModeAdmin   = 0;   /* `fixed`: the last speed an admin in the world chose; no admin in the world = 1x */
 const int kTimeModeSlowest = 1;   /* `consensus`: the slowest choice among the games in the world */
 const int kTimeModeAgree   = 2;   /* `vote`: the speed every game in the world chose; any disagreement = 1x */
 const int kTimeModeNormal  = 3;   /* `locked`: always 1x */
-const int kTimeModeCount   = 4;
+const int kTimeModeLatest  = 4;   /* `latest` (T-1499, owner 1910 / 1927-1931): the speed the last accepted press in the world chose; kept
+                                     when its chooser leaves; an unpause resumes the speed from before the pause */
+const int kTimeModeCount   = 5;
 /* THE ONE PLACE A WORLD WITH NO STORED GAME SPEED CONTROL IS DECIDED (T-1423, owner 1770, 2026-11-18): Slowest wins. The world
    server writes a missing `timemode` row at this mode's word, and GAME OPTIONS' row default is the same word (the suite checks
    the two agree). A world whose rules name a mode keeps it. */
 const int kTimeModeAbsent  = kTimeModeSlowest;
-/* "fixed" / "consensus" / "vote" / "locked" -> the mode byte; -1 for any other text */
+/* "fixed" / "consensus" / "vote" / "locked" / "latest" -> the mode byte; -1 for any other text */
 int TimeModeOfWire(const char* wire);
 /* the mode byte -> its `timemode` value; "" for a byte no mode has */
 const char* TimeModeWire(int mode);
@@ -233,13 +241,66 @@ const char* TimeModeWire(int mode);
      Slowest wins       EffectiveSpeedFrom over the games in the world (a game that never chose is not counted).
      Everyone agrees    the speed every game in the world chose, a pause being one (owner 1351 a: the world pauses only
                         when every game in it paused), a game that never chose counting as 1x; any disagreement = 1x.
-     Normal speed only  1x; nobody can pause (owner 1351 a). */
+     Normal speed only  1x; nobody can pause (owner 1351 a).
+     Latest choice wins `latestSpeed` - the world's one stored value, the speed the last accepted press chose (LatestSpeedPress);
+                        no game's own vote is read, so a chooser that leaves or withdraws does not change it (owner 1928 a).
+   The six-argument form is the seven-argument one with latestSpeed 1x (the four older modes never read it). */
 float WorldSpeedFor(int mode, const std::vector<void*>& inWorld, const std::vector<void*>& admins,
                     const std::map<void*, float>& votes, const std::map<void*, long long>& voteSeq, float lastRealSpeed);
+float WorldSpeedFor(int mode, const std::vector<void*>& inWorld, const std::vector<void*>& admins,
+                    const std::map<void*, float>& votes, const std::map<void*, long long>& voteSeq, float lastRealSpeed,
+                    float latestSpeed);
+
+/* T-1499 LATEST CHOICE WINS: the world server's one stored value. `speed` = the speed last chosen by a player (0 = paused);
+   `beforePause` = the speed the world ran at before its last pause (what a RESUME vote gives back; always above 0). */
+struct LatestSpeed { float speed; float beforePause; };
+/* the world entered the mode (or the world server started in it): the world's speed at that moment becomes the stored one; a
+   paused or unusable speed leaves `beforePause` at 1x */
+void LatestSpeedSeed(LatestSpeed* s, float worldSpeed);
+/* what one accepted press did to the stored value */
+const int kSpeedChangeRefused = -1, kSpeedChangeNone = 0, kSpeedChangePaused = 1, kSpeedChangeUnpaused = 2, kSpeedChangeSet = 3;
+/* One press `vote` under Latest choice wins: 0 pauses (the speed before it is kept for a resume); kSpeedVoteResume unpauses to that
+   speed (no change when the world is not paused); any other valid speed is set (a set while paused is a set, not an unpause).
+   *oldOut (may be null) = the stored speed before the press. A vote that is not a speed and not a resume is kSpeedChangeRefused
+   and changes nothing. */
+int LatestSpeedPress(LatestSpeed* s, float vote, float* oldOut);
+/* the kind's word for logs: "none" / "paused" / "unpaused" / "set" / "refused" */
+const char* SpeedChangeKindName(int kind);
+
+/* T-1499 (owner 1930 a) SPEED_CHANGED, world-server message 106 (the next after OWNREC 105), down only, world-server protocol 179:
+   after the world server accepts a press under Latest choice wins that CHANGES the world's speed it tells every connected game who
+   did it. 9 bytes: {u32 slot of the presser, u8 kind (kSpeedChangePaused / Unpaused / Set), f32 the new speed}. Each game shows ONE
+   grey chat line (SpeedChangedLine) while its world is under Latest choice wins and ignores the message under any other mode. */
+const unsigned int kMsgSpeedChanged = 106u;
+const std::size_t kSpeedChangedBytes = 9;
+void SpeedChangedEncode(char out9[9], unsigned int slot, int kind, float speed);
+/* 1 = decoded; 0 for n < 9, a kind that is not paused / unpaused / set, or a speed ClockSpeedIsValid refuses (nothing written) */
+int SpeedChangedDecode(const char* p, std::size_t n, unsigned int* slot, int* kind, float* speed);
+/* a speed as the speed buttons show it: "2", "0.5", "1.25" (no trailing zeros, no trailing point) */
+std::string SpeedWords(float speed);
+/* "<name> paused the game." / "<name> unpaused the game." / "<name> set the game speed to <n>x."; "" for any other kind */
+std::string SpeedChangedLine(int kind, const std::string& name, float speed);
+/* T-1499 review fold - the game's Latest choice wins decisions, kept here so the suite sweeps them:
+   UnpauseSendsResume  1 = an unpause goes up as a RESUME: only while linked AND a CLOCK on THIS link said Latest choice wins (the mode
+                       a CLOCK on an earlier link or a closed world said does not count); 0 = the player's own last speed, as before.
+   SpeedChangedShown   1 = a SPEED_CHANGED is said in chat: Latest choice wins with a world open here; 0 = ignored.
+   MenuRestoreSends    1 = a menu closing sends the player's choice from before the menu back up; 0 under Latest choice wins, where
+                       it would be a press nobody made (the choice is put back here, not sent).
+   LatestLeftRepublish 1 = a CLOCK whose mode moves from Latest choice wins to another mode: a standing choice this link did not
+                       send under Latest choice wins is owed to the world server again.
+   ResumeVoteHeld      1 = an owed unpause is held back this frame (nothing sent, still pending): the link is up but no CLOCK has
+                       arrived on THIS link yet, so it is not known whether it is a RESUME (re-check fold 2: an unpause whose send
+                       failed while the old link was dropping would otherwise go up on the new link as the player's own speed). */
+int UnpauseSendsResume(int linked, int clockSeenThisLink, int mode);
+int SpeedChangedShown(int mode, int worldOpen);
+int MenuRestoreSends(int mode);
+int LatestLeftRepublish(int oldMode, int newMode);
+int ResumeVoteHeld(int resumeOwed, int linkUp, int clockSeenThisLink);
 
 /* 1 = this game's own choice (`speed`; 0 is a pause) can move the world's speed under `mode`, 0 = it never can. A game that is
    not an admin now cannot under Admin only (its pause included); under Normal speed only none can, a pause included. Under Slowest wins
-   and Everyone agrees every choice counts, and the other games' choices decide whether it is used. */
+   and Everyone agrees every choice counts, and the other games' choices decide whether it is used. Under Latest choice wins every
+   press counts and is used (T-1499). */
 int TimeModePressCounts(int mode, int adminNow, float speed);
 
 /* A SPEED PRESS THE WORLD DID NOT USE. After a press went up the world server's CLOCKs are compared with the choice; the first
@@ -248,7 +309,7 @@ int TimeModePressCounts(int mode, int adminNow, float speed);
 const int kSpeedPressWait = 0, kSpeedPressTaken = 1, kSpeedPressNotTaken = 2;
 int SpeedPressAnswer(float chosen, float worldSpeed, long long clocksSinceSend);
 /* the grey chat line that says why (mock-up 8), to the pressing player only and at most once per kSpeedLineGapMs; "" for a
-   byte no mode has */
+   byte no mode has and for Latest choice wins (every press is used there; T-1499) */
 const unsigned int kSpeedLineGapMs = 30000;
 const char* SpeedNotTakenLine(int mode);
 /* 1 = the line may be said now: never said yet, or said kSpeedLineGapMs ago or more (an unsigned difference: the tick count wraps) */
@@ -279,8 +340,14 @@ const int kMenuPass = 0, kMenuSkip = 1, kMenuSkipVote = 2, kMenuSkipRestore = 3;
    closes. `menuOpen`: the game menu is open in a session, in a world - its vote follows this, not its togglePause
    calls, because the menu's show calls togglePause only when the game is running (an Esc opened over a world another
    player's vote has paused makes no call, and neither does its hide). An NPC conversation window is NOT a pause vote
-   (T-1386, owner 2026-11-16: T-978 C's window vote removed); its own pause stays skipped in a session (T-288). */
-struct MenuPauseState { int menuSkipped; int buildSkipped; int voteHeld; int menuOpen; };
+   (T-1386, owner 2026-11-16: T-978 C's window vote removed); its own pause stays skipped in a session (T-288).
+   `loadHeld` (T-1550): the game's own area-loading pause holds the vote too (LoadPauseNoteStart .. LoadPauseTick); the vote is
+   given back only when neither a menu nor a load holds it. `loadWaived` (T-1550): the player chose a speed while a load held the
+   vote - the loader presses its pause every frame of the load, and none of those presses casts the vote again until this load
+   has ended; also set when the loading field could not be read (review fold MED-1: released once, no new vote until a readable 0).
+   `loadField` (T-1550 fold): the loading field's last readable value - a lower one later means a load ended and a new one began
+   between two frames, which ends a waiver like a readable 0. */
+struct MenuPauseState { int menuSkipped; int buildSkipped; int voteHeld; int menuOpen; int loadHeld; int loadWaived; int loadField; };
 /* T-1392 (owner decisions 1722 / 1723, the approved page): the world's MENUS AND BUILDING rule (key `menupause`), shown on GAME
    OPTIONS only under Slowest wins. Keep running (`run`): an open Esc menu or build mode pauses nobody, under every speed setting.
    Pause everyone (`pause`): under Slowest wins an open one is this player's pause vote (T-927's behaviour). An NPC conversation
@@ -303,12 +370,12 @@ int MenuPauseVotes(int mode, int menusPause);
    (kMenus*). In a session, in a world: an opening call is skipped; build mode's entry while MenuPauseVotes is also this
    player's pause vote (one vote however many
    menus are open - the game menu's vote is cast by MenuPauseNoteGameMenu instead); a closing call is skipped when
-   its opening call was, and build mode's exit gives the vote back when the game menu is not open (whatever the
-   mode is by then). Anywhere else the call passes. A null state passes. */
+   its opening call was, and build mode's exit gives the vote back when neither the game menu nor a load holds it (whatever
+   the mode is by then). Anywhere else the call passes. A null state passes. */
 int MenuPauseDecide(int site, int linked, int inWorld, int mode, int menusPause, MenuPauseState* st);
 /* the game menu's own state after its show or hide ran (`open` = its panel is visible). Opened in a session, in a
    world, while MenuPauseVotes, with no vote standing: kMenuSkipVote (cast this player's pause vote). Closed (or shown
-   outside a session) after a session open, with the vote standing and build mode not holding it: kMenuSkipRestore
+   outside a session) after a session open, with the vote standing and neither build mode nor a load holding it: kMenuSkipRestore
    (give the older choice back). Otherwise kMenuPass (nothing to do). Nothing here skips an engine call; the answers
    name only their vote half. A null state passes. */
 int MenuPauseNoteGameMenu(int open, int linked, int inWorld, int mode, int menusPause, MenuPauseState* st);
@@ -319,6 +386,43 @@ void MenuPauseNotePress(MenuPauseState* st);
    it - a world can close with a menu open by a road that never runs the menu's hide, and a mark left set would swallow
    the next session's vote give-back or skip a single-player unpause */
 void MenuPauseNoteWorldClosed(MenuPauseState* st);
+
+/* T-1550 (owner 1989, the approved page): the world's LOADING AREAS rule (key `loadpause`), shown on GAME OPTIONS only under
+   Slowest wins, right under MENUS AND BUILDING. Keep running (`run`): the game's own area-loading pause stops only the loading
+   player's game, as before. Pause everyone (`pause`): under Slowest wins that pause is this player's pause vote until the load
+   has finished. The functions below take it as `loadPause`. */
+const int kLoadKeepRunning = 0, kLoadPauseEveryone = 1;
+const char* const kLoadPauseKey = "loadpause";
+/* THE ONE PLACE A WORLD WITH NO STORED LOADING AREAS VALUE IS DECIDED (owner 1989): Keep running, for a new world and for every
+   world with no saved value. Every reader of a missing value (the world server's rules, the game's OPTIONS map, GAME OPTIONS'
+   row default) takes it from here. */
+const int kLoadPauseAbsent = kLoadKeepRunning;
+/* `run` -> kLoadKeepRunning, `pause` -> kLoadPauseEveryone, anything else (absent included) -> -1 */
+int LoadPauseOfWire(const char* wire);
+/* the value byte -> its wire word; "" for a byte no value has */
+const char* LoadPauseWire(int v);
+/* 1 = the game's own loading pause is this player's pause vote: GAME SPEED CONTROL is Slowest wins AND LOADING AREAS is Pause
+   everyone */
+int LoadPauseVotes(int mode, int loadPause);
+/* the area loader's own pause press (its togglePause(true), recognised by its call site - row LoaderPauseRet). The press itself
+   always reaches the engine (this game pauses as in single player); this names only the vote half. The loader presses it every
+   frame while the ground near the camera is not ready, so a press with a load already holding (or waived by the player's own
+   speed choice during this load) changes nothing. In a session, in a world, while LoadPauseVotes, with no load already holding
+   and none waived: the load holds the vote (loadHeld), and kMenuSkipVote when no vote stood
+   (cast this player's pause vote) or kMenuPass when a menu's vote already stood (it now stands for the load too). Otherwise
+   kMenuPass. A null state passes. */
+int LoadPauseNoteStart(int linked, int inWorld, int mode, int loadPause, MenuPauseState* st);
+/* every frame. `field` = the zone manager's loading field (+0x1681D8: 0 not loading, 1..5 a load's steps), -1 = it could not be
+   read. A readable 0, or a readable value below the last one (a new load began since the last frame), ends a waiver (loadWaived).
+   An unreadable field releases a held vote once and sets the waiver, so the loader's next presses cast nothing until a readable 0
+   (no vote flapping every frame). While a load holds the vote it is released when: the load ended (`field` 0 - the loader's
+   part-way unpause is not an end), the field could not be read,
+   the game left the session, or the rule no longer votes (GAME SPEED CONTROL or LOADING AREAS changed). Released with no menu
+   holding the vote: kMenuSkipRestore (give back the player's earlier choice); with a menu holding it: kMenuPass (the menu's close
+   gives it back). The world closing (`inWorld` 0) releases it with nothing owed back (the vote went with the world): kMenuPass.
+   No load holding, or a null state: kMenuPass. No timer: a load that never ends leaves the vote to the disconnect and world-close
+   roads, as single player would stay paused. */
+int LoadPauseTick(int field, int linked, int inWorld, int mode, int loadPause, MenuPauseState* st);
 
 /* T-1183 TEST-ONLY `timeskip <hours>` (owner decision 1494): the pure half of the lever. The jump itself is the join jump's
    write set (the engine's load-path clock restore 0x66D0C0, replicated by store.cpp ClockJoinSetPod), run on EACH game the

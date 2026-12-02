@@ -12,7 +12,7 @@
 #         not found or not matching, ONLY that feature is off (its address 0) and the mod runs - logged '[ADDR] optional row ...'
 !fingerprint 65D604D7-0232C000-B914BEE3-02303600
 !version Steam_1.0.65
-!count 820
+!count 863
 AbstractMovementBase_pathGoal            code 0065DD40 0065DD40 8B81DC00000089028B81E00000008942
 AbstractMovementBase_headingVector        code 002AE000 002AE000 488D81D0000000C3CCCCCCCCCCCCCCCC
 AbstractMovementBase_orderMoveSpeed     code 003320D0 003320D0 83FA047403895120F3C3CCCCCCCCCCCC
@@ -300,6 +300,7 @@ InvGuiRecordMap                                var  02131B90 02131B90 -
 IsAlly                                         code 00791830 00791830 48896C24104889742418574883EC2041
 IsEnemy                                        code 0079BDB0 0079BDB0 488974241848897C242041544883EC20
 IsPersistent                                   code 007EB9D0 007EB9D0 40534883EC2080B91501000000488BD9
+SquadKeepCheck                                 code 004FE140 004FE140 40574883EC304883B9E800000000488B
 IsTradingForMoney                              code 0070F340 0070F340 48895C24184889542410574883EC5048
 IsUnique                                       code 00505ED0 00505ED0 40534883EC6048C7442420FEFFFFFF48
 IsZoneLoadedT                                  code 00A0D560 00A0D560 40534883EC20F30F105208F30F100A48
@@ -532,6 +533,10 @@ ZoneManager_refillTownCheck             code 009FE6D0 009FE6D0 488BC455565741544
 Town_setVersion                         code 009FD8D0 009FD8D0 40555657488BEC4883EC6048C745C0FE
 WorldStateQuery_holds                   code 009A6F30 009A6F30 4057415441554883EC3048C7442420FE
 WorldStateQueryList_fill                code 009A9700 009A9700 40535741564883EC30498BF8488BDA4C
+FactionRelations_isAlly                        code 006B22E0 006B22E0 48895C2408574883EC20488BFA488BD9
+FactionRelations_treatsAsEnemy                 code 006B2380 006B2380 40534883EC20488BD94885D2750832C0
+RaidKind_mayStart                              code 009C4000 009C4000 405741544155415641574883EC3048C7
+RaidKind_findTarget                            code 009C4FB0 009C4FB0 405556574154415541564157488D6C24
 ZoneManagerPtr                                 var  02133960 02133960 -
 ZoneSaveLevelData                              code 0036DCA0 0036DCA0 405556574154415541564157488D6C24
 Inventory_onOwnerDeath                           code 0075DCA0 0075DCA0 488BC4574881ECA002000048C7442420
@@ -554,6 +559,7 @@ PlayerInterfaceCharacterEditor                 code 007F2AD0 007F2AD0 40574883EC
 GameData_dtor                                  code 000B5ED0 000B5ED0 48894C2408574883EC3048C7442420FE
 ZoneMapContent_dropTownBuildings               code 009FD470 009FD470 488BC4554154415541564157488D68A1
 FactionScreen_nameEdited                       code 00491940 00491940 488BC45541544155488DA8A8FEFFFF48
+FactionScreen_setup                            code 00493550 00493550 405556574154415541564157488DAC24 optional:teamshown
 GuiMessageBox                                  code 00741600 00741600 405556574154415541564157488D6C24
 PlayerInterfaceMakeKnown                       code 007F72F0 007F72F0 4885D2743A48895424104883EC38488D
 PlayerInterfaceIsObjectSelected                code 007F4180 007F4180 4889742420574883EC20488BFA488BF1
@@ -742,9 +748,20 @@ ForgottenGuiBuildingWindow                     code 006E5EA0 006E5EA0 48895C2410
 RaidCampaignJoin                               code 009C3850 009C3850 40555657415441554883EC40488B7170
 RaidCampaignDrop                               code 009C3A90 009C3A90 4053564883EC38488B4170488BF14889
 RaidCampaignOrigin                             code 009C2E00 009C2E00 48895C24084889742410574883EC2048
+RaidEndedNotice                                code 009CAD50 009CAD50 488BC455574154488DA8F8FDFFFF4881 optional:teamshown
+RaidDefeatedNotice                             code 009CB050 009CB050 488BC4554154415541564157488DA8E8 optional:teamshown
+LocaleFormat_addArg                            code 000B0550 000B0550 4C8BDC49895B1049896B18564883EC30 optional:teamshown
+CharacterPanel_build                           code 005D37D0 005D37D0 4055535657415441554156488DAC2460 optional:teamshown
+TownHover_build                                code 00921F90 00921F90 4055565741544155488DAC24B0FDFFFF optional:teamshown
+TownHover_tooltip                              code 00922B00 00922B00 488BC455574154488DA898FDFFFF4881 optional:teamshown
+String_concat                                  code 000F4A60 000F4A60 48894C24085556574883EC3048C74424 optional:teamshown
+Dialogue_wordSwap                              code 00679AA0 00679AA0 405355565741544155415641574881EC optional:teamshown
+PrisonerBailout_ctor                           code 006AC080 006AC080 40555356574154415541564157488DAC optional:teamshown
 RaidWarListGrow                                code 009CDC80 009CDC80 48895C2410574883EC2085D28BFAB80A
 PrisonTakeRet                                  ret  00330732 0033072C FF90F8040000
 TaskMakeAnnouncement_ownerNear                 code 00354930 00354930 4C8BDC574881ECC000000048C7442478
+TaskMakeAnnouncement_update                    code 00355710 00355710 488BC4565741544881EC0003000048C7
+GameWorld_cameraCenter                         code 00785450 00785450 40534883EC20488B8980050000488BDA
 Faction_findNear                               code 006BA4D0 006BA4D0 4C8BDC4154415541564883EC6048C744
 PassingByTownAssault_canStart                  code 00290410 00290410 40574883EC6048C7442430FEFFFFFF48
 PassingByTownAssault_fillTargets               code 00290080 00290080 488BC457415441554883EC6048C74424
@@ -833,3 +850,29 @@ BuildingFinishConstruction                     code 005618B0 005618B0 40534883EC
 PlatoonPlanTemplateSetup                       code 002715E0 002715E0 405556574154415541564157488D6C24
 BuildingSetTown                                code 00926190 00926190 48895C24084889742410574883EC2048
 LevelEditorFixStuff                            code 00771C70 00771C70 488BC4554154415541564157488D6C24 optional:navkey-block
+NavPieceEmpty                                  code 003AB8A0 003AB8A0 4055565741544155488D6C24F04881EC optional:navlist
+NavResultFile                                  code 003ACD20 003ACD20 405556574154415541564157488D6C24 optional:navlist
+NavJobRemoveBuilding                           code 003AD600 003AD600 40555657415441554883EC4048C74424 optional:navlist
+NavJobUnloadArea                               code 003AD1C0 003AD1C0 488BC45557415441554156488D68A148 optional:navlist
+NavInteriorJobMake                             code 003ABDE0 003ABDE0 48896C2418574883EC20837A0800488B optional:navlist
+NavEmptyRetFilerDup                            ret  003AC855 003AC850 E8DDEBC6FF optional:navlist
+NavEmptyRetEmptyOwner                          ret  003C8C2F 003C8C2A E80328C5FF optional:navlist
+NavEmptyRetRemoveBuilding                      ret  003AD79A 003AD795 E898DCC6FF optional:navlist
+NavEmptyRetUnloadArea1                         ret  003AC91B 003AC916 E817EBC6FF optional:navlist
+NavEmptyRetUnloadArea2                         ret  003AC981 003AC97C E8B1EAC6FF optional:navlist
+NavEmptyRetAreaResult                          ret  003ADCD4 003ADCCF E85ED7C6FF optional:navlist
+NavEmptyRetAddLoop                             ret  003AE862 003AE85D E8D0CBC6FF optional:navlist
+NavFileRetHouseBox                             ret  003C8D64 003C8D5F E8B5F1C7FF optional:navlist
+NavFileRetAreaResult1                          ret  003AD9CC 003AD9C7 E84DA5C9FF optional:navlist
+NavFileRetAreaResult2                          ret  003ADBB7 003ADBB2 E862A3C9FF optional:navlist
+NavJobRetDrain                                 ret  004E3727 004E3722 E8830CB6FF optional:navlist
+NavJobRetDirect                                ret  00556E7F 00556E7A E82BD5AEFF optional:navlist
+NavPassFileStep                                code 003C8B70 003C8B70 488BC4554154415541564157488DA8D8 optional:navlist
+NavPassRetPass                                 ret  003AE45B 003AE456 E8A477C5FF optional:navlist
+OrdersReceiver_addJob                          code 00507C40 00507C40 488BC448895820554154415541564157
+DialogueLockMapIndex                           code 006A3AA0 006A3AA0 48895C2410574883EC30488B5908488B optional:dlglock
+AbstractMovementBase_planRoad                  code 0065EEB0 0065EEB0 488BC4574881ECD000000048C7842490 optional:sleeproad
+LoaderPauseRet                                 ret  00A0EF0A 00A0EF05 E8F52664FF optional:loadpause
+TownListAddCoverage                             code 00928E70 00928E70 488974242055574154488BEC4883EC50 optional:townmove
+WarCampaignUpdate                              code 009C6220 009C6220 488BC4554154415541564157488DA8C8
+WarCampaignRemove                              code 009D1790 009D1790 4883EC284C8B41304533D24C8BDA498B

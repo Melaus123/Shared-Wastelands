@@ -175,5 +175,13 @@ inline int BusyFor(int targetSlot, int ownerSlot)
 {
     return (targetSlot >= 0 && targetSlot == ownerSlot) ? 1 : 0;
 }
+/* T-1555 F2391: the slot of the player whose faction a campaign targets - another player's faction (a stand-in, or a faction whose
+   record id is coop-p<n>: standInSlot) names that player's slot; THIS game's own player faction names this game's slot (as
+   MemberRequest reads it); anything else is no player's (-1). */
+inline int CampOwnerSlot(int standInSlot, int isMine, int mySlot)
+{
+    if (standInSlot >= 0) return standInSlot;
+    return (isMine != 0 && mySlot >= 0) ? mySlot : -1;
+}
 
 }   /* namespace raidroll */

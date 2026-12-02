@@ -388,6 +388,46 @@ inline int AreaAnswerOwed(int owed, int refusal)
    unmarked report afterwards decides (T-1269: a save load is one long freeze). */
 inline int AreasReportListing(int loadingMark) { return loadingMark != 0 ? 0 : 1; }   /* 1 = the report's list is a kept listing; 0 = loading: silence clock and position only */
 inline int AreaSlotHeard(int haveHeard, double heard, double now, double grace) { return (haveHeard != 0 && now - heard <= grace) ? 1 : 0; }
+/* T-1547 (owner 1991, F2376): A LOADING GAME IS NOT A GONE GAME. A long load stops the game's frames, so its reports stop; the game
+   marks its report 'loading' at its loader's own pause press and keeps its link serviced on its network thread until the load ends
+   (store.cpp LoadKeepTick). While its ENet link is live (`connected`) and its latest report carries the loading mark (`latestMarked`),
+   its silence does not count until kLoadingHoldLimitSec since its FIRST marked report of this spell (`markedSince`: the 0-to-1 change
+   of its mark, cleared by an unmarked report - review fold 2: measured from the latest report, a game sending one marked report a
+   minute held its areas for ever) - a safety bound only, so a frozen game cannot hold an area for ever; past it the silence counts
+   again. A lost link is gone at once (its ENet disconnect event, the sweep's goneEvent, erases the slot's report stamps). The
+   silence state of one slot now:
+     kHeardSilent       - not heard within the grace (and not kept by loading): gone by silence.
+     kHeardWithinGrace  - heard within the grace (as before T-1547).
+     kHeardKeptLoading  - silent past the grace, but connected and its latest report is marked loading, within the limit of its first mark: heard.
+     kHeardLimitPassed  - as kHeardKeptLoading but past the limit: gone by silence.
+   AreaSilenceGrace is the same rule as a grace for AreaSlotHeard / AreaListedNow (a slot heard by either reads the same). */
+const double kLoadingHoldLimitSec = 90.0;
+const int kHeardSilent = 0, kHeardWithinGrace = 1, kHeardKeptLoading = 2, kHeardLimitPassed = 3;
+inline int AreaHolderHeardState(int haveHeard, double heard, double now, double grace, int latestMarked, double markedSince, int connected, double limit)
+{
+    if (haveHeard == 0) return kHeardSilent;
+    if (now - heard <= grace) return kHeardWithinGrace;
+    if (latestMarked == 0 || connected == 0) return kHeardSilent;
+    return now - markedSince <= limit ? kHeardKeptLoading : kHeardLimitPassed;
+}
+inline int AreaHeardCounts(int state) { return (state == kHeardWithinGrace || state == kHeardKeptLoading) ? 1 : 0; }
+/* the same rule as a grace measured from `heard`: kept while now - markedSince <= limit, so the grace is limit - (heard - markedSince)
+   when that is longer than the plain grace */
+inline double AreaSilenceGrace(int latestMarked, double markedSince, double heard, int connected, double grace, double limit)
+{
+    if (latestMarked == 0 || connected == 0) return grace;
+    const double g = limit - (heard - markedSince);
+    return g > grace ? g : grace;
+}
+/* T-1547 review fold 3: A SERVER STALL IS NOT A HOLDER'S SILENCE. When the world server's own loop ran `stallSec` late (one piece of
+   work held it, or its backpressure left the games' reports unread), every silence clock - a slot's `heard`, its loading mark's
+   `markedSince` - moves on by the stall's length, never past `now`: no holder is judged silent for time the server itself was not
+   reading. A stamp at the stall's start reads `now`; an older one keeps its silence from before the stall. */
+inline double AreaStallShifted(double stamp, double stallSec, double now)
+{
+    const double s = stamp + (stallSec > 0.0 ? stallSec : 0.0);
+    return s > now ? now : s;
+}
 inline int AreaListedNow(int haveStamp, double stamp, int haveHeard, double heard, int haveSeen, double lastSeen, double now, double grace)
 {
     if (haveStamp == 0 || haveSeen == 0 || AreaSlotHeard(haveHeard, heard, now, grace) == 0) return 0;

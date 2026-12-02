@@ -55,6 +55,12 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlStatsL311;   /* [S1] copy blood kept */
+static swlogbudget::Gate s_rlStatsL317;   /* [S1] stats applied */
+
 namespace coop {
 namespace {
 
@@ -308,14 +314,14 @@ bool ApplyRemoteStats(unsigned int uid, const unsigned int* raw44, const char* w
         if (d > 0.01f)
         {
             const long long m = InterlockedIncrement64(&g_statsBloodKeptMoved);
-            if (m <= kBloodLogFirst)
-                DebugLog("[S1] copy blood kept #" + L(m) + " uid=" + L((long long)uid) + " blood " + F(bloodBefore)
+            if (const int sw_qd = QuietLogDecide(&s_rlStatsL311, "[S1] copy blood kept", 0, 0))
+                RateLogOut(sw_qd, "[S1] copy blood kept #" + L(m) + " uid=" + L((long long)uid) + " blood " + F(bloodBefore)
                          + " -> after the medical push " + F(bloodAfterPush) + " -> restored " + F(bloodBefore));
         }
     }
 
-    if (n <= kStatsLogFirst)
-        DebugLog("[S1] stats applied #" + L(n) + " uid=" + L((long long)uid) + " (" + (why ? why : "?") + ")"
+    if (const int sw_qd = QuietLogDecide(&s_rlStatsL317, "[S1] stats applied", 0, 0))
+        RateLogOut(sw_qd, "[S1] stats applied #" + L(n) + " uid=" + L((long long)uid) + " (" + (why ? why : "?") + ")"
                  + " athletics " + F(before) + " -> " + F(after) + (animal != 0 ? " [animal]" : "")
                  + (rc == 1 ? " recalc+medical"
                     : rc == 2 ? " recalc only (medical object not the expected one - run speed not pushed to movement)"

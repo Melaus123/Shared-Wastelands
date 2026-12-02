@@ -4525,14 +4525,14 @@ void t_d3_path_lead_near_end_extend_and_landed()
         Fail("a destination still too close after the push must extend from the last one");
     if (ExtendTooClose(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -10.0f, 0.0f, 0.0f, 8.0f, 2.0f, 1.0f, &x, &z) != 0) Fail("no heading must refuse");
     if (ExtendTooClose(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 2.8f, 0.0f, 0.0f, 8.0f, 2.0f, 1.0f, &x, &z) != 0) Fail("a push landing < 1 u from the copy must refuse");
-    bool seen = false;
-    if (LandedStep(1, &seen) != 0 || seen) Fail("a 1 never preceded by a pending read must not count as landed");
-    if (LandedStep(4, &seen) != 0 || !seen) Fail("a 4 must mark the request pending");
-    if (LandedStep(5, &seen) != 0 || LandedStep(1, &seen) != 1) Fail("a 1 after a pending read must count as landed");
-    if (LandedStep(-1, &seen) != -1) Fail("a faulted read must say so");
-    if (!IssueGateBlocks(0.1, true, 0.5) || !IssueGateBlocks(0.19, true, 0.5)) Fail("a landed path must still wait the 0.2 s gap");
-    if (IssueGateBlocks(0.2, true, 0.5) || IssueGateBlocks(0.3, true, 0.5)) Fail("a landed path must lift the floor down to 0.2 s");
-    if (!IssueGateBlocks(0.3, false, 0.5) || IssueGateBlocks(0.5, false, 0.5)) Fail("an unlanded path must keep the 0.5 s floor");
+    bool seen = false, outst = false;   /* T-1494 attempt 2: LandedStep also says whether the request is outstanding */
+    if (LandedStep(1, &seen, &outst) != 0 || seen || outst) Fail("a 1 never preceded by a pending read must not count as landed");
+    if (LandedStep(4, &seen, &outst) != 0 || !seen || !outst) Fail("a 4 must mark the request pending");
+    if (LandedStep(5, &seen, &outst) != 0 || LandedStep(1, &seen, &outst) != 1 || outst) Fail("a 1 after a pending read must count as landed");
+    if (LandedStep(-1, &seen, &outst) != -1) Fail("a faulted read must say so");
+    if (!IssueGateBlocks(0.1, false, false, 0.5, 1.0) || !IssueGateBlocks(0.19, false, false, 0.5, 1.0)) Fail("a landed path must still wait the 0.2 s gap");
+    if (IssueGateBlocks(0.2, false, false, 0.5, 1.0) || IssueGateBlocks(0.3, false, false, 0.5, 1.0)) Fail("a landed path must lift the hold down to 0.2 s");
+    if (!IssueGateBlocks(0.3, false, true, 0.5, 1.0) || IssueGateBlocks(0.5, false, true, 0.5, 1.0)) Fail("a faulted status read must keep the 0.5 s floor");
     if (!OldLeadStillWalked(true, true, false, false, false)) Fail("a stop issue over a live lead path must keep ahead-stop");
     if (!OldLeadStillWalked(true, false, true, false, false)) Fail("a second exact-aim issue before the first landed must inherit it");
     if (OldLeadStillWalked(true, false, true, true, false)) Fail("once the exact-aim path landed the lead is no longer walked");
@@ -4639,6 +4639,13 @@ void t_follow_keep_walk_from_owner_speed()
     if (FollowDest(in, &dx, &dz) != kDestKeep || !NearF(dx, 68.5f)) Fail("follow: a visible copy of a moving owner walks to N + KeepWalkDist(owner speed)");
     in.haveG = true; in.gx = 40.0f; in.gz = 3.0f;
     if (FollowDest(in, &dx, &dz) != kDestGoal || !NearF(dx, 40.0f) || !NearF(dz, 3.0f)) Fail("follow: a goal nearer than the keep-walking point is the destination (no cone)");
+    in.gx = 40.0f; in.gz = 120.0f;
+    if (FollowDest(in, &dx, &dz) != kDestKeep) Fail("follow: a goal ahead along the heading but far to the side of a bending route is not the walk's end");
+    in.gx = 65.0f; in.gz = -261.0f;
+    if (FollowDest(in, &dx, &dz) != kDestKeep) Fail("follow: a goal 65 ahead and 261 to the side leaves the keep-walking point");
+    in.hidden = true; in.gx = 10.0f; in.gz = 120.0f;
+    if (FollowDest(in, &dx, &dz) != kDestNewest) Fail("follow: a hidden copy never takes a goal far to the side of N");
+    in.hidden = false;
     in.gx = 100.0f; in.gz = 0.0f;
     if (FollowDest(in, &dx, &dz) != kDestKeep) Fail("follow: a goal beyond the keep-walking point leaves the keep-walking point");
     in.gx = -5.0f;
@@ -7176,6 +7183,34 @@ void t_t1334_fold1_blank_runner_newer_owed_and_cleared_by()
     if (coopstore::MetaHomeNote("-", "K9", 0, 0, 0) != "K9") Fail("a key naming another building did not replace '-'");
     if (coopstore::MetaHomeNote("-", "", 0, 1, 1) != "-" || coopstore::MetaHomeNote("-", "-", 0, 1, 1) != "-") Fail("byClearer with no key changed '-'");
 }
+/* T-1508 (F2347): a copy with no home is checked against this game's own copy of its record - queued for the T-1334 re-home check only
+   when no building was announced, a copy is bound here, the record names a building, it is not owed already, this game does not run the
+   group, and the live copy has no home; the inputs after the deciding one are not read. */
+void t_t1508_copy_home_check_decide()
+{
+    const int K = coopstore::kRecHomeKey;
+    if (coopstore::CopyHomeCheckDecide(0, 1, K, 0, 0, 0) != coopstore::kCopyCheckQueue) Fail("a bound copy with no home whose record names one was not queued (F2347)");
+    if (coopstore::CopyHomeCheckDecide(1, 1, K, 0, 0, 0) != coopstore::kCopyCheckSent) Fail("an announced building was taken from its own owed road - a second home road");
+    if (coopstore::CopyHomeCheckDecide(0, 0, K, 0, 0, 0) != coopstore::kCopyCheckUnbound) Fail("a world id with no bound copy here was queued");
+    if (coopstore::CopyHomeCheckDecide(0, 1, coopstore::kRecHomeNone, 0, 0, 0) != coopstore::kCopyCheckNoKey) Fail("a record whose home was cleared ('-') queued a new home");
+    if (coopstore::CopyHomeCheckDecide(0, 1, coopstore::kRecHomeUnknown, 0, 0, 0) != coopstore::kCopyCheckNoKey) Fail("a record with no home known queued a check");
+    if (coopstore::CopyHomeCheckDecide(0, 1, K, 1, 0, 0) != coopstore::kCopyCheckOwed) Fail("a copy already owed its home (building not loaded) was queued again");
+    if (coopstore::CopyHomeCheckDecide(0, 1, K, 0, 1, 0) != coopstore::kCopyCheckRunner) Fail("the group this game runs was queued - it is the source, never re-homed");
+    if (coopstore::CopyHomeCheckDecide(0, 1, K, 0, 0, 1) != coopstore::kCopyCheckHoused) Fail("a copy that has a home was queued - no change");
+    if (coopstore::CopyHomeCheckDecide(0, 1, K, 0, 0, -1) != coopstore::kCopyCheckUnread) Fail("a copy whose home could not be read was queued");
+    /* the order: an earlier answer stands whatever the later (unread) inputs hold - the store skips the engine reads then */
+    for (int run = 0; run <= 1; ++run)
+        for (int lr = -1; lr <= 1; ++lr)
+        {
+            if (coopstore::CopyHomeCheckDecide(1, 0, coopstore::kRecHomeNone, 1, run, lr) != coopstore::kCopyCheckSent) Fail("order: an announced building did not decide first");
+            if (coopstore::CopyHomeCheckDecide(0, 0, K, 1, run, lr) != coopstore::kCopyCheckUnbound) Fail("order: an unbound world id did not decide before the record");
+            if (coopstore::CopyHomeCheckDecide(0, 1, coopstore::kRecHomeNone, 1, run, lr) != coopstore::kCopyCheckNoKey) Fail("order: a record naming no building did not decide before the owed list");
+            if (coopstore::CopyHomeCheckDecide(0, 1, K, 1, run, lr) != coopstore::kCopyCheckOwed) Fail("order: the owed list did not decide before the engine reads");
+        }
+    /* the queued copy meets the T-1334 step it is handed to: no home and a record key give the move, or the owed list when not loaded */
+    if (coopstore::ReHomeDecide(0, 0, 0, K, 1, 0) != coopstore::kReHomeMove) Fail("the re-home step does not give a copy with no home its record's building");
+    if (coopstore::ReHomeDecide(0, 0, 0, K, 0, 0) != coopstore::kReHomeMissing || coopstore::ReHomeOwes(coopstore::kReHomeMissing, 0) != 1) Fail("the re-home step does not owe a building not loaded here");
+}
 void t_b12_a_v6_index_line_upgrades_to_v7_with_seq_zero()
 {
     coopstore::MetaLine m;
@@ -8038,11 +8073,11 @@ void t_pose_state_round_trips_with_and_without_actpose()
     if (coopstate::DecodeState(&cb[0], cb.size(), 32u, 8u, out, &m) != coopstate::kStateDecodeOk || m.poseAbsent
         || m.pose.kind != coopstate::kPoseCage || !coopstate::PoseEqual(m.pose, pc))
         Fail("a cage pose did not survive");
-    /* a kind above kPoseCage still reads as absent */
+    /* T-578 (251): a kind above kPoseUsing still reads as absent (4 is the seat kind now) */
     std::vector<char> bad(cb);
-    bad[8 + 8 * 4 + 41] = (char)4;
+    bad[8 + 8 * 4 + 41] = (char)5;
     if (coopstate::DecodeState(&bad[0], bad.size(), 32u, 8u, out, &m) != coopstate::kStateDecodeOk || !m.poseAbsent)
-        Fail("a pose kind above kPoseCage must read as absent");
+        Fail("a pose kind above kPoseUsing must read as absent");
 
     /* kind 1, an action alone */
     coopstate::PoseWire pa;
@@ -9350,6 +9385,510 @@ void t_t1268_box_wait()
     if (cooppar::FillPushWaits(0, 0, 0) != 0) Fail("t1268 fold 2: a read verdict does not wait");
     if (cooppar::WaitBoxAction(0, 1, cooppar::ParityVerdictSettled(0, 0, 0, 1), 0, 0) != cooppar::kWaitBoxKeep)
         Fail("t1268 fold 2: a box listed with no notebook stays listed until the link returns and a map names its holder");
+}
+
+/* T-578 SEATS (F2154 / F2155): POSE kind 4 on the STATE wire - the seat's key and outer key as a bed's, the animation with it */
+void t_t578_seat_wire()
+{
+    if (coopstate::kPoseUsing != 4 || coopstate::kPoseCage != 3) Fail("t578: kind 4 is the seat, after the cage's 3");
+    float parts[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    coopstate::PoseWire pw;
+    coopstate::PoseClear(&pw);
+    pw.kind = coopstate::kPoseUsing;
+    std::strcpy(pw.action, "sitting chair");
+    std::strcpy(pw.bedKey, "40560-Newwworld.mod@43,11@532094,-953455,9871");
+    std::strcpy(pw.outerKey, "");
+    std::vector<char> b;
+    coopstate::EncodeState(&b, 156u, parts, 1u, 8u, 1.0f, 0, 0, 0u, 0.0f, -1.0f, 0u, 0, &pw);
+    const size_t al = std::strlen(pw.action), kl = std::strlen(pw.bedKey);
+    if (b.size() != (size_t)(8 + 8 * 4 + 41 + 4) + al + kl) Fail("t578: a seat STATE has the wrong size: " + I((int)b.size()));
+    if (b[8 + 8 * 4 + 41] != (char)4) Fail("t578: the pose kind byte is not 4");
+    float out[32 * 8];
+    coopstate::StateMsg m;
+    if (coopstate::DecodeState(&b[0], b.size(), 32u, 8u, out, &m) != coopstate::kStateDecodeOk || m.poseAbsent
+        || m.pose.kind != coopstate::kPoseUsing || !coopstate::PoseEqual(m.pose, pw) || std::strcmp(m.pose.action, "sitting chair") != 0)
+        Fail("t578: the seat pose did not survive");
+    /* with an outer key (layout furniture) */
+    std::strcpy(pw.outerKey, "Bar|43,11|5301,20,-9480");
+    std::vector<char> b2;
+    coopstate::EncodeState(&b2, 156u, parts, 1u, 8u, 1.0f, 0, 0, 0u, 0.0f, -1.0f, 0u, 0, &pw);
+    if (coopstate::DecodeState(&b2[0], b2.size(), 32u, 8u, out, &m) != coopstate::kStateDecodeOk || m.poseAbsent
+        || std::strcmp(m.pose.outerKey, pw.outerKey) != 0) Fail("t578: the seat's outer key did not survive");
+    /* kind 5 is still no pose */
+    b2[8 + 8 * 4 + 41] = (char)5;
+    if (coopstate::DecodeState(&b2[0], b2.size(), 32u, 8u, out, &m) != coopstate::kStateDecodeOk || !m.poseAbsent)
+        Fail("t578: kind 5 must read as absent");
+}
+
+/* T-578 SEATS: the pure decisions - which types the engine holds, when the owner sends, what the copy does, when it releases */
+void t_t578_seat_decide()
+{
+    if (!coopstate::PoseSeatType(0x11) || !coopstate::PoseSeatType(0x18) || coopstate::PoseSeatType(0) || coopstate::PoseSeatType(7)
+        || coopstate::PoseSeatType(0x12)) Fail("t578: only chair 0x11 and throne 0x18 are seats (decomp_35bc30:54)");
+    /* owner */
+    if (!coopstate::PoseUsingSendable(0, true, 1, 1, 1)) Fail("t578: a still owner its job holds on a listed seat sends kind 4");
+    if (coopstate::PoseUsingSendable(1, true, 1, 1, 1) || coopstate::PoseUsingSendable(2, true, 1, 1, 1)) Fail("t578: a bed or cage is never kind 4");
+    if (coopstate::PoseUsingSendable(0, false, 1, 1, 1)) Fail("t578: a moving owner sends no seat");
+    if (coopstate::PoseUsingSendable(0, true, 0, 1, 1) || coopstate::PoseUsingSendable(0, true, -1, 1, 1)) Fail("t578: no operate job (or unread) sends no seat");
+    if (coopstate::PoseUsingSendable(0, true, 1, 0, 1) || coopstate::PoseUsingSendable(0, true, 1, -1, 1)) Fail("t578: another type (or unread) sends no seat");
+    if (coopstate::PoseUsingSendable(0, true, 1, 1, 0) || coopstate::PoseUsingSendable(0, true, 1, 1, -1)) Fail("t578: a seat not listing the owner sends no seat");
+    /* copy */
+    if (coopstate::SeatDecide(false, 1, 1, 0, 1, 0) != coopstate::kSeatUnresolved) Fail("t578: an object not found here is the animation alone (unresolved)");
+    if (coopstate::SeatDecide(true, 0, 0, 0, 1, 0) != coopstate::kSeatNotSeat) Fail("t578: a non-seat type is the animation alone");
+    if (coopstate::SeatDecide(true, -1, 0, 0, 1, 0) != coopstate::kSeatWait) Fail("t578: an unread type waits");
+    if (coopstate::SeatDecide(true, 1, 1, 1, 0, 0) != coopstate::kSeatHold) Fail("t578: a copy already listed is held, even with the AI worker running");
+    if (coopstate::SeatDecide(true, 1, 0, 1, 1, 0) != coopstate::kSeatWait || coopstate::SeatDecide(true, 1, 0, -1, 1, 0) != coopstate::kSeatWait)
+        Fail("t578: the set is never changed while the AI worker runs (or cannot be told)");
+    if (coopstate::SeatDecide(true, 1, -1, 0, 1, 0) != coopstate::kSeatWait) Fail("t578: an unwalked set waits");
+    if (coopstate::SeatDecide(true, 1, 0, 0, 0, 0) != coopstate::kSeatFull) Fail("t578: a full seat: the copy stands");
+    if (coopstate::SeatDecide(true, 1, 0, 0, -1, 0) != coopstate::kSeatWait) Fail("t578: an unread room waits");
+    if (coopstate::SeatDecide(true, 1, 0, 0, 1, 0) != coopstate::kSeatTake) Fail("t578: a free seat is taken through the engine's tryOperate");
+    /* review fold 8: the seat's own refusal (vt+0x4E8) is counted apart from a full seat, and only for a copy not listed yet */
+    if (coopstate::SeatDecide(true, 1, 0, 0, 1, 1) != coopstate::kSeatRefused) Fail("t578 fold 8: a refusing seat is 'refused', not 'full'");
+    if (coopstate::SeatDecide(true, 1, 0, 0, 0, 1) != coopstate::kSeatRefused) Fail("t578 fold 8: the refusal is the take's first test, before the room");
+    if (coopstate::SeatDecide(true, 1, 0, 0, 1, -1) != coopstate::kSeatWait) Fail("t578 fold 8: an unread refusal waits");
+    if (coopstate::SeatDecide(true, 1, 1, 0, 0, 1) != coopstate::kSeatHold) Fail("t578 fold 8: a copy already listed is held whatever the refusal says");
+    /* review fold 2 (leak): no take or hold before both release keys are read */
+    if (!coopstate::SeatTakeReady(true, true) || coopstate::SeatTakeReady(false, true) || coopstate::SeatTakeReady(true, false)
+        || coopstate::SeatTakeReady(false, false)) Fail("t578 fold 2: a take needs the object's ids and the copy's hand read first");
+    /* review fold 1 (leak): every lost road owes the erase of the SAVED hand */
+    if (coopstate::SeatHeldCheck(false, -1, -1, -1) != coopstate::kSeatLostEraseOld) Fail("t578 fold 1: a seat that no longer resolves owes the old hand's erase");
+    if (coopstate::SeatHeldCheck(true, 0, 1, 1) != coopstate::kSeatLostEraseOld || coopstate::SeatHeldCheck(true, 0, -1, 0) != coopstate::kSeatLostEraseOld)
+        Fail("t578 fold 1: a copy rebuilt under the same uid (another hand) owes the old hand's erase, even with the AI worker running");
+    if (coopstate::SeatHeldCheck(true, 1, 0, 0) != coopstate::kSeatLostEraseOld) Fail("t578 fold 1: a seat no longer listing the copy owes the erase");
+    if (coopstate::SeatHeldCheck(true, 1, 0, 1) != coopstate::kSeatCheckLater || coopstate::SeatHeldCheck(true, 1, 0, -1) != coopstate::kSeatCheckLater)
+        Fail("t578 fold 4: the set is not judged while the AI worker runs");
+    if (coopstate::SeatHeldCheck(true, -1, 0, 0) != coopstate::kSeatCheckLater || coopstate::SeatHeldCheck(true, 1, -1, 0) != coopstate::kSeatCheckLater)
+        Fail("t578 fold 1: an unread hand or set is checked later, never dropped");
+    if (coopstate::SeatHeldCheck(true, 1, 1, 0) != coopstate::kSeatKeep) Fail("t578: the same copy, still listed, keeps its seat");
+    /* review fold 6 (leak): carried, limp or dead leaves the seat */
+    if (!coopstate::SeatReleaseOnBody(true, true, false, false) || !coopstate::SeatReleaseOnBody(true, false, true, false)
+        || !coopstate::SeatReleaseOnBody(true, false, false, true)) Fail("t578 fold 6: a carried, knocked-out or dead copy leaves its seat");
+    if (coopstate::SeatReleaseOnBody(true, false, false, false) || coopstate::SeatReleaseOnBody(false, true, true, true))
+        Fail("t578 fold 6: a standing copy keeps its seat; nothing held, nothing released");
+    /* release */
+    if (!coopstate::SeatReleaseDue(true, coopstate::kPoseNone, true) || !coopstate::SeatReleaseDue(true, coopstate::kPoseAction, true))
+        Fail("t578: the owner standing up releases the seat");
+    if (!coopstate::SeatReleaseDue(true, coopstate::kPoseUsing, false)) Fail("t578: another seat releases this one");
+    if (coopstate::SeatReleaseDue(true, coopstate::kPoseUsing, true)) Fail("t578: the same seat is kept");
+    if (coopstate::SeatReleaseDue(false, coopstate::kPoseNone, false)) Fail("t578: nothing held, nothing released");
+}
+
+static std::string T578NoCr(const std::string& s) { std::string o; o.reserve(s.size()); for (size_t i = 0; i < s.size(); ++i) if (s[i] != '\r') o += s[i]; return o; }
+
+/* T-578 SEATS: the wiring - owner read in PoseWatchTick, the copy's step / release roads in PoseApplyTick, the engine's own calls, the
+   snap gate, the report, the protocol */
+void t_t578_seat_wiring()
+{
+    const std::string sw = T578NoCr(T313ReadFile("../coop-plugin/spawn.cpp"));
+    const std::string bd = T578NoCr(T313ReadFile("../coop-plugin/build.cpp"));
+    const std::string fm = T578NoCr(T313ReadFile("../coop-plugin/farm.cpp"));
+    const std::string cl = T578NoCr(T313ReadFile("../coop-plugin/clothing.cpp"));
+    const std::string rp = T578NoCr(T313ReadFile("../coop-plugin/replicate.cpp"));
+    const std::string se = T578NoCr(T313ReadFile("../coop-plugin/net/session.cpp"));
+    const std::string hr = T578NoCr(T313ReadFile("../common/handrec.h"));
+    if (sw.empty() || bd.empty() || fm.empty() || cl.empty() || rp.empty() || se.empty() || hr.empty()) { Fail("t578 wiring: a source file did not read"); return; }
+    const size_t wt = sw.find("void PoseWatchTick()");
+    const size_t at = sw.find("void PoseApplyTick()");
+    if (wt == std::string::npos || at == std::string::npos) { Fail("t578 wiring: PoseWatchTick / PoseApplyTick not found"); return; }
+    const char* own[] = {
+        "if (PoseUsingOwnerRead(uid, c, ins, speed < kPoseOwnerStillSpeed, &layerBusy, pw.bedKey, (int)sizeof(pw.bedKey),",
+        "            pw.kind = coopstate::kPoseUsing;",
+        "if (pw.kind == coopstate::kPoseUsing) ++g_seatUsingSent;",
+        "else if (was.kind == coopstate::kPoseUsing) ++g_seatUsingEndSent;" };
+    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); ++i)
+        if (sw.find(own[i], wt) == std::string::npos || sw.find(own[i], wt) > at) Fail(std::string("t578 wiring: PoseWatchTick lacks ") + own[i]);
+    const char* cp[] = {
+        "if (!g_seatOwed.empty() && !EngineWritesBlocked()) SeatOwedDrain();",
+        "PoseSeatRelease(uid, w, \"the copy is gone\");",
+        "PoseSeatRelease(uid, w, \"the copy changed hands\");",
+        "PoseSeatRelease(uid, w, \"the pose expired\");",
+        "if (coopstate::SeatReleaseDue(w.seat.held, w.pw.kind, std::strcmp(w.seat.key, w.pw.bedKey) == 0))",
+        "if (w.pw.kind == coopstate::kPoseUsing) PoseSeatStep(uid, c, w, now);",
+        "(w.pw.kind == coopstate::kPoseUsing && !w.seat.held)" };
+    for (size_t i = 0; i < sizeof(cp) / sizeof(cp[0]); ++i)
+        if (sw.find(cp[i], at) == std::string::npos) Fail(std::string("t578 wiring: PoseApplyTick lacks ") + cp[i]);
+    const char* eng[] = {
+        "const int job = PoseOperateJobNow(c);",
+        "((SeatTryOperateFn)((*(void***)use)[0x4F8 / 8]))(use, (const char*)c + kSeatCharHandOff)",
+        "if (bc != 0) *((unsigned char*)bc + kSeatSittingOff) = 1;",
+        "if (hull != 0) ((SeatHullFn)((*(void***)hull)[0x48 / 8]))(hull, p);",
+        "((SeatTeleportFn)((*(void***)mv)[0xB8 / 8]))(mv, p, floor);",
+        "const long long n = FarmSeatErase(use, g_seatOwed[i].hand);",
+        "void* obj = PoseBedByCachedHand(w);",
+        "if (obj == 0) obj = PoseBedViaLayout(uid, w);",
+        "+ PoseSeatReportToken()   /* T-578 SEATS */",
+        "if (!coopstate::SeatTakeReady(idsRead, handRead)) { ++g_seatFault; return; }",
+        "chk = coopstate::SeatHeldCheck(true, sameHand, listed, ai);",
+        "SeatOweErase(st);",
+        "if (coopstate::SeatReleaseOnBody(w.seat.held, carried, rag, dead))",
+        "if (ai != 0) return;   // review fold 4",
+        "int act = coopstate::SeatDecide(obj != 0 && use != 0, seatType, listed, ai, room, refuses);",
+        "if (r == 1 && SeatSheathePod(c) < 0) ++g_seatFault;",
+        "const float kSeatNearR = 0.5f;" };
+    for (size_t i = 0; i < sizeof(eng) / sizeof(eng[0]); ++i)
+        if (sw.find(eng[i]) == std::string::npos) Fail(std::string("t578 wiring: spawn.cpp lacks ") + eng[i]);
+    {   /* fold 2: the release keys are read before the engine's take; fold 6: the body release before the skip */
+        const size_t rd = sw.find("if (!coopstate::SeatTakeReady(idsRead, handRead))"), tk = sw.find("const int r = SeatTakePod(use, c);");
+        if (rd == std::string::npos || tk == std::string::npos || rd > tk) Fail("t578 fold 2: the take comes after the reads of the object's ids and the copy's hand");
+        const size_t lb = sw.find("if (coopstate::SeatReleaseOnBody(w.seat.held, carried, rag, dead))");
+        const size_t lc = sw.find("if (BeingCarried(c) || (rag && w.pw.kind != coopstate::kPoseBed) || c->hasDied()) { ++it; continue; }");
+        if (lb == std::string::npos || lc == std::string::npos || lb > lc) Fail("t578 fold 6: the body release comes before the carried / limp / dead skip");
+    }
+    if (bd.find("int BdUseableSeatRead(void* b, const void* who, int* typeOut, int* listedOut, int* roomOut, void** useableOut)") == std::string::npos
+        || bd.find("*type = ((BdSeatTypeFn)((*(void***)u)[0x2F0 / 8]))(u);") == std::string::npos)
+        Fail("t578 wiring: build.cpp's seat read (the user set as bldstate reads it, the type at vt+0x2F0)");
+    if (fm.find("long long FarmSeatErase(void* useable, const void* hand)") == std::string::npos
+        || fm.find("return f((char*)useable + kBldWorkerSet, const_cast<void*>(hand));") == std::string::npos
+        || fm.find("kSetEraseRva_reg(\"WorkerSetErase\", &kSetEraseRva)") == std::string::npos)
+        Fail("t578 wiring: the erase is the set's own (the WorkerSetErase row)");
+    if (cl.find("int PoseOperateJobNow(::Character* c)") == std::string::npos) Fail("t578 wiring: clothing.cpp's operate-job test");
+    if (rp.find("if (PoseSeatHoldsCopy(uid)) { PoseSeatNoteSnapGated(); return 8; }") == std::string::npos)
+        Fail("t578 wiring: the combat-close snap skips a seated copy");
+    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 254;") == std::string::npos
+        || hovrec::kGameProtocol != 254u)
+        Fail("t578 wiring: the game-to-game protocol is not 254");
+}
+
+/* T-1494 (design C): body limits judged in game units - at m = 1 every limit is its written value; at m = 5 a 5x walk is a walk. */
+void t_t1494_gametime()
+{
+    using followplay::ScaledLimit;
+    volatile float zero = 0.0f;
+    const float nan = zero / zero;
+    /* m = 1 (or below, or not a number): every limit is today's, exactly */
+    if (ScaledLimit(150.0f, 1.0f) != 150.0f || ScaledLimit(50.0f, 0.0f) != 50.0f || ScaledLimit(50.0f, 0.5f) != 50.0f || ScaledLimit(50.0f, nan) != 50.0f)
+        Fail("t1494: a limit at m <= 1 (or m not a number) is its written value");
+    if (followplay::KeepWalkDist(100.0f, 1.0f) != followplay::KeepWalkDist(100.0f) || followplay::KeepWalkDist(100.0f, 1.0f) != 60.0f)
+        Fail("t1494: the keep-walk cap at m = 1 is 60");
+    if (cooppath::LeadDist(200.0f, 0.0f, 1.0f) != 90.0f || cooppath::LeadDist(10.0f, 0.0f, 1.0f) != cooppath::LeadDist(10.0f, 0.0f))
+        Fail("t1494: the path lead cap at m = 1 is 90");
+    if (followplay::NewestReplanDist(false, true, 4.0f, 1.0f) != 12.0f || followplay::NewestReplanDist(true, false, 4.0f, 1.0f) != 4.0f)
+        Fail("t1494: the re-plan distances at m = 1 are 4 and 12");
+    if (!followplay::BehindScheduleStep(false, 0.0f, 0.0f, 4.5f, 0.0f, 0.0f, 0.2, 1.0f) || followplay::BehindScheduleStep(false, 0.0f, 0.0f, 3.5f, 0.0f, 0.0f, 0.2, 1.0f))
+        Fail("t1494: the behind pad at m = 1 is 4");
+    float gm = -1.0f;
+    if (followplay::SendSpeedScale(0.16, 0.16, &gm) != 1 || gm != 1.0f) Fail("t1494: a 1x window's scale is 1 exactly");
+    if (followplay::SendSpeedScale(100000.16 - 100000.0, 0.16, &gm) != 1 || gm != 1.0f) Fail("t1494: a 1x window with clock rounding is 1 exactly");
+    if (followplay::SendSpeedScale(0.0, 0.16, &gm) != 0) Fail("t1494: a paused window gives no sample");
+    if (followplay::SendSpeedScale(nan, 0.16, &gm) != 1 || gm != 1.0f) Fail("t1494: a game time that is not a number keeps the scale 1");
+    /* m = 5 (a 5x game): the sender keeps a 369 u/s walk, the receiver keeps it and reads a 60-unit report step as a step */
+    if (followplay::SendSpeedScale(0.16 * 5.0, 0.16, &gm) != 1 || !NearF(gm, 5.0f)) Fail("t1494: a 5x window's scale is 5");
+    if (369.0f > 150.0f * gm) Fail("t1494: the sender keeps a 369 u/s walking sample at 5x");
+    if (369.0f * 369.0f > ScaledLimit(150.0f, 5.0f) * ScaledLimit(150.0f, 5.0f)) Fail("t1494: the receiver keeps a 369 u/s sample at m = 5");
+    if (60.0f > ScaledLimit(50.0f, 5.0f)) Fail("t1494: a 60-unit report step at m = 5 is not a jump");
+    if (!(5000.0f > ScaledLimit(50.0f, 5.0f))) Fail("t1494: a 5000-unit step at m = 5 is still a jump");
+    if (!(60.0f > ScaledLimit(50.0f, 1.0f))) Fail("t1494: a 60-unit step at m = 1 is a jump, as today");
+    if (!NearF(followplay::KeepWalkDist(369.0f, 5.0f), 278.75f) || !NearF(cooppath::LeadDist(368.0f, 0.0f, 5.0f), 450.0f)
+        || !NearF(followplay::NewestReplanDist(false, true, 4.0f, 5.0f), 60.0f) || !NearF(followplay::NewestReplanDist(true, false, 4.0f, 5.0f), 20.0f))
+        Fail("t1494: the keep-walk cap, lead cap and re-plan distances widen by m = 5");
+    if (followplay::BehindScheduleStep(false, 0.0f, 0.0f, 19.0f, 0.0f, 0.0f, 0.2, 5.0f) || !followplay::BehindScheduleStep(false, 0.0f, 0.0f, 21.0f, 0.0f, 0.0f, 0.2, 5.0f))
+        Fail("t1494: the behind pad at m = 5 is 20");
+    /* m's window: a speed-up at once, a slow-down after both windows, a pause adds nothing, a bad read is capped */
+    followplay::SpeedRecent r;
+    followplay::SpeedRecentReset(&r);
+    if (followplay::SpeedRecentMul(r) != 1.0f) Fail("t1494: m starts at 1");
+    followplay::SpeedRecentNote(&r, 10.0, 1.0f);
+    followplay::SpeedRecentNote(&r, 10.1, 5.0f);
+    if (followplay::SpeedRecentMul(r) != 5.0f) Fail("t1494: a speed-up counts at once");
+    followplay::SpeedRecentNote(&r, 10.5, 1.0f);
+    followplay::SpeedRecentNote(&r, 11.2, 1.0f);
+    if (followplay::SpeedRecentMul(r) != 5.0f) Fail("t1494: m keeps the higher speed within the last two windows");
+    followplay::SpeedRecentNote(&r, 12.3, 1.0f);
+    if (followplay::SpeedRecentMul(r) != 1.0f) Fail("t1494: m falls back once both windows have passed");
+    followplay::SpeedRecentNote(&r, 12.4, 0.0f);
+    followplay::SpeedRecentNote(&r, 12.5, nan);
+    if (followplay::SpeedRecentMul(r) != 1.0f) Fail("t1494: a pause or a value that is not a number never lowers m below 1");
+    followplay::SpeedRecentNote(&r, 12.6, 1.0e9f);
+    if (followplay::SpeedRecentMul(r) != followplay::kSpeedMulMax) Fail("t1494: a live speed past the cap counts as the cap");
+    followplay::SpeedRecentNote(&r, 30.0, 1.0f);
+    if (followplay::SpeedRecentMul(r) != 1.0f) Fail("t1494: after a long gap nothing old is kept");
+    /* fold S1: the copy-speed clamp 120 widens by m like the other path caps; at m = 1 (or not a number) it is 120 */
+    if (cooppath::CopySpeed(5000.0f, 1.0f) != 120.0f || cooppath::CopySpeed(5000.0f, nan) != 120.0f || cooppath::CopySpeed(5000.0f) != 120.0f)
+        Fail("t1494 fold S1: the copy-speed clamp at m = 1 is 120");
+    if (!NearF(cooppath::CopySpeed(5000.0f, 5.0f), 600.0f) || !NearF(cooppath::CopySpeed(369.0f, 5.0f), 369.0f))
+        Fail("t1494 fold S1: the copy-speed clamp at m = 5 is 600 and keeps a 369 u/s copy");
+    if (!NearF(cooppath::NearEndDist(300.0f, 450.0f, 5.0f), 330.0f) || !NearF(cooppath::NearEndDist(300.0f, 450.0f), 132.0f)
+        || !NearF(cooppath::ExtendDist(369.0f, 450.0f, 5.0f), 184.5f) || !NearF(cooppath::ExtendDist(369.0f, 450.0f), 60.0f))
+        Fail("t1494 fold S1: the near end and the push use the copy speed clamped at 120 x m");
+}
+
+/* T-1494 fold S3: the wiring the suite cannot link (replicate.cpp / store.cpp), read as source text. Each leg fails on the code
+   before T-1494 (main 56aea7b8e): there MeasureVelocity judged per real second, ApplyRemoteMove used the bare limits and
+   ReplicateTick kept no game clock. */
+static std::string T1494Body(const std::string& src, const char* head)
+{
+    const size_t a = src.find(head);
+    if (a == std::string::npos) return std::string();
+    const size_t b = src.find("\n}\n", a);
+    return b == std::string::npos ? std::string() : src.substr(a, b - a);
+}
+static int T1494Count(const std::string& s, const char* what)
+{
+    int n = 0;
+    const size_t len = std::strlen(what);
+    for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + len)) ++n;
+    return n;
+}
+void t_t1494_wiring()
+{
+    const std::string rp = T578NoCr(T313ReadFile("../coop-plugin/replicate.cpp"));
+    const std::string st = T578NoCr(T313ReadFile("../coop-plugin/store.cpp"));
+    if (rp.empty() || st.empty()) { Fail("t1494 wiring: could not read replicate.cpp / store.cpp"); return; }
+    /* the sender: MeasureVelocity's teleport cap and moving thresholds are per GAME second (gmul); a paused window is counted */
+    const std::string mv = T1494Body(rp, "void MeasureVelocity(Character* c, unsigned int uid, const Ogre::Vector3& here,");
+    if (mv.empty()
+        || mv.find("if (!followplay::SendSpeedScale(gameNowSec - prevGameAt, dtSec, &gmul)) { ++g_velPausedWindow; return; }") == std::string::npos
+        || mv.find("if (sp > kMaxPlausibleSpeed * gmul) { ++g_velTeleport; return; }") == std::string::npos
+        || mv.find("const float thresh = (s.wasMoving ? (kMovingEpsilon * 0.5f) : kMovingEpsilon) * gmul;") == std::string::npos)
+        Fail("t1494 wiring: MeasureVelocity does not judge its cap and thresholds per game second (gmul), or a paused window is not counted");
+    if (rp.find("MeasureVelocity(c, uid, p, s, nowSec, GameClockAt(nowSec), &vx, &vz);") == std::string::npos
+        || rp.find("MeasureVelocity(g_ownedChar, g_ownedUid, pos, g_lastSentExplicit, ens, GameClockAt(ens),") == std::string::npos)
+        Fail("t1494 wiring: a MeasureVelocity caller does not pass the game clock");
+    if (rp.find("<< \" velPausedSamples=\" << N2(g_velPausedWindow)") == std::string::npos)
+        Fail("t1494 wiring: the paused-window count is not on REPORT");
+    /* the receiver: every ApplyRemoteMove body limit widened by m */
+    const std::string am = T1494Body(rp, "void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, float velZ,");
+    if (am.empty()
+        || T1494Count(am, "followplay::ScaledLimit(kMaxPlausibleSpeed, g_gameSpeedM)") != 1
+        || T1494Count(am, "followplay::ScaledLimit(kOwnTeleportDist, g_gameSpeedM)") != 2
+        || T1494Count(am, "followplay::ScaledLimit(kMovingEpsilon, g_gameSpeedM)") != 1
+        || T1494Count(am, "followplay::ScaledLimit(kPathOwnerStillSpeed, g_gameSpeedM)") != 1
+        || am.find("kOwnTeleportDist * kOwnTeleportDist") != std::string::npos
+        || am.find("kMaxPlausibleSpeed * kMaxPlausibleSpeed") != std::string::npos)
+        Fail("t1494 wiring: an ApplyRemoteMove limit (velocity cap, jump x2, untrusted, standing) is not widened by m");
+    /* the clock: ReplicateTick reads the live speed, credits each span at the higher end rate, and updates m */
+    const std::string rt = T1494Body(rp, "void ReplicateTick()");
+    const size_t ls = rt.find("float live = LiveGameSpeedOr1();");
+    const size_t sr = rt.find("const float spanRate = rateNow > g_gcRate ? rateNow : g_gcRate;");
+    const size_t gm = rt.find("g_gameSpeedM = followplay::SpeedRecentMul(g_speedRecent);");
+    const size_t dr = rt.find("CloseNativeWindowForDrift(q[i].uid, q[i].dist, LostDistNow());");
+    if (rt.empty() || ls == std::string::npos || sr == std::string::npos || gm == std::string::npos || !(ls < sr && sr < gm)
+        || rt.find("const float rateNow = g_simHeld ? 0.0f : live;") == std::string::npos)
+        Fail("t1494 wiring: ReplicateTick does not keep the game clock (live speed, held = 0, the higher end rate) and m");
+    if (dr == std::string::npos || !(gm < dr))
+        Fail("t1494 wiring: the drift close does not use the far snap's scaled distance after m is updated");
+    /* the far snap and the fight-window bound: one distance, LostDistNow() */
+    if (rp.find("if (dist > LostDistNow())") == std::string::npos || rp.find("winbound::DriftClosesWindow(true, dist, LostDistNow())") == std::string::npos
+        || rp.find("DriftClosesWindow(true, dist, kLostDist)") != std::string::npos || rp.find("q[i].dist, kLostDist)") != std::string::npos)
+        Fail("t1494 wiring: the far snap and the fight-window drift bound are not the same scaled distance");
+    /* the path drive's copy speed, near end and push at m */
+    if (T1494Count(rp, "cooppath::CopySpeed(spd, g_gameSpeedM)") != 2 || T1494Count(rp, "&nx, &nz, g_gameSpeedM))") != 2
+        || rp.find("cooppath::NearEndDist(copySpeed, la, g_gameSpeedM)") == std::string::npos || rp.find("cooppath::NearEndDist(p.fV, kw, g_gameSpeedM)") == std::string::npos)
+        Fail("t1494 wiring: the path drive's copy-speed clamp is not widened by m");
+    /* store.cpp: defined outside the unnamed namespace (it links), gated on a running world */
+    const size_t sd = st.find("namespace coop { float LiveGameSpeedOr1()");
+    if (sd == std::string::npos || st.find("if (g_clkBase == 0 || kSpeedGlobalRva == 0 || !GameplayRunning()) return 1.0f;", sd) == std::string::npos
+        || T1494Count(st, "float LiveGameSpeedOr1()") != 1)
+        Fail("t1494 wiring: store.cpp's LiveGameSpeedOr1 is not one coop:: definition outside the unnamed namespace with the gameplay gate");
+    /* T-1494 attempt 2 (fail on attempt 1, d0a34dd68 + 7d7062140): both drives' gate holds on the copy's own outstanding request
+       (the faulted floor and the cap passed); each issue reads the status the same frame; a forget ends the request */
+    if (T1494Count(rp, "cooppath::IssueGateBlocks(now - p.pathIssueAt, p.pathHaveDest && p.pathOutstanding, p.pathHaveDest && p.pathLandedFaultNoted,") != 2
+        || T1494Count(rp, "kPathIssueFloorSec, kPathPendingSec)) reissue = false;") != 2
+        || rp.find("p.pathHaveDest && p.pathLanded, kPathIssueFloorSec") != std::string::npos)
+        Fail("t1494 wiring: a drive's route-ask gate does not hold on the copy's own outstanding request (PathDriveStep and FollowDriveStep)");
+    if (T1494Count(rp, "PathIssueRead(p, mv);") != 2 || T1494Count(rp, "&p.pathSeenPending, &p.pathOutstanding);") != 3)
+        Fail("t1494 wiring: an issue does not read the request status the same frame, or a landing read does not track the outstanding request");
+    const std::string fdst = T1494Body(rp, "static void PathForgetDest(Puppet& p)");
+    if (fdst.empty() || fdst.find("p.pathOutstanding = false;") == std::string::npos)
+        Fail("t1494 wiring: PathForgetDest (the hold's leave) does not end the copy's outstanding request");
+    /* the 1950 a cadence: moving characters every 12 / speed frames, everyone on the 12-frame pass; still passes on full passes */
+    const size_t me = rt.find("const int moveEvery = followplay::MovingSendEveryTicks(g_gcRate, (int)kSendEveryTicks);");
+    const size_t fp = rt.find("if (!fullPass && (g_tick % moveEvery) != 0) return;");
+    if (me == std::string::npos || fp == std::string::npos || !(gm < me && me < fp)
+        || rt.find("FollowOwnerNoteSample(uid, s.sampleVerdict, p.x, p.z, fullPass);") == std::string::npos
+        || rt.find("if (!fullPass) continue;") == std::string::npos
+        || rp.find("if (g_tick % kSendEveryTicks != 0) return;") != std::string::npos
+        || rp.find("if (w != g_followOwn.end() && fullPass) w->second.stillPasses") == std::string::npos)
+        Fail("t1494 wiring: the send pass does not follow the moving cadence, or the still-pass stop fallback counts sped-up passes");
+    if (T1494Count(rp, "followplay::PlaybackDelay(followplay::DelayInterval(p.fMovIvlSec, p.moveIntervalSec, g_gameSpeedM))") != 2
+        || rp.find("PlaybackDelay(p.moveIntervalSec)") != std::string::npos
+        || rp.find("p.fMovIvlSec = followplay::MovingIntervalStep(p.fMovIvlSec, &p.fMovIvlAt, now, moving);") == std::string::npos)
+        Fail("t1494 wiring: the delay D is not read from the moving reports' interval when sped up");
+}
+
+/* T-1494 attempt 2: the route-ask hold follows this copy's own request (cooppath::IssueGateBlocks / LandedStep), the sped-up send
+   cadence (followplay::MovingSendEveryTicks) and the delay's moving-report interval. Fails on attempt 1: there the hold was a
+   0.5 s timer unless a landing was seen pending on a LATER frame, and every report went out every 12 frames. */
+void t_t1494_floor()
+{
+    using cooppath::IssueGateBlocks; using cooppath::LandedStep;
+    volatile float zero = 0.0f;
+    const float nan = zero / zero;
+    /* the gate's truth table (floor 0.5 s, cap 1.0 s): the gap, the copy's own request, the cap, a faulted read */
+    struct Row { double since; bool outst, fault, blocks; };
+    const Row rows[] = {
+        { 0.10, false, false, true  },   /* inside the 0.2 s gap: always held */
+        { 0.10, true,  true,  true  },
+        { 0.20, false, false, false },   /* nothing outstanding: goes at the gap */
+        { 0.25, true,  false, true  },   /* its own request still 4/5: held */
+        { 0.99, true,  false, true  },
+        { 1.00, true,  false, false },   /* ... at most kPathPendingSec */
+        { 0.25, false, true,  true  },   /* a faulted read: the 0.5 s floor */
+        { 0.25, true,  true,  true  },
+        { 0.50, false, true,  false },
+        { 0.60, true,  true,  false },   /* after a fault the floor rules, not the cap */
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
+        if (IssueGateBlocks(rows[i].since, rows[i].outst, rows[i].fault, 0.5, 1.0) != rows[i].blocks)
+            Fail(std::string("t1494 floor: the gate's truth table, row ") + (char)('0' + (int)i));
+    /* a route planned before the next frame: 4 at the issue's own read, 1 at the next frame's = landed */
+    bool seen = false, outst = false;
+    if (LandedStep(4, &seen, &outst) != 0 || !seen || !outst) Fail("t1494 floor: the issue's read of 4 makes the request outstanding");
+    if (LandedStep(1, &seen, &outst) != 1 || outst) Fail("t1494 floor: a 1 on the next frame after a pending issue read is landed");
+    seen = false; outst = false;
+    if (LandedStep(5, &seen, &outst) != 0 || !outst) Fail("t1494 floor: a 5 at the issue's read is outstanding too");
+    if (LandedStep(3, &seen, &outst) != 0 || outst) Fail("t1494 floor: a failed request (3) is no longer outstanding, and not landed");
+    /* an ask that wrote no pending (the old 1 still there): nothing outstanding, the next ask not held, a later 1 not a landing */
+    seen = false; outst = false;
+    if (LandedStep(1, &seen, &outst) != 0 || seen || outst) Fail("t1494 floor: an issue read still showing 1 asked nothing");
+    if (IssueGateBlocks(0.25, outst, false, 0.5, 1.0)) Fail("t1494 floor: an ask that wrote no pending does not hold the next");
+    if (LandedStep(1, &seen, &outst) != 0) Fail("t1494 floor: the old path's 1 after an empty ask is not a landing");
+    /* issue at 10.00 -> lands -> the never-past hold leaves (PathForgetDest ends the request) -> restart at 10.25: not held */
+    {
+        const double issueAt = 10.0;
+        bool sp = false, ou = false;
+        LandedStep(4, &sp, &ou);                                              /* 10.00: the issue's own read */
+        if (!IssueGateBlocks(10.10 - issueAt, ou, false, 0.5, 1.0)) Fail("t1494 floor: a re-ask inside the gap is held");
+        if (LandedStep(1, &sp, &ou) != 1 || ou) Fail("t1494 floor: the route lands at the next frame");
+        ou = false;                                                           /* the hold: PathLeave -> PathForgetDest */
+        if (IssueGateBlocks(10.25 - issueAt, ou, false, 0.5, 1.0)) Fail("t1494 floor: the restart 0.25 s after the issue is not held");
+        if (!IssueGateBlocks(10.15 - issueAt, ou, false, 0.5, 1.0)) Fail("t1494 floor: a restart 0.15 s after the issue keeps the 0.2 s gap");
+        sp = false; ou = false;
+        LandedStep(4, &sp, &ou);                                              /* the hold leaves a route still being planned */
+        ou = false;
+        if (IssueGateBlocks(0.25, ou, false, 0.5, 1.0)) Fail("t1494 floor: a hold that left a route still being planned asks again past the gap");
+    }
+    /* the 1950 a cadence: 12 frames at 1x, held or unreadable; 6 / 4 / 3 / 2 at 2x / 3x / 4x / 5x; at least 1 */
+    using followplay::MovingSendEveryTicks;
+    if (MovingSendEveryTicks(1.0f, 12) != 12 || MovingSendEveryTicks(0.0f, 12) != 12 || MovingSendEveryTicks(0.5f, 12) != 12
+        || MovingSendEveryTicks(nan, 12) != 12)
+        Fail("t1494 floor: at speed 1 (or held, or unreadable) a moving report goes every 12 frames");
+    if (MovingSendEveryTicks(2.0f, 12) != 6 || MovingSendEveryTicks(3.0f, 12) != 4 || MovingSendEveryTicks(4.0f, 12) != 3
+        || MovingSendEveryTicks(5.0f, 12) != 2)
+        Fail("t1494 floor: a moving report goes every 6 / 4 / 3 / 2 frames at 2x / 3x / 4x / 5x");
+    if (MovingSendEveryTicks(10.0f, 12) != 1 || MovingSendEveryTicks(1.0e9f, 12) != 1)
+        Fail("t1494 floor: the moving cadence is at least 1 frame, a bad speed read capped");
+    /* the delay's interval: moving reports in a row only; D from it while sped up, from all reports at 1x */
+    double ema = 0.0, last = 0.0;
+    ema = followplay::MovingIntervalStep(ema, &last, 1.00, false);
+    ema = followplay::MovingIntervalStep(ema, &last, 1.10, true);
+    if (ema != 0.0) Fail("t1494 floor: a first moving report after a standing one gives no gap");
+    ema = followplay::MovingIntervalStep(ema, &last, 1.12, true);
+    ema = followplay::MovingIntervalStep(ema, &last, 1.14, true);
+    if (!(ema > 0.0199 && ema < 0.0201)) Fail("t1494 floor: the gap between moving reports in a row is measured");
+    ema = followplay::MovingIntervalStep(ema, &last, 1.24, false);
+    ema = followplay::MovingIntervalStep(ema, &last, 1.34, true);
+    if (!(ema > 0.0199 && ema < 0.0201)) Fail("t1494 floor: a standing report's gap is not counted");
+    const double d5 = followplay::PlaybackDelay(followplay::DelayInterval(ema, 0.1, 5.0f));
+    const double d1 = followplay::PlaybackDelay(followplay::DelayInterval(ema, 0.1, 1.0f));
+    if (!(d5 > 0.149 && d5 < 0.151)) Fail("t1494 floor: sped up, D is read from the moving interval (0.15 s floor)");
+    if (!(d1 > 0.199 && d1 < 0.201)) Fail("t1494 floor: at 1x D is read from the all-reports interval, as before");
+    if (followplay::DelayInterval(0.0, 0.1, 5.0f) != 0.1) Fail("t1494 floor: no moving interval yet - the all-reports one");
+}
+
+/* T-1494 attempt 3 (H-T1494-reach): the goal's reach is game-time ground (GoalReachDist: the same at every game speed), the
+   keep-walking point still covers the real-time delay (KeepWalkDist). Fails on attempt 2: there both used KeepWalkDist, so at
+   5x a 331 u/s owner's goal counted out to 250 units from N (T3166: the copy switched to a goal far ahead, why=kind>goal). */
+void t_t1494_reach()
+{
+    using followplay::GoalReachDist; using followplay::KeepWalkDist; using followplay::FollowDest; using followplay::DestIn;
+    volatile float zero = 0.0f;
+    const float nan = zero / zero;
+    /* the reach: equal at m = 1 and m = 5 for the same game-speed walk (66.2 u/s of game time); at m = 1 it is KeepWalkDist */
+    if (!NearF(GoalReachDist(66.2f, 1.0f), 51.65f) || !NearF(GoalReachDist(331.0f, 5.0f), 51.65f)
+        || !NearF(GoalReachDist(66.2f, 1.0f), GoalReachDist(331.0f, 5.0f)))
+        Fail("t1494 reach: the goal's reach is the same ground at 1x and 5x for the same game-speed walk");
+    if (GoalReachDist(0.0f, 1.0f) != KeepWalkDist(0.0f, 1.0f) || GoalReachDist(70.0f, 1.0f) != KeepWalkDist(70.0f, 1.0f)
+        || GoalReachDist(100.0f, 1.0f) != KeepWalkDist(100.0f, 1.0f) || GoalReachDist(70.0f) != KeepWalkDist(70.0f))
+        Fail("t1494 reach: at m = 1 the goal's reach is the keep-walking distance, as before");
+    if (GoalReachDist(70.0f, nan) != GoalReachDist(70.0f, 1.0f) || GoalReachDist(70.0f, 0.5f) != GoalReachDist(70.0f, 1.0f)
+        || GoalReachDist(nan, 5.0f) != 8.0f || GoalReachDist(-3.0f, 5.0f) != 8.0f)
+        Fail("t1494 reach: m <= 1 or not a number counts as 1; a speed that is not a number or negative gives the 8 u floor");
+    if (GoalReachDist(1000.0f, 5.0f) != 60.0f || GoalReachDist(400.0f, 5.0f) > 60.0f)
+        Fail("t1494 reach: the goal's reach is capped at 60, not widened by m");
+    /* the keep-walking point: unchanged (it covers the real-time delay) */
+    if (!NearF(KeepWalkDist(331.0f, 5.0f), 250.25f) || !NearF(KeepWalkDist(369.0f, 5.0f), 278.75f))
+        Fail("t1494 reach: the keep-walking distance at 5x is unchanged");
+    /* the pick at 5x (T3166's shape): N at the origin heading +x, the copy 93 behind, the owner at 331 u/s */
+    DestIn in;
+    in.stopHeld = false; in.sx = in.sz = 0.0f; in.hidden = false; in.ownerMoving = true;
+    in.haveN = true; in.nx = 0.0f; in.nz = 0.0f; in.haveH = true; in.hx = 1.0f; in.hz = 0.0f; in.v = 331.0f;
+    in.haveG = false; in.gx = in.gz = 0.0f; in.cx = -93.0f; in.cz = 0.0f; in.playerCopy = true;
+    float dx = 0.0f, dz = 0.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestKeep || !NearF(dx, 250.25f) || !NearF(dz, 0.0f))
+        Fail("t1494 reach: with no goal the 5x copy walks to the keep-walking point N + 250.25, as before");
+    in.haveG = true; in.gx = 273.0f; in.gz = 0.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestKeep || !NearF(dx, 250.25f))
+        Fail("t1494 reach: at 5x a goal 273 out from N is not the walk's end");
+    in.gx = 240.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestKeep || !NearF(dx, 250.25f))
+        Fail("t1494 reach: at 5x a goal 240 out from N (inside the keep-walking distance) is not the walk's end");
+    in.gx = 40.0f; in.gz = 3.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestGoal || !NearF(dx, 40.0f) || !NearF(dz, 3.0f))
+        Fail("t1494 reach: at 5x a goal 40 out from N is the walk's end");
+    in.v = 66.2f;
+    if (FollowDest(in, &dx, &dz, 1.0f) != followplay::kDestGoal || !NearF(dx, 40.0f))
+        Fail("t1494 reach: at 1x the same game-speed walk takes the same goal 40 out");
+    in.gx = 240.0f; in.gz = 0.0f;
+    if (FollowDest(in, &dx, &dz, 1.0f) != followplay::kDestKeep) Fail("t1494 reach: at 1x a goal 240 out is not the walk's end");
+    /* a hidden copy at 5x: a goal between the copy and N counts only within the game-time reach of N */
+    in.v = 331.0f; in.hidden = true; in.cx = -300.0f; in.gx = -100.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestNewest || !NearF(dx, 0.0f))
+        Fail("t1494 reach: a hidden 5x copy does not stop at a goal 100 short of N");
+    in.gx = -20.0f;
+    if (FollowDest(in, &dx, &dz, 5.0f) != followplay::kDestGoal || !NearF(dx, -20.0f))
+        Fail("t1494 reach: a hidden 5x copy stops at a goal 20 short of N");
+}
+
+void t_t1494_pathgap()
+{
+    using followplay::PathStretchDist; using followplay::Track;
+    volatile float zero = 0.0f;
+    const float nan = zero / zero;
+    /* the owner ran +x at 70 u/s, x = 0 .. 70 at t = 0 .. 1.0; the replay time 0.7 puts the replay point at x = 49 */
+    const Track k = FpRunner(11, 0.0);
+    const double tR = 0.7, tN = 1.0;
+    if (!NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 49.0f, 0.0f), 0.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 60.0f, 0.0f), 0.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 70.0f, 0.0f), 0.0f))
+        Fail("t1494 pathgap: a copy on the stretch from the replay point to the newest report is 0");
+    if (!NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 53.5f, 0.0f), 0.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 66.0f, 0.0f), 0.0f))
+        Fail("t1494 pathgap: a copy ahead of its replay point but on the owner's path is 0");
+    if (!NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 30.0f, 0.0f), 19.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 0.0f, 0.0f), 49.0f))
+        Fail("t1494 pathgap: a copy behind its replay point counts its distance to the replay point");
+    if (!NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 60.0f, 5.0f), 5.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 52.0f, -12.5f), 12.5f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 73.0f, 4.0f), 5.0f))
+        Fail("t1494 pathgap: a copy off the path counts its distance to the path's nearest piece");
+    /* a held stop (the owner's stop point at x = 75, beyond its newest report) with the copy one delay behind on the path:
+       F2295's switch of the bar to the stop point (26 here) is gone */
+    if (!NearF(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, 49.0f, 0.0f), 0.0f)
+        || !NearF(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, 73.0f, 0.0f), 0.0f)
+        || !NearF(PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, 73.0f, 0.0f), 3.0f))
+        Fail("t1494 pathgap: with a stop held the stretch runs on to the stop point; a copy one delay behind is 0");
+    if (!NearF(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, 75.0f, 6.0f), 6.0f))
+        Fail("t1494 pathgap: off the leg to the stop point counts");
+    /* a turned-back copy (T3166's shape: it left for an old goal behind the owner and stood far back) is over the bar */
+    if (!(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, -200.0f, 0.0f) > 30.0f)
+        || !NearF(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, -200.0f, 0.0f), 249.0f)
+        || !(PathStretchDist(k, tR, tN, true, 75.0f, 0.0f, 20.0f, 90.0f) > 30.0f))
+        Fail("t1494 pathgap: a copy that turned back or left the path is over the bar");
+    /* the replay time past the newest report: the replay point is the newest moved on (kExtrapMaxSec at most) - a copy at the
+       newest report is behind it */
+    if (!NearF(PathStretchDist(k, 1.2, tN, false, 0.0f, 0.0f, 70.0f, 0.0f), 3.5f))
+        Fail("t1494 pathgap: past the newest report the stretch is the replay point alone");
+    /* the stretch ends at tTo: a report after it is not on it */
+    if (!NearF(PathStretchDist(k, 0.2, 0.5, false, 0.0f, 0.0f, 56.0f, 0.0f), 21.0f))
+        Fail("t1494 pathgap: the stretch ends at the report at tTo");
+    Track e; followplay::TrackClear(&e);
+    if (PathStretchDist(e, tR, tN, false, 0.0f, 0.0f, 1.0f, 1.0f) != -1.0f || PathStretchDist(k, tR, tN, false, 0.0f, 0.0f, nan, 0.0f) != -1.0f
+        || PathStretchDist(k, (double)nan, tN, false, 0.0f, 0.0f, 1.0f, 0.0f) != -1.0f)
+        Fail("t1494 pathgap: no recording, or a value that is not a number, gives -1");
+    if (!NearF(PathStretchDist(k, tR, tN, true, nan, 0.0f, 49.0f, 3.0f), 3.0f))
+        Fail("t1494 pathgap: a stop point that is not a number adds no leg");
 }
 
 }   /* namespace suite */

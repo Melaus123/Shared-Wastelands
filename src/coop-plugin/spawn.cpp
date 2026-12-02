@@ -33,6 +33,11 @@
 #include "../common/poselayer.h"  /* T-307: the layer table's held state as a pose - the pick and the settle rule */
 #include "../common/aimstamp.h"   /* T-330: the owner's aim stamp, its word and the copy's step */
 #include "../common/carrykeep.h"  /* T-1411 (F1274): a body copy the copy carry holds is kept updated as if on this game's camera */
+#include "../common/fightdetail.h"  /* T-1481 (owner 1921 b): the fight detail modes on the same keep-updated hook, the loaded-area test, the counters */
+#include "../common/camview.h"     /* T-1481 (owner 1921 b): CAM_VIEW and the engine's camera rule for another player's camera */
+#include "../common/liverelay.h"   /* T-1481: kInnerCamView */
+#include "../common/liveenvelope.h"   /* T-1481: kRouteWorld */
+#include "ping.h"                  /* T-1481: PingCameraCorners - this game's camera */
 #include "../common/carryhand.h"  /* T-1467: a carried body handed, alone, to its carrier's game - the watcher's trigger and act, OWNER AWAY's keep */
 #include "../common/twinsleep.h"  /* a save-born non-player twin no game drives here: put to sleep or taken */
 #include "store.h"   // P1: StoreBindPlatoon
@@ -42,9 +47,67 @@
 #include "../common/squadevent.h"   // T-1084: sqevent::HomeChanged - a home hand that changed marks the squad's record due
 #include "../common/squadbirth.h"   // CONTEXT's birth word
 #include "../common/spawnage.h"   // the spawncontainer modes (kSpawnContainer*)
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlActOwedLines;   /* [PRISON] act owed handle */
+static swlogbudget::Gate s_rlBurnCopyNoCarrier;   /* [EFFECT] burn */
+static swlogbudget::Gate s_rlCageAskLogged;   /* [PRISON] cage ask uid */
+static swlogbudget::Gate s_rlCarryGraceLines;   /* [K1] carry grace */
+static swlogbudget::Gate s_rlCarryTeamAwakeLogged;   /* [K1] carry taken */
+static swlogbudget::Gate s_rlClampLogged;   /* [P018] uid */
+static swlogbudget::Gate s_rlCopyJoinSkippedIgnored;   /* [M1] copy uid */
+static swlogbudget::Gate s_rlCtxCampBuildingDropped;   /* [CTX] campKey */
+static swlogbudget::Gate s_rlCtxCampOwedAdded;   /* [CTX] platoon */
+static swlogbudget::Gate s_rlCtxCampOwedFull;   /* [CTX] campKey */
+static swlogbudget::Gate s_rlCtxHomePlayerHouse;   /* [CTX] platoon */
+static swlogbudget::Gate s_rlCtxSupersedeKeptLines;   /* [CTX] sleeping platoon */
+static swlogbudget::Gate s_rlDestroyAddrReusedLogged;   /* [M1] address reused */
+static swlogbudget::Gate s_rlDropSpotLogged;   /* [K1] put-down spot */
+static swlogbudget::Gate s_rlFarUnloadedCarryKept;   /* [M1] uid */
+static swlogbudget::Gate s_rlGetupClearLogged;   /* [G1-b] getup goal cleared */
+static swlogbudget::Gate s_rlLatchParkLogged;   /* [M4] knock-out latch applied */
+static swlogbudget::Gate s_rlNameLogged;   /* [NAME] */
+static swlogbudget::Gate s_rlNameSentLogged;   /* [NAME] - */
+static swlogbudget::Gate s_rlP141NotOursLines;   /* [P141] copy destroyed here */
+static swlogbudget::Gate s_rlP306Lines;   /* [PROBE] P306 drop of */
+static swlogbudget::Gate s_rlP306PickLines;   /* [PROBE] P306 pickup */
+static swlogbudget::Gate s_rlPoseLayerAllowedUnknownLogged;   /* [POSE] layer send allowed */
+static swlogbudget::Gate s_rlPoseLayerLogged;   /* [POSE] layer send */
+static swlogbudget::Gate s_rlPoseLayerNotAllowedLogged;   /* [POSE] layer pick refused */
+static swlogbudget::Gate s_rlPrisonLogged;   /* [ARREST] */
+static swlogbudget::Gate s_rlProneParkLogged;   /* [M4] STATE corrected */
+static swlogbudget::Gate s_rlRehandleRefused;   /* [M1] uid */
+static swlogbudget::Gate s_rlRsLogLines;   /* [LOCK] */
+static swlogbudget::Gate s_rlSeatLogged;   /* [POSE] seat */
+static swlogbudget::Gate s_rlSlaveAppliedLogged;   /* [SLAVE] */
+static swlogbudget::Gate s_rlSlaveAskEscLines;   /* [SLAVE] ask REFUSED uid */
+static swlogbudget::Gate s_rlSlaveAskLogged;   /* [SLAVE] ask uid */
+static swlogbudget::Gate s_rlSlaveAskOwnerLogged;   /* [SLAVE] ask */
+static swlogbudget::Gate s_rlSlaveSentLogged;   /* [SLAVE] - */
+static swlogbudget::Gate s_rlSpawnL20575;   /* [P140] cage-use start char */
+static swlogbudget::Gate s_rlSpawnStaleCopyFreshKept;   /* [M1] spawn uid */
+static swlogbudget::Gate s_rlTmplFallbackLogged;   /* [M1] spawn template */
+static swlogbudget::Gate s_rlTmplRefusedKept;   /* [M1] spawn uid */
+static swlogbudget::Gate s_rlTplSetupLines;   /* [CTX] platoon */
+static swlogbudget::Gate s_rlTreatAskLogged;   /* [HEAL] TREAT uid */
+static swlogbudget::Gate s_rlTreatLoggedIn;   /* [HEAL] */
+static swlogbudget::Gate s_rlTreatLoggedOut;   /* [HEAL] - */
+static swlogbudget::Gate s_rlUkLines;   /* [UIDKEEP] */
+static swlogbudget::Gate s_rlUnloadDroppedStale;   /* [M1] UNLOAD uid */
+static swlogbudget::Gate s_rlVerdictAppliedLines;   /* [VERDICT] */
+static swlogbudget::Gate s_rlVerdictContextLines;   /* [VERDICT] */
+static swlogbudget::Gate s_rlFdCamLogged;   /* [DETAIL] camera */
+static swlogbudget::Gate s_rlCopyJoinLines;   /* [M1] copy joined platoon */
 namespace coop { void LimbsForgetUid(unsigned int uid); void LimbsWorldTeardown(); }   /* LIMBS: clothing.cpp */
 namespace coop { int PoseWorkToolOf(::Character* c, char* out, int cap); void* PoseToolPutOn(::Character* c, const char* sid, int* outcome); int PoseToolTakeOff(::Character* c, void* item); }   /* T-890 WORK TOOL: clothing.cpp */
+namespace coop { int PoseOperateJobNow(::Character* c); }   /* T-578 SEATS: clothing.cpp - c's current task is the operate-machine job */
+namespace coop { int BdUseableSeatRead(void* b, const void* who, int* typeOut, int* listedOut, int* roomOut, void** useableOut); }   /* T-578 SEATS: build.cpp */
+namespace coop { long long FarmSeatErase(void* useable, const void* hand); }   /* T-578 SEATS: farm.cpp - the set's own erase (WorkerSetErase row) */
 namespace coop { void LiveMemoForgetAddress(const void* obj); }   /* beside LiveCharacter: a registered address is asked afresh */
+namespace coop { bool WorldsyncLoadGapClosed(); }   /* T-1508 fold: worldsync.cpp - this world load's gap has closed (uidkeep::LoadGapCloses) */
+namespace coop { void WorldsyncUidRevived(unsigned int uid); }   /* worldsync.cpp: a uid adopted again for a new body - the old body's owed withdrawal and hand-over hold go */
 namespace coop { int GroundTerrainHeightAt(float x, float z, float* out); }   /* combat.cpp: the terrain height at (x,z) - 1 a height, 0 no terrain, -1 not read */
 namespace coop { bool EffectKoHoldsKnockdown(unsigned int victimUid); }   /* effect.cpp: a sneak knockout of the copy awaits its verdict */
 namespace coop { bool EffectBurnOpen(unsigned int body, unsigned int carrier, bool hasPos, float x, float y, float z); }   /* effect.cpp (T-1262): a copy burned here - its owner asked to end it */
@@ -109,6 +172,8 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "../common/presence.h"   /* OwnerInWorld: the 'eaten' refusal asks whether the copy's owner is in this world */
 #include "../common/ownedmirror.h"   /* the player-character table: the lock-free table a worker thread may read */
 #include "towngen.h"        // P8a: TownGenMadeThisPlatoon - the roster's spawnCause=towngen
+#include "dlglock.h"        // T-1429 s14 (F1907 SHOULD-FIX 2): the dialogue lock rows' lasting key - noted at adoption, sent in CONTEXT
+#include "../common/uidkeep.h"   /* T-1429 s17: the uid a squad's record lists for a body's handle - the adoption decision */
 #include "tags.h"           // tags1: a label per copy of the other player's characters
 #include "items.h"          // POSE (read-poses): ObjectPositionKey / ObjectByPositionKey - the bed's building key
 #include "farm.h"           // T-1125: FarmWorkerListedPod - the occupant in the torture building's worker list
@@ -326,6 +391,7 @@ long long g_notShownSent         = 0;   // NOT_SHOWN sent to an owner
 static long long g_spawnStaleCopyRetired = 0;   // a repeat SPAWN found its live copy far from the SPAWN's spot: retired (stalecopy.h)
 static long long g_farUnloadedRetired = 0;      // a copy whose owner's target is in an area not loaded here: retired (stalecopy.h)
 static long long g_spawnStaleCopyKept = 0;      // a stale copy one of the far branch's checks keeps: the SPAWN is ignored (stalecopy.h)
+static long long g_spawnStaleCopyCarryKept = 0; // T-1483: of those, kept because the copy carries a body this game runs (its own first 20 lines)
 static long long g_spawnStaleCopyFreshKept = 0; // a copy far from a late SPAWN's spot but near its owner's fresh MOVE sample: kept, the SPAWN ignored (stalecopy.h)
 long long g_spawnStaleRowReplaced = 0;  // a SPAWN this game asked for made a copy over a stale row of its uid (WorldsyncCopyRowStale)
 long long g_spawnStaleAddrRetired = 0;  // T-758: a just-built body's address still held by another uid's row - that row retired, the new uid registered
@@ -822,6 +888,7 @@ bool MirrorRelease(const void* obj, unsigned int uid, bool retireFirst, int p141
     // by the character's ADDRESS recorded at gating; the object is not touched - it may be gone).
     g_soakWatchFreed   += SoakForgetUid(uid);
     g_gateFreedWithRow += ReleaseGateForObject(obj);
+    SeatWorkerHoldForgetObject(obj);   // T-578 attempt 2: a worker seat hold keyed by this address goes with the row (never touched)
     return true;
 }
 
@@ -938,11 +1005,11 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
             if (data == 0 || templatekey::Verdict(tl) == templatekey::kTkRefused)
             {
                 ++g_tmplRefusedKept;
-                if (g_tmplRefusedKept <= 20)
-                    ErrorLog("[M1] spawn uid " + S(uid) + " (" + std::string(who) + "): its copy is already here, but no CHARACTER or"
+                if (const int sw_qd = QuietLogDecide(&s_rlTmplRefusedKept, "[M1] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
+                    RateLogErr(sw_qd, "[M1] spawn uid " + S(uid) + " (" + std::string(who) + "): its copy is already here, but no CHARACTER or"
                              " RECORD_ANIMAL template named '" + templateName + "' - tried " + templatekey::TriedWords(templateSid, templateName, tl)
                              + "; the copy here is kept and the SPAWN ignored (tmplRefusedKept " + S(g_tmplRefusedKept)
-                             + "; the first 20 logged, then counted)");
+                             + ")");
             }
             DebugLog("[M1] spawn ignored: uid " + S(uid) + " already exists locally");
             if (ignoredOut) *ignoredOut = true;   /* owner 1640: the caller reads no placement for a copy this call did not make */
@@ -973,9 +1040,9 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     else
     {
         ++g_tmplNameFallback;
-        if (++g_tmplFallbackLogged <= 10)
-            DebugLog("[M1] spawn template '" + templateName + "' (" + who + ") found by its shown name, not by its stringID '" + templateSid + "'"
-                     " (tmplNameFallback " + S(g_tmplNameFallback) + ", logged 10x)");
+        if (const int sw_qd = (++g_tmplFallbackLogged, QuietLogDecide(&s_rlTmplFallbackLogged, "[M1] spawn template", LogKeyOf(templateName), LogKeyText(templateName))))
+            RateLogOut(sw_qd, "[M1] spawn template '" + templateName + "' (" + who + ") found by its shown name, not by its stringID '" + templateSid + "'"
+                     " (tmplNameFallback " + S(g_tmplNameFallback) + ")");
     }
 
     // NOT PlausibleObject: RootObjectFactory is non-polymorphic (see the guard comment).
@@ -1927,6 +1994,109 @@ std::string MirrorTestCapLever(int cap)
     return "ok mirrorcap " + S((long long)cap) + " used " + S((long long)g_mirrorUsedNow);
 }
 
+/* T-1429 s17 (src/common/uidkeep.h): A CHARACTER KEEPS ITS IDENTITY NUMBER through its squad's sleep and wake, a
+   relaunch and on every game. A body whose squad's record lists its engine handle takes the listed uid when this game writes the squad
+   (the world server's writer register); otherwise it is minted as before and the next write of the record stores it. MAIN THREAD. */
+static uidkeep::WaitBook g_ukWait;   /* the bodies waiting for the world server's grant of their squad (uidkeep.h: its rows' lifetime) */
+static long long g_ukAdopted = 0, g_ukWaits = 0, g_ukMint[6] = { 0, 0, 0, 0, 0, 0 };   /* g_ukMint by uidkeep::kMint* - kMintNotListed */
+static int g_ukLines = 0;
+static void UkLine(const std::string& s)
+{
+    if (const int sw_qd = (++g_ukLines, QuietLogDecide(&s_rlUkLines, "[UIDKEEP]", LogKindKey(s), 0))) RateLogOut(sw_qd, s);
+}
+/* 1 = c is a person of this game's own player faction (its number keeps its own road), 0 not, -1 unreadable (its own road too) */
+static int UkPlayerFaction(::Character* c)
+{
+    __try { return IsPlayerFaction(c->getOwnerFactionDirect()) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* what makes the listed uid u another body's here (uidkeep::BusyWhy; self: the body being decided): a live registered body other than self,
+   a uid table row not destroyed whose body is not self, or another game runs u now (net::UidRunsElsewhereNow) */
+static int UidBusyHere(unsigned int u, const void* self)
+{
+    const void* live = (const void*)FindSpawned(u);
+    int row = 0;
+    for (int i = 0; i < kMaxMirror && row == 0; ++i) if (g_mirror[i].uid == u && g_mirror[i].obj != 0 && g_mirror[i].obj != self && !g_mirror[i].destroyed) row = 1;
+    return uidkeep::BusyWhy(live != 0 && live != self ? 1 : 0, row, net::UidRunsElsewhereNow(u) ? 1 : 0);
+}
+/* the adoption decision for c (uidkeep::AdoptDecide): *listed the uid its squad's record lists for its handle (0 none), *serial / *type its
+   handle, *listRead the list's read (StoreUidKeepListed), *busyWhy what makes the listed uid another body's here (uidkeep::kBusy*),
+   *keySerial / *keyType the dialogue lock key the record lists beside its handle (0 none) */
+static int UkDecide(::Character* c, unsigned int* listed, unsigned int* serial, unsigned int* type, int* listRead, int* busyWhy, unsigned int* keySerial, unsigned int* keyType)
+{
+    *listed = 0; *serial = 0; *type = 0; *listRead = -1; *busyWhy = uidkeep::kBusyNone; *keySerial = 0; *keyType = 0;
+    const int pf = UkPlayerFaction(c);
+    int writer = 0;
+    std::string wid;
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    if (pf == 0 && CaptureObjId(c, &id) && id.serial != 0)
+    {
+        SquadView sv;
+        if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) *listed = StoreUidKeepListed(sv.platoon, id.serial, id.type, listRead, &writer, &wid, keySerial, keyType);
+    }
+    *serial = id.serial; *type = id.type;
+    if (*listed != 0) *busyWhy = UidBusyHere(*listed, (const void*)c);
+    const int busy = *busyWhy != uidkeep::kBusyNone ? 1 : 0;
+    int waitedOut = 0;
+    if (pf == 0 && *listRead == 1 && *listed != 0 && busy == 0 && writer < 0)
+    {
+        const size_t before = g_ukWait.rows.size();
+        waitedOut = g_ukWait.Note((const void*)c, id.serial, ::GetTickCount(), *listed);   /* T-1508 fold: the listed uid - the load gap asks by uid */
+        if (waitedOut == 0 && g_ukWait.rows.size() > before) ++g_ukWaits;
+    }
+    else g_ukWait.Erase((const void*)c);   /* decided without a wait: an earlier wait of this address is over */
+    return uidkeep::AdoptDecide(pf, *listRead, *listed, writer, busy, waitedOut);
+}
+/* the body is registered under uid: its wait ends; counted, and a line when the squad's record had a say (listed: the uid the record lists,
+   busyWhy: what made it another body's here) */
+static void UkNoteAdopted(const void* c, unsigned int uid, int how, unsigned int serial, unsigned int type, int listRead, unsigned int listed, int busyWhy)
+{
+    g_ukWait.Erase(c);
+    const std::string hand = "S=" + S((long long)serial) + ";T=" + S((long long)type);
+    if (how == uidkeep::kUseListed) { ++g_ukAdopted; UkLine("[UIDKEEP] adopted uid=" + S((long long)uid) + " from the squad record (handle " + hand + ")"); return; }
+    const int k = how - uidkeep::kMintNotListed;
+    if (k >= 0 && k < 6) ++g_ukMint[k];
+    if (how == uidkeep::kMintPlayer || (how == uidkeep::kMintNotListed && listRead != 1)) return;   /* a player's own, or no list in the squad's record: the ordinary mint, counted only */
+    UkLine("[UIDKEEP] minted uid=" + S((long long)uid) + " (" + uidkeep::WhyName(how) + "; listed=" + S((long long)listed)
+           + (how == uidkeep::kMintBusy ? std::string("; busy=") + uidkeep::BusyName(busyWhy) : std::string()) + "; handle " + hand + ")");
+}
+/* worldsync.cpp: c waits for the writer register's answer (not picked again this tick) */
+bool UidKeepWaitedOn(const void* c)
+{
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    if (!CaptureObjId(c, &id)) return false;
+    return g_ukWait.Waiting(c, id.serial, ::GetTickCount());
+}
+/* net/session.cpp: no body of uid here - none registered live under it and no retired row that may come back */
+bool UidKeepNoBodyHere(unsigned int uid)
+{
+    if (uid == 0) return false;
+    int retired = 0;
+    for (int i = 0; i < kMaxMirror && retired == 0; ++i) if (g_mirror[i].uid == uid && g_mirror[i].obj != 0 && !g_mirror[i].destroyed) retired = 1;
+    return uidkeep::SpawnYields(1, FindSpawned(uid) != 0 ? 1 : 0, retired) == 1;
+}
+/* net/session.cpp (T-1508 fold): this world load's re-registration has ended for uid - the load gap has closed (worldsync.cpp) and no body
+   waits for the writer register to be registered under this uid (uidkeep::LoadReRegistered; a waited-out body mints its own uid). MAIN THREAD. */
+bool UidKeepLoadReRegistered(unsigned int uid)
+{
+    return uidkeep::LoadReRegistered(WorldsyncLoadGapClosed() ? 1 : 0, g_ukWait.WaitingFor(uid, ::GetTickCount())) == 1;
+}
+/* T-1508 fold (owner 1867: a player's character is never handed to another game): every uid of THIS game's own player faction - noted by
+   the player-character table's sweep (PlayerCharTableTick, every 0.5 s) while this game runs the uid and its body is in this game's own
+   player faction (IsPlayerFactionPod: not a stand-in faction, not another player's), removed when the sweep sees the body in another
+   faction (a dismissal; uidkeep::EverPlayerStep). Not emptied at a world teardown: it must outlive the body. Known limit: a person
+   dismissed while its body is not here stays listed (counted: everPlayer left). MAIN THREAD. */
+std::set<unsigned int> g_everPlayerChar;
+long long g_everPlayerAdded = 0, g_everPlayerLeft = 0;
+bool UidWasPlayerChar(unsigned int uid) { return uid != 0 && g_everPlayerChar.find(uid) != g_everPlayerChar.end(); }
+/* store.cpp's REPORT */
+std::string UidKeepAdoptToken()
+{
+    return " everPlayer[listed,added,left]=" + S((long long)g_everPlayerChar.size()) + "," + S(g_everPlayerAdded) + "," + S(g_everPlayerLeft)   /* T-1508 fold: the never-release list */
+           + " uidKeepAdopt[listed,waits,waitingNow,mintNotListed,mintNotWriter,mintBusy,mintPlayer,mintUnread,mintWaitedOut]=" + S(g_ukAdopted) + "," + S(g_ukWaits)
+           + "," + S((long long)g_ukWait.rows.size()) + "," + S(g_ukMint[0]) + "," + S(g_ukMint[1]) + "," + S(g_ukMint[2]) + "," + S(g_ukMint[3]) + "," + S(g_ukMint[4]) + "," + S(g_ukMint[5]);
+}
+
 unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
 {
     if (tablesFull) *tablesFull = false;
@@ -1959,7 +2129,14 @@ unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
         if (tablesFull) *tablesFull = true;
         return 0;
     }
-    unsigned int uid = AllocateUid();
+    /* T-1429 s17: the squad's record first - the uid it lists for this body's handle when this game writes the squad, else a
+       uid minted here (the next write of the record stores it) */
+    unsigned int keepListed = 0, keepSerial = 0, keepType = 0, keepKeySerial = 0, keepKeyType = 0;
+    int keepRead = -1, keepBusy = uidkeep::kBusyNone;
+    const int keepHow = UkDecide(c, &keepListed, &keepSerial, &keepType, &keepRead, &keepBusy, &keepKeySerial, &keepKeyType);
+    if (keepHow == uidkeep::kWait) return 0;   /* the writer register has not answered: nothing registered, tried again on a later tick */
+    if (keepHow == uidkeep::kUseListed) WorldsyncUidRevived(keepListed);   /* a uid given before: a withdrawal or hand-over hold still owed for its old body goes */
+    unsigned int uid = (keepHow == uidkeep::kUseListed) ? keepListed : AllocateUid();
     if (uid == 0) { if (noUid) *noUid = true; return 0; }   /* M4 (owner 203): no slot yet / counter spent - counted in AllocateUid; nothing registered, the caller retries on a later tick */
     g_spawned[uid] = (RootObjectBase*)c;
     const bool took = MirrorAdd(uid, c);   // mirror1: MirrorAdd answers now; the verify below stays
@@ -1983,6 +2160,9 @@ unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
                      + " (" + S(g_adoptRefusedTables) + " so far; logged for the first 5 and every 100th).");
         return 0;
     }
+    UkNoteAdopted((const void*)c, uid, keepHow, keepSerial, keepType, keepRead, keepListed, keepBusy);   /* T-1429 s17: counted, and its line */
+    net::UidKeepHeldCtxBodyBack(uid);   /* T-1508 fold: a body of this game's own under the uid - a CONTEXT held for it is dropped (the person is this game's) */
+    DlgLockNoteWorldBody(uid, c, keepKeySerial, keepKeyType);   /* T-1429 s14: a body of this game's own world - the key its squad's record lists beside its handle, else its own handle, is the character's lasting dialogue lock key */
     return uid;
 }
 
@@ -2126,8 +2306,6 @@ std::map<unsigned int, bool> g_koPoseLeft;   // copies whose knock-out pose was 
 long long g_koPoseLeftToEngine     = 0;  // knock-out poses left to the copy's own engine, first time this knockdown (kolook.h KoPoseRoad)
 long long g_koPoseLeftAgain        = 0;  // T-540: later STATEs of the same knockdown that still found the ragdoll bit off - left again
 long long g_koPoseWroteOnRagdoll   = 0;  // T-540: a pose left before, written once the copy's ragdoll bit was on
-long long g_koPoseLogged           = 0;  // T-540: "[M4] KO pose" lines so far (first kKoPoseLogCap, then one "cap reached" line)
-const long long kKoPoseLogCap      = 200;
 long long g_koPoseRoadWrite[2]     = { 0, 0 };   // T-540 (T3024, log only): pose-4 writes onto a copy, ragdoll bit on / unreadable (kolook.h KoPoseWriteSlot)
 std::map<unsigned int, unsigned int> g_koPoseLogSeen;   // T-540 (T3024, log only): the [M4] KO pose kinds written this knockdown, per copy (kolook.h KoPoseLogFirst); dropped when the owner's STATE is not pose 4
 long long g_latchParkLogged        = 0;  // T-601 D1: "[M4] knock-out latch applied (parked)" lines so far (first 20, then counted)
@@ -2175,6 +2353,7 @@ long long g_despawnUnload      = 0;   // F334: an UNLOAD, not a death - dropped 
 static volatile LONG g_liveFrame = 0;   // LiveCharacter's memo is valid for one frame; the frame starts here
 static void DoomSweep();   // below, beside LiveCharacter
 void NoteMainThread() { InterlockedExchange(&g_mainThreadId, (LONG)::GetCurrentThreadId()); InterlockedIncrement(&g_liveFrame); DoomSweep(); }
+long MainFrameCount() { return (long)::InterlockedCompareExchange(&g_liveFrame, 0, 0); }   /* T-1547 review fold 1: the link helper reads it (see spawn.h) */
 
 /* LiveCharacter (spawn.h). The destroy table: 4096 slots hashed by address, each a window of 16. The destroy detour writes
    from any thread under a spin lock (the address cleared, the handle and time written, the address published last);
@@ -2746,7 +2925,7 @@ volatile LONG64 g_copyEatOwnerAway = 0;          // 'eaten' removals of a copy l
 volatile LONG64 g_copyDestroyRefused = 0;       // by reason: 'eaten' is the only reason refused
 volatile LONG64 g_eatenReArmed = 0, g_eatenLayoutOff = 0;   // the countdown set back / the body's MedicalSystem did not name it (nothing written)
 volatile LONG g_copyDestroyRefusedLastUid = 0;
-long long g_copyDestroyRefusedSeen = 0, g_copyDestroyRefusedLogged = 0;
+long long g_copyDestroyRefusedSeen = 0;
 /* The engine's destroy of an object at a registered row's address whose object is not that row's character
    (livechar::DestroyIdentityOf), on the destroy hook only. Counted, and the event kept, on any thread (no log);
    DrainOffThreadDespawns logs it on the main thread. Rows marked destroyed because the destroyed object was:
@@ -2935,13 +3114,14 @@ void DrainOffThreadDespawns()
     if (refused != g_copyDestroyRefusedSeen)
     {
         g_copyDestroyRefusedSeen = refused;
-        if (g_copyDestroyRefusedLogged < 20)
         {
-            ++g_copyDestroyRefusedLogged;
             const unsigned int last = (unsigned int)::InterlockedCompareExchange(&g_copyDestroyRefusedLastUid, 0, 0);
-            ErrorLog("[M1] T-304: this engine tried to remove uid=" + S(last) + ", a copy of the other game's character, as 'eaten' - refused;"
+            static swlogbudget::Gate s_qDestroyRefused;   /* each character's refusal lines: about 5 a minute */
+            const int refusedGate = QuietLogDecide(&s_qDestroyRefused, "[M1] T-304 copy removal refused", (unsigned long long)last, SW_UIDKEY);
+            const std::string refusedLine = "[M1] T-304: this engine tried to remove uid=" + S(last) + ", a copy of the other game's character, as 'eaten' - refused;"
                      " it stays until the owner's DESPAWN (copyDestroyRefused[eaten]=" + S(refused) + " eatenReArmed=" + S((long long)g_eatenReArmed)
-                     + " eatenLayoutOff=" + S((long long)g_eatenLayoutOff) + "; the first 20 are logged)");
+                     + " eatenLayoutOff=" + S((long long)g_eatenLayoutOff) + ")";
+            if (refusedGate == kLogGateWrite) ErrorLog(refusedLine); else if (refusedGate == kLogGateRecord) HeldLineKeep(refusedLine);
         }
     }
     const long long reusedChar = DestroyAddrReusedCharCount(), reusedNotChar = DestroyAddrReusedNotCharCount();
@@ -2949,21 +3129,21 @@ void DrainOffThreadDespawns()
     if (reused != g_destroyAddrReusedSeen)
     {
         g_destroyAddrReusedSeen = reused;
-        if (g_destroyAddrReusedLogged < 20)
+        if (const int sw_qd = QuietLogDecide(&s_rlDestroyAddrReusedLogged, "[M1] address reused", 0, 0))
         {
             ++g_destroyAddrReusedLogged;
             AddrReusedEvent e;
             MirrorRowLock();
             e = g_addrReusedLast;
             MirrorRowUnlock();
-            ErrorLog("[M1] address reused: the engine destroyed "
+            RateLogErr(sw_qd, "[M1] address reused: the engine destroyed "
                      + (e.objRead != 0 ? "ANOTHER CHARACTER (handle " + S((long long)e.objIndex) + "/" + S((long long)e.objSerial) + ")"
                                        : std::string("an object with no character handle (not a character)"))
                      + " at the address of uid=" + S((long long)e.uid) + "'s " + std::string(e.dead != 0 ? "dead" : "live")
                      + " row (row handle=" + S((long long)e.rowIndex) + "/" + S((long long)e.rowSerial) + "), so it is not that"
                      + " character; the row is finished (destroyed) and nothing is read, dropped or announced for it"
                      + " (destroyAddrReusedChar=" + S(reusedChar) + " destroyAddrReusedNotChar=" + S(reusedNotChar)
-                     + "; the first 20 are logged)");
+                     + ")");
         }
     }
 }
@@ -2986,7 +3166,7 @@ void DrainOffThreadDespawns()
 // reader to assume which happened.
 long long g_unloadApplied = 0, g_unloadUnknown = 0;   // M-A step 2
 long long g_unloadDroppedStale = 0, g_peerGoneDroppedStale = 0;   // an UNLOAD / a peer-gone removal with no live copy that found a stale trace and dropped it as DESPAWN does
-long long g_unloadRecv = 0;   /* M7a3f2: every UNLOAD received (the first 20 logged) */
+long long g_unloadRecv = 0;   /* M7a3f2: every UNLOAD received */
 long long g_unloadWithdrawnTwin = 0, g_unloadWithdrawnPlayer = 0, g_despawnKeptPlayer = 0;   // H030
 // review-session S6 - the link-drop cleanup. Counted APART from the despawn/unload numbers above:
 // those mean "the authority told us", and a link that died told us nothing. `peerGoneAbsent` is a
@@ -3564,7 +3744,9 @@ static std::string TwinSleepToken()
 
 void ApplyRemoteUnload(unsigned int uid, int kind)
 {
-    if (g_unloadRecv++ < 20) DebugLog("[M1] <- UNLOAD uid=" + S(uid) + " (the first 20 received are logged, the rest counted in unloadRecv)");   /* M7a3f2 */
+    ++g_unloadRecv;
+    static swlogbudget::Gate s_qUnload;   /* each character's UNLOAD lines: about 5 a minute */
+    SW_RATELOG(s_qUnload, "[M1] <- UNLOAD", (unsigned long long)uid, SW_UIDKEY, "[M1] <- UNLOAD uid=" + S(uid));   /* M7a3f2 */
     Character* c = FindSpawned(uid);
     if (c == 0)
     {
@@ -3575,9 +3757,9 @@ void ApplyRemoteUnload(unsigned int uid, int kind)
         {
             DropStaleTraces(uid, raw, true);
             ++g_unloadDroppedStale;
-            if (g_unloadDroppedStale <= 20)
-                DebugLog("[M1] UNLOAD uid=" + S(uid) + " - no live registered copy, but a stale trace was held: dropped WITHOUT touching the object"
-                         " (unloadDroppedStale " + S(g_unloadDroppedStale) + "; the first 20 logged)");
+            if (const int sw_qd = QuietLogDecide(&s_rlUnloadDroppedStale, "[M1] UNLOAD uid", (unsigned long long)(uid), SW_UIDKEY))
+                RateLogOut(sw_qd, "[M1] UNLOAD uid=" + S(uid) + " - no live registered copy, but a stale trace was held: dropped WITHOUT touching the object"
+                         " (unloadDroppedStale " + S(g_unloadDroppedStale) + ")");
             return;
         }
         ++g_unloadUnknown;
@@ -3855,6 +4037,17 @@ void PlayerCharTableTick()
         ::Character* c = 0;
         if (!MirrorSlot(i, &uid, &c) || uid == 0 || c == 0) continue;
         const int k = PlayerCharSweepClassOf(c);
+        {   /* T-1508 fold: the never-release list - this game's own player faction only; a dismissal seen here takes the uid off */
+            const int step = uidkeep::EverPlayerStep(net::IsUidMine(uid) ? 1 : 0, IsPlayerFactionPod(c), g_everPlayerChar.find(uid) != g_everPlayerChar.end() ? 1 : 0);
+            if (step == uidkeep::kEverAdd) { g_everPlayerChar.insert(uid); ++g_everPlayerAdded; }
+            else if (step == uidkeep::kEverLeave)
+            {
+                g_everPlayerChar.erase(uid); ++g_everPlayerLeft;
+                static swlogbudget::Gate s_qEverLeft;
+                SW_RATELOG(s_qEverLeft, "[UIDKEEP] player list left", uid, SW_UIDKEY, "[UIDKEEP] uid=" + S((long long)uid) + " left this game's player faction - off the never-release list (everPlayer left="
+                           + S(g_everPlayerLeft) + ")");
+            }
+        }
         if (k == 1) players.insert(uid);
         else if (k == 0) npcs.insert(uid);
         else if (g_pcPlayerSet.find(uid) != g_pcPlayerSet.end()) players.insert(uid);
@@ -3909,20 +4102,27 @@ int RepeatSpawnAct(unsigned int uid, float x, float y, float z)
     if (step == stalecopy::kStepFreshKept)
     {
         ++g_spawnStaleCopyFreshKept;
-        if (g_spawnStaleCopyFreshKept <= 20)
-            DebugLog("[M1] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot but " + F1(distSample)
+        if (const int sw_qd = QuietLogDecide(&s_rlSpawnStaleCopyFreshKept, "[M1] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[M1] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot but " + F1(distSample)
                      + " from its owner's fresh MOVE sample (" + F1(sx) + "," + F1(sz) + ") - the SPAWN came late; the copy is kept and the"
-                     " SPAWN ignored (spawnStaleCopyFreshKept " + S(g_spawnStaleCopyFreshKept) + "; the first 20 logged, then counted)");
+                     " SPAWN ignored (spawnStaleCopyFreshKept " + S(g_spawnStaleCopyFreshKept) + ")");
         return stalecopy::kSpawnIgnore;
     }
     if (step == stalecopy::kStepProtected) return stalecopy::kSpawnIgnore;   // H030: the watched player / a player-faction character
     if (step == stalecopy::kStepKept)
     {
         ++g_spawnStaleCopyKept;
-        if (g_spawnStaleCopyKept <= 20)
+        /* T-1483 (F2059): a carrying copy is kept, not destroyed / rebuilt - the new copy would carry nothing and the carry watcher
+           would send the break; the movement code's far snap places it. Its line names the body and has its own first 20. */
+        const bool carryKept = (keep == stalecopy::kKeepCarrying);
+        if (carryKept) ++g_spawnStaleCopyCarryKept;
+        if (carryKept ? g_spawnStaleCopyCarryKept <= 20 : g_spawnStaleCopyKept <= 20)
             DebugLog("[M1] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot - stale, but kept ("
-                     + std::string(stalecopy::StaleCopyKeepName(keep)) + "); the SPAWN is ignored (spawnStaleCopyKept "
-                     + S(g_spawnStaleCopyKept) + "; the first 20 logged, then counted)");
+                     + std::string(stalecopy::StaleCopyKeepName(keep))
+                     + (carryKept ? std::string(" - body uid ") + S(CarryingUidOf(uid)) : std::string())
+                     + "); the SPAWN is ignored (spawnStaleCopyKept " + S(g_spawnStaleCopyKept)
+                     + (carryKept ? std::string(" spawnStaleCopyCarryKept ") + S(g_spawnStaleCopyCarryKept) : std::string())
+                     + "; the first 20 logged, then counted)");
         return stalecopy::kSpawnIgnore;
     }
     const bool rebuild = (act == stalecopy::kSpawnRebuild);
@@ -3963,9 +4163,9 @@ int RetireCopyOwnerUnloaded(unsigned int uid, float x, float y, float z)
     if (CarryFarKeepHere(uid) == 1)   /* T-1467: a copy carrier holding a body this game runs stays while the body's hand-over is undecided (read live) */
     {
         ++g_farUnloadedCarryKept;
-        if (g_farUnloadedCarryKept <= 40)
-            DebugLog("[M1] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here, but this copy carries a body this game runs"
-                     " whose hand-over to the carrier's game is not decided - NOT retired (T-1467; farUnloadedCarryKept " + S(g_farUnloadedCarryKept) + ", the first 40 logged)");
+        if (const int sw_qd = QuietLogDecide(&s_rlFarUnloadedCarryKept, "[M1] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[M1] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here, but this copy carries a body this game runs"
+                     " whose hand-over to the carrier's game is not decided - NOT retired (T-1467; farUnloadedCarryKept " + S(g_farUnloadedCarryKept) + ")");
         return -2;
     }
     /* PROBE P143 BEGIN */ const double p143MoveAge = PuppetLastMoveAgeSec(uid); /* PROBE P143 END */
@@ -4130,6 +4330,7 @@ int MirrorReclaimDestroyed()
                 DeadlookForgetCopy(uid);
                 TagsForgetUid(uid);
                 MedicalForgetCopy(uid);
+                coop::DlgLockForgetUid(uid);   /* T-1429 s14: the dialogue lock key book holds live characters only */
             }
         }
     }
@@ -5020,7 +5221,7 @@ void ReportSpawns()
        << " despawnApplied=" << S(g_despawnApplied)
        << " despawnUnknown=" << S(g_despawnUnknown)
        << " despawnNotOurs=" << S(g_despawnNotOurs) << " spawnStaleRowReplaced=" << S(g_spawnStaleRowReplaced)
-       << " spawnStaleCopyRetired=" << S(g_spawnStaleCopyRetired) << " spawnStaleCopyKept=" << S(g_spawnStaleCopyKept)
+       << " spawnStaleCopyRetired=" << S(g_spawnStaleCopyRetired) << " spawnStaleCopyKept=" << S(g_spawnStaleCopyKept) << " spawnStaleCopyCarryKept=" << S(g_spawnStaleCopyCarryKept)
        << " spawnStaleCopyFreshKept=" << S(g_spawnStaleCopyFreshKept)
        << " " << SpawnPaceToken()   /* copies made under the frame budget: the arrival queue's counts (store.cpp) */
        << " farUnloadedRetired=" << S(g_farUnloadedRetired)
@@ -5297,6 +5498,30 @@ int SnapshotHealth(unsigned int uid, float* parts, int maxParts, float* blood)
     return count;
 }
 
+// T-1481 (spawn.h): flesh and stun summed over the character's body parts - the fields SnapshotHealth reads, guarded. ANY THREAD.
+int FleshStunSumPod(const void* c, float* flesh, float* stun)
+{
+    *flesh = 0.0f; *stun = 0.0f;
+    if (c == 0) return 0;
+    __try
+    {
+        MedicalSystem* med = (MedicalSystem*)((const char*)c + 0x458);
+        const int n = med->countBodyParts();
+        if (n <= 0 || n > 64) return 0;
+        float f = 0.0f, s = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            MedicalSystem::HealthPartStatus* p = med->partAt((unsigned __int64)i);
+            if (p == 0) return 0;
+            f += p->flesh;
+            s += p->stunDamage;
+        }
+        *flesh = f; *stun = s;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 // --- PROBE P018 (ships WITH the F139 fix - lesson 7) --------------------------------------
 //
 // Removing our own `clampHealth()` call from the apply path only makes the two copies
@@ -5314,7 +5539,6 @@ const int kAppliedSlots = 16;
 struct AppliedRec { unsigned int uid; int n; float flesh[32]; };
 AppliedRec g_applied[kAppliedSlots] = {0};
 
-const long long kClampLogLimit = 12;
 long long g_clampLogged = 0;
 
 AppliedRec* AppliedFor(unsigned int uid)
@@ -5346,10 +5570,11 @@ void CheckForEngineClamp(unsigned int uid, MedicalSystem* med, int count)
         float wrote   = rec->flesh[i];
         if (wrote <= ceiling + 0.01f) continue;       // we never wrote above the bound
 
-        if (g_clampLogged >= kClampLogLimit) return;
+        int sw_qd = kLogGateDrop;   /* T-1546 d */
+        if ((sw_qd = QuietLogDecide(&s_rlClampLogged, "[P018] uid", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
         ++g_clampLogged;
         bool clamped = (p->flesh > ceiling - 0.01f && p->flesh < ceiling + 0.01f);
-        DebugLog(std::string("[P018] uid=") + S(uid) + " part=" + S(i)
+        RateLogOut(sw_qd, std::string("[P018] uid=") + S(uid) + " part=" + S(i)
                  + " we wrote f=" + F1(wrote) + " over ceil=" + F1(ceiling)
                  + "; engine now holds f=" + F1(p->flesh)
                  + (clamped ? "  <-- ENGINE CLAMPED IT (U-10: it does clamp on its own)"
@@ -5534,8 +5759,8 @@ bool ApplyHealth(unsigned int uid, const float* parts, int count, float blood)
             if (caught)
             {
                 tr->pend = false; ++g_treatHoldCleared; ++g_treatAskConfirmed;
-                if (++g_treatAskLogged <= 12)
-                    DebugLog("[HEAL] TREAT uid=" + S((long long)uid) + " confirmed: the owner's STATE carries it (sends " + S((long long)tr->sends) + ")");
+                if (const int sw_qd = (++g_treatAskLogged, QuietLogDecide(&s_rlTreatAskLogged, "[HEAL] TREAT uid", (unsigned long long)(uid), SW_UIDKEY)))
+                    RateLogOut(sw_qd, "[HEAL] TREAT uid=" + S((long long)uid) + " confirmed: the owner's STATE carries it (sends " + S((long long)tr->sends) + ")");
             }
             else ++tr->pendStates;
         }
@@ -5658,8 +5883,6 @@ const size_t kHandIdBytes     = 20;      // type, container, containerStamp, ind
 const size_t kBeingCarriedOff = 0x3D4;   // bool _isBeingCarried (getPickedUp 0x5CE300 sets it)
 const int    kCarryCapCount   = 3;       // at most 3 pick-ups per carrier ...
 const DWORD  kCarryCapMs      = 30000;   // ... per 30 s (carryRateCapped)
-const long long kCarryLogLimit = 400;    // owner 1783: every pick-up and drop with its reason, up to 400 lines a launch
-const long long kCarryBodyMineLogLimit = 200;   // owner 1783: every refusal with its reason, up to 200 lines a launch
 
 typedef void (*PickupObjectFn)(::Character* carrier, ::Character* who);
 typedef void (*DropCarriedObjectFn)(::Character* carrier, bool ragdollHim, bool removeOnly);
@@ -5711,10 +5934,8 @@ long long g_carryRefusedByEngine = 0;   // copy: pickupObject returned with +0x3
 long long g_carryRateCapped = 0;        // copy: a wish held back by the 3-per-30-s cap
 long long g_carryConflictMine = 0;      // copy: the carrier to drop / swap / hand over is one THIS game drives - left alone (review-k1 item 2)
 long long g_carrySkippedBodyMine = 0;   // copy: the named body is one THIS game drives - no pickupObject (review-k1 item 3)
-long long g_carryBodyMineLogged = 0;
 long long g_proneStandSkippedUnconscious = 0;   // ApplyState: prone=0 not written over an owner latch 'unconscious' (the clock is not asked: it reads 0 while carried)
 long long g_proneSkippedCarried = 0;    // ApplyState / ProneParkTick: prone NOT written while the copy is carried
-long long g_carryLogged = 0;
 // T-1360 (F1082) LOG ONLY: the carry drop state line and the owner-unconscious STATE line - written / seen (carrystatelog.h caps)
 long long g_t1360DropLogged = 0, g_t1360DropSeen = 0, g_t1360UncLogged = 0, g_t1360UncSeen = 0;
 long long g_carryOwnApplied = 0;        // arrest1: this game's own (helpless) body picked up by a copy carrier here
@@ -5833,19 +6054,18 @@ std::map<unsigned int, unsigned int> g_carryMineSaid;   // owner 1783: carrier -
 
 void CarryLog(const char* what, unsigned int carrier, unsigned int body)
 {
-    if (g_carryLogged >= kCarryLogLimit) return;
-    ++g_carryLogged;
-    DebugLog(std::string("[K1] carry ") + what + " carrier uid=" + S(carrier) + " body uid=" + S(body)
-             + " (carry line " + S(g_carryLogged) + " of " + S(kCarryLogLimit) + ")");
+    static swlogbudget::Gate s_qCarry;   /* each carrier's carry lines: about 5 a minute */
+    SW_RATELOG(s_qCarry, "[K1] carry", (unsigned long long)carrier, SW_UIDKEY, std::string("[K1] carry ") + what + " carrier uid=" + S(carrier) + " body uid=" + S(body));
 }
 
 // owner 1783 (T-1411): a carry wish this game does not carry out (now, or at all), with its reason - once per wish and reason
-// (the engine's own refusal: each try, at most 3 per carrier per 30 s). Shares the refusal cap with the own-body refusals.
+// (the engine's own refusal: each try, at most 3 per carrier per 30 s). About 5 lines a minute per carrier.
 void CarryRefuseLog(const std::string& s)
 {
-    if (g_carryBodyMineLogged >= kCarryBodyMineLogLimit) return;
-    ++g_carryBodyMineLogged;
-    DebugLog(s + " (refusal line " + S(g_carryBodyMineLogged) + " of " + S(kCarryBodyMineLogLimit) + ")");
+    static swlogbudget::Gate s_qCarryRefuse;   /* each carrier's refusal lines (every caller names "carrier uid=") */
+    char kt[32];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "carrier uid=", kt, sizeof(kt));
+    SW_RATELOG(s_qCarryRefuse, "[K1] carry refusal", k, kt[0] != 0 ? kt : (const char*)0, s);
 }
 
 // owner 1783: why the mod itself made one of this game's OWN carriers let go (carrier uid -> reason, when), so CarryWatchTick's
@@ -6095,15 +6315,16 @@ DWORD g_p306CarryAt = 0;
 // a put-down of `body` (CarryDropSpotLine's roads; the engine's own drop by an own carrier, CarryWatchTick): watch it for 8 s
 void P306Start(const char* road, ::Character* body, unsigned int uid)
 {
-    if (body == 0 || uid == 0 || !PlausibleObject(body) || g_p306Lines >= kP306DropCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if (body == 0 || uid == 0 || !PlausibleObject(body) || (sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] P306 drop of", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     int slot = -1;
     for (int i = 0; i < kP306Slots; ++i) if (g_p306W[i].uid == uid) slot = i;
     for (int i = 0; i < kP306Slots && slot < 0; ++i) if (g_p306W[i].uid == 0) slot = i;
-    if (slot < 0) { DebugLog("[PROBE] P306 drop of uid=" + S(uid) + " (" + road + ") NOT watched: all 4 watches busy"); return; }
+    if (slot < 0) { RateLogOut(sw_qd, "[PROBE] P306 drop of uid=" + S(uid) + " (" + road + ") NOT watched: all 4 watches busy"); return; }
     P306Watch& w = g_p306W[slot];
     w.uid = uid; w.ch = body; w.t0 = ::GetTickCount(); w.lastLine = 0; w.phase = 0; w.drop = ++g_p306Drops; w.havePrev = 0; w.road = road;
     ++g_p306Lines;
-    DebugLog("[PROBE] P306 drop#" + S(w.drop) + " START road=" + road + " body uid=" + S(uid) + " mine=" + S(net::IsUidMine(uid) ? 1 : 0)
+    RateLogOut(sw_qd, "[PROBE] P306 drop#" + S(w.drop) + " START road=" + road + " body uid=" + S(uid) + " mine=" + S(net::IsUidMine(uid) ? 1 : 0)
              + " - read every frame (at most ~60 a second) for 2.5 s, then at 5 s and 8 s (line " + S(g_p306Lines) + " of " + S(kP306DropCap) + ")");
 }
 // T-1411 (F1259) P306 c: the engine carry step's gates. During a carry the carried body's vt+0x268 routine (0x5CCF90, every frame)
@@ -6318,13 +6539,14 @@ const int kP306PickCap = 120;
 void P306Pickup(const char* when, ::Character* body, unsigned int bodyUid, ::Character* carrier, unsigned int carrierUid)
 {
     if (body != 0 && std::strncmp(when, "before", 6) != 0 && PlausibleObject(body)) P306FastStart(body, bodyUid);   /* P306 c */
-    if (body == 0 || g_p306PickLines >= kP306PickCap || !PlausibleObject(body)) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if (body == 0 || (sw_qd = QuietLogDecide(&s_rlP306PickLines, "[PROBE] P306 pickup", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop || !PlausibleObject(body)) return;
     P306OgreLook();
     std::vector<float> own;
     P306OwnPcs(&own);
     ++g_p306PickLines;
     if (std::strncmp(when, "after", 5) != 0) ++g_p306Picks;
-    DebugLog("[PROBE] P306 pickup#" + S(g_p306Picks) + " " + when + " body uid=" + S(bodyUid) + " mine=" + S(net::IsUidMine(bodyUid) ? 1 : 0)
+    RateLogOut(sw_qd, "[PROBE] P306 pickup#" + S(g_p306Picks) + " " + when + " body uid=" + S(bodyUid) + " mine=" + S(net::IsUidMine(bodyUid) ? 1 : 0)
              + " carried=" + S(BeingCarried(body) ? 1 : 0) + P306Text(body, own, 0, 0)
              + " | carrier " + (carrier != 0 && PlausibleObject(carrier) ? "uid=" + S(carrierUid) + " mine=" + S(net::IsUidMine(carrierUid) ? 1 : 0) + P306Text(carrier, own, 0, 0) : std::string("none"))
              + " (line " + S(g_p306PickLines) + " of " + S(kP306PickCap) + ")");
@@ -6335,13 +6557,14 @@ void CarryDropSpotLine(const char* road, ::Character* carrier, unsigned int carr
 {
     if (body == 0 || !PlausibleObject(body)) bodyUid = 0;
     if (bodyUid != 0) P306Start(road, body, bodyUid);   // PROBE P306
-    if (g_dropSpotLogged >= kDropSpotLogLimit) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlDropSpotLogged, "[K1] put-down spot", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_dropSpotLogged;
     float b[3] = { 0.0f, 0.0f, 0.0f };
     const bool bodyRead = bodyUid != 0 && DropSpotReadPod(body, b) == 1;
     Ogre::Vector3 cp(0.0f, 0.0f, 0.0f);
     const bool carrierRead = carrier != 0 && PlausibleObject(carrier) && SafeReadPosition(carrier, &cp);
-    DebugLog(std::string("[K1] put-down spot (") + road + "): body uid=" + S(bodyUid)
+    RateLogOut(sw_qd, std::string("[K1] put-down spot (") + road + "): body uid=" + S(bodyUid)
              + (bodyUid == 0 ? std::string(" (not named)") : net::IsUidMine(bodyUid) ? std::string(" (this game's)") : std::string(" (another game's)"))
              + " +0x48=" + (bodyRead ? "(" + F1(b[0]) + "," + F1(b[1]) + "," + F1(b[2]) + ")" : std::string("unread"))
              + " carrier uid=" + S(carrierUid)
@@ -6454,7 +6677,6 @@ std::map<unsigned int, float> g_carryGraceHeld;
 struct CarryGracePrev { void* ap; float g; };
 std::map<unsigned int, CarryGracePrev> g_carryGracePrev;   /* fold LOW-1: body uid -> the previous pass's read of its copy carrier's squad +0xB0 */
 long long g_carryGraceCountdownOffers = 0, g_carryGraceHoldStarts = 0, g_carryGraceHoldEnds = 0, g_carryGraceWrites = 0, g_carryGraceWriteFails = 0, g_carryGraceLines = 0;
-const long long kCarryGraceLineCap = 200;
 int CarryGraceReadPod(void* ap, float* g)
 {
     __try { *g = *(const float*)((const char*)ap + 0xB0); return 1; }
@@ -6475,7 +6697,8 @@ int CarryGraceRead(::Character* cc, void** apOut, float* grace)
     return 1;
 }
 std::string CarryGraceF(float v) { char b[32]; _snprintf(b, sizeof(b) - 1, "%.3f", (double)v); b[sizeof(b) - 1] = 0; return std::string(b); }
-void CarryGraceLine(const std::string& s) { if (g_carryGraceLines >= kCarryGraceLineCap) return; ++g_carryGraceLines; DebugLog(s); }
+void CarryGraceLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
+if ((sw_qd = QuietLogDecide(&s_rlCarryGraceLines, "[K1] carry grace", LogKindKey(s), 0)) == kLogGateDrop) return; ++g_carryGraceLines; RateLogOut(sw_qd, s); }
 /* the hold ends here (an event: the answer, the carrier's game gone, the carry's end) - the engine's countdown goes on from the held value */
 void CarryGraceHoldEnd(unsigned int bodyUid, unsigned int carrierUid, const char* why)
 {
@@ -6503,18 +6726,25 @@ int CarryGraceCountdown(unsigned int bodyUid, void* ap, int graceRead, float gra
     else if (p != g_carryGracePrev.end()) g_carryGracePrev.erase(p);
     return runs;
 }
-/* one watcher pass of a carry kept here: hold the copy carrier's squad countdown while this game's offer of the body awaits its answer */
-void CarryGraceHoldStep(unsigned int bodyUid, unsigned int carrierUid, ::Character* cc, void* ap, int graceRead, float grace)
+/* one watcher pass of a carry kept here: hold the copy carrier's squad countdown while this game's offer of the body awaits its answer, or
+   (T-1520, carryhand::PlayerCarryGraceHold) while the copy carries this game's own player character. countdown: the engine is seen
+   counting this squad down this pass (CarryGraceCountdown) */
+void CarryGraceHoldStep(unsigned int bodyUid, unsigned int carrierUid, ::Character* cc, void* ap, int graceRead, float grace, int countdown)
 {
     const int state = HandoffCarryState(bodyUid);
     const bool flying = HandoffPendingHas(bodyUid);
     const int slot = net::OwnerSlotOf(carrierUid);
+    const int players = CarryBodyIsPlayers(bodyUid);   /* 1 a player's, 0 not, -1 unread */
+    const bool holding = g_carryGraceHeld.find(bodyUid) != g_carryGraceHeld.end();
     Ogre::Vector3 cp(0.0f, 0.0f, 0.0f);
     const int cSpot = (cc != 0 && SafeReadPosition(cc, &cp)) ? IsPositionLoadedHereTri(cp.x, cp.y, cp.z) : -1;   /* fold LOW-3: the copy carrier's own spot, live */
-    if (carryhand::GraceHold(1, 1, state, flying ? 1 : 0, slot, CarryBodyIsPlayers(bodyUid) != 0 ? 1 : 0, graceRead, cSpot) == 0)
+    const int playerHold = carryhand::PlayerCarryGraceHold(1, 1, players, slot, graceRead, countdown, holding ? 1 : 0);   /* T-1520 */
+    if (carryhand::GraceHold(1, 1, state, flying ? 1 : 0, slot, players != 0 ? 1 : 0, graceRead, cSpot) == 0 && playerHold == 0)
     {
-        if (g_carryGraceHeld.find(bodyUid) != g_carryGraceHeld.end())
-            CarryGraceHoldEnd(bodyUid, carrierUid, state == carryhand::kHandGiven ? "the carrier's game took the body (ACK)"
+        if (holding)
+            CarryGraceHoldEnd(bodyUid, carrierUid, players == 1 ? (slot < 0 ? "the carrier's game is gone" : (graceRead == 0 ? "the squad's countdown is not readable"
+                                                                                                                 : "the hold for this game's player character no longer applies"))
+                                                   : state == carryhand::kHandGiven ? "the carrier's game took the body (ACK)"
                                                    : (state == carryhand::kHandRefused ? "the hand-over was refused or abandoned unanswered"
                                                    : (slot < 0 ? "the carrier's game is gone" : (!flying ? "the offer's flight ended"
                                                    : (cSpot == 0 ? "the copy carrier's own spot left every area this game has loaded" : "the squad's countdown is not readable")))));
@@ -6527,7 +6757,9 @@ void CarryGraceHoldStep(unsigned int bodyUid, unsigned int carrierUid, ::Charact
         g_carryGraceHeld[bodyUid] = frozen;
         ++g_carryGraceHoldStarts;
         CarryGraceLine("[CARRYHAND] countdown hold body uid=" + S((long long)bodyUid) + " carrier uid=" + S((long long)carrierUid) + " grace=" + CarryGraceF(grace) + " held=" + CarryGraceF(frozen)
-                       + " - this game's offer of the body awaits the carrier's game's answer: the copy carrier's squad is not put away meanwhile (holdStarts " + S(g_carryGraceHoldStarts) + ")");
+                       + (playerHold != 0 ? " - the copy carries this game's own player character (never handed over): the copy carrier's squad is not put away while it carries it (holdStarts "
+                                          : " - this game's offer of the body awaits the carrier's game's answer: the copy carrier's squad is not put away meanwhile (holdStarts ")
+                       + S(g_carryGraceHoldStarts) + ")");
     }
     if (carryhand::GraceWriteDue(grace, frozen) == 0) return;
     if (CarryGraceWritePod(ap, frozen) == 1) ++g_carryGraceWrites; else ++g_carryGraceWriteFails;
@@ -6559,7 +6791,7 @@ void OwnCarryWatch(DropCarriedObjectFn drop)
             const int countdown = CarryGraceCountdown(bodyUid, gap, gRead, grace);   /* fold LOW-1: the engine seen counting down since the last pass */
             if (carryhand::HandTrigger(1, 1, spot, countdown, hand, HandoffPendingHas(bodyUid) ? 1 : 0, net::OwnerSlotOf(carrierUid), CarryBodyIsPlayers(bodyUid) != 0 ? 1 : 0) != 0
                 && HandoffCarryOffer(bodyUid, carrierUid, countdown) == 1 && countdown != 0) ++g_carryGraceCountdownOffers;
-            CarryGraceHoldStep(bodyUid, carrierUid, cc, gap, gRead, grace);
+            CarryGraceHoldStep(bodyUid, carrierUid, cc, gap, gRead, grace, countdown);
             ++it; continue;
         }
         if (act == carryhand::kWatchHanded)
@@ -6676,15 +6908,143 @@ typedef unsigned long long (*KeepUpdatedTestFn)(void* character);   // the answe
 KeepUpdatedTestFn g_keepTestOrig = 0;
 int g_keepTestHook = carrykeep::kHookNotTried;
 volatile long long g_keepTestTurned = 0;   // answers the hook turned from 'no' to 'keep' (a carried character)
-long long g_carryKeepOn = 0, g_carryKeepOff = 0, g_carryKeepLogged = 0;
-const long long kCarryKeepLogLimit = 400;   // one line per carry start and per carry end, per launch
+long long g_carryKeepOn = 0, g_carryKeepOff = 0;
 const size_t kInViewOff = 0x1A9;        // Character +0x1A9: in this game's camera view (0x5C94D0; the carry step's gate) - read only
+
+// T-1481 (owner decision 1921 b; common/fightdetail.h, common/camview.h): EVERY PLAYER'S CAMERA COUNTS. After the engine's own test
+// said no, the hook below also answers 'keep updated' for a character another player's camera sees (that game's eye within its own
+// NPC View Range of the character, and the character inside that camera's view widened by camview::kMargin - the engine's own camera
+// rule, 0x5C94D0:41-84, asked for the other camera), where the engine's own loaded-area test passes; then T-1411's carry keep as
+// before. The engine's view pass then keeps the character's in-view byte and every-frame flag on as for a player-faction character
+// (decomp_5c94d0:38-40, :128-139).
+// T-1494 (owner decision 1926 d; F2204): mode near ALSO keeps a character standing within g_fdNearR (horizontal x, z) of any
+// player's character - this game's own and every copy of another player's (towngen.cpp TownGenPlayerPositions, the town check-up's
+// own player test) - where the same loaded-area test passes: off camera the engine's rotation (0x7862F0) moves it in jumps. The
+// release behaviour is 'near' (a camera OR a player near); `fightdetail off|camera|all` and `near <R>` (TEST-ONLY, DEV) only measure.
+// THE OTHER GAMES' CAMERAS: a fixed array of views, double-buffered. Only the MAIN thread writes it (FightDetailTick, when a camera
+// arrived, changed, went stale or left): it fills the buffer the hook is not reading, then publishes it with one InterlockedExchange
+// of g_fdCamPub (a full barrier: the views and the count are written before the index). The hook (AI worker) reads the published
+// index, that buffer's count (clamped) and views - no lock, no allocation, no log line. The main loop runs the mod's ticks after the
+// engine's AI-worker wait (coop.cpp TickWaitAi), so a rebuild and a view pass do not overlap in practice; were one to read a
+// half-written buffer, the worst is one wrong answer for one character for one pass (P322's reviewed form, F1488). The character's
+// own position is the field the engine's test itself reads (Character +0x48, decomp_5c6f30:21), read guarded.
+// THE PLAYER CHARACTERS' POSITIONS (T-1494, near mode): the same double buffer - g_fdNearX / g_fdNearZ / g_fdNearN, published by one
+// InterlockedExchange of g_fdNearPub; only the MAIN thread writes them (FightDetailTick -> FdNearPublish, every
+// fightdetail::kNearPublishMs, near mode only; an empty list at the world's teardown). A count of -1 = more player characters than
+// fightdetail::kMaxNear: every character is near (counted, overBound). g_fdNearR: one aligned float the main thread writes
+// (`fightdetail near <R>`), the hook reads.
+// COPIES: the hook cannot tell on the AI worker whether this game decides a character (no thread-safe owner test by character
+// exists), so a copy of another game's character another camera sees is kept updated too - wasted work only (its hits here are
+// thrown away, combat.cpp detour_hitByMelee), counted in kept. Likewise in near mode a copy near a player is kept - and a copy of a
+// player's character always is (it stands at its own published position): wasted work only, kept so.
+volatile long g_fdMode = fightdetail::kDefaultMode;
+camview::View g_fdCam[2][camview::kMaxCams];
+volatile long g_fdCamN[2] = { 0, 0 };
+volatile long g_fdCamPub = 0;
+int g_fdCamSlot[2][camview::kMaxCams];             // T-1497: each published view's slot and its last message's time (GetTickCount)
+unsigned long g_fdCamAt[2][camview::kMaxCams];
+volatile long long g_fdKept = 0;   // the hook's extra 'keep' answers (approximate, as g_keepTestTurned: the AI worker adds to it)
+volatile long long g_fdKeptCam = 0, g_fdKeptNear = 0;   // T-1494: of them, by a camera / by a player near (approximate likewise)
+float g_fdNearX[2][fightdetail::kMaxNear], g_fdNearZ[2][fightdetail::kMaxNear];   // T-1494: player characters' x, z (double-buffered)
+volatile long g_fdNearN[2] = { 0, 0 };   // T-1494: each buffer's count; -1 = more than kMaxNear (every character near)
+volatile long g_fdNearPub = 0;
+volatile float g_fdNearR = fightdetail::kNearDefaultR;   // T-1494: the near radius (main thread writes, the hook reads)
+const size_t kFdPos = 0x48;        // Character position x, y, z (kRsCharPos, combat.cpp; decomp_5c6f30:21)
+
+// ANY THREAD (the AI worker): the character's x, y, z, guarded. 1 read, 0 not.
+int FdReadPosPod(const void* c, float* p)
+{
+    __try
+    {
+        const float* q = (const float*)((const char*)c + kFdPos);
+        p[0] = q[0]; p[1] = q[1]; p[2] = q[2];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// THE ENGINE'S OWN LOADED-AREA TEST (common/fightdetail.h ZoneKeepsPoint), as 0x5C6F30 makes it on its own road
+// (decomp_5c6f30:20-29) - read in the same pass, on the same thread, from the same engine fields (the ZoneManager the row
+// ZoneManagerPtr names - zones.cpp's row, registered again here - its ZoneMap array, +0xB1, the rectangle +0xE8..+0xF4, the four
+// neighbours at +0x128 and their +0xB0 / +0xB1 / +0x18 / +0x1C). Reads only, guarded. g_fdImageBase: the game image, written once by
+// the main thread (FightDetailTick) before any camera can be published; 0 = the area is not read (refused).
+unsigned long long kFdZoneMgrRva = 0; static coop::AddrReg kFdZoneMgrRva_reg("ZoneManagerPtr", &kFdZoneMgrRva);   /* Steam_1.0.65 0x2133960 (var) */
+volatile uintptr_t g_fdImageBase = 0;
+volatile long long g_fdZoneRefused = 0, g_fdZoneUnread = 0;   // a camera (or all) would keep, the area test refused (unread: not read at all)
+
+// ANY THREAD (the AI worker): 1 = (x, z) is in a loaded area's keep rectangle, 0 = not (or off the grid), -1 = not read.
+int FdZoneKeepsPod(float x, float z)
+{
+    const uintptr_t base = g_fdImageBase;
+    if (base == 0 || kFdZoneMgrRva == 0) return -1;
+    const int sx = fightdetail::AreaIndex(x), sy = fightdetail::AreaIndex(z);
+    if (sx < 0 || sy < 0) return 0;   // 0xA07C10: no ZoneMap off the grid
+    __try
+    {
+        const char* zm = *(const char* const*)(base + (uintptr_t)kFdZoneMgrRva);
+        if (zm == 0) return -1;
+        const char* zone = zm + 0xC8 + (uintptr_t)(sx * fightdetail::kAreaGrid + sy) * 0x168;
+        if (zone[0xB1] == 0) return 0;   // 0xA081E0: not loaded
+        const float r[4] = { *(const float*)(zone + 0xE8), *(const float*)(zone + 0xEC), *(const float*)(zone + 0xF0), *(const float*)(zone + 0xF4) };
+        const int selfX = *(const int*)(zone + 0x18), selfY = *(const int*)(zone + 0x1C);
+        int nx[4], ny[4], nl[4], nn = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const char* nb = *(const char* const*)(zone + 0x128 + 8 * i);
+            if (nb == 0) continue;
+            nx[nn] = *(const int*)(nb + 0x18); ny[nn] = *(const int*)(nb + 0x1C);
+            nl[nn] = (nb[0xB1] != 0 || nb[0xB0] != 0) ? 1 : 0;
+            ++nn;
+        }
+        return fightdetail::ZoneKeepsPoint(x, z, r, selfX, selfY, nx, ny, nl, nn) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// ANY THREAD (the AI worker), after the engine's test said no: does fight detail mode `mode` keep this character updated? near:
+// when it stands within g_fdNearR of a published player-character position (fightdetail::NearKeeps - asked first, the cheapest)
+// or, when no player is near, a published camera keeps it; camera: when a published camera keeps it (camview::AnyKeeps - the
+// distance first, the view only for a camera in range); all: always. Then only where the engine's own loaded-area test passes
+// (camview::Keeps); a refusal is counted (g_fdZoneRefused / g_fdZoneUnread), a keep by its reason (g_fdKeptNear / g_fdKeptCam).
+bool FightDetailKeeps(const void* character, long mode)
+{
+    if (mode != fightdetail::kAll && mode != fightdetail::kCamera && mode != fightdetail::kNear) return false;
+    float p[3] = { 0.0f, 0.0f, 0.0f };
+    const bool read = FdReadPosPod(character, p) != 0;
+    bool nearK = false, cam = false;
+    if (mode == fightdetail::kNear && read)
+    {
+        const long nb = g_fdNearPub & 1;
+        long nn = g_fdNearN[nb];
+        if (nn > fightdetail::kMaxNear) nn = fightdetail::kMaxNear;
+        nearK = fightdetail::NearKeeps(g_fdNearX[nb], g_fdNearZ[nb], (int)nn, p[0], p[2], g_fdNearR);
+    }
+    if ((mode == fightdetail::kCamera || (mode == fightdetail::kNear && !nearK)) && read)
+    {
+        const long b = g_fdCamPub & 1;
+        long n = g_fdCamN[b];
+        if (n > camview::kMaxCams) n = camview::kMaxCams;
+        cam = camview::AnyKeeps(g_fdCam[b], (int)n, p, camview::kRaise, camview::kMargin);
+    }
+    if (!fightdetail::ModeKeeps((int)mode, cam, nearK)) return false;
+    const int zone = read ? FdZoneKeepsPod(p[0], p[2]) : -1;
+    if (camview::Keeps(false, true, zone))
+    {
+        if (nearK) ++g_fdKeptNear; else if (cam) ++g_fdKeptCam;
+        return true;
+    }
+    ++g_fdZoneRefused;
+    if (zone < 0) ++g_fdZoneUnread;
+    return false;
+}
 
 unsigned long long detour_KeepUpdatedTest(void* character)
 {
     const unsigned long long r = g_keepTestOrig(character);
     const bool engineKeeps = (unsigned char)r != 0;
     if (engineKeeps) return r;
+    const long fdMode = g_fdMode;   // T-1481: off (TEST-ONLY) - nothing below differs from before
+    if (fdMode != fightdetail::kOff && FightDetailKeeps(character, fdMode)) { ++g_fdKept; return 1; }
     unsigned char carried = 0;
     if (!CarryReadByte(character, kBeingCarriedOff, &carried)) carried = 0;
     if (!carrykeep::HookTurnedToKeep(engineKeeps, (int)carried)) return r;
@@ -6693,26 +7053,28 @@ unsigned long long detour_KeepUpdatedTest(void* character)
 }
 
 // MAIN THREAD, at the mod's carry log points (a pick-up or a drop of `bodyUid` by `carrierUid`): one [K1] carry keep line - whether
-// the being-carried byte is set now (so the hook keeps the body updated) and whether it is in this game's view now. Capped per launch.
+// the being-carried byte is set now (so the hook keeps the body updated) and whether it is in this game's view now. About 5 lines a minute per body.
 void CarryKeepNote(bool on, unsigned int bodyUid, unsigned int carrierUid, const char* why)
 {
     if (on) ++g_carryKeepOn; else ++g_carryKeepOff;
-    if (g_carryKeepLogged >= kCarryKeepLogLimit) return;
-    ++g_carryKeepLogged;
+    static swlogbudget::Gate s_qCarryKeep;   /* each body's keep lines: about 5 a minute */
+    const int keepGate = QuietLogDecide(&s_qCarryKeep, "[K1] carry keep", (unsigned long long)bodyUid, SW_UIDKEY);
+    if (keepGate == kLogGateDrop) return;
     ::Character* const body = bodyUid != 0 ? FindSpawned(bodyUid) : 0;
     unsigned char carried = 0, inView = 0;
     const bool readable = body != 0 && PlausibleObject(body);
     const int c3d4 = (readable && CarryReadByte(body, kBeingCarriedOff, &carried)) ? (int)carried : -1;
     const int c1a9 = (readable && CarryReadByte(body, kInViewOff, &inView)) ? (int)inView : -1;
-    DebugLog(std::string("[K1] carry keep ") + (on ? "on" : "off") + ": body uid=" + S(bodyUid) + " carrier uid=" + S(carrierUid) + " - " + why
+    const std::string keepLine = std::string("[K1] carry keep ") + (on ? "on" : "off") + ": body uid=" + S(bodyUid) + " carrier uid=" + S(carrierUid) + " - " + why
              + "; being-carried byte now " + (c3d4 < 0 ? std::string("unread") : S((long long)c3d4))
              + (c3d4 == 1 ? " (kept updated as if on this game's camera)" : c3d4 == 0 ? " (no longer kept by the hook)" : "")
              + ", in view now " + (c1a9 < 0 ? std::string("unread") : S((long long)c1a9))
-             + "; " + carrykeep::HookText(g_keepTestHook)
-             + " (keep line " + S(g_carryKeepLogged) + " of " + S(kCarryKeepLogLimit) + ")");
+             + "; " + carrykeep::HookText(g_keepTestHook);
+    if (keepGate == kLogGateWrite) DebugLog(keepLine); else HeldLineKeep(keepLine);
 }
 
 }   // namespace (K1)
+
 
 // T-1411 fold 2 (F1286): hook the engine's keep-updated test (carrykeep.h). Once, at plugin start.
 void InstallCarryKeep()
@@ -6723,6 +7085,376 @@ void InstallCarryKeep()
     else g_keepTestHook = (coop::AddHook((void*)(base + kKeepUpdatedTestRva), (void*)&detour_KeepUpdatedTest, (void**)&g_keepTestOrig) == coop::SUCCESS)
                           ? carrykeep::kHookOn : carrykeep::kHookFailed;
     DebugLog(std::string("[K1] T-1411 carry keep (keep-updated test 1.0.65 0x5C6F30 / 1.0.68 0x5C79C0): ") + carrykeep::HookText(g_keepTestHook));
+}
+
+// T-1481 (owner decision 1921 b; spawn.h, common/fightdetail.h, common/camview.h): THE MAIN-THREAD HALF - this game's camera sent
+// to the other games, theirs held, dropped when stale or gone and published for the hook, and the phase counters. Nothing here
+// writes engine memory: it reads this game's camera (ping.cpp PingCameraCorners), its NPC View Range option, registered characters'
+// every-frame flag (guarded) and the clock.
+namespace {
+fightdetail::Frames g_fdFrames;
+std::vector<float> g_fdFrameMs;   // the phase's frame times (ms), for the 95th percentile; bounded by fightdetail::kMaxFrameSamples
+double g_fdPhaseStart = 0.0, g_fdPrevFrame = 0.0;
+long long g_fdKeptAtPhase = 0, g_fdZoneRefusedAtPhase = 0, g_fdZoneUnreadAtPhase = 0;
+long long g_fdKeptCamAtPhase = 0, g_fdKeptNearAtPhase = 0;   // T-1494
+bool g_fdNearEver = false;   // T-1494: the player positions published since the world's start (or the switch to near)
+DWORD g_fdNearAt = 0;        // ... last at (GetTickCount)
+int g_fdNearLast = 0;        // ... how many in the last publish (the bound when more were found)
+bool g_fdStarted = false;
+const size_t kFdFullOff = 0xE4;   // Character +0xE4: the every-frame update flag (set by 0x5C94D0 :30 / :102-145, read by 0x7862F0 :47) - read only
+
+// NPC View Range: the GameOptions object (row OptionsHolderGlobal, settings.cpp's row, registered again here) +0x38 - the float
+// the view pass squares (1.0.65 0x5C9593 `movss xmm1, [0x2132478]; mulss xmm1, xmm1; comiss`; 1.0.68 0x5CA023 the same at
+// 0x21334C8 = that row's 1.0.68 0x2133490 + 0x38; all six readers of the field match one for one in both Steam builds).
+unsigned long long kFdOptionsRva = 0; static coop::AddrReg kFdOptionsRva_reg("OptionsHolderGlobal", &kFdOptionsRva);   /* Steam_1.0.65 0x2132440 (var) */
+const size_t kFdNpcRangeOff = 0x38;
+
+// The other games' cameras, by slot (MAIN THREAD only).
+struct FdCam { bool held; camview::Msg m; DWORD at; };
+FdCam g_fdCams[camview::kMaxCams];
+bool g_fdCamsDirty = false;
+int g_fdCamsKnown = 0, g_fdCamsTested = 0;
+fightdetail::Cams g_fdCamPhase;   // the phase's camera counters (kept / zone* come from the hook's own counters)
+long long g_fdCamLogged = 0;
+// This game's own camera, sent.
+camview::Msg g_fdLastSent;
+bool g_fdEverSent = false;
+DWORD g_fdLastSentAt = 0, g_fdLastTryAt = 0;
+long g_fdLinkGen = 0;
+unsigned int g_fdCount = 0;
+float g_fdOwnRange = 0.0f;   // this game's NPC View Range as last read (0 = unread)
+bool g_fdRangeSaid = false;
+
+double FdNow() { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)f.QuadPart; }
+
+// A registered row's every-frame flag, guarded: 1 set, 0 clear, -1 not a readable game object (its vtable outside the game image).
+int FdFullBytePod(const void* o, uintptr_t base)
+{
+    __try
+    {
+        const uintptr_t vt = *(const uintptr_t*)o;
+        if (vt <= base || vt >= base + 0x4000000) return -1;
+        return *((const unsigned char*)o + kFdFullOff) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// This game's NPC View Range, guarded: the option's value, or 0 when it cannot be read or is not a sane range.
+float FdNpcRangePod(uintptr_t base)
+{
+    if (base == 0 || kFdOptionsRva == 0) return 0.0f;
+    float v = 0.0f;
+    __try { v = *(const float*)(base + (uintptr_t)kFdOptionsRva + kFdNpcRangeOff); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0.0f; }
+    return (camview::Finite(v) && v > 0.0f && v <= camview::kRangeCap) ? v : 0.0f;
+}
+
+const char* FdHookWord()
+{
+    return g_keepTestHook == carrykeep::kHookOn ? "on" : g_keepTestHook == carrykeep::kHookFailed ? "FAILED"
+         : g_keepTestHook == carrykeep::kHookNoRow ? "NO-ROW" : "not-tried";
+}
+
+void FdCamLog(const std::string& s)
+{
+    ++g_fdCamLogged;
+    SW_RATELOG(s_rlFdCamLogged, "[DETAIL] camera", LogKindKey(s), 0, s);
+}
+
+// The held cameras' views into the buffer the hook is not reading, then published (see g_fdCamPub).
+void FdCamsPublish()
+{
+    const long w = 1 - (g_fdCamPub & 1);
+    int n = 0, known = 0;
+    for (int i = 0; i < camview::kMaxCams; ++i)
+    {
+        if (!g_fdCams[i].held) continue;
+        ++known;
+        const camview::Msg& m = g_fdCams[i].m;
+        if (camview::PlanesFromCorners(m.eye, m.dir, camview::RangeOf(m.range), &g_fdCam[w][n])) { g_fdCamSlot[w][n] = i; g_fdCamAt[w][n] = g_fdCams[i].at; ++n; }
+    }
+    g_fdCamN[w] = n;
+    InterlockedExchange(&g_fdCamPub, w);   // a full barrier: the views and the count are written before the hook can see this buffer
+    g_fdCamsKnown = known;
+    g_fdCamsTested = n;
+    g_fdCamsDirty = false;
+}
+
+// T-1494: the player characters' positions into the buffer the hook is not reading (towngen.cpp TownGenPlayerPositions; none when
+// there is no world, or `empty`), then published as the cameras are (see g_fdNearPub). More than kMaxNear: published as -1 ('all
+// near') and counted.
+void FdNearPublish(DWORD now, bool empty)
+{
+    const long w = 1 - (g_fdNearPub & 1);
+    int over = 0;
+    int n = empty ? 0 : TownGenPlayerPositions(g_fdNearX[w], g_fdNearZ[w], fightdetail::kMaxNear, &over);
+    if (n < 0) { n = 0; over = 0; }
+    if (n > fightdetail::kMaxNear) n = fightdetail::kMaxNear;
+    g_fdNearN[w] = over != 0 ? -1 : n;
+    InterlockedExchange(&g_fdNearPub, w);   // a full barrier: the positions and the count are written before the hook can see this buffer
+    g_fdNearAt = now;
+    g_fdNearEver = !empty;
+    g_fdNearLast = n;
+    if (empty) return;
+    ++g_fdCamPhase.nearPubs;
+    if (n > g_fdCamPhase.nearMax) g_fdCamPhase.nearMax = n;
+    if (over != 0) ++g_fdCamPhase.nearOver;
+}
+
+// Every frame, near mode only: the player positions published every fightdetail::kNearPublishMs.
+void FdNearTick(DWORD now)
+{
+    if (g_fdMode != fightdetail::kNear) { g_fdNearEver = false; return; }   // a switch back to near publishes at once
+    if (fightdetail::NearPublishDue(g_fdNearEver, g_fdNearAt, now)) FdNearPublish(now, false);
+}
+
+void FdCamDrop(int slot, const char* why, bool stale, DWORD now)
+{
+    if (slot < 0 || slot >= camview::kMaxCams || !g_fdCams[slot].held) return;
+    const DWORD age = now - g_fdCams[slot].at;
+    g_fdCams[slot].held = false;
+    g_fdCamsDirty = true;
+    if (stale) ++g_fdCamPhase.staleDrops; else ++g_fdCamPhase.leftDrops;
+    FdCamLog("[DETAIL] camera of slot " + S((long long)slot) + " dropped (" + why + ") " + S((long long)age) + " ms after its last message");
+}
+
+// Every frame: a held camera with no message for camview::kStaleMs, or whose slot left this link's roster, is dropped.
+void FdCamsTick(DWORD now)
+{
+    for (int i = 0; i < camview::kMaxCams; ++i)
+    {
+        if (!g_fdCams[i].held) continue;
+        if (!camview::Fresh(g_fdCams[i].at, now)) FdCamDrop(i, "stale: no message", true, now);
+        else if (StoreRosterSlotInWorld(i) == 0) FdCamDrop(i, "its player is no longer in the world on the roster", false, now);
+    }
+    if (g_fdCamsDirty) FdCamsPublish();
+}
+
+// Every frame: this game's camera to every other game when due (camview::SendDue) - at once on a new link, every kSendMinMs while it
+// moves, every kSendMaxMs otherwise. One road: the live relay, route WORLD.
+void FdCamSendTick(DWORD now, uintptr_t base)
+{
+    if (!StoreLiveReady()) { g_fdEverSent = false; return; }
+    const long gen = StoreLiveGen();
+    if (gen != g_fdLinkGen) { g_fdLinkGen = gen; g_fdEverSent = false; }
+    camview::Msg m;
+    m.flags = camview::kFlagInWorld;
+    m.range = FdNpcRangePod(base);
+    g_fdOwnRange = m.range;
+    if (!g_fdRangeSaid)
+    {
+        g_fdRangeSaid = true;
+        DebugLog(m.range > 0.0f ? "[DETAIL] this game's NPC View Range " + S((long long)m.range) + " - sent with its camera"
+                                : "[DETAIL] this game's NPC View Range could not be read - its camera is sent with range 0 and the other games use "
+                                      + S((long long)camview::kRangeFallback));
+    }
+    const int r = PingCameraCorners(m.eye, m.dir);
+    const bool moved = r == 1 && (!g_fdEverSent || camview::Moved(g_fdLastSent, m));
+    if (!camview::SendDue(g_fdEverSent, g_fdLastSentAt, now, moved)) return;
+    std::vector<char> b;
+    m.count = g_fdCount + 1;
+    if (r != 1 || !camview::Encode(m, &b))   // not read now, or a value that is not finite: nothing goes
+    {
+        if (now - g_fdLastTryAt >= camview::kSendMaxMs) { g_fdLastTryAt = now; ++g_fdCamPhase.camUnread; }
+        return;
+    }
+    ++g_fdCount;
+    if (StoreSendLive(cooplive::kRouteWorld, 0, cooplive::kInnerCamView, b, true)) ++g_fdCamPhase.sent; else ++g_fdCamPhase.sendFailed;
+    g_fdLastSent = m;
+    g_fdEverSent = true;
+    g_fdLastSentAt = now;
+}
+
+void FdPhaseStart(double now)
+{
+    fightdetail::FramesClear(&g_fdFrames);
+    g_fdFrameMs.clear();
+    g_fdPhaseStart = now;
+    g_fdKeptAtPhase = g_fdKept;
+    g_fdKeptCamAtPhase = g_fdKeptCam;
+    g_fdKeptNearAtPhase = g_fdKeptNear;
+    g_fdZoneRefusedAtPhase = g_fdZoneRefused;
+    g_fdZoneUnreadAtPhase = g_fdZoneUnread;
+    fightdetail::CamsClear(&g_fdCamPhase);
+    FightDetailMeleeReset();
+}
+}   // namespace (T-1481 fight detail)
+
+// T-1356 review fold 1 (single-player parity): the engine keeps a squad a player's camera sees (its caller's +0x1A9 rule, F1274), but
+// on this game only this game's camera counts. ANY THREAD - 1 = a published other-game camera (fresh; the main thread drops a stale
+// one each frame) keeps the point (x, y, z) by T-1481's remote rule (camview::AnyKeeps, as FightDetailKeeps' camera test, whatever
+// the fight detail mode), 0 = none. Reads the published buffer as the keep hook does.
+int FightDetailPeerCamSees(float x, float y, float z)
+{
+    const long b = g_fdCamPub & 1;
+    long n = g_fdCamN[b];
+    if (n <= 0) return 0;
+    if (n > camview::kMaxCams) n = camview::kMaxCams;
+    const float p[3] = { x, y, z };
+    return camview::AnyKeeps(g_fdCam[b], (int)n, p, camview::kRaise, camview::kMargin) ? 1 : 0;
+}
+// T-1497 (policy.cpp, the raid announcement's camera test; teamstub::RaidCamNear): ANY THREAD - the published other-game cameras
+// (fresh when published; the main thread drops a stale one each frame): each one's slot, eye, unit view direction (the view's
+// centre, View::n[4]) and last message time, at most cap; returns how many. Reads the published buffer as the keep hook does.
+int FightDetailCamsAnyThread(int* slot, float* eye, float* fwd, unsigned long* at, int cap)
+{
+    if (slot == 0 || eye == 0 || fwd == 0 || at == 0 || cap <= 0) return 0;
+    const long b = g_fdCamPub & 1;
+    long n = g_fdCamN[b];
+    if (n < 0) n = 0;
+    if (n > camview::kMaxCams) n = camview::kMaxCams;
+    if (n > cap) n = cap;
+    for (long k = 0; k < n; ++k)
+    {
+        const camview::View& v = g_fdCam[b][k];
+        slot[k] = g_fdCamSlot[b][k]; at[k] = g_fdCamAt[b][k];
+        for (int i = 0; i < 3; ++i) { eye[3 * k + i] = v.eye[i]; fwd[3 * k + i] = v.n[4][i]; }
+    }
+    return (int)n;
+}
+
+// MAIN THREAD, the store layer's CAM_VIEW arrival (store.cpp StoreLiveRoadLocal; the sender = the envelope's origin slot, stamped by
+// the world server): the bytes checked (camview::Decode), the slot checked (0..63, not this game's own); 'out of the world' - or a
+// sender this link's roster does not have in the world - drops that slot's camera; otherwise it is held with its arrival time.
+void FightDetailCamIn(int originSlot, const void* p, unsigned n)
+{
+    camview::Msg m;
+    if (!camview::Decode(p, (size_t)n, &m) || originSlot < 0 || originSlot >= camview::kMaxCams || originSlot == StoreMySlot())
+    {
+        ++g_fdCamPhase.malformed;
+        FdCamLog("[DETAIL] CAM_VIEW refused (" + S((long long)n) + " bytes from slot " + S((long long)originSlot) + ": a wrong length, version, flag, value or slot)");
+        return;
+    }
+    const DWORD now = ::GetTickCount();
+    if ((m.flags & camview::kFlagInWorld) == 0 || StoreRosterSlotInWorld(originSlot) == 0)
+    {
+        FdCamDrop(originSlot, (m.flags & camview::kFlagInWorld) == 0 ? "its game left the world" : "its player is not in the world on the roster", false, now);
+        return;
+    }
+    FdCam& c = g_fdCams[originSlot];
+    if (!c.held)
+        FdCamLog("[DETAIL] camera of slot " + S((long long)originSlot) + " known (its NPC View Range " + S((long long)camview::RangeOf(m.range))
+                 + (m.range > 0.0f ? "" : " - unread there, the fallback") + "; eye " + S((long long)m.eye[0]) + "," + S((long long)m.eye[1]) + "," + S((long long)m.eye[2]) + ")");
+    c.held = true;
+    c.m = m;
+    c.at = now;
+    g_fdCamsDirty = true;   // published at this frame's tick (FdCamsTick)
+}
+
+// MAIN THREAD, every in-game frame, after the engine's AI-worker wait (coop.cpp): this game's camera sent when due, the other
+// cameras checked and published, the frame's time since the last one and the number of registered characters whose every-frame flag
+// the view pass left set for this frame's character update.
+void FightDetailTick()
+{
+    const double now = FdNow();
+    const DWORD tick = ::GetTickCount();
+    const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
+    if (!g_fdStarted)
+    {
+        g_fdStarted = true;
+        g_fdPrevFrame = now;
+        g_fdImageBase = base;   // the area test's image base, before any camera is published
+        FdPhaseStart(now);
+        DebugLog(std::string("[DETAIL] fight detail mode=") + fightdetail::ModeName((int)g_fdMode) + " at the first in-world frame (every player's camera"
+                 + " counts, and in near mode every player's character within " + S((long long)g_fdNearR) + "; keep-updated hook " + FdHookWord() + ")");
+        FdCamSendTick(tick, base);
+        FdCamsTick(tick);
+        FdNearTick(tick);
+        return;
+    }
+    FdCamSendTick(tick, base);
+    FdCamsTick(tick);
+    FdNearTick(tick);
+    const float ms = (float)((now - g_fdPrevFrame) * 1000.0);
+    g_fdPrevFrame = now;
+    int full = 0, chars = 0;
+    for (int i = 0; i < kMaxMirror; ++i)
+    {
+        const void* o = g_mirror[i].obj;
+        if (o == 0 || g_mirror[i].dead) continue;
+        const int f = FdFullBytePod(o, base);
+        if (f < 0) continue;
+        ++chars;
+        if (f == 1) ++full;
+    }
+    fightdetail::FramesAdd(&g_fdFrames, ms, full, chars);
+    if (g_fdFrameMs.size() < fightdetail::kMaxFrameSamples) g_fdFrameMs.push_back(ms);
+}
+
+// MAIN THREAD: the current phase's [DETAIL] REPORT line (a release line: written on `report`, in a bug report's counter set and at
+// each switch - never repeating on its own).
+void FightDetailReport()
+{
+    fightdetail::Melee m;
+    FightDetailMeleeRead(&m);
+    const float p95 = fightdetail::Percentile(&g_fdFrameMs, 95.0);   // reorders the samples; their order is not used
+    const double secs = g_fdStarted ? FdNow() - g_fdPhaseStart : 0.0;
+    fightdetail::Cams c = g_fdCamPhase;
+    c.known = g_fdCamsKnown;
+    c.published = g_fdCamsTested;
+    c.kept = g_fdKept - g_fdKeptAtPhase;
+    c.keptCam = g_fdKeptCam - g_fdKeptCamAtPhase;
+    c.keptNear = g_fdKeptNear - g_fdKeptNearAtPhase;
+    c.nearR = g_fdNearR;
+    c.nearLast = g_fdNearLast;
+    c.zoneRefused = g_fdZoneRefused - g_fdZoneRefusedAtPhase;
+    c.zoneUnread = g_fdZoneUnread - g_fdZoneUnreadAtPhase;
+    DebugLog(fightdetail::ReportLine((int)g_fdMode, secs, g_fdFrames, p95, m, c, g_fdOwnRange, FdHookWord()));
+}
+
+// MAIN THREAD, at the world's teardown (SpawnWorldTeardown): 'out of the world' to the other games (they drop this camera at once
+// instead of after camview::kStaleMs), every other camera forgotten and an empty list published, and the next in-world frame starts
+// a new phase in the same mode - so a load's long frame and another world's blows are in no phase.
+void FightDetailWorldTeardown()
+{
+    if (g_fdEverSent && StoreLiveReady())
+    {
+        camview::Msg m;   // flags 0: out of the world
+        m.count = ++g_fdCount;
+        m.range = g_fdOwnRange;
+        std::vector<char> b;
+        if (camview::Encode(m, &b) && StoreSendLive(cooplive::kRouteWorld, 0, cooplive::kInnerCamView, b, true)) ++g_fdCamPhase.sent; else ++g_fdCamPhase.sendFailed;
+    }
+    g_fdEverSent = false;
+    for (int i = 0; i < camview::kMaxCams; ++i) g_fdCams[i].held = false;
+    FdCamsPublish();
+    FdNearPublish(::GetTickCount(), true);   // T-1494: no player positions until the next world's first publish
+    g_fdStarted = false;
+}
+
+// MAIN THREAD (command_channel.cpp, DEV build only; TEST-ONLY): `fightdetail` (show) or `fightdetail off|camera|all|near [R]` - the
+// ending phase's REPORT line, the mode (and for near the radius R, fightdetail::kNearMinR..kNearMaxR; none given keeps the current
+// R), a new phase.
+std::string FightDetailCommand(const std::string& arg)
+{
+    if (arg.empty() || arg == "show")
+    {
+        FightDetailReport();
+        return std::string("ok fightdetail mode=") + fightdetail::ModeName((int)g_fdMode) + " nearR=" + S((long long)g_fdNearR);
+    }
+    const size_t sp = arg.find(' ');
+    const std::string word = arg.substr(0, sp);
+    std::string rest = sp == std::string::npos ? std::string() : arg.substr(sp + 1);
+    while (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+    const int m = fightdetail::ParseMode(word);
+    float r = g_fdNearR;
+    if (m < 0 || (!rest.empty() && (m != fightdetail::kNear || !fightdetail::ParseNearR(rest, &r))))
+    {
+        DebugLog("[DETAIL] fightdetail '" + arg + "' refused: usage fightdetail [off|camera|all|near [R]] (R " + S((long long)fightdetail::kNearMinR)
+                 + ".." + S((long long)fightdetail::kNearMaxR) + ")");
+        return "error fightdetail usage: fightdetail [off|camera|all|near [R]] (R 100..20000)";
+    }
+    FightDetailReport();   // the phase that ends here
+    const long was = g_fdMode;
+    g_fdNearR = r;
+    InterlockedExchange(&g_fdMode, (long)m);
+    const double now = FdNow();
+    if (!g_fdStarted) { g_fdStarted = true; g_fdPrevFrame = now; g_fdImageBase = (uintptr_t)::GetModuleHandleA(0); }
+    FdPhaseStart(now);
+    DebugLog(std::string("[DETAIL] fight detail mode ") + fightdetail::ModeName((int)was) + " -> " + fightdetail::ModeName(m)
+             + " (a new phase; cameras known " + S((long long)g_fdCamsKnown) + ", tested " + S((long long)g_fdCamsTested)
+             + "; near R " + S((long long)g_fdNearR) + "; keep-updated hook " + FdHookWord() + ")");
+    return std::string("ok fightdetail ") + fightdetail::ModeName(m) + (m == fightdetail::kNear ? " nearR=" + S((long long)g_fdNearR) : std::string());
 }
 
 // PROBE-START: P303 - T-1411 (F1199 / F1200) LOG ONLY: the reads replicate.cpp's [PROBE] P303 lines use; nothing written.
@@ -6764,7 +7496,7 @@ void P306Tick()
         if (w.uid == 0) continue;
         if (FindSpawned(w.uid) != w.ch || !PlausibleObject(w.ch))
         {
-            if (g_p306Lines < kP306DropCap) { ++g_p306Lines; DebugLog("[PROBE] P306 drop#" + S(w.drop) + " END body uid=" + S(w.uid) + " gone (no longer this registered character)"); }
+            if (const int sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] P306 drop", (unsigned long long)(w.uid), SW_UIDKEY)) { ++g_p306Lines; RateLogOut(sw_qd, "[PROBE] P306 drop#" + S(w.drop) + " END body uid=" + S(w.uid) + " gone (no longer this registered character)"); }
             w.uid = 0; continue;
         }
         const DWORD age = now - w.t0;
@@ -6772,7 +7504,7 @@ void P306Tick()
         if (age <= 2500) due = w.lastLine == 0 || now - w.lastLine >= 16;   /* every frame, at most ~60 lines a second */
         else if (w.phase == 0 && age >= 5000) { due = true; w.phase = 1; }
         else if (w.phase == 1 && age >= 8000) { due = true; w.phase = 2; }
-        if (due && g_p306Lines < kP306DropCap)
+        if (due && QuietLogPass(&s_rlP306Lines, "[PROBE] P306 drop", (unsigned long long)(w.uid), SW_UIDKEY))
         {
             ++g_p306Lines;
             w.lastLine = now;
@@ -6852,7 +7584,6 @@ const float  kRestLandTol      = 2.0f;    // copy: within this of the owner's re
 const float  kRestSameEps      = 0.5f;    // copy: the same rest re-sent by a periodic STATE is not a new update
 const DWORD  kRestPendingMs    = 5000;    // copy: a move no detour took in 5 s is withdrawn (restMissed)
 const DWORD  kRestJudgeMs      = 10000;   // R3-d: a made move whose anim +0x98 is not within 2 by then is MISSED
-const long long kRestLogLimit  = 16;      // the first 16 applies are logged
 
 typedef void (*RagdollRescueFn)(void* ragdoll);
 typedef void (*RagdollTranslateFn)(void* ragdoll, const float* delta);   // const Ogre::Vector3*
@@ -6902,11 +7633,9 @@ long long g_restMissed = 0;             // copy: not within 2 (horizontal) 10 s 
 long long g_restJudgedGone = 0;         // R3-d: judging ended early - despawned / no longer ours / no longer ragdolled / carried / superseded
 long long g_restLandFramesMax = 0;      // R3-d: the most main-thread frames a landing took
 long long g_restLandFrames[4] = { 0, 0, 0, 0 };   // R3-d: landings in <= 1, <= 10, <= 60, > 60 frames
-long long g_restJudgeLogged = 0;
 long long g_restSkippedCarried = 0;     // copy: a wish waiting while the copy is carried (+0x3D4 / +0x5A) or in a bed/cage (+0x2F8)
 long long g_restSkippedNotReady = 0;    // copy: a wish waiting on CharacterBuilt / an active ragdoll with bodies
 long long g_restSkippedNotSettled = 0;  // copy: a wish waiting for the copy's ragdoll to settle (+0x10)
-long long g_restLogged = 0;
 
 bool RestFinite(float v) { return v == v && v > -1.0e7f && v < 1.0e7f; }
 
@@ -7038,9 +7767,8 @@ void RestJudgeEnd(unsigned int uid, RestWant& w, int verdict, float off, const c
     }
     else if (verdict == kRestVerdictMissed) ++g_restMissed;
     else ++g_restJudgedGone;
-    if (g_restJudgeLogged >= kRestLogLimit) return;
-    ++g_restJudgeLogged;
-    DebugLog("[R3] rest judged " + std::string(what) + " uid=" + S(uid) + " frames=" + S(f)
+    static swlogbudget::Gate s_qRestJudged;   /* each character's rest verdict lines: about 5 a minute */
+    SW_RATELOG(s_qRestJudged, "[R3] rest judged", (unsigned long long)uid, SW_UIDKEY, "[R3] rest judged " + std::string(what) + " uid=" + S(uid) + " frames=" + S(f)
              + (off >= 0.0f ? " off=" + RestF(off) : std::string(" off=?"))
              + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps));
 }
@@ -7079,9 +7807,8 @@ void NoteRestWant(unsigned int uid, const float* rest, unsigned int fromPeer)
 
 void RestLog(unsigned int uid, const RestWant& w, float off, const char* what)
 {
-    if (g_restLogged >= kRestLogLimit) return;
-    ++g_restLogged;
-    DebugLog("[R3] rest " + std::string(what) + " uid=" + S(uid) + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps)
+    static swlogbudget::Gate s_qRest;   /* each character's rest lines: about 5 a minute */
+    SW_RATELOG(s_qRest, "[R3] rest", (unsigned long long)uid, SW_UIDKEY, "[R3] rest " + std::string(what) + " uid=" + S(uid) + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps)
              + (off >= 0.0f ? " off=" + RestF(off) : std::string(" off=?")));
 }
 
@@ -7465,8 +8192,8 @@ static std::string KoTaskText(int got, int type, int b134)
 // gave it - the first time and at every later STATE of the knockdown that still finds the bit off (src/common/kolook.h
 // KoPoseRoad). The bit seen on at a later STATE (the copy's engine turned its ragdoll on but has not set 4) writes it then.
 // T-540 (T3024, log only): one [M4] KO pose line for EVERY decision on a pose-4 STATE, one per kind per knockdown per copy
-// (kolook.h KoPoseLogKind / KoPoseLogFirst: written, written after left, left, left again), the first kKoPoseLogCap lines and
-// then one "cap reached" line; koPoseRoadWrite[bit1,bitUnreadable] counts every pose-4 write by its bit. Live reads.
+// (kolook.h KoPoseLogKind / KoPoseLogFirst: written, written after left, left, left again), about 5 lines a minute per
+// character; koPoseRoadWrite[bit1,bitUnreadable] counts every pose-4 write by its bit. Live reads.
 // MAIN THREAD.
 static bool KoPoseLeftToEngine(unsigned int uid, Character* c, int prone, bool latchDowns)
 {
@@ -7484,24 +8211,24 @@ static bool KoPoseLeftToEngine(unsigned int uid, Character* c, int prone, bool l
         ++g_koPoseLeftAgain;   // a copy that stays up repeats it at every STATE; the counter counts them all
     const int slot = coopkolook::KoPoseWriteSlot(prone, road, bit);
     if (slot >= 0) ++g_koPoseRoadWrite[slot];
-    if (prone == 4 && g_koPoseLogged < kKoPoseLogCap)
+    if (prone == 4)
     {
         const int kind = coopkolook::KoPoseLogKind(road, leftBefore);
-        if (coopkolook::KoPoseLogFirst(&g_koPoseLogSeen[uid], kind))
+        static swlogbudget::Gate s_qKoPose;   /* each character's KO pose lines: about 5 a minute */
+        const int koGate = coopkolook::KoPoseLogFirst(&g_koPoseLogSeen[uid], kind) ? QuietLogDecide(&s_qKoPose, "[M4] KO pose", (unsigned long long)uid, SW_UIDKEY) : (int)kLogGateDrop;
+        if (koGate != kLogGateDrop)
         {
-            ++g_koPoseLogged;
             int taskType = -1, b134 = -1;
             const int gotTask = KoBodyTaskPod(c, &taskType, &b134);
             // the old pose-road reads beside the bit, log only (inRagdoll, limp = any pose 2-4); the task read last (P341's)
-            DebugLog("[M4] KO pose uid=" + S((long long)uid) + " " + coopkolook::KoPoseLogKindText(kind)
+            const std::string koLine = "[M4] KO pose uid=" + S((long long)uid) + " " + coopkolook::KoPoseLogKindText(kind)
                      + " poseBefore=" + S((long long)(int)c->poseState()) + " ragBit=" + coopkolook::KoRagBitText(bit)
                      + " crippled=" + S((long long)KoCrippledPod(c)) + " latch=" + S((long long)(latchDowns ? 1 : 0))
                      + " inRagdoll=" + S((long long)GetupIsRagdoll(c)) + " limp=" + S((long long)CopyLimpPod(c))
                      + " (koPoseLeftToEngine=" + S(g_koPoseLeftToEngine) + " koPoseLeftAgain=" + S(g_koPoseLeftAgain)
                      + " koPoseWroteOnRagdoll=" + S(g_koPoseWroteOnRagdoll) + " koPoseRoadWrite=" + S(g_koPoseRoadWrite[0])
-                     + "," + S(g_koPoseRoadWrite[1]) + ")" + KoTaskText(gotTask, taskType, b134));
-            if (g_koPoseLogged == kKoPoseLogCap)
-                DebugLog("[M4] KO pose cap reached (" + S(kKoPoseLogCap) + " lines); the counters go on in REPORT t540[...]");
+                     + "," + S(g_koPoseRoadWrite[1]) + ")" + KoTaskText(gotTask, taskType, b134);
+            if (koGate == kLogGateWrite) DebugLog(koLine); else HeldLineKeep(koLine);
         }
     }
     return road != coopkolook::kKoPoseWrite;
@@ -7818,10 +8545,10 @@ static void ApplyHeldLatch(unsigned int uid, Character* c, const ProneParkEntry&
     const float left = coopkolook::HeldKoTimerLeft(e.koTimer, (unsigned long)waited);
     ApplyLatch(c, e.latchBits, e.nextKnockoutAt, left);
     ++g_latchAppliedAfterPark;
-    if (g_latchParkLogged < kProneParkLogLimit)
+    if (const int sw_qd = QuietLogDecide(&s_rlLatchParkLogged, "[M4] knock-out latch applied", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_latchParkLogged;
-        DebugLog("[M4] knock-out latch applied (parked) uid=" + S((long long)uid)
+        RateLogOut(sw_qd, "[M4] knock-out latch applied (parked) uid=" + S((long long)uid)
                  + " unc=" + S((long long)((e.latchBits & kLatchUnconcious) != 0 ? 1 : 0))
                  + " koT=" + F1(left) + " (the owner's koT " + F1(e.koTimer) + " less " + S((long long)waited)
                  + " ms held; latchAppliedAfterPark " + S(g_latchAppliedAfterPark) + ")");
@@ -7872,10 +8599,10 @@ void ProneParkTick()
             c->setPoseState((PoseState)prone);
             ++g_proneAppliedAfterPark;
             // R1-a-b (review-r1a LOW-4): the same line session.cpp prints for an immediate write.
-            if (g_proneParkLogged < kProneParkLogLimit)
+            if (const int sw_qd = QuietLogDecide(&s_rlProneParkLogged, "[M4] STATE corrected", (unsigned long long)(uid), SW_UIDKEY))
             {
                 ++g_proneParkLogged;
-                DebugLog("[M4] STATE corrected (parked) uid=" + S(uid) + " prone " + S(before)
+                RateLogOut(sw_qd, "[M4] STATE corrected (parked) uid=" + S(uid) + " prone " + S(before)
                          + " -> " + S(prone) + " (authority)");
             }
         }
@@ -7911,17 +8638,24 @@ unsigned int CarrierOfBodyHere(unsigned int bodyUid)
     }
     return 0;
 }
+/* T-1482 review round 2 item 5: 1 = the registered body `bodyUid` here has its own 'being carried' byte (+0x3D4) set - whoever carries it,
+   registered or not; 0 = not carried, not here or unreadable. Reads only. MAIN THREAD. */
+int BodyBeingCarriedHere(unsigned int bodyUid)
+{
+    if (bodyUid == 0) return 0;
+    return BeingCarried(FindSpawned(bodyUid)) ? 1 : 0;
+}
 /* T-1467 OWNER AWAY's keep (carryhand::FarRetireKeep): 1 = this game's copy `carrierUid` carries a body this game runs whose carry hand-over
-   is not refused - read live from what the copy carries now. MAIN THREAD. */
+   is not refused, or that is this game's own player character (T-1520) - read live from what the copy carries now. MAIN THREAD. */
 int CarryFarKeepHere(unsigned int carrierUid)
 {
     if (carrierUid == 0 || net::IsUidMine(carrierUid)) return 0;
     const unsigned int body = CarryingUidOf(carrierUid);
     return carryhand::FarRetireKeep((body != 0 && net::IsUidMine(body)) ? 1 : 0, body != 0 ? HandoffCarryState(body) : (int)carryhand::kHandNone,
-                                    body != 0 && CarryBodyIsPlayers(body) != 0 ? 1 : 0);
+                                    body != 0 ? CarryBodyIsPlayers(body) : 0);   /* T-1520: 1 a player's (kept), 0 not, -1 unread (no keep) */
 }
 /* T-1467 review fold HIGH-2: 1 = the registered character `uid` is a player's (this game's own player faction - HandoffTick's decision-23
-   test - or another player's stand-in faction), 0 = not, -1 = not here / unread (every caller treats -1 as a player's: no change).
+   test - or another player's stand-in faction), 0 = not, -1 = not here / unread (every caller treats -1 as no change: no hand-over, no hold, no keep).
    T-1467 fold 2: the stand-in table is empty after a world load until faction lookups refill it, so a faction whose RECORD id names a
    player (StandInRecordSlot: >= 0 a player's slot, -2 the old two-player id) or cannot be read (-3) is a player's too - only -1 (any other id) is not. */
 int CarryBodyIsPlayers(unsigned int uid)
@@ -8085,8 +8819,8 @@ void CopyBurnedHere(unsigned int uid, bool hasPos, float x, float y, float z)
     const unsigned int carrier = BurnCarrierOf(uid);
     if (carrier != 0 && net::IsUidMine(carrier) && EffectBurnOpen(uid, carrier, hasPos, x, y, z)) return;
     ++g_burnCopyNoCarrier;
-    if (g_burnCopyNoCarrier <= 20)
-        DebugLog("[EFFECT] burn: copy uid=" + S(uid) + " burned here in a corpse furnace with no carrier of this game named (carrier uid=" + S(carrier)
+    if (const int sw_qd = QuietLogDecide(&s_rlBurnCopyNoCarrier, "[EFFECT] burn", (unsigned long long)(uid), SW_UIDKEY))
+        RateLogOut(sw_qd, "[EFFECT] burn: copy uid=" + S(uid) + " burned here in a corpse furnace with no carrier of this game named (carrier uid=" + S(carrier)
                  + ") - booked as a lost copy, its owner asked to send it again (burnNoCarrier " + S(g_burnCopyNoCarrier) + ")");
     NoteUidPermanentlyLost(uid);
     net::LostCopyNote(uid, hasPos, x, y, z);
@@ -8358,10 +9092,10 @@ void CarryApplyTick()
             {
                 w.notedTeamAwake = true;
                 ++g_carryOwnFactionAwakeAccepted;
-                if (g_carryTeamAwakeLogged < kCarryTeamAwakeLogLimit)
+                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[K1] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
                 {
                     ++g_carryTeamAwakeLogged;
-                    DebugLog("[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
+                    RateLogOut(sw_qd, "[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
                              + CarryLyingText(body) + "); carrier uid=" + S(carrierUid) + " is another game's copy in this game's own faction"
                              " - picked up as the engine's own carry by a squad member");
                 }
@@ -8370,10 +9104,10 @@ void CarryApplyTick()
             {
                 w.notedTeamAwake = true;
                 ++g_carryTeamAwakeAccepted;
-                if (g_carryTeamAwakeLogged < kCarryTeamAwakeLogLimit)
+                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[K1] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
                 {
                     ++g_carryTeamAwakeLogged;
-                    DebugLog("[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
+                    RateLogOut(sw_qd, "[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
                              + CarryLyingText(body) + "); carrier uid=" + S(carrierUid) + " is a player character of teammate slot "
                              + S((long long)carrierSlot) + " - picked up as the engine's own carry");
                 }
@@ -8396,10 +9130,9 @@ void CarryApplyTick()
                     }
                     else { ++g_carryRefusedStateUnread; why = "state unreadable (" + CarryLyingText(body) + ")"; }
                     if (net::SendCarryBreak(w.body, carrierUid)) ++g_carryBreakSent;
-                    if (g_carryBodyMineLogged < kCarryBodyMineLogLimit)
                     {
-                        ++g_carryBodyMineLogged;
-                        DebugLog("[K1] carry refused: body uid=" + S(w.body) + " is driven by this game and is not carried here: " + why
+                        static swlogbudget::Gate s_qCarryRefusedOwn;   /* each body's refusal lines: about 5 a minute */
+                        SW_RATELOG(s_qCarryRefusedOwn, "[K1] carry refused own body", (unsigned long long)w.body, SW_UIDKEY, "[K1] carry refused: body uid=" + S(w.body) + " is driven by this game and is not carried here: " + why
                                  + "; carrier uid=" + S(carrierUid) + " - break sent");
                     }
                 }
@@ -8536,6 +9269,39 @@ std::string CarryReportToken()
          + " carryGrace[countdownOffers,holdStarts,holdEnds,writes,writeFails,heldNow]=" + S(g_carryGraceCountdownOffers) + "," + S(g_carryGraceHoldStarts) + "," + S(g_carryGraceHoldEnds)
          + "," + S(g_carryGraceWrites) + "," + S(g_carryGraceWriteFails) + "," + S((long long)g_carryGraceHeld.size())   /* T-1467 attempt 2 (fold: last in the token) */
          ;
+}
+
+/* T-1488 (log only): at a leave / quit / host-left save (store.cpp, OwnEdgeSaveRunning), each of this game's own bodies a copy of
+   another game's carrier holds - first by the carrier's owner's word (g_carryWant, heldHere = this game's engine picked it up,
+   g_ownCarried), then any body this game's engine holds with no such word (word=0); positions x,z ("?" unread). Reads only; CarryLog's
+   budget: about 5 lines a minute per body. MAIN THREAD (the save detour). */
+namespace {
+std::string CarryExitPosText(unsigned int uid)
+{
+    ::Character* c = FindSpawned(uid);
+    Ogre::Vector3 p;
+    if (c == 0 || !SafeReadPosition(c, &p)) return "?";
+    return F1(p.x) + "," + F1(p.z);
+}
+}   // namespace (T-1488 exit-save carry lines)
+void CarryExitSaveLog()
+{
+    for (std::map<unsigned int, CarryWant>::const_iterator it = g_carryWant.begin(); it != g_carryWant.end(); ++it)
+    {
+        const unsigned int body = it->second.body, carrier = it->first;
+        if (body == 0 || !net::IsUidMine(body)) continue;
+        static swlogbudget::Gate s_qExitSave;   /* each body's exit-save lines */
+        SW_RATELOG(s_qExitSave, "[K1] exit save", (unsigned long long)body, SW_UIDKEY, "[K1] exit save: own body uid=" + S(body) + " pos=" + CarryExitPosText(body) + " held by copy uid=" + S(carrier) + " pos="
+                 + CarryExitPosText(carrier) + " word=1 heldHere=" + (g_ownCarried.count(body) != 0 ? "1" : "0"));
+    }
+    for (std::map<unsigned int, OwnCarry>::const_iterator it = g_ownCarried.begin(); it != g_ownCarried.end(); ++it)
+    {
+        std::map<unsigned int, CarryWant>::const_iterator w = g_carryWant.find(it->second.carrier);
+        if (w != g_carryWant.end() && w->second.body == it->first) continue;   /* said above */
+        static swlogbudget::Gate s_qExitSaveHeld;   /* each body's exit-save lines */
+        SW_RATELOG(s_qExitSaveHeld, "[K1] exit save", (unsigned long long)it->first, SW_UIDKEY, "[K1] exit save: own body uid=" + S(it->first) + " pos=" + CarryExitPosText(it->first) + " held by copy uid=" + S(it->second.carrier)
+                 + " pos=" + CarryExitPosText(it->second.carrier) + " word=0 heldHere=1");
+    }
 }
 
 void CarryHandOverNote(unsigned int body, unsigned int carrier, unsigned int taker)
@@ -8916,10 +9682,10 @@ void GetupPulseTick()
             {
                 ++g_getupGoalCleared;
                 if (w.pulseCrawl) ++g_getupCrawlRolledBack;   // T-178 crawl1
-                if (g_getupClearLogged < kGetupClearLogLimit)
+                if (const int sw_qd = QuietLogDecide(&s_rlGetupClearLogged, "[G1-b] getup goal cleared", (unsigned long long)(uid), SW_UIDKEY))
                 {
                     ++g_getupClearLogged;
-                    DebugLog("[G1-b] getup goal cleared #" + S(g_getupClearLogged) + " uid=" + S(uid) + " goal='" + goal
+                    RateLogOut(sw_qd, "[G1-b] getup goal cleared #" + S(g_getupClearLogged) + " uid=" + S(uid) + " goal='" + goal
                              + "' ragdoll=" + S((long long)rag) + " " + S((long long)(now - armed)) + "ms after the pulse");
                 }
             }
@@ -9109,9 +9875,7 @@ const float  kPoseApproachDist   = 1.6f;    // POSE-b: the copy poses only this 
 const DWORD  kPoseConfirmMs      = 30000;   // POSE-b: a pose no STATE re-confirmed for this long expires on the copy (POSE-c: 30 s - the periodic STATE reaches each of ~400 owned characters only every ~8-10 s, T253/T254)
 const DWORD  kPoseRepushMs       = 10000;   // the owner re-sends a held pose this often, apart from the round-robin STATE, so a copy's
                                             // pose never waits for a refresh cycle that many owned characters make longer than kPoseConfirmMs
-const long long kPoseLogLimit    = 16;
 const DWORD kPoseBedRetryMs      = 1000;    // a copy not (yet) in its bed: resolve + setBedMode at most once a second
-const long long kPoseMissLogLimit = 40;    /* BED1: bed-miss lines - their own cap, apart from the apply cap */
 const int kPoseLayoutCap          = 512;   /* BED1: interior pieces one walk reads at most (the set is bounded, not trusted) */
 
 // POSE-b (review-pose): only a LOOPED action of an owner standing still is a pose; a one-off is never sent (v1). Of the
@@ -9142,11 +9906,7 @@ long long g_poseLayerFaults = 0;     // owner: T-307 - a layer-table read faulte
 long long g_poseLayerLogged = 0;     // owner: T-307 - '[POSE] layer send' lines printed
 const long long kPoseLayerLogLimit = 40;
 long long g_poseLayerNotAllowed = 0;  // owner: T-307 - a looped full-weight layer-1 pick refused, not started by a task (each time a character's refused name or caller type changes)
-long long g_poseLayerNotAllowedLogged = 0;   // owner: T-307 - '[POSE] layer pick refused' lines printed (one per distinct name and caller type)
-const long long kPoseLayerNotAllowedLogLimit = 20;
-std::set<std::string> g_poseLayerNotAllowedSeen;   // owner: T-307 - the refused 'name|caller type' keys already logged (MAIN THREAD)
-long long g_posePcLogged = 0;        // copy: T-307 - apply lines a player character's copy printed past the shared cap
-const long long kPosePcLogLimit = 32;
+long long g_poseLayerNotAllowedLogged = 0;   // owner: T-307 - '[POSE] layer pick refused' lines built (a character's text changed; the refilling limiter per character decides - T-1546 g)
 long long g_posePendingApproach = 0; // copy: an action pose waiting for the copy to reach the owner's spot (once per want)
 long long g_poseUndoneHandoff = 0;   // copy: an applied pose undone because a handoff dropped its record (POSE-b)
 long long g_poseExpired = 0;         // copy: a pose no STATE re-confirmed for 10 s - undone and dropped (POSE-b)
@@ -9159,7 +9919,6 @@ long long g_poseToolOn = 0, g_poseToolOff = 0, g_poseToolNotMade = 0, g_poseTool
 long long g_poseToolWaitJob = 0, g_poseToolWaitRefused = 0;   // T-890 review folds 1/3: put-on passes that waited (the copy's own job holds a tool / its own pre-check refuses)
 long long g_poseToolReadFault = 0;   // T-890 WORK TOOL (owner): the job's tool read faulted
 long long g_poseToolLogged = 0;
-const long long kPoseToolLogLimit = 200;
 
 struct PoseOwn
 {
@@ -9171,6 +9930,7 @@ struct PoseOwn
 std::map<unsigned int, PoseOwn> g_poseOwn;
 std::map<unsigned int, poselayer::Cand> g_poseLayerCand;   // owner: T-307 - each owned character's layer pick (MAIN THREAD)
 std::map<unsigned int, std::string> g_poseLayerNotAllowedLast;   // owner: T-307 - each owned character's last refused 'name|caller type' (MAIN THREAD)
+std::map<unsigned int, std::string> g_poseLayerRefusedSaid;   // T-1546 g fold (T3231): each owned character's last refused text a log line went on with - kept across moves and acts (the count's memory above is not); dropped when the character is no longer this game's (MAIN THREAD)
 
 // T-307 (common/poselayer.h 3): who put each layer state there. The layer-play detour runs on whatever thread the engine plays
 // an animation (the main thread or the AI worker - bug classes 'main-thread-only container read from an engine worker
@@ -9212,7 +9972,6 @@ long long g_poseLayerRefusedNone = 0;   // owner: ... refused - no start note (h
 long long g_poseLayerAllowedUnknown = 0;   // owner: T-890 decision 1236 a - a layer pose SENT whose starter is game code not on the refuse list
 long long g_poseLayerAllowedUnknownLogged = 0;   // owner: T-890 - 'layer send allowed unknown' lines printed
 const long long kPoseLayerAllowedUnknownLogLimit = 20;
-std::set<std::string> g_poseLayerAllowedUnknownSeen;   // owner: T-890 - the 'name|caller rva' keys already logged (MAIN THREAD)
 int g_layerOutsideLogged = 0;           // MAIN THREAD: the 'most calls come from outside the game' line printed
 
 void detour_animLayerPlay(void* anim, void* rec, float speed, int layer, float weight)
@@ -9363,6 +10122,19 @@ int PoseLayerScanImage(unsigned long long playRva, const unsigned int* task, int
     return result;
 }
 
+// T-578 SEATS (copy side): the seat a kind-4 want holds the copy on. Kept across want changes - the release needs it.
+struct PoseSeat
+{
+    bool held;                 // the copy is in the object's user set by this mod's take (or found there) and held on it
+    unsigned int obj[5];       // the object's handle ids when held (re-resolved every frame; a stale pointer is never kept)
+    unsigned char hand[0x20];  // the copy's own engine hand when held - the value the set's erase is given
+    char key[coopstate::kPoseStrMax + 1];   // the object key the hold was made for
+    DWORD at;                  // the last resolve / take / re-check (0 never)
+    bool resolvedCounted, fullCounted, unresolvedCounted, notSeatCounted, refusedCounted;   // once per want
+    PoseSeat() : held(false), at(0), resolvedCounted(false), fullCounted(false), unresolvedCounted(false), notSeatCounted(false), refusedCounted(false)
+    { std::memset(obj, 0, sizeof(obj)); std::memset(hand, 0, sizeof(hand)); key[0] = 0; }
+};
+
 struct PoseWant
 {
     coopstate::PoseWire pw;
@@ -9399,6 +10171,7 @@ struct PoseWant
     bool toolHandSet;
     char toolSid[coopstate::kPoseStrMax + 1];
     char toolBad[coopstate::kPoseStrMax + 1];
+    PoseSeat seat;        // T-578 SEATS
 };
 std::map<unsigned int, PoseWant> g_poseWant;
 // T-890 WORK TOOL: a tool whose copy stopped resolving - the copy's address and handle ids when the tool was hung
@@ -9637,15 +10410,16 @@ long long g_prisonOpsLoadRefused = 0;        // owner: a request (waiting, or it
 struct CageMiss { std::string key; int tries; bool logged; CageMiss() : tries(0), logged(false) {} };
 std::map<unsigned int, CageMiss> g_cageMiss;
 const int kPoseCageMissTries = 10;
-long long g_cageMissLogged = 0, g_ownCageNoKey = 0, g_ownCageNoKeyLogged = 0;
+long long g_cageMissLogged = 0, g_ownCageNoKey = 0;
 void CageMissNote(unsigned int uid, const char* key, const char* outer)
 {
     CageMiss& m = g_cageMiss[uid];
     if (m.key != key) { m.key = key; m.tries = 0; m.logged = false; }
     if (++m.tries < kPoseCageMissTries || m.logged) return;
     m.logged = true;
-    if (++g_cageMissLogged > 20) return;
-    DebugLog("[PRISON] uid=" + S((long long)uid) + " its owner's cage '" + m.key + "' (outer '" + std::string(outer) + "') cannot be found here after "
+    ++g_cageMissLogged;
+    static swlogbudget::Gate s_qCageMiss;   /* each character's cage-miss lines: about 5 a minute */
+    SW_RATELOG(s_qCageMiss, "[PRISON] owner's cage not found", (unsigned long long)uid, SW_UIDKEY, "[PRISON] uid=" + S((long long)uid) + " its owner's cage '" + m.key + "' (outer '" + std::string(outer) + "') cannot be found here after "
              + S((long long)m.tries) + " tries - this game's copy is not held in the cage its owner is in");
 }
 // Owner: this game's own character sits in a cage whose key cannot be built - its POSE carries no cage, so no other game holds
@@ -9653,8 +10427,8 @@ void CageMissNote(unsigned int uid, const char* key, const char* outer)
 void PoseOwnCageNoKeyNote(unsigned int uid)
 {
     ++g_ownCageNoKey;
-    if (++g_ownCageNoKeyLogged > 8) return;
-    DebugLog("[PRISON] uid=" + S((long long)uid) + " this game's own character is in a cage with no key - the other games are told no pose,"
+    static swlogbudget::Gate s_qCageNoKey;   /* each character's no-key lines: about 5 a minute */
+    SW_RATELOG(s_qCageNoKey, "[PRISON] own cage with no key", (unsigned long long)uid, SW_UIDKEY, "[PRISON] uid=" + S((long long)uid) + " this game's own character is in a cage with no key - the other games are told no pose,"
              " so their copies are not held in the cage");
 }
 // review-arrest2 HIGH: copies caged on their OWNER's word (a cage POSE want seen while caged here) - never reported back as a
@@ -9976,9 +10750,9 @@ void* PoseCurrentBedObject(::Character* c)
 // its record in g_poseToolLeft, and the item is touched again only on that same copy (same address, same handle).
 void PoseToolLog(unsigned int uid, const char* what, const char* sid, const char* why)
 {
-    if (g_poseToolLogged >= kPoseToolLogLimit) return;
     ++g_poseToolLogged;
-    DebugLog("[POSE] work tool " + std::string(what) + " #" + S(g_poseToolLogged) + " uid=" + S((long long)uid) + " sid='"
+    static swlogbudget::Gate s_qPoseTool;   /* each character's work tool lines: about 5 a minute */
+    SW_RATELOG(s_qPoseTool, "[POSE] work tool", (unsigned long long)uid, SW_UIDKEY, "[POSE] work tool " + std::string(what) + " #" + S(g_poseToolLogged) + " uid=" + S((long long)uid) + " sid='"
              + std::string(sid != 0 ? sid : "") + "' (" + std::string(why) + ")");
 }
 
@@ -10126,15 +10900,9 @@ void PoseUndo(::Character* c, PoseWant& w, bool cageOut = true)
 
 void PoseLogApply(unsigned int uid, const PoseWant& w, int kind)
 {
-    if (g_poseLogged >= kPoseLogLimit)
-    {
-        // T-307: NPC seats spend the shared cap within the first minute (T1630: 16 lines by 73 s); a player character's
-        // copy still prints, under its own cap
-        if (IsUidPlayerCharAnyThread(uid) != 1 || g_posePcLogged >= kPosePcLogLimit) return;
-        ++g_posePcLogged;
-    }
     ++g_poseLogged;
-    DebugLog("[POSE] apply #" + S(g_poseLogged) + " uid=" + S((long long)uid) + " kind=" + S((long long)kind)
+    static swlogbudget::Gate s_qPoseApply;   /* each character's apply lines: about 5 a minute, so many seated NPCs leave a player character's lines alone */
+    SW_RATELOG(s_qPoseApply, "[POSE] apply", (unsigned long long)uid, SW_UIDKEY, "[POSE] apply #" + S(g_poseLogged) + " uid=" + S((long long)uid) + " kind=" + S((long long)kind)
              + " action='" + std::string(w.pw.action) + "' bedKey='" + std::string(w.pw.bedKey) + "'"
              + " outerKey='" + std::string(w.pw.outerKey) + "'" + (w.layoutHandSet ? " via=layout" : ""));
 }
@@ -10152,7 +10920,7 @@ void PoseWantResetBed(PoseWant& w)
 }
 
 // BED1: EVERY MISS OF A WANT IS LOGGED - the bed key and the outer key, with what the fallback saw - under its own
-// 40-line cap. One line per want per OUTCOME, not one per 1 s retry: a want that keeps missing the same way is the same
+// limit of about 5 lines a minute per character. One line per want per OUTCOME, not one per 1 s retry: a want that keeps missing the same way is the same
 // miss. outcome 1 outer building not loaded here, 2 no interior piece matched, 3 no outer key (not layout furniture on
 // the owner, or its key could not be built), 4 two pieces matched and nothing broke the tie, 5 (BED1-b) the walk was
 // torn by a zone deactivation or ended early - retried.
@@ -10161,8 +10929,10 @@ void PoseLogBedMiss(unsigned int uid, PoseWant& w, int outcome, int pieces, int 
 {
     if (w.missLogged == outcome) return;
     w.missLogged = outcome;
-    if (g_poseMissLogged >= kPoseMissLogLimit) return;
     ++g_poseMissLogged;
+    static swlogbudget::Gate s_qBedMiss;   /* each character's bed miss lines: about 5 a minute */
+    const int missGate = QuietLogDecide(&s_qBedMiss, "[POSE] bed miss", (unsigned long long)uid, SW_UIDKEY);
+    if (missGate == kLogGateDrop) return;
     const char* what = outcome == 1 ? "outerNotLoaded" : outcome == 2 ? "noPieceMatched" : outcome == 3 ? "noOuterKey"
                      : outcome == 5 ? "tornWalk" : "ambiguous";
     std::string tail;
@@ -10170,8 +10940,9 @@ void PoseLogBedMiss(unsigned int uid, PoseWant& w, int outcome, int pieces, int 
         tail = " piecesRead=" + S((long long)pieces) + " piecesKeyed=" + S((long long)keyed) + " setSize=" + S((long long)listed)
              + " truncated=" + S((long long)truncated) + " nearest='" + std::string(nearestKey != 0 ? nearestKey : "")
              + "' nearestTenths=" + S((long long)nearestTenths) + (w.layoutFinal ? " (final for this want)" : " (retried)");
-    DebugLog("[POSE] bed miss #" + S(g_poseMissLogged) + " uid=" + S((long long)uid) + " outcome=" + what
-             + " bedKey='" + std::string(w.pw.bedKey) + "' outerKey='" + std::string(w.pw.outerKey) + "'" + tail);
+    const std::string missLine = "[POSE] bed miss #" + S(g_poseMissLogged) + " uid=" + S((long long)uid) + " outcome=" + what
+             + " bedKey='" + std::string(w.pw.bedKey) + "' outerKey='" + std::string(w.pw.outerKey) + "'" + tail;
+    if (missGate == kLogGateWrite) DebugLog(missLine); else HeldLineKeep(missLine);
 }
 
 // BED1: a piece a walk already matched, re-found through the engine's own handle check and re-keyed. 0 = gone, or the
@@ -10491,14 +11262,15 @@ static void PoseLayerNotAllowedSeen(unsigned int uid, const char* name, int kind
     ++g_poseLayerNotAllowed;
     if (kind == poselayer::kCallerController) ++g_poseLayerRefusedCtl;
     else ++g_poseLayerRefusedNone;
-    if (g_poseLayerNotAllowedLogged >= kPoseLayerNotAllowedLogLimit) return;
-    if (!g_poseLayerNotAllowedSeen.insert(n).second) return;
+    if (!swlogbudget::TextChanged(&g_poseLayerRefusedSaid, uid, n)) return;   /* T-1546 g fold: a line only when this character's refusal text changed */
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlPoseLayerNotAllowedLogged, "[POSE] layer pick refused", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_poseLayerNotAllowedLogged;
     std::string tail;
     if (kind == poselayer::kCallerController) tail = std::string(" (caller rva ") + rv + ")";
     else tail = (g_layerStartOn == 1) ? std::string(" (started before the hook, pushed out, or played from outside the game)")
                                       : std::string(" (the layer-play hook is off)");
-    DebugLog("[POSE] layer pick refused '" + std::string(name) + "' uid=" + S((long long)uid) + " started by " + who + tail
+    RateLogOut(sw_qd, "[POSE] layer pick refused '" + std::string(name) + "' uid=" + S((long long)uid) + " started by " + who + tail
              + " - layer 1, looped, full weight: not sent (a refuse-list starter's state, or one with no start note, is never a pose)");
 }
 
@@ -10564,6 +11336,438 @@ static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act
     return 1;
 }
 
+// ---- T-578 SEATS (F2154 / F2155) ------------------------------------------------------------------------------------------------
+// The engine's operate-machine job registers its user on the object (tryOperate, the useable part's vt+0x4F8, decomp_35b3d0:64) and,
+// every tick, for a chair (0x11) or throne (0x18), sets the user's StateBroadcastData::isSitting (+0xB8, the character's vt+0x70
+// answer, decomp_35bc30:57), moves the movement's click hull (+0x3B0, its vt+0x48 - all 0x65D1D0 does, decomp_65d1d0) and
+// teleports the user onto the object's position and floor (CharMovement vt+0xB8 _setPositionAndTeleport, :67); its end erases the
+// user from the object's set (decomp_3472f0:27). A copy runs no job and only played the animation, so it stood on the ground.
+// OWNER: an own character standing still whose current task is that job and whose seat lists it sends POSE kind 4 with the seat's
+// key and outer key (the bed's builders). COPY: the seat is found by the bed resolver, the copy is registered by the engine's own
+// tryOperate and held there each frame as the job holds its user; the hold is released through the set's own erase. No new rows:
+// the engine calls are vtable calls on the objects, and the erase is the existing WorkerSetErase row (farm.cpp, both builds).
+// Facing: the job faces a point it computes at its start from the object's orientation (decomp_35b3d0:146-151); the copy faces its
+// owner's streamed facing instead (DrivePuppet's ApplyFacingIfStationary for a held action pose), which is that point's direction.
+const float kSeatNearR = 0.5f;          // review fold 3: the job puts its user exactly on the seat's position every tick; the user list decides
+const float kSeatNearDy = 3.0f;         // ... and this much above or below
+const float kSeatOuterR = 50.0f;        // buildings this close have their interior pieces looked at too (layout furniture)
+const int   kSeatOuterMax = 12;         // at most this many interiors walked per search
+const int   kSeatSectorCap = 2048;
+const DWORD kSeatOwnerCheckMs = 1000;   // owner: one read a second per character
+const DWORD kSeatOwnerMissMs = 5000;    // owner: an operate job with no seat found here is looked for again after this
+const DWORD kSeatOwnerSameMissMs = 30000;   // review fold 5: ... and after this when it missed at the same spot last time (a non-seat machine: its user is not on its position)
+const float kSeatApproachDist = 4.0f;   // copy: the seat is taken only this close (flat) to the owner's streamed spot
+const size_t kSeatOwedCap = 256;
+const size_t kSeatCharHandOff = 0x58;   // RootObjectBase::handle - the engine's own 0x20-byte hand (items.cpp kObjHandleIds = its ids at +0x60)
+const size_t kSeatMovementOff = 0x640;  // Character : CharMovement*
+const size_t kSeatClickHullOff = 0x3B0; // CharMovement : the click hull 0x65D1D0 moves
+const size_t kSeatSittingOff = 0xB8;    // StateBroadcastData : isSitting
+typedef float* (*SeatPosFn)(void* self, float* out);              // vt+0x40 getPosition (returned through out)
+typedef int (*SeatFloorFn)(void* self);                           // vt+0x60 getFloor
+typedef void* (*SeatUseFn)(void* self);                           // vt+0x300 getUseableStuff
+typedef void* (*SeatBroadcastFn)(void* c);                        // Character vt+0x70 getStateBroadcast
+typedef void (*SeatHullFn)(void* hull, const float* p);           // click hull vt+0x48 (0x65D1D0's one call)
+typedef void (*SeatTeleportFn)(void* mv, const float* p, int floor);   // CharMovement vt+0xB8 _setPositionAndTeleport
+typedef unsigned long long (*SeatTryOperateFn)(void* useable, const void* hand);   // UseableStuff vt+0x4F8 tryOperate
+
+struct SeatOwn { bool have; bool objSet; bool missSet; float missPos[3]; unsigned int obj[5]; char key[coopstate::kPoseStrMax + 1]; char outer[coopstate::kPoseStrMax + 1]; DWORD checkedAt; DWORD waitMs; };
+std::map<unsigned int, SeatOwn> g_seatOwn;   // owner: each own character's last seat read (MAIN THREAD)
+struct SeatOwed { unsigned int obj[5]; unsigned char hand[0x20]; };
+std::vector<SeatOwed> g_seatOwed;            // copy: erases owed while the AI worker ran (MAIN THREAD)
+long long g_seatUsingSent = 0;      // owner: a kind-4 pose pushed (a new seat)
+long long g_seatUsingEndSent = 0;   // owner: a pose after kind 4 that is not kind 4 pushed (the end)
+long long g_seatOwnerOtherType = 0; // owner: its operate job's object lists it but is no seat type (not sent: the engine holds no one there)
+long long g_seatOwnerReadFault = 0; // owner: the current-task read faulted
+long long g_seatResolved = 0;       // copy: a kind-4 want's object found here (once per want)
+long long g_seatHeld = 0;           // copy: a hold began (the engine's take accepted, or the copy already listed)
+long long g_seatFull = 0;           // copy: the seat was full here - the copy stands (once per want)
+long long g_seatRefused = 0;        // copy: review fold 8 - the seat's dontNeedWorkRightNow (vt+0x4E8) refused every user (once per want)
+long long g_seatBodyReleased = 0;   // copy: review fold 6 - a held copy carried, limp or dead left its seat
+long long g_seatUnresolved = 0;     // copy: the object was not found here - the animation alone, as before (once per want)
+long long g_seatNotSeat = 0;        // copy: the object is no seat type - the animation alone (once per want)
+long long g_seatReleased = 0;       // copy: a hold ended (erase owed)
+long long g_seatErased = 0;         // copy: the set's erase removed the copy
+long long g_seatLost = 0;           // copy: a held seat stopped resolving or stopped listing the copy
+long long g_seatFault = 0;          // copy: a take, hold or erase faulted
+long long g_seatHoldFrames = 0;     // copy: frames a copy was placed on its seat
+long long g_seatSnapGated = 0;      // copy: a combat-close snap skipped for a seated copy
+long long g_seatOwedDropped = 0;    // copy: an owed erase dropped (the list was full)
+long long g_seatLogged = 0;
+
+void SeatLog(const std::string& t)
+{
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlSeatLogged, "[POSE] seat", 0, 0)) == kLogGateDrop) return;
+    ++g_seatLogged;
+    RateLogOut(sw_qd, "[POSE] seat #" + S(g_seatLogged) + " " + t);
+}
+
+static int SeatPosPod(void* o, float* out)   // 1 read, 0 none, -1 faulted
+{
+    __try
+    {
+        float t[3] = { 0.0f, 0.0f, 0.0f };
+        const float* r = ((SeatPosFn)((*(void***)o)[0x40 / 8]))(o, t);
+        if (r == 0) return 0;
+        out[0] = r[0]; out[1] = r[1]; out[2] = r[2];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static void* SeatUseablePod(void* b)   // the piece's useable part (vt+0x300), 0 none or a fault
+{
+    __try { return ((SeatUseFn)((*(void***)b)[0x300 / 8]))(b); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static int SeatHandPod(const void* c, unsigned char* out)
+{
+    __try { std::memcpy(out, (const char*)c + kSeatCharHandOff, 0x20); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static int SeatTakePod(void* use, const void* c)   // tryOperate(the copy's own hand): 1 taken, 0 refused (full), -1 faulted
+{
+    __try { return (((SeatTryOperateFn)((*(void***)use)[0x4F8 / 8]))(use, (const char*)c + kSeatCharHandOff) & 0xFF) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+typedef char (*SeatRefuseFn)(void* useable);   // UseableStuff vt+0x4E8 dontNeedWorkRightNow
+static int SeatRefusesPod(void* use)   // 1 refuses every user now, 0 not, -1 faulted
+{
+    __try { return ((SeatRefuseFn)((*(void***)use)[0x4E8 / 8]))(use) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+typedef void (*SeatSheatheFn)(void* c);   // Character vt+0x2D0 sheatheWeapon - the job's start calls it after the take (decomp_35b3d0:70-71)
+static int SeatSheathePod(void* c)
+{
+    __try { ((SeatSheatheFn)((*(void***)c)[0x2D0 / 8]))(c); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+// the job's per-tick hold (decomp_35bc30:57-67) for copy c on useable part `use`: isSitting, the click hull, the teleport onto the
+// object's position and floor. 1 placed, 0 no movement / position, -1 faulted. T-578 attempt 2: on 1, pOut / floorOut receive the
+// position and floor it placed the copy at (the worker seat hold repeats the teleport with them - ai_spike.cpp SeatWorkerHold).
+static int SeatHoldPod(void* c, void* use, float* pOut, int* floorOut)
+{
+    __try
+    {
+        float t[3] = { 0.0f, 0.0f, 0.0f };
+        const float* r = ((SeatPosFn)((*(void***)use)[0x40 / 8]))(use, t);
+        if (r == 0) return 0;
+        const float p[3] = { r[0], r[1], r[2] };
+        const int floor = ((SeatFloorFn)((*(void***)use)[0x60 / 8]))(use);
+        void* mv = *(void**)((char*)c + kSeatMovementOff);
+        if (mv == 0) return 0;
+        void* bc = ((SeatBroadcastFn)((*(void***)c)[0x70 / 8]))(c);
+        if (bc != 0) *((unsigned char*)bc + kSeatSittingOff) = 1;
+        void* hull = *(void**)((char*)mv + kSeatClickHullOff);
+        if (hull != 0) ((SeatHullFn)((*(void***)hull)[0x48 / 8]))(hull, p);
+        ((SeatTeleportFn)((*(void***)mv)[0xB8 / 8]))(mv, p, floor);
+        pOut[0] = p[0]; pOut[1] = p[1]; pOut[2] = p[2];
+        *floorOut = floor;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+// T-578 attempt 2 (F2179), MAIN THREAD: the worker seat hold follows this frame's main-thread hold - the copy, the seat's position and
+// floor stored when SeatHoldPod placed it, the slot cleared when it did not (no movement / position, or a fault).
+static void SeatWorkerFollow(unsigned int uid, ::Character* c, int r, const float* p, int floor)
+{
+    if (r == 1) SeatWorkerHoldSet(uid, (const void*)c, p, floor);
+    else SeatWorkerHoldClear(uid);
+}
+static void* SeatObjFromIds(const unsigned int* f)   // the object a handle names now, 0 none (as PoseBedKeyFromHand resolves)
+{
+    if (f[3] == 0 && f[4] == 0) return 0;
+    hand h(f[3], f[4], (itemType)f[0], f[1], f[2]);
+    void* b = (void*)h.asBuilding();
+    return (b != 0 && PlausibleObject(b)) ? b : 0;
+}
+// OWNER: piece b stands within kSeatNearR / kSeatNearDy of cp and its user set lists c. 1 yes (*type its type), 0 no.
+static int SeatCandidateLists(void* b, ::Character* c, const float* cp, int* type)
+{
+    float bp[3];
+    if (SeatPosPod(b, bp) != 1) return 0;
+    const float dx = bp[0] - cp[0], dz = bp[2] - cp[2], dy = bp[1] - cp[1];
+    if (!(dx * dx + dz * dz <= kSeatNearR * kSeatNearR) || !(dy <= kSeatNearDy && dy >= -kSeatNearDy)) return 0;
+    int t = -1, listed = -1, room = -1;
+    void* use = 0;
+    if (BdUseableSeatRead(b, c, &t, &listed, &room, &use) != 1 || listed != 1) return 0;
+    *type = t;
+    return 1;
+}
+// OWNER: the loaded piece near cp whose user set lists c - the zone list of the sectors around cp, then the interior pieces of the
+// buildings within kSeatOuterR (layout furniture is not on the zone list). Bounded. MAIN THREAD, AI worker idle.
+static void* SeatFindListing(::Character* c, const float* cp, int* type)
+{
+    static void* list[kSeatSectorCap];
+    static unsigned int ids[kPoseLayoutCap * 5];
+    Sector seen[4];
+    int ns = 0, outers = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        const Sector s = SectorOf(cp[0] + ((k & 1) ? kSeatNearR : -kSeatNearR), cp[2] + ((k & 2) ? kSeatNearR : -kSeatNearR));
+        bool dup = false;
+        for (int j = 0; j < ns; ++j) if (seen[j].x == s.x && seen[j].y == s.y) dup = true;
+        if (dup) continue;
+        seen[ns++] = s;
+        int trunc = 0;
+        const int n = LoadedBuildingsInSector(s.x, s.y, list, kSeatSectorCap, &trunc);
+        for (int i = 0; i < n; ++i)
+        {
+            void* b = list[i];
+            if (!PlausibleObject(b)) continue;
+            if (SeatCandidateLists(b, c, cp, type)) return b;
+            float bp[3];
+            if (outers >= kSeatOuterMax || SeatPosPod(b, bp) != 1) continue;
+            const float dx = bp[0] - cp[0], dz = bp[2] - cp[2];
+            if (!(dx * dx + dz * dz <= kSeatOuterR * kSeatOuterR)) continue;
+            int listed = -1, tr = 0, torn = 0;
+            const int m = InteriorPieceIds(b, ids, kPoseLayoutCap, &listed, &tr, &torn);
+            if (m <= 0 || torn != 0) continue;
+            ++outers;
+            for (int q = 0; q < m; ++q)
+            {
+                const unsigned int* f = ids + (size_t)q * 5;
+                if (f[0] != 0) continue;   // BUILDING (0) only, as PoseBedViaLayout
+                void* piece = SeatObjFromIds(f);
+                if (piece != 0 && SeatCandidateLists(piece, c, cp, type)) return piece;
+            }
+        }
+    }
+    return 0;
+}
+
+// OWNER, MAIN THREAD (PoseWatchTick): 1 = own character c is held on a seat by its operate job - key / outer receive the seat's key
+// and outer key; 0 = not. Read at most once per kSeatOwnerCheckMs per character (kSeatOwnerMissMs after a miss), and only while the
+// AI worker is idle (the job starts and ends on it); a busy frame keeps the last read.
+// key / outer are written ONLY on a 1: the caller passes the pose's bed / cage key buffers, already filled for a character in a bed
+// or a cage (ins 1 / 2) - blanking them on a 0 sent every bed and cage pose with no key (T-1498 read, 2026-11-29).
+int PoseUsingOwnerRead(unsigned int uid, ::Character* c, int ins, bool still, int* layerBusy, char* key, int keyCap, char* outer, int outerCap)
+{
+    if (ins != 0 || !still) return 0;
+    std::map<unsigned int, SeatOwn>::iterator it = g_seatOwn.find(uid);
+    const DWORD now = ::GetTickCount();
+    bool reuse = it != g_seatOwn.end() && now - it->second.checkedAt < it->second.waitMs;
+    if (!reuse)
+    {
+        if (*layerBusy == 2) *layerBusy = AiWorkerBusyNow();
+        if (*layerBusy != 0)
+        {
+            if (it == g_seatOwn.end()) return 0;
+            reuse = true;
+        }
+    }
+    if (!reuse)
+    {
+        SeatOwn o;
+        std::memset(&o, 0, sizeof(o));
+        o.checkedAt = now | 1u;
+        o.waitMs = kSeatOwnerCheckMs;
+        const int job = PoseOperateJobNow(c);
+        if (job < 0) ++g_seatOwnerReadFault;
+        int type = -1;
+        void* obj = 0;
+        if (job == 1)
+        {
+            float cp[3];
+            if (SeatPosPod(c, cp) == 1)
+            {
+                if (it != g_seatOwn.end() && it->second.objSet)   // review fold 5: the object last found, whatever its type, first
+                {
+                    void* b = SeatObjFromIds(it->second.obj);
+                    if (b != 0 && SeatCandidateLists(b, c, cp, &type)) obj = b;
+                }
+                if (obj == 0) obj = SeatFindListing(c, cp, &type);
+                if (obj == 0)
+                {   // review fold 5: a miss at the spot of the last miss is not searched again for kSeatOwnerSameMissMs
+                    const bool same = it != g_seatOwn.end() && it->second.missSet && std::fabs(it->second.missPos[0] - cp[0]) < 0.25f
+                                      && std::fabs(it->second.missPos[2] - cp[2]) < 0.25f;
+                    o.missSet = true; o.missPos[0] = cp[0]; o.missPos[1] = cp[1]; o.missPos[2] = cp[2];
+                    o.waitMs = same ? kSeatOwnerSameMissMs : kSeatOwnerMissMs;
+                }
+            }
+            if (obj == 0 && !o.missSet) o.waitMs = kSeatOwnerMissMs;
+        }
+        const int seatType = (obj == 0) ? -1 : (coopstate::PoseSeatType(type) ? 1 : 0);
+        if (seatType == 0) { ++g_seatOwnerOtherType; o.waitMs = kSeatOwnerMissMs; }
+        if (obj != 0 && ObjectHandIds(obj, o.obj) != 0) o.objSet = true;   // review fold 5: kept whatever its type
+        if (coopstate::PoseUsingSendable(ins, still, job, seatType, obj != 0 ? 1 : 0) && o.objSet
+            && ObjectPositionKey(obj, o.key, (int)sizeof(o.key), 0, 3, 1) != 0)   // countIt 3, as PoseBedKeyFromHand
+        {
+            if (LayoutOuterKey(obj, o.outer, (int)sizeof(o.outer)) == 0) o.outer[0] = 0;
+            o.have = true;
+        }
+        g_seatOwn[uid] = o;
+        it = g_seatOwn.find(uid);
+    }
+    if (it == g_seatOwn.end() || !it->second.have) return 0;
+    _snprintf_s(key, (size_t)keyCap, _TRUNCATE, "%s", it->second.key);
+    _snprintf_s(outer, (size_t)outerCap, _TRUNCATE, "%s", it->second.outer);
+    return 1;
+}
+
+// COPY: the owed erases made now - only while the AI worker is idle (the set is its too). An object no longer resolving took its set
+// with it: dropped. MAIN THREAD.
+void SeatOwedDrain()
+{
+    if (g_seatOwed.empty() || AiWorkerBusyNow() != 0) return;
+    for (size_t i = 0; i < g_seatOwed.size(); ++i)
+    {
+        void* b = SeatObjFromIds(g_seatOwed[i].obj);
+        void* use = (b != 0) ? SeatUseablePod(b) : 0;
+        if (use == 0) continue;
+        const long long n = FarmSeatErase(use, g_seatOwed[i].hand);
+        if (n < 0) ++g_seatFault; else if (n > 0) ++g_seatErased;
+    }
+    g_seatOwed.clear();
+}
+
+// COPY: the erase of the hand saved at the take is owed (made when the AI worker is idle; an absent hand erases nothing).
+static void SeatOweErase(const PoseSeat& st)
+{
+    if (g_seatOwed.size() >= kSeatOwedCap) { ++g_seatOwedDropped; g_seatOwed.erase(g_seatOwed.begin()); }
+    SeatOwed o;
+    std::memcpy(o.obj, st.obj, sizeof(o.obj));
+    std::memcpy(o.hand, st.hand, sizeof(o.hand));
+    g_seatOwed.push_back(o);
+}
+
+// COPY: the hold on w's seat ends; the erase is owed (made now when the AI worker is idle). MAIN THREAD.
+void PoseSeatRelease(unsigned int uid, PoseWant& w, const char* why)
+{
+    SeatWorkerHoldClear(uid);   // T-578 attempt 2: the worker seat hold ends with every release road (held or not: only our table)
+    if (!w.seat.held) return;
+    w.seat.held = false;
+    SeatOweErase(w.seat);
+    ++g_seatReleased;
+    SeatLog("released uid=" + S((long long)uid) + " key='" + std::string(w.seat.key) + "' (" + why + ")");
+    SeatOwedDrain();
+}
+
+// COPY, MAIN THREAD (PoseApplyTick, kind 4, the copy standing on its own): find the seat, register the copy with the engine's own
+// tryOperate, and hold it there each frame as the job's tick holds its user. Unresolved or not a seat: the animation alone, as before.
+void PoseSeatStep(unsigned int uid, ::Character* c, PoseWant& w, DWORD now)
+{
+    PoseSeat& st = w.seat;
+    if (st.held)
+    {
+        void* b = SeatObjFromIds(st.obj);
+        void* use = (b != 0) ? SeatUseablePod(b) : 0;
+        int chk = coopstate::kSeatKeep;
+        if (use == 0) chk = coopstate::SeatHeldCheck(false, -1, -1, -1);
+        else if (now - st.at >= kPoseBedRetryMs)   // once a second: the same copy, still the seat's user? (read with the AI worker idle)
+        {
+            unsigned char hn[0x20];
+            const int sameHand = (SeatHandPod(c, hn) == 0) ? -1 : (std::memcmp(hn + 8, st.hand + 8, 0x14) == 0 ? 1 : 0);
+            const int ai = AiWorkerBusyNow();
+            int t = -1, listed = -1, room = -1;
+            void* u2 = 0;
+            if (ai == 0 && sameHand == 1 && BdUseableSeatRead(b, c, &t, &listed, &room, &u2) != 1) listed = -1;
+            chk = coopstate::SeatHeldCheck(true, sameHand, listed, ai);
+            if (chk != coopstate::kSeatCheckLater) st.at = now | 1u;
+        }
+        if (chk == coopstate::kSeatLostEraseOld)
+        {   // review fold 1: the saved hand's erase is owed on every lost road (a copy rebuilt under this uid left its old hand there)
+            st.held = false;
+            SeatWorkerHoldClear(uid);   // T-578 attempt 2: the worker seat hold ends on the lost road too
+            SeatOweErase(st);
+            ++g_seatLost;
+            SeatLog("lost uid=" + S((long long)uid) + " key='" + std::string(st.key) + "' ("
+                    + (use == 0 ? "the seat no longer resolves here" : "the seat no longer lists this copy, or the copy was rebuilt") + "; the old hand's erase owed)");
+            SeatOwedDrain();
+            return;
+        }
+        float sp[3] = { 0.0f, 0.0f, 0.0f };
+        int sf = 0;
+        const int r = SeatHoldPod(c, use, sp, &sf);
+        SeatWorkerFollow(uid, c, r, sp, sf);   // T-578 attempt 2: the AI worker repeats this hold inside the copy's threadedUpdate
+        if (r == 1) { ++g_seatHoldFrames; w.held = true; }
+        else if (r < 0) ++g_seatFault;
+        return;
+    }
+    if (st.at != 0 && now - st.at < kPoseBedRetryMs) return;
+    const int ai = AiWorkerBusyNow();
+    if (ai != 0) return;   // review fold 4: the set is read (and changed) only while the AI worker is idle - tried next frame
+    st.at = now | 1u;
+    const float d = PuppetWindowDriftNow(uid);
+    if (!(d >= 0.0f && d <= kSeatApproachDist)) return;   // the movement drive walks it nearer first
+    void* obj = PoseBedByCachedHand(w);
+    if (obj == 0) obj = ObjectByPositionKeyHeldMiss(w.pw.bedKey);
+    if (obj == 0) obj = PoseBedViaLayout(uid, w);
+    if (obj == 0) ObjectByPositionKeyMissSay();
+    int type = -1, listed = -1, room = -1;
+    void* use = 0;
+    if (obj != 0 && BdUseableSeatRead(obj, c, &type, &listed, &room, &use) < 0) ++g_seatFault;
+    if (obj != 0 && use != 0 && !st.resolvedCounted) { st.resolvedCounted = true; ++g_seatResolved; }
+    const int seatType = (use == 0 || type < 0) ? -1 : (coopstate::PoseSeatType(type) ? 1 : 0);
+    const int refuses = (use != 0 && seatType == 1 && listed == 0) ? SeatRefusesPod(use) : 0;
+    int act = coopstate::SeatDecide(obj != 0 && use != 0, seatType, listed, ai, room, refuses);
+    unsigned int ids[5];
+    unsigned char hd[0x20];
+    if (act == coopstate::kSeatTake || act == coopstate::kSeatHold)
+    {   // review fold 2: what the release erases with is read BEFORE the take - a hold that could not be released is never begun
+        const bool idsRead = ObjectHandIds(obj, ids) != 0;
+        const bool handRead = SeatHandPod(c, hd) != 0;
+        if (!coopstate::SeatTakeReady(idsRead, handRead)) { ++g_seatFault; return; }
+    }
+    if (act == coopstate::kSeatTake)
+    {
+        const int r = SeatTakePod(use, c);
+        if (r < 0) { ++g_seatFault; return; }
+        act = (r == 1) ? coopstate::kSeatHold : coopstate::kSeatFull;
+        if (r == 1 && SeatSheathePod(c) < 0) ++g_seatFault;   // review fold 9: the job's start sheathes the user's weapon after the take
+    }
+    if (act == coopstate::kSeatRefused)
+    {
+        if (!st.refusedCounted) { st.refusedCounted = true; ++g_seatRefused; SeatLog("refused uid=" + S((long long)uid) + " key='" + std::string(w.pw.bedKey) + "' (the seat takes no user now: vt+0x4E8; the copy stands)"); }
+        return;
+    }
+    if (act == coopstate::kSeatUnresolved)
+    {
+        if (!st.unresolvedCounted) { st.unresolvedCounted = true; ++g_seatUnresolved; SeatLog("unresolved uid=" + S((long long)uid) + " key='" + std::string(w.pw.bedKey) + "' outer='" + std::string(w.pw.outerKey) + "' (the animation alone)"); }
+        return;
+    }
+    if (act == coopstate::kSeatNotSeat)
+    {
+        if (!st.notSeatCounted) { st.notSeatCounted = true; ++g_seatNotSeat; SeatLog("not a seat uid=" + S((long long)uid) + " key='" + std::string(w.pw.bedKey) + "' type=" + S((long long)type)); }
+        return;
+    }
+    if (act == coopstate::kSeatFull)
+    {
+        if (!st.fullCounted) { st.fullCounted = true; ++g_seatFull; SeatLog("full uid=" + S((long long)uid) + " key='" + std::string(w.pw.bedKey) + "' (the copy stands)"); }
+        return;
+    }
+    if (act != coopstate::kSeatHold) return;   // kSeatWait: tried again a second later
+    std::memcpy(st.obj, ids, sizeof(st.obj));
+    std::memcpy(st.hand, hd, sizeof(st.hand));
+    _snprintf_s(st.key, sizeof(st.key), _TRUNCATE, "%s", w.pw.bedKey);
+    st.held = true;
+    ++g_seatHeld;
+    SeatLog("held uid=" + S((long long)uid) + " key='" + std::string(st.key) + "' type=" + S((long long)type) + (listed == 1 ? " (already listed)" : " (taken)"));
+    float sp[3] = { 0.0f, 0.0f, 0.0f };
+    int sf = 0;
+    const int r = SeatHoldPod(c, use, sp, &sf);
+    SeatWorkerFollow(uid, c, r, sp, sf);   // T-578 attempt 2: the AI worker repeats this hold inside the copy's threadedUpdate
+    if (r == 1) { ++g_seatHoldFrames; w.held = true; } else if (r < 0) ++g_seatFault;
+}
+
+std::string PoseSeatReportToken()
+{
+    return " seat[usingSent,resolved,held,full,unresolved,released]=" + S(g_seatUsingSent) + "," + S(g_seatResolved) + "," + S(g_seatHeld)
+         + "," + S(g_seatFull) + "," + S(g_seatUnresolved) + "," + S(g_seatReleased)
+         + " seatMore[endSent,ownerOtherType,ownerReadFault,notSeat,erased,lost,fault,holdFrames,snapGated,owed,owedDropped,refused,bodyReleased]="
+         + S(g_seatUsingEndSent) + "," + S(g_seatOwnerOtherType) + "," + S(g_seatOwnerReadFault) + "," + S(g_seatNotSeat) + ","
+         + S(g_seatErased) + "," + S(g_seatLost) + "," + S(g_seatFault) + "," + S(g_seatHoldFrames) + "," + S(g_seatSnapGated) + ","
+         + S((long long)g_seatOwed.size()) + "," + S(g_seatOwedDropped) + "," + S(g_seatRefused) + "," + S(g_seatBodyReleased)
+         + SeatWorkerToken();   // T-578 attempt 2: the worker seat hold's counters
+}
+
+bool PoseSeatHoldsCopy(unsigned int uid)
+{
+    if (g_poseWant.empty()) return false;
+    std::map<unsigned int, PoseWant>::const_iterator it = g_poseWant.find(uid);
+    return it != g_poseWant.end() && it->second.seat.held;
+}
+void PoseSeatNoteSnapGated() { ++g_seatSnapGated; }
+
 void PoseWatchTick()
 {
     PoseLayerOutsideCheck();   // T-307
@@ -10574,7 +11778,7 @@ void PoseWatchTick()
         ::Character* c = 0;
         if (!MirrorSlot(i, &uid, &c)) continue;
         std::map<unsigned int, PoseOwn>::iterator it = g_poseOwn.find(uid);
-        if (!net::IsUidMine(uid)) { if (it != g_poseOwn.end()) g_poseOwn.erase(it); g_poseLayerCand.erase(uid); g_poseLayerNotAllowedLast.erase(uid); continue; }
+        if (!net::IsUidMine(uid)) { if (it != g_poseOwn.end()) g_poseOwn.erase(it); g_poseLayerCand.erase(uid); g_poseLayerNotAllowedLast.erase(uid); g_poseLayerRefusedSaid.erase(uid); g_seatOwn.erase(uid); continue; }
         if (!PlausibleObject(c)) continue;
         int ins = 0, actLong = 0, stumble = 0, looped = 0;
         float speed = 0.0f;
@@ -10615,6 +11819,11 @@ void PoseWatchTick()
             { pw.bedKey[0] = 0; pw.outerKey[0] = 0; if (ins == 2) PoseOwnCageNoKeyNote(uid); }
             if (pw.bedKey[0] != 0) pw.kind = (ins == 2) ? coopstate::kPoseCage : coopstate::kPoseBed;
         }
+        // T-578 SEATS: an own character its operate job holds on a seat (the seat's user list names it) sends kind 4 with the seat's
+        // keys; the action below still carries the animation
+        if (PoseUsingOwnerRead(uid, c, ins, speed < kPoseOwnerStillSpeed, &layerBusy, pw.bedKey, (int)sizeof(pw.bedKey),
+                               pw.outerKey, (int)sizeof(pw.outerKey)) == 1)
+            pw.kind = coopstate::kPoseUsing;
         if (ins != 2 && actOk)   // arrest2: a caged character sends its cage (kPoseCage above), never an action
         {
             std::memcpy(pw.action, act, sizeof(pw.action));
@@ -10672,15 +11881,17 @@ void PoseWatchTick()
         if (StatePush(uid))   // like prone/dead (F140): at once, not on the round-robin
         {
             ++g_poseSent;
+            if (pw.kind == coopstate::kPoseUsing) ++g_seatUsingSent;   // T-578 SEATS
+            else if (was.kind == coopstate::kPoseUsing) ++g_seatUsingEndSent;
             if (fromLayer && pw.action[0] != 0)   // T-307
             {
                 ++g_poseFromLayer;
-                if (g_poseLayerLogged < kPoseLayerLogLimit)
+                if (const int sw_qd = QuietLogDecide(&s_rlPoseLayerLogged, "[POSE] layer send", (unsigned long long)(uid), SW_UIDKEY))
                 {
                     ++g_poseLayerLogged;
                     char srv[24];
                     _snprintf_s(srv, sizeof(srv), _TRUNCATE, "0x%X", layerStartRva);
-                    DebugLog("[POSE] layer send #" + S(g_poseLayerLogged) + " uid=" + S((long long)uid) + " action='"
+                    RateLogOut(sw_qd, "[POSE] layer send #" + S(g_poseLayerLogged) + " uid=" + S((long long)uid) + " action='"
                              + std::string(pw.action) + "' started by "
                              + (layerStartKind == poselayer::kCallerUnknown ? std::string("unknown caller rva ") + srv
                                 : layerStartKind == poselayer::kCallerTask ? std::string("task rva ") + srv
@@ -10692,13 +11903,13 @@ void PoseWatchTick()
                     ++g_poseLayerAllowedUnknown;
                     char urv[24];
                     _snprintf_s(urv, sizeof(urv), _TRUNCATE, "0x%X", layerStartRva);
-                    if (g_poseLayerAllowedUnknownLogged < kPoseLayerAllowedUnknownLogLimit
-                        && g_poseLayerAllowedUnknownSeen.insert(std::string(pw.action) + "|" + urv).second)
+                    int sw_qe19 = kLogGateDrop;   /* T-1546 e: a held line reaches the recent-lines record */
+                    if ((sw_qe19 = QuietLogDecide(&s_rlPoseLayerAllowedUnknownLogged, "[POSE] layer send allowed", (unsigned long long)(uid), SW_UIDKEY)) != kLogGateDrop)   /* T-1546 g: no whole-run set - the limiter per character decides */
                     {
                         ++g_poseLayerAllowedUnknownLogged;
-                        DebugLog("[POSE] layer send allowed unknown #" + S(g_poseLayerAllowedUnknownLogged) + " uid=" + S((long long)uid)
+                        RateLogOut(sw_qe19, "[POSE] layer send allowed unknown #" + S(g_poseLayerAllowedUnknownLogged) + " uid=" + S((long long)uid)
                                  + " action='" + std::string(pw.action) + "' caller rva " + urv
-                                 + " (game code not on the refuse list: sent; one line per name and caller)");
+                                 + " (game code not on the refuse list: sent; about 5 full lines a minute per character, the rest counted)");
                     }
                 }
             }
@@ -10734,11 +11945,13 @@ void NotePoseWant(unsigned int uid, const coopstate::PoseWire& pose, unsigned in
     w.bedMiss = false; w.bedMissCounted = false; w.refusedNow = false; w.bedAt = 0;
     PoseWantResetBed(w);   /* BED1: a changed want (another bed, another outer building) walks afresh */
     w.toolBad[0] = 0;      /* T-890 WORK TOOL: a changed want tries its tool afresh */
+    w.seat.resolvedCounted = false; w.seat.fullCounted = false; w.seat.unresolvedCounted = false; w.seat.notSeatCounted = false; w.seat.refusedCounted = false;   /* T-578 SEATS: counted once per want; the hold itself is released in PoseApplyTick */
 }
 
 void PoseApplyTick()
 {
     if (!g_poseToolLeft.empty() && !EngineWritesBlocked()) PoseToolLeftTick();   // T-890 WORK TOOL: tools on copies that stopped resolving
+    if (!g_seatOwed.empty() && !EngineWritesBlocked()) SeatOwedDrain();   // T-578 SEATS: erases owed while the AI worker ran
     if (g_poseWant.empty()) return;
     if (EngineWritesBlocked()) return;
     if (kSetBedModeRva == 0 || kPlayActionByNameRva == 0 || kStopActionRva == 0) return;
@@ -10754,12 +11967,13 @@ void PoseApplyTick()
         const unsigned int uid = it->first;
         PoseWant& w = it->second;
         ::Character* c = FindSpawned(uid);
-        if (c == 0 || !PlausibleObject(c)) { PoseToolLeave(uid, w); PrisonForgetCopy(uid); g_poseWant.erase(it++); continue; }
+        if (c == 0 || !PlausibleObject(c)) { PoseSeatRelease(uid, w, "the copy is gone"); PoseToolLeave(uid, w); PrisonForgetCopy(uid); g_poseWant.erase(it++); continue; }
         // The wish was authorised when its STATE arrived; a handoff since may have made us the owner - then the
         // engine runs the character and nothing here touches it.
         // POSE-b item 4: what we applied is undone first - from here the engine (or the new owner's STATE) runs it.
         if (net::IsUidMine(uid) || !net::RemoteMayWriteStill(uid, w.peer))
         {
+            PoseSeatRelease(uid, w, "the copy changed hands");   // T-578 SEATS
             PoseToolOff(uid, c, w, "the copy changed hands");   // T-890 WORK TOOL
             if (w.applied != 0) { PoseUndo(c, w, false); ++g_poseUndoneHandoff; }
             PrisonForgetCopy(uid);   // review-arrest3 M1
@@ -10768,16 +11982,22 @@ void PoseApplyTick()
         // POSE-b item 6: STATE is unordered and unreliable; a pose no STATE re-confirmed for 10 s is undone and dropped.
         if (now - w.confirmedAt >= kPoseConfirmMs)
         {
+            PoseSeatRelease(uid, w, "the pose expired");   // T-578 SEATS
             PoseToolOff(uid, c, w, "the pose expired");   // T-890 WORK TOOL
             if (w.applied != 0) PoseUndo(c, w, false);
             ++g_poseExpired;
             g_poseWant.erase(it++); continue;
         }
 
+        // T-578 SEATS: the owner's pose is no longer that seat - out of the seat's user list, the hold dropped
+        if (coopstate::SeatReleaseDue(w.seat.held, w.pw.kind, std::strcmp(w.seat.key, w.pw.bedKey) == 0))
+            PoseSeatRelease(uid, w, w.pw.kind == coopstate::kPoseUsing ? "the owner's seat changed" : "the owner stood up");
         if (w.pw.kind == coopstate::kPoseNone)
         {
             PoseToolOff(uid, c, w, "the owner's pose ended");   // T-890 WORK TOOL
-            if (w.applied != 0) { PoseUndo(c, w); ++g_poseCleared; }
+            // T-1498 (F2208 / F2209): while this game's cage ask for the copy is open (its own guard caged it and the owner has not yet
+            // answered), an owner word without the cage does not take it out - only the owner's REFUSED or its cage word ends the ask
+            if (w.applied != 0) { PoseUndo(c, w, g_cageAsk.find(uid) == g_cageAsk.end()); ++g_poseCleared; }
             g_releaseHold.erase(uid);   // arrest3
             g_poseWant.erase(it++); continue;
         }
@@ -10793,16 +12013,22 @@ void PoseApplyTick()
         }
         if (w.applied == 3)   // arrest2: the owner left its cage (the want changed) - out of the cage first
         {
-            if (PoseInSomethingPod(c) == 2) PrisonQueueOp(uid, false, 0, false);   // at the safe point
+            if (PoseInSomethingPod(c) == 2 && g_cageAsk.find(uid) == g_cageAsk.end()) PrisonQueueOp(uid, false, 0, false);   // at the safe point; T-1498: never while this game's cage ask is open
             w.applied = 0;
             g_releaseHold.erase(uid);   // arrest3: the owner's cage ended - no hold any more
         }
         // A bed takes a knocked-out body too: Task_PutInSomething's bed branch puts the limp body in (setBedMode, then the
         // spot and a teleport), as its cage branch cages it. So a ragdoll waits only for the other poses, never for a bed.
         const bool rag = RagdollActive(c);
+        {   // T-578 review fold 6: a seated copy carried, knocked out (a ragdoll) or dead leaves its seat now
+            const bool carried = BeingCarried(c), dead = c->hasDied();
+            if (coopstate::SeatReleaseOnBody(w.seat.held, carried, rag, dead))
+            { PoseSeatRelease(uid, w, carried ? "the copy is carried" : dead ? "the copy died" : "the copy is limp"); ++g_seatBodyReleased; }
+        }
         if (BeingCarried(c) || (rag && w.pw.kind != coopstate::kPoseBed) || c->hasDied()) { ++it; continue; }
 
-        bool wantAction = (w.pw.kind == coopstate::kPoseAction);
+        bool wantAction = (w.pw.kind == coopstate::kPoseAction || w.pw.kind == coopstate::kPoseUsing);   // T-578: a seat plays its animation too
+        if (w.pw.kind == coopstate::kPoseUsing) PoseSeatStep(uid, c, w, now);   // T-578 SEATS: the engine's own seat, held as the job holds it
         if (w.pw.kind == coopstate::kPoseBed)
         {
             if (w.applied == 1 && !w.bedMiss)   // the bed pose plays only while no action is set
@@ -10879,7 +12105,7 @@ void PoseApplyTick()
         // POSE-b item 2: an action pose is taken only once the copy stands within kPoseApproachDist (horizontal) of the
         // owner's streamed spot; until then it is not held, so the movement drive (push / path) walks it there. The bed's
         // own fallback action and a pose already playing are not gated.
-        if (wantAction && w.pw.kind == coopstate::kPoseAction && w.applied != 1)
+        if (wantAction && (w.pw.kind == coopstate::kPoseAction || (w.pw.kind == coopstate::kPoseUsing && !w.seat.held)) && w.applied != 1)
         {
             const float d = PuppetWindowDriftNow(uid);
             if (!(d >= 0.0f && d <= kPoseApproachDist))
@@ -11004,6 +12230,7 @@ std::string PoseReportToken()
          + " poseBedLayoutMiss=" + S(g_poseBedLayoutMiss)
          + " poseAppliedCage=" + S(g_poseAppliedCage) + " poseCageHeld=" + S(g_poseCageHeld)   // arrest2
          + " poseHeldAfterUpdate=" + S(g_poseHeldAfterUpdate) + " poseFacingApplied=" + S(g_poseFacingApplied)   /* T-890 */
+         + PoseSeatReportToken()   /* T-578 SEATS */
          + " poseFromLayer=" + S(g_poseFromLayer) + " poseLayerBusySkip=" + S(g_poseLayerBusySkip)
          + " poseLayerFaults=" + S(g_poseLayerFaults)   /* T-307 */
          + " poseLayerNotAllowed=" + S(g_poseLayerNotAllowed)   /* T-307 review */
@@ -11157,7 +12384,6 @@ const DWORD kPrisonRetryMs    = 1000;
 const size_t kUseableIsFreeSlotSlot = 0x4F0 / 8;   // UseableStuff vt+0x4F0 (save1 answer 2; prototype per the arrest2 read)
 const size_t kUseableDoorLockOff    = 0x438;       // UseableStuff -> DoorLock* (access1 answer 7)
 const size_t kDoorLockLockedOff     = 0x20;        // DoorLock : locked byte
-const long long kPrisonLogLimit = 16;
 
 typedef bool (*UseableIsFreeSlotFn)(void* useable, const void* whoHand);   // arrest2 read 2: the character's hand (+0x58)
 typedef void* (*GetBountyFactionFn)(void* bountyManager, void* enforcer);      // 0x851140 (crime4 answers)
@@ -11404,9 +12630,10 @@ int PrisonLockPod(void* cage) { return PrisonLockSetPod(cage, 1); }
 
 void PrisonLog(const std::string& line)
 {
-    if (g_prisonLogged >= kPrisonLogLimit) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlPrisonLogged, "[ARREST]", 0, 0)) == kLogGateDrop) return;
     ++g_prisonLogged;
-    DebugLog("[ARREST] " + line);
+    RateLogOut(sw_qd, "[ARREST] " + line);
 }
 
 // Rescuer's side, every 10th frame per copy: a copy this game's engine put in a bed straight after carrying it is reported to
@@ -11596,8 +12823,8 @@ void CageAskTick(unsigned int uid)
         if (!net::SendPrison(a->second.m)) return;   // the link is down: the next scan tries again
         const int states = a->second.states;
         ++a->second.sends; a->second.states = 0; ++g_cageAskResent;
-        if (++g_cageAskLogged <= 20)
-            DebugLog("[PRISON] cage ask uid=" + S((long long)uid) + " sent again (send " + S((long long)a->second.sends) + "): the owner's last "
+        if (const int sw_qd = (++g_cageAskLogged, QuietLogDecide(&s_rlCageAskLogged, "[PRISON] cage ask uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[PRISON] cage ask uid=" + S((long long)uid) + " sent again (send " + S((long long)a->second.sends) + "): the owner's last "
                      + S((long long)states) + " STATEs did not show it caged");
         return;
     }
@@ -11606,8 +12833,8 @@ void CageAskTick(unsigned int uid)
     // it out and the next scans send nothing more)
     const int sends = a->second.sends;
     g_cageAsk.erase(a); ++g_cageAskGaveUp;
-    if (++g_cageAskLogged <= 20)
-        DebugLog("[PRISON] cage ask uid=" + S((long long)uid) + " given up after " + S((long long)sends)
+    if (const int sw_qd = (++g_cageAskLogged, QuietLogDecide(&s_rlCageAskLogged, "[PRISON] cage ask uid", (unsigned long long)(uid), SW_UIDKEY)))
+        RateLogOut(sw_qd, "[PRISON] cage ask uid=" + S((long long)uid) + " given up after " + S((long long)sends)
                  + " sends: the owner never confirmed nor refused: the copy stays caged here");
 }
 
@@ -12334,8 +13561,7 @@ std::set<const void*> g_orphanCarrierTried, g_orphanBedTried, g_orphanOwnDropTri
 std::set<const void*> g_orphanCageQueued, g_orphanCageTried;
 struct OrphanCageOutEntry { ::Character* c; long gen; };   /* gen: the world load it was queued in (StoreWorldGenNow) */
 std::vector<OrphanCageOutEntry> g_orphanCageOut;
-long long g_orphanCagedDupRemoved = 0, g_orphanCageOutCalled = 0, g_orphanCageOutFailed = 0, g_orphanCagedDupLines = 0, g_orphanCageOutStale = 0;
-const long long kOrphanCagedDupLineCap = 60;
+long long g_orphanCagedDupRemoved = 0, g_orphanCageOutCalled = 0, g_orphanCageOutFailed = 0, g_orphanCageOutStale = 0;
 /* one registered copy justifies at most one caged body: body -> its copy's uid, and every copy already paired (kept for the world, also
    after its body is removed). g_orphanPairRefusedSeen: caged bodies whose only matching copies were paired with others (counted once each) */
 std::map<const void*, unsigned int> g_orphanPairBody;
@@ -12381,13 +13607,12 @@ void OrphanUnpair(::Character* c)
 struct OrphanEmptiedAt { int havePos; float x, z; void* platoon; std::vector<const void*> gone; OrphanEmptiedAt() : havePos(0), x(0.0f), z(0.0f), platoon(0) {} };   /* platoon: the squad read from a body before its destroy */
 long g_orphanGen = -1;
 DWORD g_orphanLastMs = 0;
-long long g_orphanRemoved = 0, g_orphanSkipped = 0, g_orphanFaulted = 0, g_orphanQueued = 0, g_orphanLines = 0;
+long long g_orphanRemoved = 0, g_orphanSkipped = 0, g_orphanFaulted = 0, g_orphanQueued = 0;
 long long g_orphanSkipWhy[coopor::kWhyCount] = { 0 };
 struct OrphanAgg { std::string faction; int sx, sy, slot; long long n; DWORD t0; unsigned long notedMs; };
 std::map<const void*, OrphanAgg> g_orphanAgg;
 const float kOrphanFightR = 300.0f;        /* ~30 m (runners cover 45-85 units/s) */
 const size_t kOrphanQueueCap = 4096;
-const long long kOrphanLineCap = 60;
 const float kOrphanNearR = 100.0f;        /* review-orphan1 HIGH: talking, trading, looting need adjacency */
 const DWORD kOrphanNoteGapMs = 1000;      /* a gap longer than this between two notes restarts the continuous-noted clock */
 struct OrphanNoteT { DWORD first, last; };
@@ -12470,14 +13695,11 @@ void OrphanFlush(bool all)
     for (std::map<const void*, OrphanAgg>::iterator it = g_orphanAgg.begin(); it != g_orphanAgg.end(); )
     {
         if (!all && now - it->second.t0 < 3000) { ++it; continue; }
-        if (g_orphanLines < kOrphanLineCap)
         {
-            ++g_orphanLines;
-            DebugLog("[ORPHAN] removed " + S(it->second.n) + " people of '" + it->second.faction + "' in " + S((long long)it->second.sx) + ","
+            static swlogbudget::Gate s_qOrphan;   /* each faction's removal lines: about 5 a minute */
+            SW_RATELOG(s_qOrphan, "[ORPHAN] removed", swlogbudget::KeyOf(it->second.faction.c_str()), it->second.faction.c_str(), "[ORPHAN] removed " + S(it->second.n) + " people of '" + it->second.faction + "' in " + S((long long)it->second.sx) + ","
                      + S((long long)it->second.sy) + ": unregistered in an area slot " + S((long long)it->second.slot)
                      + " holds (noted " + S((long long)(it->second.notedMs / 1000)) + "s) - the holder's world wins (decision 37)");
-            if (g_orphanLines == kOrphanLineCap)
-                DebugLog("[ORPHAN] line cap reached (" + S(kOrphanLineCap) + ") - further squads are counted on the [P033] REPORT orphan[] token only");
         }
         g_orphanAgg.erase(it++);
     }
@@ -12716,7 +13938,7 @@ void OrphanPurgeTick(long worldGen)
             void* hintPlatoon = 0;   /* its squad, read while it exists: the squad may be asleep once its last person is gone */
             { SquadView hv; if (ReadSquadOf(c, &hv) == 1 && PlausibleObject(hv.platoon)) hintPlatoon = hv.platoon; }
             std::string bodyName("?"), bodySquad("?");
-            if (letOut != 0 && g_orphanCagedDupLines < kOrphanCagedDupLineCap)   /* read before the destroy, for its one line */
+            if (letOut != 0)   /* read before the destroy, for its line */
             {
                 GameData* bgd = OrphanDataPod(c);
                 if (PlausibleObject(bgd)) bodyName = bgd->name;
@@ -12747,15 +13969,12 @@ void OrphanPurgeTick(long worldGen)
                 if (letOut != 0)
                 {
                     ++g_orphanCagedDupRemoved;
-                    if (g_orphanCagedDupLines < kOrphanCagedDupLineCap)
                     {
-                        ++g_orphanCagedDupLines;
-                        DebugLog("[ORPHAN] removed a caged duplicate '" + bodyName + "' of '" + fname + "' (squad '" + bodySquad + "') in " + S((long long)sec.x) + ","
+                        static swlogbudget::Gate s_qOrphanDup;   /* each registered copy's duplicate lines: about 5 a minute */
+                        SW_RATELOG(s_qOrphanDup, "[ORPHAN] removed a caged duplicate", (unsigned long long)dupUid, SW_UIDKEY, "[ORPHAN] removed a caged duplicate '" + bodyName + "' of '" + fname + "' (squad '" + bodySquad + "') in " + S((long long)sec.x) + ","
                                  + S((long long)sec.y) + ": no uid here, and the other game's registered copy uid=" + S(dupUid) + " stands within "
                                  + S((long long)coopor::kDupCopyR) + " units with the same template and faction - let out of its cage (" + OrphanSeatsText((const void*)c) + ") the engine's own way first"
                                  + " (orphanCagedDup removed=" + S(g_orphanCagedDupRemoved) + ")");
-                        if (g_orphanCagedDupLines == kOrphanCagedDupLineCap)
-                            DebugLog("[ORPHAN] caged-duplicate line cap reached (" + S(kOrphanCagedDupLineCap) + ") - further ones are counted on the [P033] REPORT orphanCagedDup[] token only");
                     }
                 }
                 g_orphanCageSeats.erase((const void*)c);
@@ -14046,8 +15265,8 @@ void TreatTick()
         if (ask == cooptreat::kTreatAskGiveUp)   // the owner's word stands: its next STATE writes the copy
         {
             t.pend = false; ++g_treatHoldExpired; ++g_treatAskGaveUp;
-            if (++g_treatAskLogged <= 12)
-                DebugLog("[HEAL] TREAT uid=" + S((long long)uid) + " given up after " + S((long long)t.sends) + " sends: the owner's STATE never carried it");
+            if (const int sw_qd = (++g_treatAskLogged, QuietLogDecide(&s_rlTreatAskLogged, "[HEAL] TREAT uid", (unsigned long long)(uid), SW_UIDKEY)))
+                RateLogOut(sw_qd, "[HEAL] TREAT uid=" + S((long long)uid) + " given up after " + S((long long)t.sends) + " sends: the owner's STATE never carried it");
         }
         MedicalSystem* med = (MedicalSystem*)((char*)c + 0x458);
         if (!PlausiblePtr(med) || med->countBodyParts() != t.n || t.n <= 0) continue;
@@ -14129,10 +15348,10 @@ void TreatTick()
         }
         // a send of hook-only parts alone starts no hold; a running hold goes on as it was
         if (held) { t.pend = true; t.pendStates = 0; t.sends = 1; }
-        if (g_treatLoggedOut < 12)
+        if (const int sw_qd = QuietLogDecide(&s_rlTreatLoggedOut, "[HEAL] -", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_treatLoggedOut;
-            DebugLog("[HEAL] -> TREAT uid=" + S((long long)uid) + " parts=" + S((long long)t.n) + " raised=" + S((long long)raisedParts)
+            RateLogOut(sw_qd, "[HEAL] -> TREAT uid=" + S((long long)uid) + " parts=" + S((long long)t.n) + " raised=" + S((long long)raisedParts)
                      + " largest=" + TreatAmt(largest) + " hook=" + S((long long)(hookWon ? 1 : 0))
                      + " - a medic here treated this copy; its owner is asked to apply the treatment");
         }
@@ -14161,10 +15380,10 @@ void ApplyRemoteTreat(const cooptreat::TreatMsg& m, unsigned int fromPeer)
     }
     if (!changed) { ++g_treatNoChange; StatePush(m.uid); return; }   // a STATE anyway: the medic's game confirms on it
     ++g_treatApplied;
-    if (g_treatLoggedIn < 12)
+    if (const int sw_qd = QuietLogDecide(&s_rlTreatLoggedIn, "[HEAL]", (unsigned long long)(m.uid), SW_UIDKEY))
     {
         ++g_treatLoggedIn;
-        DebugLog("[HEAL] <- TREAT uid=" + S((long long)m.uid) + " applied - the other game's medic treated this character");
+        RateLogOut(sw_qd, "[HEAL] <- TREAT uid=" + S((long long)m.uid) + " applied - the other game's medic treated this character");
     }
     StatePush(m.uid);   // the treatment reaches every copy at once, not on the round-robin
 }
@@ -14253,10 +15472,10 @@ void NameSendFor(unsigned int uid, const void* c, bool force, const char* why)
     }
     ++g_nameSent;
     g_nameLastSent[uid] = name;
-    if (g_nameSentLogged < 20)
+    if (const int sw_qd = QuietLogDecide(&s_rlNameSentLogged, "[NAME] -", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_nameSentLogged;
-        DebugLog("[NAME] -> uid=" + S((long long)uid) + " name='" + name + "' (" + why + ")");
+        RateLogOut(sw_qd, "[NAME] -> uid=" + S((long long)uid) + " name='" + name + "' (" + why + ")");
     }
 }
 
@@ -14272,10 +15491,10 @@ bool NameApplyToCopy(unsigned int uid, ::Character* c, const std::string& name, 
     if (!ok) { ++g_nameApplyFailed; ErrorLog("[NAME] setName FAULTED on the copy of uid " + S((long long)uid)); return false; }
     ++g_nameApplied;
     coop::TagsCaptionsDirty();   /* line 2 of the name tags is the character's own name: every tag is built again with the new one (any thread) */
-    if (g_nameLogged < 20)
+    if (const int sw_qd = QuietLogDecide(&s_rlNameLogged, "[NAME]", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_nameLogged;
-        DebugLog("[NAME] <- uid=" + S((long long)uid) + " name='" + name + "' (was '" + old + "')" + how);
+        RateLogOut(sw_qd, "[NAME] <- uid=" + S((long long)uid) + " name='" + name + "' (was '" + old + "')" + how);
     }
     return true;
 }
@@ -14460,9 +15679,7 @@ struct SlaveAskInRow { int from; int want; int slot; };
 std::map<unsigned int, SlaveAskInRow> g_slaveAskIn;         // OWN uid -> the latest ask received, applied at the K2 safe point
 long long g_slaveAskBy[coopslave::kAskCodeCount] = { 0 };       // sender decisions (coopslave::kAsk*)
 long long g_slaveAskOwnerBy[coopslave::kAskCodeCount] = { 0 };  // owner decisions (coopslave::kAsk* owner codes)
-std::set<unsigned long long> g_slaveAskEscLogged;   // T-1225: (uid, asker slot, from) of the escaping asks refused and logged (MAIN THREAD)
-int g_slaveAskEscLines = 0;                         // T-1225: those lines, capped at kSlaveLogCap
-std::set<unsigned long long> g_slaveAskEscNotAsked;  // T-1225: (copy uid, wanted state) of the escaping / escape-end changes not asked and logged (MAIN THREAD)
+int g_slaveAskEscLines = 0;                         // T-1225: '[SLAVE] ask REFUSED' lines built (the refilling limiter per slave decides - T-1546 g)
 long long g_slaveAskGone = 0, g_slaveAskSent = 0, g_slaveAskSendFailed = 0, g_slaveAskRepeat = 0, g_slaveAskRecv = 0;
 long long g_slaveAskRecvNotMine = 0, g_slaveAskOwnerGone = 0, g_slaveAskApplyFailed = 0;
 int g_slaveAskLogged = 0, g_slaveAskOwnerLogged = 0;
@@ -14900,7 +16117,7 @@ void SlaveSendFor(unsigned int uid, const void* c, bool force, const char* why)
     g_slaveLastSent[uid] = st;
     g_slaveLastOwner[uid] = ownerNow;
     if (g_sellSentWatchN > 0) SellNoteStateSent(uid, st, ownerNow);   /* T-478 step 5: a character sold here */
-    if (g_slaveSentLogged < 20 && (!force || st != 0))
+    if (QuietLogPass(&s_rlSlaveSentLogged, "[SLAVE] -", (unsigned long long)(uid), SW_UIDKEY) && (!force || st != 0))
     {
         ++g_slaveSentLogged;
         DebugLog("[SLAVE] -> uid=" + S((long long)uid) + " slave=" + S((long long)st) + " ownerUid=" + S((long long)ownerNow) + " (last sent " + S((long long)was) + "; " + why + ")");
@@ -14919,12 +16136,12 @@ void SlaveApplyToCopy(unsigned int uid, ::Character* c, int want)
     ::InterlockedExchange(&g_slaveApplyTid, 0);
     if (!ok) { ++g_slaveApplyFailed; ErrorLog("[SLAVE] setSlaveState FAULTED on the copy of uid " + S((long long)uid)); return; }
     ++g_slaveApplied;
-    if (g_slaveAppliedLogged < 20)
+    if (const int sw_qd = QuietLogDecide(&s_rlSlaveAppliedLogged, "[SLAVE]", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_slaveAppliedLogged;
         int now = -1;
         SlaveReadPod(sb, &now, 0);
-        DebugLog("[SLAVE] <- uid=" + S((long long)uid) + " slave=" + S((long long)want) + " (copy was " + S((long long)cur)
+        RateLogOut(sw_qd, "[SLAVE] <- uid=" + S((long long)uid) + " slave=" + S((long long)want) + " (copy was " + S((long long)cur)
                  + ", reads " + S((long long)now) + " after the setter at the K2 safe point)");
     }
 }
@@ -14994,9 +16211,10 @@ void SlaveAskDrain()
         const int runner = AreaHolderSlotTS(SectorOf(pos.x, pos.z));
         const int d = coopslave::SlaveAskSenderDecide(!net::IsUidMine(uid), false, from, want, runner, mySlot);
         if (d >= 0 && d < coopslave::kAskCodeCount) ++g_slaveAskBy[d];
-        if (d == coopslave::kAskEscaping || d == coopslave::kAskEscapeEnd)   // T-1225: the engine repeats it - one line per copy and change, kSlaveLogCap in all
+        if (d == coopslave::kAskEscaping || d == coopslave::kAskEscapeEnd)   // T-1225: the engine repeats it - T-1546 g: the refilling limiter per copy decides (no whole-run cap)
         {
-            if ((int)g_slaveAskEscNotAsked.size() < kSlaveLogCap && g_slaveAskEscNotAsked.insert(((unsigned long long)uid << 8) | (unsigned long long)(want & 0xFF)).second)
+            static swlogbudget::Gate s_rlSlaveAskEscNotAsked;
+            if (QuietLogPass(&s_rlSlaveAskEscNotAsked, "[SLAVE] ask NOT asked uid", (unsigned long long)(uid), SW_UIDKEY))
                 DebugLog("[SLAVE] ask uid=" + S((long long)uid) + " copy change " + S((long long)from) + " -> " + S((long long)want)
                          + " NOT asked: " + coopslave::SlaveAskWhy(d, false) + " (area run by slot " + S((long long)runner) + ", this game slot "
                          + S((long long)mySlot) + "; T-1225)");
@@ -15004,7 +16222,7 @@ void SlaveAskDrain()
         }
         if (d != coopslave::kAskSend)
         {
-            if (g_slaveAskLogged < 20 && d != coopslave::kAskSame && d != coopslave::kAskNotCopy)
+            if (QuietLogPass(&s_rlSlaveAskLogged, "[SLAVE] ask uid", (unsigned long long)(uid), SW_UIDKEY) && d != coopslave::kAskSame && d != coopslave::kAskNotCopy)
             {
                 ++g_slaveAskLogged;
                 DebugLog("[SLAVE] ask uid=" + S((long long)uid) + " copy change " + S((long long)from) + " -> " + S((long long)want)
@@ -15021,10 +16239,10 @@ void SlaveAskDrain()
         ++g_slaveAskSent;
         SlaveAskSentRow row = { want, now };
         g_slaveAskSentTo[uid] = row;
-        if (g_slaveAskLogged < 20)
+        if (const int sw_qd = QuietLogDecide(&s_rlSlaveAskLogged, "[SLAVE] ask -", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_slaveAskLogged;
-            DebugLog("[SLAVE] ask -> uid=" + S((long long)uid) + " copy change " + S((long long)from) + " -> " + S((long long)want)
+            RateLogOut(sw_qd, "[SLAVE] ask -> uid=" + S((long long)uid) + " copy change " + S((long long)from) + " -> " + S((long long)want)
                      + " made by this game's engine, sent to the owner (this game runs its area, slot " + S((long long)runner) + ")");
         }
     }
@@ -15059,7 +16277,8 @@ void SlaveAskApplyOwn()
         if (d == coopslave::kAskOwnerEscaping || d == coopslave::kAskOwnerEscapeEnd)   // T-1225: one line per slave, asking game and transition (kSlaveLogCap in all)
         {
             const unsigned long long key = ((unsigned long long)uid << 32) | ((unsigned long long)(a.slot & 0xFFFF) << 8) | (unsigned long long)(a.from & 0xFF);
-            if (g_slaveAskEscLines < kSlaveLogCap && g_slaveAskEscLogged.insert(key).second)
+            (void)key;   /* T-1546 g: no whole-run set of (uid, slot, from) - the limiter per slave decides */
+            if (QuietLogPass(&s_rlSlaveAskEscLines, "[SLAVE] ask REFUSED uid", (unsigned long long)(uid), SW_UIDKEY))
             {
                 ++g_slaveAskEscLines;
                 char nm[128];
@@ -15070,10 +16289,10 @@ void SlaveAskApplyOwn()
             }
             continue;
         }
-        if (g_slaveAskOwnerLogged < 20)
+        if (const int sw_qd = QuietLogDecide(&s_rlSlaveAskOwnerLogged, "[SLAVE] ask", (unsigned long long)(uid), SW_UIDKEY))
         {
             ++g_slaveAskOwnerLogged;
-            DebugLog("[SLAVE] ask <- uid=" + S((long long)uid) + " " + S((long long)a.from) + " -> " + S((long long)a.want) + " from slot "
+            RateLogOut(sw_qd, "[SLAVE] ask <- uid=" + S((long long)uid) + " " + S((long long)a.from) + " -> " + S((long long)a.want) + " from slot "
                      + S((long long)a.slot) + ": " + coopslave::SlaveAskWhy(d, true) + (d == coopslave::kAskApply ? (ok ? " - set through the engine's setter, MSG_SLAVE follows" : " - the setter FAILED") : "")
                      + " (ours was " + S((long long)cur) + ", area run by slot " + S((long long)holder) + ", reads " + S((long long)SlaveStateOfCharacter(c)) + ")");
         }
@@ -15354,6 +16573,8 @@ std::string TreatReportToken()
 // every copy. A copy found out of its cage or without its shackles keeps the owner's word and forgets what it saw here. A copy
 // that leaves a cage which stood open here and in the owner's word is a rescue (PoseApplyCage -> PrisonNoteRescuedHere): told to
 // the owner as a player's release.
+int PieceRecLockLevelOf(const std::string& key, int* level);   // build.cpp: the lock level the cage's piece record carries; 1 = known
+void PieceRecLockLayOwed(const std::string& key);               // build.cpp: that level queued to be laid on the cage again
 namespace {
 struct RestraintSide
 {
@@ -15387,12 +16608,12 @@ long long g_rsWordSent = 0, g_rsWordSendFailed = 0, g_rsWordRecv = 0, g_rsNotOwn
 long long g_rsAccepted = 0, g_rsRefused = 0, g_rsRewritten = 0, g_rsWriteFailed = 0, g_rsGone = 0, g_rsKeyMismatch = 0;
 long long g_rsOpsDropped = 0, g_rsLever = 0, g_rsLogLines = 0, g_rsDropped = 0;
 long long g_rsScans = 0, g_rsScanUsLast = 0, g_rsScanUsMax = 0;   // RestraintWatch: passes, microseconds of the last and the longest
-const long long kRestraintLogMax = 300;
 
 void RestraintLog(const std::string& line)
 {
-    if (++g_rsLogLines > kRestraintLogMax) return;
-    DebugLog("[LOCK] " + line);
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((++g_rsLogLines, (sw_qd = QuietLogDecide(&s_rlRsLogLines, "[LOCK]", 0, 0)) == kLogGateDrop)) return;
+    RateLogOut(sw_qd, "[LOCK] " + line);
 }
 const char* RestraintName(unsigned char kind) { return kind == cooprison::kPrisonShackleLock ? "shackles" : "cage"; }
 std::string LockBitsText(unsigned char f, int lv)
@@ -15520,20 +16741,32 @@ unsigned long long g_cgEventSeq = 0;   // fold 2: one number per free read and p
 int g_cgLoadEnded = 0;                 // fold 2: this world's own-record restore edge has run (StoreOwnRestorePending false, gameplay running)
 std::set<unsigned int> g_cgCagedNow;   // characters read caged since their last read out of a cage (a caging's first read is the next one)
 const size_t kCageRowsMax = 4096;
-const long long kCageLineCap = 150;
 long long g_cgSeeded = 0, g_cgWritten = 0, g_cgLaid = 0, g_cgLayQueued = 0, g_cgMarkLaid = 0, g_cgAsked = 0, g_cgQueried = 0, g_cgAskFail = 0,
           g_cgHeld = 0, g_cgArrived = 0, g_cgArrivedOlder = 0, g_cgBad = 0, g_cgTaken = 0, g_cgReqRecv = 0, g_cgReqTaken = 0,
           g_cgReqRewrite = 0, g_cgReqSeed = 0, g_cgReqNotHolder = 0, g_cgReqNone = 0, g_cgRefused = 0, g_cgConfirmed = 0,
-          g_cgSendFailed = 0, g_cgWordRetired = 0, g_cgMapSent = 0, g_cgGone = 0, g_cgFull = 0, g_cgLines = 0, g_cgEventChange = 0,
+          g_cgSendFailed = 0, g_cgWordRetired = 0, g_cgMapSent = 0, g_cgGone = 0, g_cgFull = 0, g_cgEventChange = 0,
           g_cgCagedLive = 0, g_cgAnsNotHolder = 0, g_cgAnsNone = 0, g_cgFreedOpened = 0, g_cgFwdSent = 0, g_cgReqStale = 0, g_cgAnsTaken = 0, g_cgAnsStale = 0;
 void CageLog(const std::string& t)
 {
-    if (++g_cgLines > kCageLineCap) return;
-    DebugLog("[CAGEREC] " + t);
+    static swlogbudget::Gate s_qCageRec;   /* each record's lines (the first key= in the line): about 5 a minute */
+    char kt[48];
+    const unsigned long long k = swlogbudget::KeyAfter(t.c_str(), "key=", kt, sizeof(kt));
+    SW_RATELOG(s_qCageRec, "[CAGEREC]", k, kt[0] != 0 ? kt : (const char*)0, "[CAGEREC] " + t);
 }
 cagerec::CageLock CageLockOfBits(unsigned char f, int lv)
 {
     return cagerec::CageLock((f & cooprison::kLockFlagLocked) ? 1 : 0, (f & cooprison::kLockFlagBroken) ? 1 : 0, lv);
+}
+long long g_cgPieceLevel = 0;   // cage reads whose engine level differed from the level its piece record carries (that level taken)
+// the cage's lock as its record carries it: the engine's locked and broken bytes, and the level of the cage's piece record when that
+// knows it (the owner's roll - a copy made under a stand-in faction holds its own), else the engine's (cagerec::CageLevelOfPiece)
+cagerec::CageLock CageLiveLock(const std::string& key, unsigned char f, int lv)
+{
+    int pl = 0;
+    const int known = PieceRecLockLevelOf(key, &pl);
+    const int use = cagerec::CageLevelOfPiece(lv, known, pl);
+    if (use != lv) { ++g_cgPieceLevel; PieceRecLockLayOwed(key); }   // the engine's cage still differs: its piece record's lay is owed again
+    return CageLockOfBits(f, use);
 }
 unsigned char CageBitsOfLock(const cagerec::CageLock& l)
 {
@@ -15572,7 +16805,7 @@ int CageLiveOf(const CageRow& w, cagerec::CageLock* out)
     if (c == 0 || !PlausibleObject(c)) return 0;
     std::string k, o; void* lock = 0; unsigned char f = 0; int lv = 0;
     if (RestraintRead(c, cooprison::kPrisonCageLock, &k, &o, &lock, &f, &lv) != 1 || k != w.key) return 0;
-    *out = CageLockOfBits(f, lv);
+    *out = CageLiveLock(w.key, f, lv);
     return 1;
 }
 // This game's write of the cage's record (it holds the area): kind cagerec::kCwSeed / kCwLive / kCwRequest. 1 = sent.
@@ -15661,7 +16894,7 @@ void CageRecRead(unsigned int uid, const std::string& key, unsigned char f, int 
     if (wp == 0) { if (id.empty()) ++g_cgBad; return; }
     CageRow& w = *wp;
     w.uid = uid;
-    const cagerec::CageLock live = CageLockOfBits(f, lv);
+    const cagerec::CageLock live = CageLiveLock(key, f, lv);
     const bool first = g_cgCagedNow.insert(uid).second;
     const std::map<unsigned int, unsigned long long>::const_iterator fr = g_cgSeenFree.find(uid);
     const int freeAfterLoad = (fr != g_cgSeenFree.end()) ? 1 : 0;
@@ -15716,7 +16949,7 @@ void CageChangeAtEvent(const std::string& key, unsigned char f, int lv, const st
     CageRow* wp = id.empty() ? 0 : CageRowFor(id, key);
     if (wp == 0) { ++g_cgBad; return; }
     CageRow& w = *wp;
-    const cagerec::CageLock live = CageLockOfBits(f, lv);
+    const cagerec::CageLock live = CageLiveLock(key, f, lv);
     if (w.st.pend == 0 && w.st.have != 0 && cagerec::CageLockSame(w.st.r.lock, live)) return;
     if (!(w.st.pend != 0 && cagerec::CageLockSame(w.st.pendLock, live))) cagerec::CagePendSet(w.st, live);
     else if (w.st.pendSent != 0) return;
@@ -15758,7 +16991,8 @@ std::string CageRecReportToken()
          + S(g_cgReqRecv) + "," + S(g_cgReqTaken) + "," + S(g_cgReqRewrite) + "," + S(g_cgReqSeed) + "," + S(g_cgReqNotHolder) + "," + S(g_cgReqNone) + ","
          + S(g_cgAnsNotHolder) + "," + S(g_cgAnsNone) + "," + S(g_cgRefused) + "," + S(g_cgConfirmed) + "," + S(g_cgSendFailed) + ","
          + S(g_cgWordRetired) + "," + S(g_cgMapSent) + "," + S(g_cgFwdSent) + "," + S(g_cgGone) + "," + S(g_cgBad) + "," + S(g_cgFull) + ","
-         + S(g_cgEventChange) + "," + S(g_cgCagedLive) + "," + S(g_cgFreedOpened) + "," + S(g_cgReqStale) + "," + S(g_cgAnsTaken) + "," + S(g_cgAnsStale) + "," + S((long long)g_cageRows.size());
+         + S(g_cgEventChange) + "," + S(g_cgCagedLive) + "," + S(g_cgFreedOpened) + "," + S(g_cgReqStale) + "," + S(g_cgAnsTaken) + "," + S(g_cgAnsStale) + "," + S((long long)g_cageRows.size())
+         + " cageLevelFromPiece=" + S(g_cgPieceLevel);
 }
 
 // One restraint of one character as the watch handles it. Returns RestraintRead's answer: 1 read (s.openHere is this read's),
@@ -16980,6 +18214,81 @@ int OrderListCounts(::Character* c, long long* queued, int* pending, int* standi
     int typeN = 0, jobSwitch = -1;
     return OrderListsPod(ts, queued, pending, standing, types, 0, &typeN, &jobSwitch) != 0 ? 1 : 0;
 }
+/* T-1429 (owner 1972, LOG ONLY): the standing jobs as OrderListsPod reads them (count +0x90, array +0x98, each job's TaskType at
+   *(job+0x70)+0x44), with each job's target hand - the job's +0x10, its five fields at +0x18 (type, container, containerStamp, index,
+   serial: the reads build.cpp's help-job end makes, BdHjHandPod / BdHjJobAtPod). 1 read, 0 fault. */
+static int StandingJobsPod(void* ts, int* standing, const char** jobs, int* types, unsigned int* hands, int cap, int* n)
+{
+    *n = 0;
+    __try
+    {
+        const char* o = (const char*)ts;
+        *standing = (int)*(const unsigned int*)(o + 0x90);
+        const char* const* arr = *(const char* const* const*)(o + 0x98);
+        for (int i = 0; i < *standing && *n < cap; ++i)
+        {
+            const int k = (*n)++;
+            const char* job = arr[i];
+            jobs[k] = job; types[k] = -1;
+            std::memset(hands + (size_t)k * 5, 0, 5 * sizeof(unsigned int));
+            if (job == 0) continue;
+            types[k] = *(const int*)(*(const char* const*)(job + 0x70) + 0x44);
+            std::memcpy(hands + (size_t)k * 5, job + 0x18, 5 * sizeof(unsigned int));
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the building a standing job's target hand names - the engine's own lookup (hand::asBuilding), 0 = none / fault */
+static void* StandingJobBuildingPod(const char* job)
+{
+    __try { return (void*)((const hand*)(job + 0x10))->asBuilding(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int StandingJobsRead(::Character* c, int* standing, int* types, unsigned int* hands, void** buildings, int cap, int* n)
+{
+    *standing = -1; *n = 0;
+    if (c == 0 || !PlausibleObject(c) || cap <= 0) return 0;
+    void* ai = GetCharacterAI(c);
+    if (!PlausibleObject(ai)) return 0;
+    void* ts = *(void**)((char*)ai + 0x20);
+    if (!PlausibleObject(ts)) return 0;
+    const char* jobs[16];
+    if (cap > 16) cap = 16;
+    if (StandingJobsPod(ts, standing, jobs, types, hands, cap, n) == 0) { *n = 0; return 0; }
+    for (int k = 0; k < *n; ++k)
+    {
+        const unsigned int* h = hands + (size_t)k * 5;
+        buildings[k] = (jobs[k] != 0 && h[0] == 0 && (h[3] != 0 || h[4] != 0)) ? StandingJobBuildingPod(jobs[k]) : 0;   /* BUILDING (0) hands only */
+    }
+    return 1;
+}
+/* T-1429 (owner 1972, LOG ONLY): the selected characters, walked as addOrderSelectedCharacters 0x7F9280 walks them (the walk probe
+   P140 reads, Read): PlayerInterface +0x228 non-zero = something selected, +0x240 the bucket array, +0x220 the first index; a node:
+   +0 next, a hand at +0x10 whose type (+0x18) 1 is a character. How many were found, -1 on a fault. */
+int SelectedCharactersRead(void* pi, void** out, int cap)
+{
+    int n = 0;
+    if (pi == 0) return 0;
+    __try
+    {
+        if (*(const unsigned long long*)((const char*)pi + 0x228) == 0) return 0;
+        const char* buckets = *(const char* const*)((const char*)pi + 0x240);
+        const unsigned long long first = *(const unsigned long long*)((const char*)pi + 0x220);
+        const char* node = *(const char* const*)(buckets + first * 8);
+        for (int guard = 0; node != 0 && guard < 512 && n < cap; ++guard)
+        {
+            if (*(const int*)(node + 0x18) == 1)
+            {
+                void* c = (void*)((const hand*)(node + 0x10))->getCharacter();
+                if (c != 0) out[n++] = c;
+            }
+            node = *(const char* const*)node;
+        }
+        return n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 
 /* P11: ReportTask's reads, handed back (capturetest's read-back). */
 bool TaskGoalOf(unsigned int uid, std::string* goal, int* hasPendingOrders)
@@ -17176,10 +18485,10 @@ void CtxCampHomeOwe(void* platoon, const std::string& ctxKey, const std::string&
 {
     const int v = campg::CampHomeOwe(homeWay, town != 0 ? 1 : 0, (unsigned int)g_ctxCampOwed.size());
     if (v == campg::kOweNo) return;
-    if (v == campg::kOweFull) { ++g_ctxCampOwedFull; if (g_ctxCampOwedFull <= 5) DebugLog("[CTX] campKey='" + campKey + "': the owed-home-camp list is full - the group stays without a home town here (campHomeFull=" + S(g_ctxCampOwedFull) + ")"); return; }
+    if (v == campg::kOweFull) { ++g_ctxCampOwedFull; if (const int sw_qd = QuietLogDecide(&s_rlCtxCampOwedFull, "[CTX] campKey", LogKeyOf(campKey), LogKeyText(campKey))) RateLogOut(sw_qd, "[CTX] campKey='" + campKey + "': the owed-home-camp list is full - the group stays without a home town here (campHomeFull=" + S(g_ctxCampOwedFull) + ")"); return; }
     CtxCampOwed o; o.ctxKey = ctxKey; o.campKey = campKey; o.st = st;
     g_ctxCampOwed[platoon] = o; ++g_ctxCampOwedAdded;
-    if (g_ctxCampOwedAdded <= 40) DebugLog("[CTX] platoon " + P(platoon) + " campKey='" + campKey + "': its camp is not built here - home town owed until it is built or matched (campHomeOwed=" + S((long long)g_ctxCampOwed.size()) + ", first 40 lines)");
+    if (const int sw_qd = QuietLogDecide(&s_rlCtxCampOwedAdded, "[CTX] platoon", LogKeyOf(campKey), LogKeyText(campKey))) RateLogOut(sw_qd, "[CTX] platoon " + P(platoon) + " campKey='" + campKey + "': its camp is not built here - home town owed until it is built or matched (campHomeOwed=" + S((long long)g_ctxCampOwed.size()) + ")");
 }
 /* T-1084: A SQUAD'S HOME BUILDING SET BY THE ENGINE MARKS ITS WORLD RECORD DUE. Ownerships::setHomeBuilding is hooked (InstallHomeWatch);
    the 28 bytes of the pot's home hand (+0x38) are copied before and after the engine's call, and only a change is noted
@@ -17899,7 +19208,9 @@ bool SendContextFor(unsigned int uid, ::Character* c)
     /* where this game's copy came from, read from its own state (built from the record, from the save, or running here): a receiver's
        copy from a record or a save gives way to a running one (sameidpair.h YieldOrder) */
     const int copyOrigin = (PlausibleObject(platoon) && !platoonId.empty()) ? coop::StorePlatoonOwnCopyOrigin(platoon, platoonId) : sameid::kCopyUnknown;
-    if (!net::SendContext(uid, squadSid, squadType, townSid, hraw, craw, bx, by, bz, memberType, platoonId, loadAgeMs, birthWire, sameid::WireOfOrigin(copyOrigin), campKey)) { ++g_ctxSendFailed; return false; }
+    unsigned int keySerial = 0, keyType = 0;
+    if (!DlgLockKeyForContext(uid, &keySerial, &keyType)) { keySerial = 0; keyType = 0; }   /* T-1429 s14 (F1907 SHOULD-FIX 2): the character's lasting dialogue lock key travels with it (0 / 0 = none held here) */
+    if (!net::SendContext(uid, squadSid, squadType, townSid, hraw, craw, bx, by, bz, memberType, platoonId, loadAgeMs, birthWire, sameid::WireOfOrigin(copyOrigin), campKey, keySerial, keyType)) { ++g_ctxSendFailed; return false; }
     ++g_ctxSent;
     SW_QUIETLOG(g_qCtxSent, "[CTX] ->", 0, 0, "[CTX] -> uid=" + std::string(S(uid)) + " squad='" + squadSid + "' squadType=" + S(squadType) + " town='" + townSid
              + "' campKey='" + campKey + "' building=" + (bld ? "resolved" : "none") + " bpos=" + F1(bx) + "," + F1(by) + "," + F1(bz) + " member=" + S(memberType) + " loadAgeMs=" + (loadAgeMs == sqorigin::kLoadAgeUnknown ? std::string("unknown") : S((long long)loadAgeMs)) + " origin=" + sameid::OriginWord(copyOrigin));
@@ -18070,7 +19381,7 @@ void ApplyRemoteContext(unsigned int uid, const std::string& squadSid, int squad
     if (!squadSid.empty() && coop::GameWorldPtr() != 0) { squadGd = coop::GameWorldPtr()->gamedata.getData(squadSid); if (squadGd) ++g_ctxSquadOk; else ++g_ctxSquadMiss; }
     const std::string q(1, (char)34);
     static unsigned int s_verdictContextLines = 0;   /* T-910: the release build's first 10 */
-    SW_FIRSTLOG(s_verdictContextLines, 10, "[VERDICT] {" + q + "ev" + q + ":" + q + "context" + q
+    SW_RATELOG(s_rlVerdictContextLines, "[VERDICT]", (unsigned long long)(uid), SW_UIDKEY, "[VERDICT] {" + q + "ev" + q + ":" + q + "context" + q
              + "," + q + "uid" + q + ":" + S(uid)
              + "," + q + "townSid" + q + ":" + q + townSid + q + "," + q + "campKey" + q + ":" + q + campKey + q + "," + q + "townResolved" + q + ":" + (town ? "1" : "0") + "," + q + "townHow" + q + ":" + S(how)
              + "," + q + "buildingSent" + q + ":" + ((bx != 0.0f || bz != 0.0f) ? "1" : "0") + "," + q + "buildingResolved" + q + ":" + (bld ? "1" : "0")
@@ -18124,8 +19435,9 @@ static bool ActOwedKeyOf(unsigned int uid, int fam, actowed::Key* k, const Pendi
 }
 static void ActOwedSay(const actowed::Key& k, const ActOwedEntry& e, const std::string& how)
 {
-    if (++g_actOwedLines > kActOwedLineLimit) return;
-    DebugLog("[PRISON] act owed handle=" + S((long long)k.serial) + "/" + S((long long)k.type) + " kind=" + actowed::KindName(e.kind)
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((++g_actOwedLines, (sw_qd = QuietLogDecide(&s_rlActOwedLines, "[PRISON] act owed handle", (unsigned long long)(e.oldUid), SW_UIDKEY)) == kLogGateDrop)) return;
+    RateLogOut(sw_qd, "[PRISON] act owed handle=" + S((long long)k.serial) + "/" + S((long long)k.type) + " kind=" + actowed::KindName(e.kind)
              + " seat=" + S((long long)k.slot) + " uid=" + S((long long)e.oldUid) + (e.newUid != 0 ? "->" + S((long long)e.newUid) : std::string())
              + " copy=" + (e.newUid != 0 ? "new" : "same") + " -> " + how);
 }
@@ -18223,8 +19535,9 @@ void ActOwedOnCopyReady(unsigned int uid)
     unsigned int loadAt = 0;
     const bool known = ActOwedCtxLoadAt(*pc, &loadAt);
     ActOwedEnded ended;
-    if (actowed::Resolve(&g_actOwed, k.slot, k.serial, k.type, uid, known, loadAt, &ended) > 0 && g_actOwedLines < kActOwedLineLimit)
-        DebugLog("[PRISON] act owed handle=" + S((long long)k.serial) + "/" + S((long long)k.type) + " seat=" + S((long long)k.slot)
+    int sw_qe18 = kLogGateDrop;   /* T-1546 e: a held line reaches the recent-lines record */
+    if (actowed::Resolve(&g_actOwed, k.slot, k.serial, k.type, uid, known, loadAt, &ended) > 0 && (sw_qe18 = QuietLogDecide(&s_rlActOwedLines, "[PRISON] act owed handle", (unsigned long long)(uid), SW_UIDKEY)) != kLogGateDrop)
+        RateLogOut(sw_qe18, "[PRISON] act owed handle=" + S((long long)k.serial) + "/" + S((long long)k.type) + " seat=" + S((long long)k.slot)
                  + ": the owner came back (its world loaded after the act) and its new copy uid=" + S((long long)uid) + " arrived - its state is read at its next STATEs");
     g_actOwedRemadeEnded += (long long)ended.size();
     ActOwedSayEnded(ended, known ? "the copy was re-made while its owner stayed - no return since the act's copy" : "the owner's world-load moment is not known");
@@ -18282,8 +19595,9 @@ void ActOwedOnOwnerState(unsigned int uid, int poseKind, unsigned int carryingUi
 }
 void ActOwedClear(const char* why)
 {
-    if (!g_actOwed.rows.empty() && g_actOwedLines < kActOwedLineLimit)
-        DebugLog("[PRISON] act owed: " + S((long long)g_actOwed.rows.size()) + " owed act(s) forgotten - " + std::string(why));
+    int sw_qe17 = kLogGateDrop;   /* T-1546 e: a held line reaches the recent-lines record */
+    if (!g_actOwed.rows.empty() && (sw_qe17 = QuietLogDecide(&s_rlActOwedLines, "[PRISON] act owed", 0, 0)) != kLogGateDrop)
+        RateLogOut(sw_qe17, "[PRISON] act owed: " + S((long long)g_actOwed.rows.size()) + " owed act(s) forgotten - " + std::string(why));
     actowed::Clear(&g_actOwed);
 }
 /* This game's own world-server link went down: what it owed belongs to that link. (fold 1, LOW-6, left as is: a link drop of the
@@ -18377,7 +19691,7 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         else if (town) ++g_ctxTownFromCampKey; else { ++g_ctxCampKeyNotHere; ++g_ctxNoTown; }
         if (!campg::CampHomeBuildingKept(1, building != 0 ? 1 : 0, (town != 0 && BuildingGetTown(building) == town) ? 1 : 0))
         {
-            if (building != 0 && ++g_ctxCampBuildingDropped <= 20) { DebugLog("[CTX] campKey='" + pc.campKey + "': the building the sent handle names here is not in that camp - not used (campBldDropped=" + S(g_ctxCampBuildingDropped) + ", first 20 lines)"); }
+            if (building != 0 && (++g_ctxCampBuildingDropped, QuietLogPass(&s_rlCtxCampBuildingDropped, "[CTX] campKey", LogKeyOf(pc.campKey), LogKeyText(pc.campKey)))) { DebugLog("[CTX] campKey='" + pc.campKey + "': the building the sent handle names here is not in that camp - not used (campBldDropped=" + S(g_ctxCampBuildingDropped) + ")"); }
             building = 0; noteHand = kNoHand;
         }
     }
@@ -18573,7 +19887,7 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         }
         for (int guard = 0; !ownId && guard < 4; ++guard)   /* inv7a3: never for an id this game minted */
         {
-            void* asleep = FindSleepingPlatoon(faction, pc.platoonId);
+            void* asleep = StoreFindSleepingCopy(faction, pc.platoonId, 0, "same-id supersede");   /* T-1555 F2392: never this game's own raid squad (lent: the lend's original) */
             if (asleep == 0) break;
             if (pit != g_ctxPlatoons.end() && pit->second == asleep) break;   // handled by the branch below
             if (handedOver != 0 && yieldVerdict != sameid::kVerdictYield)
@@ -18584,11 +19898,11 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
                 if (coopsquad::SupersedeAsleepDestroys(handedOver, taken) == 0)
                 {
                     ++g_ctxSupersedeKeptNotGiven;
-                    if (g_ctxSupersedeKeptLines < 40)
+                    if (const int sw_qd = QuietLogDecide(&s_rlCtxSupersedeKeptLines, "[CTX] sleeping platoon", 0, 0))
                     {
                         ++g_ctxSupersedeKeptLines;
-                        DebugLog("[CTX] sleeping platoon " + P(asleep) + " id='" + pc.platoonId + "' KEPT - not superseded: this game handed the squad over, but its own sleeping records name a person not given (taken "
-                                 + S((long long)taken) + "; T-1318 attempt 4, the engine's records; supersedeKeptNotGiven=" + S(g_ctxSupersedeKeptNotGiven) + "; the first 40)");
+                        RateLogOut(sw_qd, "[CTX] sleeping platoon " + P(asleep) + " id='" + pc.platoonId + "' KEPT - not superseded: this game handed the squad over, but its own sleeping records name a person not given (taken "
+                                 + S((long long)taken) + "; T-1318 attempt 4, the engine's records; supersedeKeptNotGiven=" + S(g_ctxSupersedeKeptNotGiven) + ")");
                     }
                     break;
                 }
@@ -18616,7 +19930,7 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         else if (DestroyPlatoonPod(oldF, old) == 1) { ++g_ctxSupersededAsleep; DebugLog("[CTX] platoon " + P(old) + " key='" + key + "' was ASLEEP here (the peer took the squad over) - destroyed, superseded by the live announcement (P1b)"); }
         else { ++g_ctxSupersedeFailed; ErrorLog("[CTX] platoon " + P(old) + " key='" + key + "' asleep - removeSquad FAULTED; creating a fresh one anyway"); }
     }
-    if (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second)) { platoon = pit->second; ++g_ctxPlatoonsReused; g_ctxPlatoonSlot[key] = net::OwnerSlotOf(uid); StoreCtxSleptForget(platoon); }   /* T-1229 fold 1: the other game runs the squad again - a take-back answer from its last sleep here must not adopt a later rebuilt body */
+    if (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second)) { platoon = pit->second; ++g_ctxPlatoonsReused; g_ctxPlatoonSlot[key] = net::OwnerSlotOf(uid); StoreCtxSleptForget(platoon); if (!pc.platoonId.empty()) StoreCopyHomeCheck(pc.platoonId, 1, 0); /* T-1508: this announcement's building is not applied to a re-used copy - it is checked against its record's home */ }   /* T-1229 fold 1: the other game runs the squad again - a take-back answer from its last sleep here must not adopt a later rebuilt body */
     else
     {
         platoon = faction->spawnEmptySquad(squadGd, false, pos);
@@ -18628,14 +19942,14 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         {   /* T-1416 fix attempt 1: the engine's template setup, as every squad the engine makes from a template gets it (sqtpl) */
             long long tplBefore = -1, tplAfter = -1; void* tplCur = 0;
             const int tv = CopySquadTemplateSetup(platoon, squadGd, 1, &tplBefore, &tplAfter, &tplCur);
-            if (g_tplSetupLines < kTplSetupLineCap || tv == sqtpl::kSkipNoPlan)
+            if (QuietLogPass(&s_rlTplSetupLines, "[CTX] platoon", LogKeyOf(key), LogKeyText(key)) || tv == sqtpl::kSkipNoPlan)
             {
                 ++g_tplSetupLines;
                 char tsid[128]; tsid[0] = 0;
                 if (!ReadGameDataSid(squadGd, tsid, (int)sizeof(tsid))) { tsid[0] = '?'; tsid[1] = 0; }
                 DebugLog("[CTX] platoon " + P(platoon) + " key='" + key + "' template setup " + sqtpl::VerdictWord(tv) + " template='" + tsid
                          + "' packages " + S(tplBefore) + " -> " + S(tplAfter) + " (T-1416; ran=" + S(g_tplSetupRan) + " skipped=" + S(g_tplSetupSkipped)
-                         + " faulted=" + S(g_tplSetupFaulted) + "; the first 60)");
+                         + " faulted=" + S(g_tplSetupFaulted) + ")");
                 // PROBE-START: P323
                 DebugLog("[PROBE] P323 tplsetup platoon=" + P(platoon) + " verdict=" + sqtpl::VerdictWord(tv) + " pkgsBefore=" + S(tplBefore)
                          + " pkgsAfter=" + S(tplAfter) + " curPkg=" + P(tplCur) + " template='" + tsid + "'");
@@ -18650,13 +19964,14 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         if (!pc.platoonId.empty() && !IsPlayerFaction(faction) && !IsPeerFaction(faction)) CarryPeerPlatoonId(faction, platoon, pc.platoonId);   /* inv7e: before the bind, so the clash test sees only OTHER squads */
         if (!pc.platoonId.empty()) StoreBindPlatoon(platoon, pc.platoonId, pc.birth);   // P1: world id + the kept byte its birth flag says
         if (!pc.platoonId.empty()) CopySettingsFromRecord(platoon, pc.platoonId, "made");   /* T-1429 copy settings: the settings its newest record carries (the announce carries the type only) */
+        if (!pc.platoonId.empty()) StoreCopyHomeCheck(pc.platoonId, 0, haveBuilding ? 1 : 0);   /* T-1508: an announcement that named no building - the copy is checked against its record's home (F2347) */
         StoreNoteCopyHome(platoon, pc.platoonId, noteHand, haveBuilding ? 1 : 0, building != 0 ? 1 : 0);   /* a building sent that is not loaded here: the copy's home is owed and given by the store's once-a-second owed-home check once that building is loaded [t755-copyhome-call] */
         CtxCampHomeOwe(platoon, key, pc.campKey, pc.squadType, homeWay, town);   /* T-929: a home camp not built here - its town owed */
         if (homePH != 0)
         {
             ++g_ctxHomePlayerHouse;
             if (!pc.platoonId.empty()) StoreHomeClearGroup(pc.platoonId);   /* its home key is cleared, so no road gives the house back */
-            if (g_ctxHomePlayerHouse <= 50) DebugLog("[CTX] platoon " + P(platoon) + " key='" + key + "': the home building sent is a player's house here - built with no home, its home key cleared (first 50)");
+            if (const int sw_qd = QuietLogDecide(&s_rlCtxHomePlayerHouse, "[CTX] platoon", LogKeyOf(key), LogKeyText(key))) RateLogOut(sw_qd, "[CTX] platoon " + P(platoon) + " key='" + key + "': the home building sent is a player's house here - built with no home, its home key cleared");
         }
         DebugLog("[CTX] platoon created " + P(platoon) + " key='" + key + "' engineId='" + engineId + "'" + (copyId.empty() ? std::string() : " id='" + copyId + "'") + " town=" + P(town) + " building=" + P(building) + " squadType=" + S(pc.squadType));
     }
@@ -18724,6 +20039,7 @@ bool AdoptExistingTwin(unsigned int uid, const Ogre::Vector3& authorityPos, cons
     TrackForLiveness(uid, c, true);   // a twin is our own save's character: authored
     ++g_twinAdopted;
     g_twinUids.insert(uid);
+    g_ukWait.Erase((const void*)c);   /* T-1429 s17: adopted as another game's copy - its wait for the grant is over */
     net::MarkReleasedHere(uid);   /* this game's own save-born body is now another game's copy IN PLACE: the squad holding it is this game's own, not one its engine formed around a copy (store.cpp BlockSquadWrite) */
     // User decision 2026-09-02: the shared character is taken over where THIS instance's AI had walked it during the
     // pre-sync window (same save, same start, ~40 s of independent simulation); place it at the authority's position
@@ -18762,7 +20078,7 @@ void FinishContextForSpawn(unsigned int uid, int memberType)
     ++g_ctxApplied;
     const std::string q(1, (char)34);
     static unsigned int s_verdictAppliedLines = 0;   /* T-910: the release build's first 10 */
-    SW_FIRSTLOG(s_verdictAppliedLines, 10, "[VERDICT] {" + q + "ev" + q + ":" + q + "context_applied" + q + "," + q + "uid" + q + ":" + S(uid)
+    SW_RATELOG(s_rlVerdictAppliedLines, "[VERDICT]", (unsigned long long)(uid), SW_UIDKEY, "[VERDICT] {" + q + "ev" + q + ":" + q + "context_applied" + q + "," + q + "uid" + q + ":" + S(uid)
              + "," + q + "memberType" + q + ":" + S(memberType) + "," + q + "platoonsCreated" + q + ":" + S(g_ctxPlatoonsCreated)
              + "," + q + "platoonsReused" + q + ":" + S(g_ctxPlatoonsReused) + "," + q + "awakeSameId" + q + ":" + S(g_ctxAwakeSameId) + "," + q + "retiredAwake" + q + ":" + S(g_ctxRetiredAwake) + "," + q + "retireFailed" + q + ":" + S(g_ctxRetireFailed) + "," + q + "retireSkippedSession" + q + ":" + S(g_ctxRetireSkippedSession) + "," + q + "supersededAsleep" + q + ":" + S(g_ctxSupersededAsleep) + "," + q + "supersedeFailed" + q + ":" + S(g_ctxSupersedeFailed) + "," + q + "supersedeOwnIdRefused" + q + ":" + S(g_ctxSupersedeOwnIdRefused)
              + "," + q + "copyIdRenamedOwn" + q + ":" + S(g_ctxCopyIdRenamedOwn) + "," + q + "copyIdRenamedOther" + q + ":" + S(g_ctxCopyIdRenamedOther)
@@ -18785,9 +20101,9 @@ long long CopyJoinSkippedIgnoredCount() { return g_copyJoinSkippedIgnored; }
 void CopyJoinSkippedIgnored(unsigned int uid)
 {
     ++g_copyJoinSkippedIgnored;
-    if (g_copyJoinSkippedIgnored <= 10)
-        DebugLog("[M1] copy uid=" + S(uid) + ": its SPAWN was ignored (the copy was already here) - no placement read, not counted in copyJoinGiven"
-                 " (copyJoinSkippedIgnored=" + S(g_copyJoinSkippedIgnored) + "; owner 1640; the first 10 logged, then counted)");
+    if (const int sw_qd = QuietLogDecide(&s_rlCopyJoinSkippedIgnored, "[M1] copy uid", (unsigned long long)(uid), SW_UIDKEY))
+        RateLogOut(sw_qd, "[M1] copy uid=" + S(uid) + ": its SPAWN was ignored (the copy was already here) - no placement read, not counted in copyJoinGiven"
+                 " (copyJoinSkippedIgnored=" + S(g_copyJoinSkippedIgnored) + "; owner 1640)");
 }
 void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int staleRow)
 {
@@ -18804,12 +20120,14 @@ void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int
     const int wrong = (ctx == 0 && (given != 0 || dup != 0)) ? 1 : 0;   /* a5 fold 1: the engine put it in a given squad / a refused wake */
     if (wrong != 0) ++g_copyJoinGiven;
     else if (given != 0) ++g_copyJoinCtxGiven;
+    int sw_qe16 = kLogGateWrite;   /* T-1546 e: a held line reaches the recent-lines record */
     if (wrong == 0)
     {
-        if (given != 0) { if (g_copyJoinCtxLines >= 40) return; ++g_copyJoinCtxLines; }
-        else { if (g_copyJoinLines >= 40) return; ++g_copyJoinLines; }
+        if (given != 0) ++g_copyJoinCtxLines;
+        else ++g_copyJoinLines;
+        if ((sw_qe16 = QuietLogDecide(&s_rlCopyJoinLines, "[M1] copy joined platoon", (unsigned long long)uid, SW_UIDKEY)) == kLogGateDrop) return;
     }
-    DebugLog("[M1] copy uid=" + S(uid) + " joined platoon " + P(sv.platoon) + " id='" + wid + "' via " + (ctx != 0 ? "context" : (viaContext != 0 ? "engine (the context step's platoon is not its own)" : "engine"))
+    RateLogOut(sw_qe16, "[M1] copy uid=" + S(uid) + " joined platoon " + P(sv.platoon) + " id='" + wid + "' via " + (ctx != 0 ? "context" : (viaContext != 0 ? "engine (the context step's platoon is not its own)" : "engine"))
              + "; " + P(sv.platoon) + " given here=" + S((long long)given) + ", on dup-wake road=" + S((long long)dup) + (staleRow != 0 ? ", over a stale row" : "")
              + (wrong != 0 ? " - PLACED WRONG: the engine put another game's copy into a squad this game gave away / a refused wake" : (given != 0 ? " - placed right: its own context squad (it carries the announced id)" : ""))
              + " (copyJoinGiven=" + S(g_copyJoinGiven) + ", copyJoinCtxGiven=" + S(g_copyJoinCtxGiven) + ", ctxStaleRowRan=" + S(g_ctxStaleRowRan) + "; T-1318 attempt 5; every PLACED WRONG one, the first 40 of the others)");
@@ -18965,7 +20283,7 @@ int RetirePeerContextPlatoons(int slot)
                 continue;
             }
         }
-        void* asleep = worldId.empty() ? platoon : FindSleepingPlatoon(f, worldId);
+        void* asleep = worldId.empty() ? platoon : StoreFindSleepingCopy(f, worldId, platoon, "peer gone");   /* T-1555 F2392: the context platoon itself, never this game's own raid squad of the id */
         if (asleep == 0)
         {
             ++g_peerGoneRetireFailed;
@@ -19020,12 +20338,14 @@ int RetirePeerContextPlatoons(int slot)
 // This still clears EVERYTHING, tombstones included, for the reason above.
 void SpawnWorldTeardown()
 {
+    g_ukWait.Clear();   /* T-1429 s17: the bodies waiting were that world's */
     const size_t spawned = g_spawned.size();
     DoomClearAll();   // under the destroy table's lock
     for (int i = 0; i < kLiveMemo; ++i) g_liveMemo[i].obj = 0;   // the next world's characters are asked afresh
     g_spawned.clear();
     TagsWorldTeardown();   // tags1: every label is destroyed on the next main-thread tick
     coop::LimbsWorldTeardown();   // LIMBS: recorded limb blocks and per-limb marks name this world's copies
+    FightDetailWorldTeardown();   // T-1481: 'out of the world' to the other games, their cameras forgotten, a new fight detail phase next
     PoseToolWorldTeardown();      // T-890 WORK TOOL: the tool records name this world's copies (no item is touched)
     MedicalForgetAllCopies();   // the owner's medical words per copy: every copy of this world is gone
     DeadlookForgetAllCopies();  // the per-copy look marks (first look taken, dead-copy holds, createBody guard) go with them
@@ -19218,7 +20538,6 @@ const int kP140OrderN = 64;
 P140Order g_p140Orders[64];
 int g_p140OrderPos = 0;
 volatile LONGLONG g_p140Starts = 0, g_p140Lines = 0;
-const LONGLONG kP140LineCap = 4000;
 const size_t kP140SelFirst = 0x220, kP140SelCount = 0x228, kP140SelBuckets = 0x240;
 
 int P140OnMain() { return (g_mainThreadId != 0 && (LONG)::GetCurrentThreadId() == g_mainThreadId) ? 1 : 0; }
@@ -19366,7 +20685,8 @@ void P140FrameWord(unsigned long long a, char* out, int cap)
 void P140StartLog(void* c, const P140CharRead& r, int after, const char* cage, int handType, const unsigned long long* fr)
 {
     const LONGLONG n = ::InterlockedIncrement64(&g_p140Lines);
-    if (n > kP140LineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlSpawnL20575, "[P140] cage-use start char", 0, 0)) == kLogGateDrop) return;
     int own = -1;
     const std::string who = P140Who(c, &own);
     const int slave = (c != 0) ? SlaveStateOfCharacter(c) : -1;
@@ -19391,8 +20711,7 @@ void P140StartLog(void* c, const P140CharRead& r, int after, const char* cage, i
                 " goal='%s' ordersPending=%d lastPlayerUseCage=%s caller=%s,%s,%s main=%d n=%lld",
                 who.c_str(), P140OwnWord(own), cage, handType, ss, hs, nowW, slave, r.inSome, after,
                 goal.c_str(), orders, agoW, f0, f1, f2, P140OnMain(), (long long)n);
-    DebugLog(line);
-    if (n == kP140LineCap) DebugLog("[P140] cage-use start: line cap reached - later starts are not logged");
+    RateLogOut(sw_qd, line);
 }
 void detour_p140CageUseStart(void* task, void* who)
 {
@@ -19690,7 +21009,8 @@ static const long long kP141NotOursMax = 200;
 long long g_p141NotOursLines = 0, g_p141NotOursUnlogged = 0, g_p141NotOursUnloggedSaid = 0;
 void P141NoteNotOursDestroy(unsigned int uid, const void* obj, const char* reason, int hook)
 {
-    if (g_p141NotOursLines >= kP141NotOursMax) { ++g_p141NotOursUnlogged; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlP141NotOursLines, "[P141] copy destroyed here", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) { ++g_p141NotOursUnlogged; return; }
     ++g_p141NotOursLines;
     std::string asleep = "?", ins = "?";
     if (obj != 0 && PlausibleObject(obj))
@@ -19701,7 +21021,7 @@ void P141NoteNotOursDestroy(unsigned int uid, const void* obj, const char* reaso
         const int v = P141ReadInSomething(obj);
         if (v != -9999) ins = (v != 0) ? "1" : "0";
     }
-    ErrorLog("[P141] copy destroyed here by the engine, not ours - uid=" + S((long long)uid) + " reason=" + RemovalReasonText(reason)
+    RateLogErr(sw_qd, "[P141] copy destroyed here by the engine, not ours - uid=" + S((long long)uid) + " reason=" + RemovalReasonText(reason)
              + " asleep=" + asleep + " inSomething=" + ins + " - no despawn sent, no lost-copy booked"
              + (hook == 1 ? " hook=uidNotMine" : " hook=notTheRowCharacter"));
 }
@@ -19822,11 +21142,11 @@ void RehandleTick()
             DeadlookForgetCopy(uid);
             TagsForgetUid(uid);
         }
-        if (g_rehandleRefused <= 20)
-            DebugLog("[M1] uid=" + S(uid) + ": its copy's engine handle changed and the object at its address is not that copy (another"
+        if (const int sw_qd = QuietLogDecide(&s_rlRehandleRefused, "[M1] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[M1] uid=" + S(uid) + ": its copy's engine handle changed and the object at its address is not that copy (another"
                      " template, animation or AI object, its row destroyed, or the new handle names another character) - the row is finished without"
                      " touching the object, and the owner is asked for a fresh copy" + std::string(hasPos ? "" : " (no streamed spot known)")
-                     + " (rehandleRefused " + S(g_rehandleRefused) + "; the first 20 logged, then counted)");
+                     + " (rehandleRefused " + S(g_rehandleRefused) + ")");
         net::LostCopyNote(uid, hasPos, x, y, z);
     }
     MedicalDrainMissedDeaths();

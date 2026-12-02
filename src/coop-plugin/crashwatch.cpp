@@ -45,6 +45,7 @@
 #include "addresses.h"
 #include "../common/crashline.h"
 #include "../common/modversion.h"
+#include "navlist.h"   /* PROBE P343: NavListP343Pass, NavListP343FreedPass, NavListAddLoopRetRva */
 
 namespace coop { long StoreWorldGenNow(); }   /* store.cpp (store.h): this game's world-load generation */
 
@@ -181,10 +182,11 @@ __declspec(noinline) unsigned long long StackLeft()
     return at > low ? (unsigned long long)(at - low) : 0;
 }
 
-/* the line: once per process. `ctx` is a copy (the walk changes it), 0 = no stack */
-void CrashCore(int road, const EXCEPTION_RECORD* er, CONTEXT* ctx)
+/* the line: once per process. `ctx` is a copy (the walk changes it), 0 = no stack. 1 = this call claimed the crash log and
+   wrote the line, 0 = another crash had claimed it (nothing written) */
+int CrashCore(int road, const EXCEPTION_RECORD* er, CONTEXT* ctx)
 {
-    if (::InterlockedCompareExchange(&g_claimed, 1, 0) != 0) return;
+    if (::InterlockedCompareExchange(&g_claimed, 1, 0) != 0) return 0;
     swcrash::Record r;
     memset(&r, 0, sizeof(r));
     r.road = road;
@@ -221,13 +223,124 @@ void CrashCore(int road, const EXCEPTION_RECORD* er, CONTEXT* ctx)
     const size_t len = swcrash::FormatLine(r, line + kCrashLinePrefixGap, swcrash::kLineMax);
     CrashLogWriteRaw(line, sizeof(line), len);
     ::InterlockedExchange(&g_written, 1);
+    return 1;
 }
+/* ===== PROBE-START: P343 (T-1480, F2065) - LOG ONLY =====
+   A crash at the walking-map add loop's map read (1.0.65 0x3AE74B / 1.0.68 0x3AE88B: `mov rax,[rbx+0x28]` then
+   `cmp dword [rax+0x1A4],0` - found by those 11 bytes around the fault, which occur exactly once in each executable, so
+   no address is written here) gets ONE more line after the [CRASH] line: rbx (the listed piece), its +0x3C id and +0x28
+   map (guarded), rax, r12 (the manager), whether rbx is still on its waiting list (+0x278 count / +0x280 array - the loop
+   removed it just before the read, so a slot found means a SECOND listed copy), and whether navlist.cpp's P343 saw an object
+   at that address (it may be a reused address) filed while that object was listed. The handler's rules hold: stack
+   buffers, no C++ object beside __try, no C runtime call. REMOVAL: with P343 (navlist.cpp's block names the rest). */
+volatile LONG g_p343CrashSaid = 0;
+const unsigned char kP343AddLoopRead[] = { 0x48, 0x8B, 0x43, 0x28, 0x83, 0xB8, 0xA4, 0x01, 0x00, 0x00, 0x00 };
+const int kP343AddLoopReadAt = 4;   /* the faulting cmp starts 4 bytes in (after the 4-byte mov) */
+/* 1 = the fault is the cmp (the piece's map pointer read as emptied, the reported crash); 2 = the fault is the mov itself
+   (rbx, the piece, unreadable - release review 2026-11-28, LOW 5); 0 = neither */
+int P343CrashSpotPod(ULONG_PTR at)
+{
+    __try
+    {
+        const ULONG_PTR starts[2] = { at - (ULONG_PTR)kP343AddLoopReadAt, at };
+        for (int k = 0; k < 2; ++k)
+        {
+            const unsigned char* p = (const unsigned char*)starts[k];
+            size_t i = 0;
+            while (i < sizeof(kP343AddLoopRead) && p[i] == kP343AddLoopRead[i]) ++i;
+            if (i == sizeof(kP343AddLoopRead)) return k + 1;
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int P343PieceReadPod(ULONG_PTR piece, int* id, ULONG_PTR* map)
+{
+    __try { *id = *(const int*)(piece + 0x3C); *map = *(const ULONG_PTR*)(piece + 0x28); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int P343ListedPod(ULONG_PTR mgr, ULONG_PTR piece, unsigned* count)   /* rbx's slot on the manager's waiting list, -1 none, -2 unreadable */
+{
+    __try
+    {
+        const unsigned n = *(const unsigned*)(mgr + 0x278);
+        const ULONG_PTR* arr = *(const ULONG_PTR* const*)(mgr + 0x280);
+        *count = n;
+        if (arr == 0) return -1;
+        for (unsigned i = 0; i < n && i < 1024; ++i) if (arr[i] == piece) return (int)i;
+        return -1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+__declspec(noinline) void P343CrashNote(EXCEPTION_POINTERS* ep)
+{
+    if (ep == 0 || ep->ExceptionRecord == 0 || ep->ContextRecord == 0) return;
+    const ULONG_PTR at = (ULONG_PTR)ep->ExceptionRecord->ExceptionAddress;
+    HMODULE m = 0;
+    const HMODULE exe = ::GetModuleHandleW(NULL);
+    if (at == 0 || exe == 0 || !::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)at, &m) || m != exe) return;
+    const int spot = P343CrashSpotPod(at);   /* 1 = the cmp (the reported crash), 2 = the mov (rbx itself unreadable) */
+    if (spot == 0) return;
+    if (::InterlockedCompareExchange(&g_p343CrashSaid, 1, 0) != 0) return;
+    const CONTEXT* c = ep->ContextRecord;
+    const ULONG_PTR rva = at - (ULONG_PTR)exe;
+    const unsigned long long loopRet = coop::NavListAddLoopRetRva();
+    int id = 0;
+    ULONG_PTR map = 0;
+    const int pieceOk = P343PieceReadPod((ULONG_PTR)c->Rbx, &id, &map);
+    unsigned count = 0;
+    const int slot = P343ListedPod((ULONG_PTR)c->R12, (ULONG_PTR)c->Rbx, &count);
+    const long freedPass = coop::NavListP343FreedPass((const void*)(ULONG_PTR)c->Rbx);
+    char line[kCrashLinePrefixGap + 640 + 2];
+    char* t = line + kCrashLinePrefixGap;
+    const size_t cap = 640;
+    size_t len = 0;
+    t[0] = 0;
+    swcrash::Put(t, cap, &len, "[NAVLIST] P343 crash at the add loop's map read exe+");
+    swcrash::PutHex(t, cap, &len, rva, 1);
+    swcrash::Put(t, cap, &len, loopRet == 0 ? " (row NavEmptyRetAddLoop: none)" : ((loopRet > rva && loopRet - rva < 0x200) ? " (in the add loop)" : " (NOT next to row NavEmptyRetAddLoop)"));
+    if (spot == 2) swcrash::Put(t, cap, &len, "; the fault is the piece read itself (rbx unreadable)");
+    swcrash::Put(t, cap, &len, ": rbx(piece)=");
+    swcrash::PutHex(t, cap, &len, c->Rbx, 1);
+    if (pieceOk != 0)
+    {
+        swcrash::Put(t, cap, &len, " +0x3C(id)=");
+        swcrash::PutDec(t, cap, &len, (unsigned long long)(unsigned)id);
+        swcrash::Put(t, cap, &len, " +0x28(map)=");
+        swcrash::PutHex(t, cap, &len, map, 1);
+    }
+    else swcrash::Put(t, cap, &len, " +0x3C/+0x28 unreadable");
+    swcrash::Put(t, cap, &len, "; rax=");
+    swcrash::PutHex(t, cap, &len, c->Rax, 1);
+    swcrash::Put(t, cap, &len, " r12(manager)=");
+    swcrash::PutHex(t, cap, &len, c->R12, 1);
+    /* the add loop takes the piece off the waiting list (0x3AE81B -> 0x3B3250) BEFORE this read, so "not listed" is the
+       expected answer even in the F2065 case; a slot found here means a SECOND listed copy of the same object */
+    if (slot >= 0) { swcrash::Put(t, cap, &len, "; the loop removed rbx from its waiting list just before this read, yet rbx is STILL listed (a SECOND listed copy) at slot "); swcrash::PutDec(t, cap, &len, (unsigned long long)slot); }
+    else if (slot == -1) swcrash::Put(t, cap, &len, "; the loop removed rbx from its waiting list just before this read; no second listed copy");
+    else swcrash::Put(t, cap, &len, "; the waiting list unreadable");
+    if (slot != -2) { swcrash::Put(t, cap, &len, " (count "); swcrash::PutDec(t, cap, &len, (unsigned long long)count); swcrash::Put(t, cap, &len, ")"); }
+    if (freedPass != 0)
+    {
+        swcrash::Put(t, cap, &len, "; P343 saw an object at this address (it may be a reused address) filed while that object was listed, last in pass ");
+        swcrash::PutDec(t, cap, &len, (unsigned long long)(freedPass - 1));   /* NavListP343FreedPass returns pass + 1 */
+        swcrash::Put(t, cap, &len, " (current pass count ");
+    }
+    else swcrash::Put(t, cap, &len, "; this address not among the last 16 objects P343 saw filed while listed (current pass count ");
+    swcrash::PutDec(t, cap, &len, (unsigned long long)coop::NavListP343Pass());
+    swcrash::Put(t, cap, &len, ")");
+    CrashLogWriteRaw(line, sizeof(line), len);
+}
+/* ===== PROBE-END: P343 ===== */
+
 /* THE FULL LINE's own frames (never inlined, so their buffers are not reserved on the short line's road) */
 __declspec(noinline) void CrashFull(int road, EXCEPTION_POINTERS* ep)
 {
     CONTEXT c;
-    if (ep != 0 && ep->ContextRecord != 0) { c = *ep->ContextRecord; CrashCore(road, ep->ExceptionRecord, &c); }
-    else CrashCore(road, ep != 0 ? ep->ExceptionRecord : 0, 0);
+    int won = 0;
+    if (ep != 0 && ep->ContextRecord != 0) { c = *ep->ContextRecord; won = CrashCore(road, ep->ExceptionRecord, &c); }
+    else won = CrashCore(road, ep != 0 ? ep->ExceptionRecord : 0, 0);
+    if (won != 0) P343CrashNote(ep);   /* PROBE P343: one more line at the add loop's map read, only after THIS crash's [CRASH] line */
 }
 __declspec(noinline) void CrashFullAbort()
 {
@@ -269,7 +382,12 @@ void CrashGuarded(int road, EXCEPTION_POINTERS* ep)
         const EXCEPTION_RECORD* er = ep != 0 ? ep->ExceptionRecord : 0;
         if (er != 0 && er->ExceptionCode == swcrash::kCodeStackOverflow) CrashShort(road, er, swcrash::kShortStackOverflow);
         else if (StackLeft() < kStackNeed) CrashShort(road, er, swcrash::kShortLittleStack);
-        else CrashFull(road, ep);
+        else
+        {   /* the recent held-back lines after the [CRASH] line, once per process - on the full road only: after a stack overflow the
+               pages StackLeft counts are not usable, and the short roads write nothing past their one line */
+            CrashFull(road, ep);
+            if (g_written != 0) CrashLogWriteHeld();
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
@@ -314,7 +432,11 @@ void __cdecl CrashAbortSignal(int sig)
     __try
     {
         if (StackLeft() < kStackNeed) CrashShort(swcrash::kRoadAbort, 0, swcrash::kShortLittleStack);
-        else CrashFullAbort();
+        else
+        {   /* the recent held-back lines after the [CRASH] line, once per process - on the full road only */
+            CrashFullAbort();
+            if (g_written != 0) CrashLogWriteHeld();
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
     void (__cdecl* const prev)(int) = g_prevAbort;

@@ -101,7 +101,19 @@ void TownTimeArrive(const std::string& id, const std::vector<char>& bytes);   /*
 void TownTimeLinkNew();   /* T-4 fold 3, MAIN THREAD (store.cpp at a WELCOME): an unanswered town clock write goes back to the accepted record */
 void TownTimeEcho(const std::string& id, int hasStamp, long long stamp);   /* T-4 fold 2, MAIN THREAD (store.cpp): the world server stored this game's town clock write sent with that stamp */
 void TownTimeRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* T-4, MAIN THREAD (items.cpp BoxRefuseArrive): the world server refused this game's town clock write */
+void RaidRollRecArrive(const std::string& id, const std::vector<char>& bytes);   /* T-1497 fix 2, MAIN THREAD (store.cpp ApplyRemoteRecord): a raid roller record (src/common/raidrollrec.h) from the world server */
+void RaidCampRecArrive(const std::string& id, const std::vector<char>& bytes);   /* T-1555, MAIN THREAD (store.cpp ApplyRemoteRecord): a raid campaign record from the world server */
+void RaidCampRecLinkNew();   /* T-1555, MAIN THREAD (store.cpp at a WELCOME): an unanswered raid campaign write is sent again */
+void RaidCampRecEcho(const std::string& id, int hasStamp, long long stamp);   /* T-1555, MAIN THREAD (store.cpp): the world server stored this game's raid campaign write */
+void RaidCampRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* T-1555, MAIN THREAD (items.cpp BoxRefuseArrive) */
+void RaidRollRecLinkNew();   /* T-1497 fix 2, MAIN THREAD (store.cpp at a WELCOME): an unanswered raid roller record write goes back to the accepted record */
+void RaidRollRecEcho(const std::string& id, int hasStamp, long long stamp);   /* T-1497 fix 2, MAIN THREAD (store.cpp): the world server stored this game's raid roller record write sent with that stamp */
+void RaidRollRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* T-1497 fix 2, MAIN THREAD (items.cpp BoxRefuseArrive): the world server refused this game's raid roller record write */
 int  TownGenTownPos(void* town, float* pos);   /* the town's position (guarded; 0,0 reads as none), 1 read 0 none or fault; main thread */
+/* T-1494 (owner decision 1926 d), MAIN THREAD: the player characters' x, z - this game's own and every copy of another player's (the
+   town check-up's own player test, RfCharPod) - into x / z, at most cap. -1 = no world (or no table); else how many were written;
+   *over = 1 when there were more than cap (cap written). The keep-updated hook's near test (spawn.cpp FdNearPublish). */
+int  TownGenPlayerPositions(float* x, float* z, int cap, int* over);
 /* TEST-ONLY `raidnow <faction name>` (T-1122, MAIN THREAD, command_channel.cpp): the faction's war manager timer set so its next
    update rolls a campaign; one [RAID] raidnow line, or a [RAID] raidnow error line. Answers the status text. */
 std::string RaidNowLever(const std::string& rest);

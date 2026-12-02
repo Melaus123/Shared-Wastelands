@@ -54,7 +54,7 @@ const unsigned int kHandPerOtherOff = 0xFFFFFFFFu;   /* T-1181 review: no per-pl
 inline std::string HandFile() { return "pp.handover"; }
 /* T-1181: lines this build cannot read, moved out of pp.handover (same records folder) - kept, never read back, never deleted */
 inline std::string HandSideFile() { return "pp.handover.unread"; }
-const unsigned int kGameProtocol = 248;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it) */
+const unsigned int kGameProtocol = 254;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it; 254 T-1533 the hand-over message's RETURN kinds 5 / 6 (itemreturn.h); 253 T-578 the INTENT's walk-end block; 252 T-1429 s14 lock keys in the s17 member list) */
 
 
 const unsigned int kMsgHandover  = 79;     /* MSG_ITEM_HANDOVER (net/transport.h, liveenvelope.h kInnerItemHandover assert it) */
@@ -1354,6 +1354,7 @@ inline int GroundSearchHit(int squareHit, int treeHit)
 
 /* ---- the wire: MSG_ITEM_HANDOVER (79, RELIABLE, game to game by slot) ----
    u8 kind (1 QUERY, 2 VERDICT, 3 CLOSED, 4 ACK) | u32 askerSlot | u32 reqId | u32 holderSlot | u8 value - little-endian, 14 bytes.
+   (Kinds 5 RETURN and 6 RETURN ANSWER, protocol 254, have their own longer bodies: src/common/itemreturn.h - DecodeMsg refuses them.)
    value: QUERY the asking line's role (0 the holder asks, 1 the receiver asks); VERDICT 0 / 1 / 2; CLOSED 1 closed / 2 returned /
    3 no lines / 4 unknown; ACK (T-889 fold 1, review 10: the receiver got that CLOSED - the holder may drop its settled line) the
    CLOSED value it acknowledges. */

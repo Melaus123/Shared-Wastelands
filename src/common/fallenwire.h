@@ -532,6 +532,11 @@ inline std::string PlaceWords(const std::string& town) { return town.empty() ? s
           4 ALIVE {u32 uid}                                   that row's character is alive in this game's loaded world: dropped
           5 SAVED {u32 n, n x u32 uid}                        those bring-backs are in a finished save (or in the loaded world): final
           6 UNDO  {u32 uid}                                   that bring-back is not in the loaded world: the row goes back on the list
+          7 REMOVE {u32 uid}                                  T-1492 (decision 1920): the player removed that row from its list in the
+                                                              FALLEN tab - the row is deleted (BookDrop) from the sender's own profile
+                                                              only; an unknown row is answered with the table unchanged. Nothing else
+                                                              moves: the body and its gear stay where they fell, and a NAMED character's
+                                                              uniques.txt DEAD stays - its row was its only way back (below)
      down 20 TABLE {u32 n, n x {u32 len, snapshot bytes}, u32 m, m x {u32 newSerial, u32 diedUid, u32 len, snapshot bytes},
                     u32 k, k x {u32 len, back row bytes}}
                                                               the profile's list, its pending rows and its back rows, after every up
@@ -543,7 +548,7 @@ inline std::string PlaceWords(const std::string& town) { return town.empty() ? s
      P <hex profile> <newSerial>[/<diedUid>/<takenUnix>] <hex snapshot bytes>   (the two only when either is not 0)
      B <hex profile> <hex back row bytes> */
 const unsigned kMsgFallen = 61;
-enum { kUpAdd = 1, kUpTake = 2, kUpAsk = 3, kUpAlive = 4, kUpSaved = 5, kUpUndo = 6 };
+enum { kUpAdd = 1, kUpTake = 2, kUpAsk = 3, kUpAlive = 4, kUpSaved = 5, kUpUndo = 6, kUpRemove = 7 };
 enum { kDnTable = 20 };
 const size_t kSnapMax = kLookMax + 2048;   /* a snapshot's bytes: the look record plus the fixed fields and five texts (at most 5 x 256) */
 const unsigned int kRetryMs = 10000;       /* an ADD or TAKE the world server has not acted on is sent again after this */
@@ -563,6 +568,7 @@ inline void EncodeTake(std::vector<char>* b, unsigned int uid, unsigned int newS
 inline void EncodeAsk(std::vector<char>* b) { b->clear(); PutU8(b, kUpAsk); }
 inline void EncodeAlive(std::vector<char>* b, unsigned int uid) { b->clear(); PutU8(b, kUpAlive); PutU32(b, uid); }
 inline void EncodeUndo(std::vector<char>* b, unsigned int uid) { b->clear(); PutU8(b, kUpUndo); PutU32(b, uid); }
+inline void EncodeRemove(std::vector<char>* b, unsigned int uid) { b->clear(); PutU8(b, kUpRemove); PutU32(b, uid); }
 inline void EncodeSaved(std::vector<char>* b, const std::vector<unsigned int>& uids)
 {
     b->clear(); PutU8(b, kUpSaved);
@@ -583,7 +589,7 @@ inline bool DecodeUp(const char* p, size_t n, Up* u)
         o.uid = o.snap.uid;
     }
     else if (o.kind == kUpTake) { o.uid = r.U32(); o.newSerial = r.U32(); o.takenUnix = r.U64(); }
-    else if (o.kind == kUpAlive || o.kind == kUpUndo) o.uid = r.U32();
+    else if (o.kind == kUpAlive || o.kind == kUpUndo || o.kind == kUpRemove) o.uid = r.U32();
     else if (o.kind == kUpSaved)
     {
         const unsigned int k = r.U32();
@@ -1034,13 +1040,47 @@ inline bool BookParseLine(const std::string& raw, Book* b, int* why)
     return ok;
 }
 
+/* ---- T-1492 review fold 7: the world server's write of a change, and its REMOVE, as pure steps (store_main.cpp FallenCommit /
+   OnFallen call these) ----
+   BookCommit: `next` (a changed copy of `live`) becomes `live` once the file holds it - written (write(text)) only when its text
+   differs from *fileText (a change counts once on disk); a write that fails leaves `live` and *fileText as they were (refused).
+   *wrote (optional) = 1 when the file was written. */
+inline bool BookCommit(Book* live, Book* next, std::string* fileText, bool (*write)(const std::string& text), int* wrote = 0)
+{
+    if (wrote != 0) *wrote = 0;
+    const std::string text = BookFile(*next);
+    if (text != *fileText)
+    {
+        if (write == 0 || !write(text)) return false;
+        *fileText = text;
+        if (wrote != 0) *wrote = 1;
+    }
+    live->lists.swap(next->lists);
+    live->pending.swap(next->pending);
+    live->back.swap(next->back);
+    return true;
+}
+/* REMOVE (kUpRemove): the row leaves the SENDER's own list (prof) on a copy, kept only when commit(&copy) holds it. The caller
+   sends the sender its table whatever the answer. */
+enum { kServeRemoved = 0, kServeNoRow = 1, kServeRefused = 2 };
+inline int BookServeRemove(const Book& book, const std::string& prof, unsigned int uid, bool (*commit)(Book* next), Fallen* gone)
+{
+    Book next = book;
+    if (!BookDrop(&next, prof, uid, gone)) return kServeNoRow;
+    return (commit != 0 && commit(&next)) ? kServeRemoved : kServeRefused;
+}
+
 /* ---- a game's copy of the table ----
    A row this game has taken (brought back) stays out of its copy until a TABLE no longer lists it, so a TABLE the server sent
    before it handled the TAKE cannot offer the same row twice. A taken row is remembered with the link generation and the time
    its TAKE went out (gen -1 = not sent) and is kept across a world teardown until a TABLE drops it. A row this game reported
-   ALIVE in its loaded world is held out the same way (kind kUpAlive). */
-struct Taken { unsigned int uid, newSerial, rowSerial; int kind, gen, epoch; unsigned int sentMs; unsigned long long takenUnix; Taken() : uid(0), newSerial(0), rowSerial(0), kind(kUpTake), gen(-1), epoch(0), sentMs(0), takenUnix(0) {} };
-inline void TableApply(const std::vector<Fallen>& table, std::vector<Taken>* taken, std::vector<Fallen>* list)
+   ALIVE in its loaded world is held out the same way (kind kUpAlive), and so is a row the player REMOVEd in the FALLEN tab
+   (kind kUpRemove, T-1492): hidden until a TABLE drops it (*removed, optional, gets those REMOVEs: done), sent again like an
+   ADD - at most kAddTries sends (tries) - and kept across a world teardown of the same world (TakenStillTrue, DropRemovesOfOtherWorlds).
+   A REMOVE also keeps the world it was asked in (world, the game's world stamp - townrefill::WorldStamp) and the row's name for
+   the game's message line (name; never logged). */
+struct Taken { unsigned int uid, newSerial, rowSerial; int kind, gen, epoch, tries; unsigned int sentMs; unsigned long long takenUnix; std::string world, name; Taken() : uid(0), newSerial(0), rowSerial(0), kind(kUpTake), gen(-1), epoch(0), tries(0), sentMs(0), takenUnix(0) {} };
+inline void TableApply(const std::vector<Fallen>& table, std::vector<Taken>* taken, std::vector<Fallen>* list, std::vector<Taken>* removed = 0)
 {
     std::vector<Fallen> out;
     std::vector<Taken> keep;
@@ -1049,6 +1089,7 @@ inline void TableApply(const std::vector<Fallen>& table, std::vector<Taken>* tak
         bool listed = false;
         for (size_t i = 0; i < table.size(); ++i) if (table[i].uid == (*taken)[t].uid) { listed = true; break; }
         if (listed) keep.push_back((*taken)[t]);   /* not listed: the server has acted on it - forgotten */
+        else if ((*taken)[t].kind == kUpRemove && removed != 0) removed->push_back((*taken)[t]);
     }
     for (size_t i = 0; i < table.size(); ++i)
     {
@@ -1066,6 +1107,53 @@ inline bool RetryDue(int sentGen, unsigned int sentMs, int gen, unsigned int now
     return gen >= 0 && (sentGen != gen || (unsigned int)(nowMs - sentMs) >= kRetryMs);
 }
 const int kAddTries = 6;   /* an ADD the server never lists after this many sends is dropped, with a log line */
+/* T-1492: an unanswered REMOVE when its retry is due (RetryDue): sent again while it has gone out fewer than kAddTries times,
+   else given up (the world never dropped the row: refused - not-saved - or never handled; the row shows again). */
+enum { kRemoveWait = 0, kRemoveSend = 1, kRemoveGiveUp = 2 };
+inline int RemoveRetry(const Taken& t, int gen, unsigned int nowMs)
+{
+    if (!RetryDue(t.gen, t.sentMs, gen, nowMs)) return kRemoveWait;
+    return t.tries >= kAddTries ? kRemoveGiveUp : kRemoveSend;
+}
+/* One pass over this world's (epoch) unanswered REMOVEs: *due gets the uids to send now (the caller sends them in order and,
+   for each one that went, RemoveSent); a REMOVE given up leaves `taken` for *givenUp - judged only once this link's own TABLE has
+   come (tableGen == gen), so the row is shown again against a table that lists it (TableApply). */
+inline void RemovePass(std::vector<Taken>* taken, int epoch, int gen, int tableGen, unsigned int nowMs, std::vector<unsigned int>* due, std::vector<Taken>* givenUp)
+{
+    for (size_t i = 0; i < taken->size(); )
+    {
+        const Taken& t = (*taken)[i];
+        if (t.kind != kUpRemove || t.epoch != epoch) { ++i; continue; }
+        const int r = RemoveRetry(t, gen, nowMs);
+        if (r == kRemoveGiveUp && tableGen == gen) { givenUp->push_back(t); taken->erase(taken->begin() + (long)i); continue; }
+        if (r == kRemoveSend) due->push_back(t.uid);
+        ++i;
+    }
+}
+inline void RemoveSent(std::vector<Taken>* taken, unsigned int uid, int gen, unsigned int nowMs)
+{
+    for (size_t i = 0; i < taken->size(); ++i)
+        if ((*taken)[i].kind == kUpRemove && (*taken)[i].uid == uid) { ++(*taken)[i].tries; (*taken)[i].gen = gen; (*taken)[i].sentMs = nowMs; return; }
+}
+/* T-1492 review fold 2: a REMOVE carried over a world teardown (epoch != epochNow) whose world is not this one (same(world,
+   worldNow) != 1 - townrefill::SameWorld) is dropped - character uids repeat across worlds, so it is never sent to, or answered
+   by, another world's list. *dropped (optional) gets their uids. Returns how many. */
+inline size_t DropRemovesOfOtherWorlds(std::vector<Taken>* taken, int epochNow, const std::string& worldNow,
+                                       int (*same)(const std::string& was, const std::string& now), std::vector<unsigned int>* dropped = 0)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < taken->size(); )
+    {
+        const Taken& t = (*taken)[i];
+        if (t.kind == kUpRemove && t.epoch != epochNow && (same == 0 || same(t.world, worldNow) != 1))
+        {
+            if (dropped != 0) dropped->push_back(t.uid);
+            taken->erase(taken->begin() + (long)i); ++n; continue;
+        }
+        ++i;
+    }
+    return n;
+}
 
 /* ---- after a world load: the list follows the save ----
    live = every LIVING character of this player's faction in the loaded world: its handle serial (0 never matches), name,
@@ -1114,9 +1202,11 @@ inline void Reconcile(const std::vector<Fallen>& listed, const std::vector<PendW
 }
 /* A TAKE or ALIVE still unanswered when its world was torn down is judged again against the newly loaded world before it is sent
    again: a TAKE whose new character is not there is dropped (the pending rule settles that bring-back), an ALIVE whose character
-   is not alive there is dropped. true = still true in this world, keep it. */
+   is not alive there is dropped. true = still true in this world, keep it. A REMOVE (T-1492) is the player's choice about the
+   list, not about a world: always kept. */
 inline bool TakenStillTrue(const Taken& t, const std::vector<LiveChar>& live)
 {
+    if (t.kind == kUpRemove) return true;
     const unsigned int want = t.kind == kUpAlive ? t.rowSerial : t.newSerial;
     if (want == 0) return false;
     for (size_t k = 0; k < live.size(); ++k) if (live[k].serial == want) return true;

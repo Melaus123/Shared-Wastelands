@@ -18,7 +18,8 @@ void FallenTabTick();
 void FallenTabTitleTick();
 // The world is being torn down (store.cpp, beside PlayersTabForgetWorld): the selection, the squadmates and the box go. MAIN THREAD.
 void FallenTabForgetWorld();
-// TEST-ONLY lever `resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report]`: each step fires the control's
+// TEST-ONLY lever `resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report | remove <row|uid>]` (remove,
+// T-1492: selects the row, presses REMOVE and confirms the box's REMOVE): each step fires the control's
 // own handler, as a click would, and only where a mouse could reach it. MAIN THREAD (the command channel). Returns the status.
 std::string FallenTabCommand(const std::string& args);
 // The `report` verb's "[FALLEN] TAB REPORT" line.

@@ -39,7 +39,7 @@ const unsigned int kMsgAuthChallenge = 65;   /* server -> game: nonce (16) | wor
 const unsigned int kMsgAuthProof     = 66;   /* game -> server: u8 has | world proof (32) | login proof (32) - 65 bytes */
 const unsigned int kMsgSteamId       = 67;   /* host's bridge -> server: token (32) | u64 Steam id, little-endian (8) - 40 bytes; id 0 = a bridged link whose id Steam did not check */
 /* 68 is unused: HOST_TOKEN, the host's own game's door pass by this hosting's secret, was removed in T-1158 step 7b (owner 1369 b) */
-const unsigned int kProtocol         = 177;   /* the world-server protocol that carries the three */
+const unsigned int kProtocol         = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries the three */
 
 
 

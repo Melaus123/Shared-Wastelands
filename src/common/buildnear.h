@@ -204,6 +204,34 @@ inline int ZoneCursorSlot(int act, int held, int playerNearest, int npcRefuses)
     if (ZoneNpcAsk(act, held, playerNearest) != 0 && npcRefuses != 0) return kSlotNpc;
     return act == kActClear ? kSlotNone : kSlotLeave;
 }
+// T-1429: THE BUILD CURSOR'S WHOLE TOWN ANSWER at a spot - the slot the zone hook leaves (ZoneCursorSlot) over the engine's own 'too close
+// to another town' answer (engineRefused: Refused above, 1 / 0 / -1 unread; 0 when no town was found): the refusing outpost's copy or the
+// NPC town behind a player's town in the slot refuses, an emptied slot allows, a left slot keeps the engine's answer. 1 refused, 0 allowed,
+// -1 unknown. One answer for `buildtest canbuild` (said) and the levers that place as a player places (`buildtest place`, `townpick place`
+// / `hold`: refused with it). The cursor's own gaps come with it: no live copy of the refusing outpost, the team list not held, or no
+// outpost list yet leave the engine's answer (F2356).
+inline int CursorTownAnswer(int slot, int engineRefused)
+{
+    if (slot == kSlotCopy || slot == kSlotNpc) return 1;
+    if (slot == kSlotNone) return 0;
+    return engineRefused == 1 ? 1 : (engineRefused == 0 ? 0 : -1);
+}
+// which rule gives that answer (the REFUSED line names it): kCurRuleNone (allowed), kCurRuleZone (another player's outpost zone - its copy
+// in the slot), kCurRuleNpcBehind (an NPC town's ring hidden behind a player's town), kCurRuleTown (the engine's own rule on the town it
+// found), kCurRuleUnread (the engine's answer did not read)
+const int kCurRuleNone = 0, kCurRuleZone = 1, kCurRuleNpcBehind = 2, kCurRuleTown = 3, kCurRuleUnread = 4;
+inline int CursorTownRule(int slot, int engineRefused)
+{
+    if (slot == kSlotCopy) return kCurRuleZone;
+    if (slot == kSlotNpc) return kCurRuleNpcBehind;
+    const int a = CursorTownAnswer(slot, engineRefused);
+    return a == 1 ? kCurRuleTown : (a == 0 ? kCurRuleNone : kCurRuleUnread);
+}
+inline const char* CursorTownRuleName(int rule)
+{
+    return rule == kCurRuleNone ? "allowed" : rule == kCurRuleZone ? "another player's outpost zone" : rule == kCurRuleNpcBehind ? "an NPC town behind a player's town"
+         : rule == kCurRuleTown ? "the game's own too-close-to-a-town rule" : rule == kCurRuleUnread ? "the town reads did not answer" : "?";
+}
 // founding at the cursor (Inferred from 0x4D6300, the commit's per-piece town choice): the piece's record says 'creates player town'
 // (creates 1) and no own outpost is within the confirm's keep range (ownNear 0); unread either way = -1 (never refuses by itself: a
 // faulted or missing own-town lookup is ownNear -1). 0x4D6300's second road (an own building within 2500, decomp_4d6300:101-112)

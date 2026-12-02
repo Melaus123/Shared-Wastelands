@@ -64,9 +64,15 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlCfLoadStarts;   /* [CAMP] load start area */
+
 namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); std::string CtxCampHomeToken(); }   /* spawn.cpp (spawn.h): the groups owed their home camp */
 namespace coop { int ObjectPositionKey(void* obj, char* out, int cap, const char* suffix, int countIt, int podPos); }   /* items.cpp (items.h): the one position-key builder - a nest building's key (T-1429 design b) */
 namespace coop { std::string GroundAroundSay(float x, float z, float r, int sx, int sy, int maxKeys, int* n); }
+namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
 namespace coop { int BdBuildingSetTownPod(void* b, void* t, int* cycle); int BdBuildingTopLevelPod(void* b); std::string BdTownName(void* t); int CampPiecePlayerOwned(void* b); int BdBuildingTownHandPod(void* b, int* hand); int BdTownOfWordsPod(const int* hand, void** town); int BdTownReadPod(void* t, float* pos, int* hand, void** faction); }   /* build.cpp (namespace coop): the engine's set-town road for a standing building (town words, floor store, inside pieces, power), its top level, a town's name, a piece's own stored town words (+0x1D8), the town those words name, a town's own words - T-1429 F1648 re-link, F1659 B1 (never the engine's nearest-town name lookup) */
 namespace coop { void* CampPieceMake(const std::string& sid, const float* pos, const float* rot, void* town, void* nest, int fact, int* why, int* inside); int CampPieceOrientPod(void* b, float* q); void CampPieceMakeCounts(long long* oldGuess, long long* oldGuessInside, long long* nestUnread); void* LayoutOuterBuilding(void* piece); }   /* build.cpp: a camp piece made as the camp maker makes one; a piece's orientation (T-1429 camp note design) */   /* items.cpp (items.h), T-1429 s15: the ground around a camp, for log lines (MAIN THREAD) */
 
@@ -119,9 +125,7 @@ long long g_cpSaveYesMain = 0, g_cpSaveDestroyedMain = 0, g_cpSaveEngineYesMain 
    (no object) or the list empty, both, or unread */
 volatile LONG64 g_cpWhySlot = 0, g_cpWhyEntry = 0, g_cpWhyBoth = 0, g_cpWhyUnread = 0;
 long long g_cpWhySlotMain = 0, g_cpWhyEntryMain = 0, g_cpWhyBothMain = 0, g_cpWhyUnreadMain = 0;
-int g_cpWhyLogBudget = 20;
 long long g_cpStepsSkipped = 0, g_cpStepsRan = 0, g_cpStepsUnread = 0, g_cpMakesZeroed = 0, g_cpKeepLinesCut = 0;
-int g_cpKeepLogBudget = 150;
 /* T-1429 camp note design (camplaid.h): each area's camp pieces record (camplaid.<sx>.<sy>) - the accepted record, the write in flight,
    the refusal's generation floor, a 'not the holder' refusal waiting for this game to hold the area; the entries this game laid and has
    not yet seen stored (id -> key -> pieces); the areas whose record is applied once they are loaded here (an arrival, a note read). MAIN THREAD. */
@@ -314,10 +318,8 @@ std::map<std::string, void*> g_cpTownOfKey; std::map<void*, std::string> g_cpKey
 long long g_cpHomeKeyOk = 0, g_cpHomeKeyStale = 0, g_cpHomeKeyUnknown = 0, g_cpHomeKeyBusy = 0, g_cpDestroyDropped = 0, g_cpRemoveWaitWorld = 0;
 long long g_cpDebrisSteps = 0, g_cpDebrisForced = 0, g_cpDebrisUnread = 0;   /* option A: furniture steps, those laid out around a list spot, points unreadable */
 long long g_cpDebrisBuilding = 0;   /* option A: a list camp's steps centred on one of its buildings (kept at the engine's point) */
-int g_cpLogBudget = 200;
-/* T-1429 s15 (F1356 / F1369): one line per furniture step and the ground around each camp build, each with its own cap so the [CAMP]
-   lines above keep theirs (permanent lines; the counters go on past the caps: campLines[stepCut,groundCut] on the REPORT line) */
-int g_cpStepLogBudget = 150, g_cpGroundLogBudget = 120;
+/* T-1429 s15 (F1356 / F1369): one line per furniture step and the ground around each camp build, about 5 a minute per town / camp;
+   the lines not written in full are counted in campLines[stepCut,groundCut] on the REPORT line */
 long long g_cpStepLinesCut = 0, g_cpGroundLinesCut = 0;
 const float kCpGroundR = 600.0f;   /* the ground read around a camp's list spot and a furniture step's point (F1369: the eggs lay within ~40 of their nest) */
 struct CpGroundLater { std::string key; float x, z; DWORD due; };   /* GetTickCount: this toolset has no GetTickCount64; compared by difference, so the wrap is safe */
@@ -325,8 +327,22 @@ std::vector<CpGroundLater> g_cpGroundLater;   /* camps BUILT here, their ground 
 void* g_cpBldBuf[4096];   /* the furniture step line's area walk (MAIN THREAD) */
 
 std::string CpN(long long v) { std::ostringstream o; o << v; return o.str(); }
-void CpLog(const std::string& s) { if (g_cpLogBudget <= 0) return; --g_cpLogBudget; DebugLog("[CAMP] " + s + (g_cpLogBudget == 0 ? " (log cap reached - counters only from here)" : "")); }
-void CpGroundSay(const std::string& s) { if (g_cpGroundLogBudget <= 0) { ++g_cpGroundLinesCut; return; } --g_cpGroundLogBudget; DebugLog("[CAMP] " + s + (g_cpGroundLogBudget == 0 ? " (camp ground line cap reached - counted in campLines[groundCut] from here)" : "")); }
+void CpLog(const std::string& s)
+{   /* about 5 lines a minute per camp: the camp named in the line */
+    static swlogbudget::Gate s_qCp;
+    char kt[64];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "camp ", kt, sizeof(kt));
+    SW_RATELOG(s_qCp, "[CAMP]", k, kt[0] != 0 ? kt : (const char*)0, "[CAMP] " + s);
+}
+void CpGroundSay(const std::string& s)
+{   /* about 5 lines a minute per camp: the camp named in the line */
+    static swlogbudget::Gate s_qCpGround;
+    char kt[64];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "camp ", kt, sizeof(kt));
+    const int d = QuietLogDecide(&s_qCpGround, "[CAMP] ground", k, kt[0] != 0 ? kt : (const char*)0);
+    if (d != kLogGateWrite) ++g_cpGroundLinesCut;
+    if (d == kLogGateWrite) DebugLog("[CAMP] " + s); else if (d == kLogGateRecord) HeldLineKeep("[CAMP] " + s);
+}
 bool CpOnMain() { const unsigned long mt = coop::StoreMainThreadId(); return mt != 0 && ::GetCurrentThreadId() == mt; }
 bool CpInPass() { const LONG t = g_cpPassTid; return t != 0 && (DWORD)t == ::GetCurrentThreadId(); }
 struct CpLocked { CpLocked() { ::EnterCriticalSection(&g_cpLock); } ~CpLocked() { ::LeaveCriticalSection(&g_cpLock); } };
@@ -589,7 +605,15 @@ int CpPiecesNear(float px, float pz, float* furthest, std::set<void*>* pieces)
     if (furthest != 0) *furthest = far2 > 0.0f ? sqrtf(far2) : 0.0f;
     return c;
 }
-void CpKeepSay(const std::string& s) { if (g_cpKeepLogBudget <= 0) { ++g_cpKeepLinesCut; return; } --g_cpKeepLogBudget; DebugLog("[CAMP] " + s + (g_cpKeepLogBudget == 0 ? " (camp keep line cap reached - counted in campKeep[linesCut] from here)" : "")); }
+void CpKeepSay(const std::string& s)
+{   /* about 5 lines a minute per kept step: the first key= in the line */
+    static swlogbudget::Gate s_qCpKeep;
+    char kt[64];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "key=", kt, sizeof(kt));
+    const int d = QuietLogDecide(&s_qCpKeep, "[CAMP] keep", k, kt[0] != 0 ? kt : (const char*)0);
+    if (d != kLogGateWrite) ++g_cpKeepLinesCut;
+    if (d == kLogGateWrite) DebugLog("[CAMP] " + s); else if (d == kLogGateRecord) HeldLineKeep("[CAMP] " + s);
+}
 /* a camp's kind record; 0 = a fault */
 int CpKindPod(void* t, void** kindGd)
 {
@@ -804,14 +828,16 @@ void CnNoteAdd(const std::string& zone, const std::string& key)
    A town found here that is not on the camp array (an ordinary town - the old lookup's blind spot, T2706) is said once per key. MAIN THREAD */
 void* g_cpAllTowns[16384];   /* main thread only */
 long long g_caFound = 0, g_caNotCamp = 0, g_caTwins = 0, g_caNone = 0, g_caFault = 0, g_caOverCap = 0, g_caLinesCut = 0;
-int g_caLogBudget = 40;
 std::set<std::string> g_caSaid;
+std::set<std::string> g_caHeld;   /* towns whose line was held: its copy is in the recent-lines record once */
 void CaSay(const std::string& key, const std::string& s)
 {
     if (g_caSaid.count(key) != 0) return;
-    if (g_caLogBudget <= 0) { ++g_caLinesCut; return; }
-    --g_caLogBudget; g_caSaid.insert(key);
-    DebugLog("[CAMP] " + s + (g_caLogBudget == 0 ? " (every-town line cap reached - counted in campAllTown[linesCut] from here)" : ""));
+    static swlogbudget::Gate s_qCa;   /* about 5 a minute for all towns together: one pass meets thousands */
+    const int d = QuietLogDecide(&s_qCa, "[CAMP] every town", 0, 0);
+    if (d == kLogGateWrite) { g_caSaid.insert(key); DebugLog("[CAMP] " + s); return; }   /* one line per town, once written */
+    ++g_caLinesCut;   /* a town whose line was not written is not marked said: its next lookup is tried (and counted) again */
+    if (d == kLogGateRecord && g_caHeld.insert(key).second) HeldLineKeep("[CAMP] " + s);
 }
 void* CpTownOfPosKeyAll(const std::string& tp)
 {
@@ -935,7 +961,7 @@ void ClWriteNow(const std::string& id)
    EVENTS, no timer: the pass for an area runs when the second of these comes - the area's pieces loaded (its record applied, ClApplySquare)
    and this game's camp town of K here (built by the camp pass, matched to the list, or its camp step ran). A key whose town is not here
    waits (g_rlWait) for that town; a key's pass runs once per load (g_rlDone; both end at the area's next read or unload). Never in single
-   player. One line per pass per area under its own cap (kRlLineCap). MAIN THREAD.
+   player. One line per pass per area, about 5 a minute per area. MAIN THREAD.
    REVIEW FOLD F1654: (1) no holder gate - every game's piece is judged by its own town; (2) a key with a piece not found (or a cut building
    read) stays waiting and is passed again at the next event; (3) only a piece in the engine's default town 'Nowhere' (or no live town) and
    owned by no player is moved - a piece in any other town is left alone (camplaid.h CampRelinkPiece / CampRelinkKeyAfter).
@@ -944,8 +970,7 @@ void ClWriteNow(const std::string& id)
    counted (linkUnread) and its key waits; (S1) a key waiting for a piece of a square not loaded yet is passed again when that square's area
    file is read and the square is loaded (RlSquareLoaded, looked up by the square); (N1) a key with a faulted move waits too, at most
    kRlFaultTriesMax passes in a world (then gaveUp, said once). */
-const int kRlLineCap = 60;
-int g_rlLines = 0, g_rlRetryDue = 0;
+int g_rlRetryDue = 0;
 long long g_rlPasses = 0, g_rlMoved = 0, g_rlRight = 0, g_rlNotFound = 0, g_rlInside = 0, g_rlInsideOther = 0, g_rlFault = 0, g_rlWaitTown = 0, g_rlLeft = 0, g_rlUnmarked = 0, g_rlLinesCut = 0;
 long long g_rlWaitPieces = 0, g_rlReadCut = 0, g_rlPlayerOwned = 0;   /* F1654 items 2 / 3 / NIT */
 long long g_rlUnread = 0, g_rlWaitFault = 0, g_rlGaveUp = 0, g_rlSqRetry = 0;   /* F1659 B1 / N1 / N1 / S1 */
@@ -955,7 +980,15 @@ std::map<int, std::set<std::string> > g_rlWaitSq;   /* square (x * 64 + y) -> ca
 std::map<std::string, std::string> g_rlLastSaid;   /* zone|key -> the key's last state said (a pass that changes nothing says nothing) */
 std::map<std::string, std::set<std::string> > g_rlDone;   /* zone -> keys whose pass ran this load */
 std::map<std::string, std::set<std::string> > g_rlWait;   /* camplaid id -> keys waiting for this game's town of them */
-void RlSay(const std::string& s) { if (g_rlLines >= kRlLineCap) { ++g_rlLinesCut; return; } ++g_rlLines; DebugLog("[CAMP] " + s + (g_rlLines == kRlLineCap ? " (camp re-link line cap reached - counted in campRelink[linesCut] from here)" : "")); }
+void RlSay(const std::string& s)
+{   /* about 5 lines a minute per area: the area named in the line */
+    static swlogbudget::Gate s_qRl;
+    char kt[48];
+    const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "area ", kt, sizeof(kt));
+    const int d = QuietLogDecide(&s_qRl, "[CAMP] re-link", k, kt[0] != 0 ? kt : (const char*)0);
+    if (d != kLogGateWrite) ++g_rlLinesCut;
+    if (d == kLogGateWrite) DebugLog("[CAMP] " + s); else if (d == kLogGateRecord) HeldLineKeep("[CAMP] " + s);
+}
 std::string RlCounts()
 {
     return "campRelink[passes,moved,right,notFound,inside,insideOther,fault,waitTown,left,unmarked,linesCut,waitPieces,readCut,playerOwned,linkUnread,waitFault,gaveUp,sqRetry]=" + CpN(g_rlPasses) + "," + CpN(g_rlMoved) + "," + CpN(g_rlRight) + "," + CpN(g_rlNotFound)
@@ -1555,9 +1588,10 @@ unsigned long long detour_cpNeedsSave(void* bld, void* name)
         else if (bySlot && byEntry) { ::InterlockedIncrement64(&g_cpWhyBoth); if (onMain) ++g_cpWhyBothMain; }
         else if (bySlot) { ::InterlockedIncrement64(&g_cpWhySlot); if (onMain) ++g_cpWhySlotMain; }
         else if (byEntry) { ::InterlockedIncrement64(&g_cpWhyEntry); if (onMain) ++g_cpWhyEntryMain; }
-        if (onMain && g_cpWhyLogBudget > 0)
+        static swlogbudget::Gate s_qCpWhy;   /* each piece's saved-piece lines: about 5 a minute */
+        const int whyGate = onMain ? QuietLogDecide(&s_qCpWhy, "[CAMP] keep piece saved", (unsigned long long)(size_t)bld, 0) : (int)kLogGateDrop;
+        if (whyGate != kLogGateDrop)
         {
-            --g_cpWhyLogBudget;
             float bp[3] = { 0, 0, 0 };
             const int pOk = CpPosPod(bld, bp);
             std::ostringstream w; w.setf(std::ios::fixed); w.precision(1);
@@ -1569,7 +1603,8 @@ unsigned long long detour_cpNeedsSave(void* bld, void* name)
                 if (le) w << "none - empty list (refuses)"; else if (et == 0xB) w << "type 0xB, no object (refuses)"; else w << "type " << et << " (passes)";
                 if (!bySlot && !byEntry) w << " - neither refused it";
             }
-            CpKeepSay(w.str() + (g_cpWhyLogBudget == 0 ? " (piece line cap reached - counted in campKeepWhy from here)" : ""));
+            const std::string whyLine = "[CAMP] " + w.str();
+            if (whyGate == kLogGateWrite) DebugLog(whyLine); else HeldLineKeep(whyLine);
         }
     }
     return (r & ~0xFFULL) | 1ULL;
@@ -1627,16 +1662,19 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     /* T-1429 s15 (F1356: no line showed the engine's furniture steps): one line per step on the main thread - its town, record, point,
        building, whether its point was the list's, and the buildings listed in the point's area and the ground items within kCpGroundR
        of it before and after the engine's step (the step's own work, read around it; read only) */
-    const int say = g_cpStepLogBudget > 0 ? 1 : 0;
+    static swlogbudget::Gate s_qCpStep;   /* each town's furniture step lines: about 5 a minute */
+    const int stepGate = QuietLogDecide(&s_qCpStep, "[CAMP] furniture step", (unsigned long long)(size_t)town, 0);
+    const int say = stepGate != kLogGateDrop ? 1 : 0;
+    const int walk = stepGate == kLogGateWrite ? 1 : 0;   /* the area walk and the ground reads: only for a line written in full */
     coop::Sector sec; sec.x = -1; sec.y = -1;
     int bld0 = -1, gr0 = -1, trunc = 0;
-    if (say)
+    if (walk)
     {
         sec = coop::SectorOf(eng[0], eng[2]);
         bld0 = coop::LoadedBuildingsInSector(sec.x, sec.y, g_cpBldBuf, 4096, &trunc); if (trunc != 0) bld0 = -1;
         coop::GroundAroundSay(eng[0], eng[2], kCpGroundR, -1, -1, 0, &gr0);
     }
-    else ++g_cpStepLinesCut;
+    if (stepGate != kLogGateWrite) ++g_cpStepLinesCut;
     /* T-1429 camp note design (camplaid.h CampNoteStepDecide): the nest entry's key, the area's camp note (read with the area file, before
        this step - camplaid.h) and this load's camp layer decide - note-had (the copy loaded here carries this camp: make nothing), laid
        (this game lays: the engine's step runs, the key goes into the note and, online, into the area's camp pieces record) or owed (the
@@ -1714,11 +1752,16 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     if (!g_clWaitTown.empty()) { g_clApplyDue.insert(g_clWaitTown.begin(), g_clWaitTown.end()); g_clWaitTown.clear(); }   /* F1612 item 7: a town is being set up here - entries waiting for their town are tried again */
     if (!g_clWaitNest.empty()) { g_clApplyDue.insert(g_clWaitNest.begin(), g_clWaitNest.end()); g_clWaitNest.clear(); }   /* F1753: a camp's nest building is being set up here (the step's building) - entries waiting for their nest are tried again */
     if (!g_rlWait.empty()) g_rlRetryDue = 1;   /* T-1429 F1648 / F1654: a camp step ran - keys waiting for their town or pieces are tried at the next tick (not inside the engine's step) */
+    { const coop::Sector gs = coop::SectorOf(eng[0], eng[2]); coop::GroundDiffDue(gs.x, gs.y, 3); }   /* kGroundDiffCamp: a camp step may make loose items no drop hook sees (a nest's eggs, F2309) - its area is compared at the next scan */
     if (!say) return;
-    trunc = 0;
-    int bld1 = coop::LoadedBuildingsInSector(sec.x, sec.y, g_cpBldBuf, 4096, &trunc); if (trunc != 0) bld1 = -1;
-    int gr1 = -1;
-    const std::string grSay1 = coop::GroundAroundSay(eng[0], eng[2], kCpGroundR, -1, -1, 8, &gr1);
+    int bld1 = -1, gr1 = -1;
+    std::string grSay1;
+    if (walk)
+    {
+        trunc = 0;
+        bld1 = coop::LoadedBuildingsInSector(sec.x, sec.y, g_cpBldBuf, 4096, &trunc); if (trunc != 0) bld1 = -1;
+        grSay1 = coop::GroundAroundSay(eng[0], eng[2], kCpGroundR, -1, -1, 8, &gr1);
+    }
     char tsid[campl::kCampStrMax + 1], rsid[campl::kCampStrMax + 1]; void* tk = 0; float tp[3] = { 0, 0, 0 };
     const int tOk = (CpKindPod(town, &tk) && CpSidPod(tk, tsid, (int)sizeof tsid)) ? 1 : 0;
     const int rOk = CpSidPod(rec, rsid, (int)sizeof rsid) ? 1 : 0;
@@ -1728,12 +1771,14 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     if (pOk) o << " at " << tp[0] << "," << tp[2]; else o << " (its position did not read)";
     if (listCamp) o << " (list camp '" << it->second << "')"; else o << " (not a list camp)";
     o << ", record '" << (rOk ? rsid : "?") << "', point " << eng[0] << "," << eng[1] << "," << eng[2] << ", hand 0x" << std::hex << hand << std::dec
-      << (hand == 0 ? " (the town's own point)" : " (one of its buildings)") << ", point forced to the list spot=" << forced
-      << " - area " << sec.x << "." << sec.y << " buildings listed before -> after " << bld0 << " -> " << bld1
-      << ", ground within " << (int)kCpGroundR << " before -> after " << gr0 << " -> " << gr1 << " (after: " << grSay1 << ")"
-      << " (-1: the walk was cut or did not read)";
-    --g_cpStepLogBudget;
-    DebugLog("[CAMP] " + o.str() + (g_cpStepLogBudget == 0 ? " (furniture step line cap reached - counted in campLines[stepCut] from here)" : ""));
+      << (hand == 0 ? " (the town's own point)" : " (one of its buildings)") << ", point forced to the list spot=" << forced;
+    if (walk)
+        o << " - area " << sec.x << "." << sec.y << " buildings listed before -> after " << bld0 << " -> " << bld1
+          << ", ground within " << (int)kCpGroundR << " before -> after " << gr0 << " -> " << gr1 << " (after: " << grSay1 << ")"
+          << " (-1: the walk was cut or did not read)";
+    else o << " (held: the area walk and the ground reads are made only for a line written in full)";
+    const std::string stepLine = "[CAMP] " + o.str();
+    if (stepGate == kLogGateWrite) DebugLog(stepLine); else HeldLineKeep(stepLine);
 }
 /* The pass. Decided at its start under the lock (campgame.h CampPassMode); a BUILD takes its camp off the queue - the build ends
    this pass, built or not (CampBuildOutcome). */
@@ -1787,7 +1832,7 @@ void detour_cpPass(void* grid)
     g_cpSpawnTown = 0; g_cpSpawnPosOk = 0;
     g_cpDrawKind = 0; g_cpDrawRegion.clear(); g_cpDrawDone = 0; g_cpDrawRec = campl::Camp();
     std::string groundBefore;   /* T-1429 s15 (F1369): the ground around a forced camp's spot as its pass begins */
-    if (mode == campg::kPassBuild && g_cpGroundLogBudget > 0)
+    if (mode == campg::kPassBuild)
         groundBefore = CpOnMain() ? coop::GroundAroundSay(g_cpForced.rec.x, g_cpForced.rec.z, kCpGroundR, -1, -1, 12, 0) : std::string("not read (the pass ran off the main thread)");
     ::InterlockedExchange(&g_cpPassTid, (LONG)::GetCurrentThreadId());
     orig_cpPass(grid);
@@ -2171,7 +2216,7 @@ void CampAreaLoadStart(int x, int y)
         g_cnStartUseq[zone] = CuSeqOf(x, y); g_cnStartMapSeq[zone] = seq;
     }
     ++g_cfLoadStarts;
-    if (g_cfLoadStarts <= 150) { DebugLog("[CAMP] load start area=" + zone + " layer=" + CnLayerName(layer) + " map#" + CpN((long long)seq) + " - this load is in force from now, file read or not (F1634; the first 150 logged, its own cap; loadStarts=" + CpN(g_cfLoadStarts) + ")"); }
+    if (const int sw_qd = QuietLogDecide(&s_rlCfLoadStarts, "[CAMP] load start area", LogKeyOf(zone), LogKeyText(zone))) { RateLogOut(sw_qd, "[CAMP] load start area=" + zone + " layer=" + CnLayerName(layer) + " map#" + CpN((long long)seq) + " - this load is in force from now, file read or not (F1634; the first 150 logged, its own cap; loadStarts=" + CpN(g_cfLoadStarts) + ")"); }
 }
 /* T-1429 re-check fold F1617 items 1 / 4: the world server's HELD - this game holds the area (its own holder change, or this game listed it
    again) and no other game is its camp layer; the area's stored camp pieces record came just before it on the same line. This load of the
@@ -2407,7 +2452,7 @@ void CampWorldTeardown()
     g_cpGroundLater.clear();   /* T-1429 s15: their spots belong to the world that is going */
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();   /* ... and so do the removals and the builds a match queued */
     g_clMark.clear(); g_clToWrite.clear(); g_clApplyDue.clear(); g_clSqIdx.clear(); g_clWaitTown.clear(); g_clWaitTownSaid.clear(); g_clWaitNest.clear(); g_ciGoneSaid.clear(); g_ciTownStepSeq.clear();
-    g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlLines = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
+    g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
     g_ckKept.clear(); g_cpUnsaved.clear();   /* F1617: the kept steps and the unsaved pieces name the world that is going */
     if (g_cnLockReady != 0) { CnLocked n; g_cnNote.clear(); g_cnLayerWaiting.clear(); g_cnLayerAtLoad.clear(); g_cnReadSince.clear(); g_cnReadGen.clear(); }
     CpLocked l; g_cpDestroyedQ.clear(); g_cpDestroyedOver = 0;
@@ -2565,13 +2610,11 @@ void CampTick()
             CpLog(o.str());
             /* T-1429 s15 (F1369: a nest built on the joiner made none of the host's eggs): the ground around the list spot before and after
                the build, and again 30 s later (CampTick) */
-            if (g_cpGroundLogBudget > 0)
             {
                 CpGroundSay("camp '" + d.rec.key + "' ground within " + CpN((long long)kCpGroundR) + " of its list spot - before the build: " + (d.groundBefore.empty() ? std::string("not read") : d.groundBefore)
                             + "; after: " + coop::GroundAroundSay(d.rec.x, d.rec.z, kCpGroundR, -1, -1, 12, 0));
                 if (g_cpGroundLater.size() < 32) { CpGroundLater gl; gl.key = d.rec.key; gl.x = d.rec.x; gl.z = d.rec.z; gl.due = ::GetTickCount() + 30000UL; g_cpGroundLater.push_back(gl); }
             }
-            else ++g_cpGroundLinesCut;
             continue;
         }
         ++g_cpNotBuilt;

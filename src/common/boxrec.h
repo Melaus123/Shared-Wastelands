@@ -64,10 +64,11 @@
 #include <vector>
 #include "poskey.h"      /* the record name's hash, its hashed form and the sid room */
 #include "paritywire.h"  /* the PARITY_BOX item list the record carries as its body */
+#include "tickage.h"     /* a stamp's age on the tick clock, 0 for a stamp later than the clock */
 
 namespace coopbrec {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
                                                  list, kBrFlagUndos, and its ledger, kBrFlagLedger) */
 
 
@@ -372,6 +373,9 @@ const unsigned int kBlFlagCapped = 1u;
 const unsigned long long kBlDoubt = 0x8000000000000000ULL;
 const int kBlAbsent = 0, kBlExact = 1, kBlDoubtful = 2;
 inline unsigned long long BlId(unsigned long long e) { return e & ~kBlDoubt; }
+/* bit 62: a RETURN's id (itemreturn.h coopret::LedgerId), never an id a game mints from its clock (BoxChangeIdNext, below 2^62) */
+const unsigned long long kBlReturnBit = 0x4000000000000000ULL;
+inline int BlIsReturnId(unsigned long long e) { return (BlId(e) & kBlReturnBit) != 0ULL ? 1 : 0; }
 struct BoxLedgerSlot { int slot; unsigned long long floor; std::vector<unsigned long long> ids; BoxLedgerSlot() : slot(-1), floor(0ULL) {} };
 struct BoxLedger { unsigned long long line; unsigned int flags; std::vector<BoxLedgerSlot> slots; BoxLedger() : line(0ULL), flags(0u) {} };
 /* one id of a slot (its top bit: doubt) - a writer's entries not written yet, an ask's carried entries */
@@ -410,7 +414,9 @@ inline int BoxLedgerFind(const BoxLedger& l, int slot, unsigned long long id)
     return kBlAbsent;
 }
 /* e into the ledger (its top bit: doubt). Already there: exact when either is. At or below the slot's floor: nothing (it reads below the
-   floor already). Over kBlMaxPerSlot: the oldest leave and the floor rises to them. A new slot past kBlMaxSlots is left out (flags). */
+   floor already). Over kBlMaxPerSlot: the oldest leave and the floor rises to them - a clock id's only: a RETURN's id (BlIsReturnId, above
+   every clock id) leaving never moves the floor, so the slot's clock ids never read 'too old to tell' and new ones are still taken (T-1533).
+   A new slot past kBlMaxSlots is left out (flags). */
 inline void BoxLedgerAdd(BoxLedger* l, int slot, unsigned long long e)
 {
     const unsigned long long id = BlId(e);
@@ -432,7 +438,7 @@ inline void BoxLedgerAdd(BoxLedger* l, int slot, unsigned long long e)
     s.ids.insert(s.ids.begin() + (long)at, e);
     while (s.ids.size() > kBlMaxPerSlot)
     {
-        if (BlId(s.ids[0]) > s.floor) s.floor = BlId(s.ids[0]);
+        if (BlIsReturnId(s.ids[0]) == 0 && BlId(s.ids[0]) > s.floor) s.floor = BlId(s.ids[0]);
         s.ids.erase(s.ids.begin());
     }
 }
@@ -1419,6 +1425,138 @@ inline int BoxApplyNeeded(int haveStored, unsigned int storedGen, int haveMine, 
     if (haveMine == 0) return 1;
     return storedGen > mineGen ? 1 : 0;
 }
+/* T-1533 (F2375): AN AREA PUT AWAY FORGETS EVERY BOX'S VERSION MARK (haveMine / mineGen: 'this game's box is that record'). The
+   engine destroys the box objects with the area and the next load rebuilds them from an area file of any age (T3229: a town's only
+   saved copy predated its shops' fill), so a mark kept across it describes nothing. It was forgotten for a player's box only; a town
+   box kept it and BoxApplyNeeded judged its stored record 'not needed' over an empty box. Forgotten for every box, the next load's
+   apply compares the loaded box with the stored record: the same contents settle it (nothing laid); different contents are laid. */
+inline void BoxPutAwayMark(int* haveMine, unsigned int* mineGen) { *haveMine = 0; *mineGen = 0; }
+/* T-1533 (F2381 design B): the put-away forgets the version mark whenever there is one (BoxPutAwayMark), a town box's as a player's -
+   nothing in memory stands for a destroyed box. What keeps an older stored record off a newer area file is that every change of a town
+   box reaches the world server before its load is decided: the load waits for this game's owed and unanswered saves of the box
+   (BoxApplyOwedWait), then lays the stored record unless the loaded box already holds it. */
+/* the reset entered only to forget the mark (no apply state, no hold, no change made while the record could not be known) keeps the
+   stored generation a refusal named (knownHave / knownGen): the wait for that newer record goes on. 1 = keep. */
+inline int BoxPutAwayKeepKnown(int applyNone, int holdOn, int chgUnknown) { return (applyNone != 0 && holdOn == 0 && chgUnknown == 0) ? 1 : 0; }
+/* a write from the copy read at a box's mark awaits its answer (awaitHave, awaitGen); the BOX_TAKEN or BOX_REFUSE of generation `gen`
+   ends that wait when it names the same write. 1 = answered. */
+inline int BoxSnapAnswered(int awaitHave, unsigned int awaitGen, unsigned int gen) { return (awaitHave != 0 && awaitGen == gen) ? 1 : 0; }
+/* T-1533 re-check fold (2): the answer is the COPY's only when it names the copy's generation AND no live write of this game at that
+   generation is in its chain (liveAtGen) - an own live write's BOX_TAKEN / BOX_REFUSE never clears the copy's await. 1 = the copy's. */
+inline int BoxCopyAnswered(int awaitHave, unsigned int awaitGen, unsigned int gen, int liveAtGen)
+{
+    return (BoxSnapAnswered(awaitHave, awaitGen, gen) != 0 && liveAtGen == 0) ? 1 : 0;
+}
+/* T-1533 re-check fold (1): a town box's kept copy is never sent while this game has an unanswered live write of the box (ownUnanswered,
+   within the hand-over safety limit): its base counts only confirmed versions, so it would take that write's generation. It stays owed;
+   the write's BOX_TAKEN (the copy's base moves to it) or BOX_REFUSE ends the hold and the copy goes at the base+1 then. 1 = hold. */
+inline int BoxCopyHoldForOwn(int playerBox, int ownUnanswered) { return (playerBox == 0 && ownUnanswered != 0) ? 1 : 0; }
+/* re-check fold (events, not a timer): ownUnanswered is ANY live write still in this game's chain - only its answer (BOX_TAKEN /
+   BOX_REFUSE) or a dropped link (the chain is cleared) ends the hold, never the hand-over safety limit. And the copy's generation must
+   be above every live write still in the chain (liveHave, liveMax): else it is logged and never sent. 1 = may be sent. */
+inline int BoxCopyAboveOwn(unsigned int gen, int liveHave, unsigned int liveMax) { return (liveHave == 0 || gen > liveMax) ? 1 : 0; }
+/* T-1533 (F2381 design B) 1: a box change marked off the main thread is queued to it (the box tick and the area save drain the queue),
+   never dropped; only a full queue loses it - counted and logged. */
+const int kBmqMark = 0, kBmqQueue = 1, kBmqFull = 2;
+const size_t kBoxMarkQueueCap = 4096u;
+inline int BoxMarkRoad(int onMain, size_t queued)
+{
+    if (onMain != 0) return kBmqMark;
+    return (queued < kBoxMarkQueueCap) ? kBmqQueue : kBmqFull;
+}
+/* 3: the copy read at the box's mark (snapHave) was read before the area's latest put-away: snapSeq is the area's put-away count when
+   it was read, areaSeq the count now; forced = a copy whose write was lost or refused for a retry (it stays the pre-put-away copy).
+   1 = a pre-put-away copy. */
+inline int BoxSnapAway(int snapHave, unsigned int snapSeq, unsigned int areaSeq, int forced)
+{
+    if (snapHave == 0) return 0;
+    return (forced != 0 || snapSeq != areaSeq) ? 1 : 0;
+}
+/* 3: a town box owed with a pre-put-away copy is written from that copy first, its area loaded again or not - never from the box read
+   now, which the engine may have rebuilt from an older area file. 1 = write the copy. A player's box: 0 (its own roads, unchanged). */
+inline int BoxWriteAwayFirst(int playerBox, int marked, int awayCopy) { return (playerBox == 0 && marked != 0 && awayCopy != 0) ? 1 : 0; }
+/* 2: the load's apply of a town box's stored record waits while this game owes the box a save from its pre-put-away copy (marked and
+   awayCopy) or has a save of it unanswered (unanswered: the copy's write or a live write, e.g. the area save's, not yet answered). The
+   world server's BOX_TAKEN / BOX_REFUSE (or the link's loss, which makes it owed again) ends the wait: an event, no clock. 1 = wait. */
+inline int BoxApplyOwedWait(int playerBox, int marked, int awayCopy, int unanswered)
+{
+    if (playerBox != 0) return 0;
+    if (unanswered != 0) return 1;
+    return (marked != 0 && awayCopy != 0) ? 1 : 0;
+}
+/* 5: a town box whose area is put away (or whose write finds it gone) with a change owed and no copy of it read: the change is lost
+   (counted, logged) - the box is never written later from the box loaded again. A change marked while another game wrote the box
+   (notWriter) is that game's to write: no loss here. 1 = lost. */
+inline int BoxPutAwayLost(int playerBox, int marked, int snapHave, int notWriter)
+{
+    return (playerBox == 0 && marked != 0 && snapHave == 0 && notWriter == 0) ? 1 : 0;
+}
+/* 4: a link lost while a town box's copy write awaits its answer: the copy kept for it (copyKept) is owed again and sent once the link
+   and the box's records are back - always sent: re-check fold (F1) forgets the write's fingerprint and number, so the 'nothing changed'
+   check never skips it (a copy the world server already stored comes back in the feed: BoxCopyNewerIn). 1 = owed again. */
+inline int BoxLinkLostResend(int playerBox, int snapAwait, int copyKept) { return (playerBox == 0 && snapAwait != 0 && copyKept != 0) ? 1 : 0; }
+/* T-1533 review fold (H1): a town box's kept copy is a COMPARE-AND-SET write against the stored version it was read from (its base).
+   Re-check fold (F2): the base counts only versions the world server CONFIRMED - the kept record (one received from the world server, or
+   this game's own write that BOX_TAKEN answered 'stored': BoxTakenArrive keeps it), never this game's unanswered last write (sentGen): a
+   copy built on an unanswered write that another game's write then beat would go above that game's change. baseHave 0 = no confirmed
+   record was known (the copy can only go as a seed). */
+inline void BoxCopyBase(int haveKept, unsigned int keptGen, int* baseHave, unsigned int* base)
+{
+    *baseHave = (haveKept != 0) ? 1 : 0;
+    *base = (haveKept != 0) ? keptGen : 0u;
+}
+/* F2: this game's OWN write confirmed stored at ownGen while a copy based below it is owed (BOX_TAKEN, its record in the feed, or a
+   refusal of the copy naming it): when it sits directly on the copy's base (base+1) only this game moved the box past the base - the
+   copy (read after that write was sent) is based on it now and goes above it. Anything else: not this game's alone (a stale loss stays). 1 = raise. */
+inline int BoxCopyOwnRaise(int baseHave, unsigned int base, int seed, unsigned int ownGen)
+{
+    if (seed != 0) return (ownGen == 1u) ? 1 : 0;   /* a seed copy: this game's own first record */
+    return (baseHave != 0 && base != 0xFFFFFFFFu && ownGen == base + 1u) ? 1 : 0;
+}
+/* F3: why a copy sent again is not written by this game - the area holding its place has no holder (noHolder 1), or another game holds it */
+inline const char* BoxCopyNotWriterWhy(int noHolder) { return (noHolder != 0) ? "noholder" : "otherwriter"; }
+/* the copy's write: numbered base+1 - never one above the newest record known now - so the world server's older / same-generation
+   refusal (BoxAcceptRule) refuses a copy whose base another game's write has passed. seed 1 (after a 'no record' refusal): generation 1
+   with the seed flag. 0 = write; -1 = no write (no base and no seed, or no generation left). */
+inline int BoxCopyGen(int baseHave, unsigned int base, int seed, unsigned int* gen, unsigned int* flags)
+{
+    if (seed != 0) { *gen = 1u; *flags = kBrFlagSeed; return 0; }
+    if (baseHave == 0 || base == 0xFFFFFFFFu) return -1;
+    *gen = base + 1u; *flags = 0u;
+    return 0;
+}
+/* 5: a BOX_REFUSE of a town box's copy write (answered: it named that write), by BoxRefuseNext's answer. Older, the same generation or a
+   seed where a record exists (kBwrRaise): the copy's base is stale - another game's newer change wins, a logged loss (kBcrStale). Not the
+   writer / owner change (kBwrRetry): another game writes the box - a logged loss, never re-sent each pass (kBcrOtherWriter). No record
+   (kBwrSeed): the copy goes again as the box's first record (kBcrSeed). Any other reason: the world server's copy wins (logged). */
+const int kBcrNotCopy = 0, kBcrStale = 1, kBcrOtherWriter = 2, kBcrSeed = 3, kBcrServerWins = 4;
+inline int BoxCopyRefused(int playerBox, int answered, int next)
+{
+    if (playerBox != 0 || answered == 0) return kBcrNotCopy;
+    if (next == kBwrRaise) return kBcrStale;
+    if (next == kBwrRetry) return kBcrOtherWriter;
+    if (next == kBwrSeed) return kBcrSeed;
+    return kBcrServerWins;
+}
+/* a record of a town box arrived while its copy is owed (copyOwed: a pre-put-away copy or one owed again). This game's own write at the
+   copy's generation (base+1, or 1 for a seed): since the base counts only confirmed versions (F2) that write may be the copy or a live
+   write sent before the copy was read - either way only this game moved the box, so the copy's base moves to it and the copy stays owed
+   (kBcnOwnBase; the same contents again are harmless). Another game's record above the copy's base: the copy is stale - a logged loss
+   (kBcnStale). Anything else: nothing. */
+const int kBcnNone = 0, kBcnStale = 1, kBcnOwnBase = 2;
+inline int BoxCopyNewerIn(int copyOwed, int baseHave, unsigned int base, int seed, unsigned int recGen, int recWriter, int mySlot)
+{
+    if (copyOwed == 0) return kBcnNone;
+    if (mySlot >= 0 && recWriter == mySlot) return (BoxCopyOwnRaise(baseHave, base, seed, recGen) != 0) ? kBcnOwnBase : kBcnNone;
+    if (seed != 0 || baseHave == 0) return kBcnStale;   /* no record was known when it was read: any other game's record is newer */
+    return (recGen > base) ? kBcnStale : kBcnNone;
+}
+/* M2: a copy write's wait inherited across a world teardown (tornN of them) ends at the new world session's start (loadDone: the new
+   load reached its first running tick) - a loss when it was never answered. 1 = end them now. */
+inline int BoxTornAwaitEnds(long long tornN, int loadDone) { return (tornN > 0 && loadDone != 0) ? 1 : 0; }
+/* L4: a box change marked off the main thread is queued for a town box only; a player's box keeps its old road (dropped, counted
+   markOffMain). 1 = marked from the queue. */
+inline int BoxMarkQueueKeep(int playerBox) { return (playerBox == 0) ? 1 : 0; }
 /* A refusal of this game's write named a stored generation (knownGen) above this game's box: the apply waits for that record (or a
    newer one) to arrive here (keptHave / keptGen: the copy this game keeps). No clock: the box table's arrival of the record ends the
    wait; a link loss or the box's area leaving forgets the named generation. */
@@ -1828,6 +1966,84 @@ inline int BoxRoleTakeApply(int roleWas, int haveKept, unsigned int keptGen, int
 {
     return (roleWas == 0 && haveKept != 0 && BoxApplyNeeded(1, keptGen, haveMine, mineGen) != 0) ? 1 : 0;
 }
+/* THE AREA'S BOXES WRITTEN AT ONCE before the area leaves this game's hands (items.cpp BoxRecFlushArea: the area's WRITE round before
+   its file, and the engine's save of the area at its unload). A box is written when a change of it is owed here (marked), it is not a
+   player's (a player's box has its own journal and snapshot roads), and it lies in that area. A move of it not yet published, or held
+   in escrow (pending), never holds it back: the box is written as it stands, and the move's own row ends its item (the taker's copy,
+   the ground at the box, or kept), never this box. While a fill runs no box is read (a box mid-fill is never read). */
+const int kBfFlush = 0, kBfNotMarked = 1, kBfPlayer = 2, kBfOtherArea = 3, kBfFill = 4;
+inline int BoxFlushPick(int marked, int playerBox, int inArea, int pending, int fillsActive)
+{
+    (void)pending;   /* written as it stands */
+    if (marked == 0) return kBfNotMarked;
+    if (playerBox != 0) return kBfPlayer;
+    if (inArea == 0) return kBfOtherArea;
+    if (fillsActive != 0) return kBfFill;
+    return kBfFlush;
+}
+/* Such a write's answer. The world server lands one game's writes in the order they came and answers a box write (BOX_TAKEN, or
+   BOX_REFUSE) as it lands; the area record is sent after the boxes, and its landing is what ends a hand-over - so a hand-over never
+   ends before the boxes written for it are answered. kBoxFlushAckMs = the world server's hand-over limit (areaclaim.h
+   kChargeHandOverMs): a box with no answer by then is logged as timed out. */
+const unsigned int kBoxFlushAckMs = 8000u;
+/* T-1533 review fold (M2): a box write's wait for its answer. The world server answers every box write it judges (BOX_TAKEN once on
+   disk, BOX_REFUSE) except two, with the link up: a stored file held by another program (the write is dropped - store_main.cpp's box
+   branch, 'if (storedLocked) return;') and a failed disk write (WriterApplyOne's 'could not write'). Those are bounded by the hand-over
+   limit (kBoxFlushAckMs) as a safety limit: 1 = the wait is over (a copy's: a logged loss). */
+inline int BoxAwaitOverdue(int await, unsigned int waitedMs) { return (await != 0 && waitedMs >= kBoxFlushAckMs) ? 1 : 0; }
+const int kBfaWait = 0, kBfaTaken = 1, kBfaRefused = 2, kBfaTimedOut = 3;
+inline int BoxFlushAnswer(int taken, int refused, unsigned int waitedMs)
+{
+    if (taken != 0) return kBfaTaken;
+    if (refused != 0) return kBfaRefused;
+    return (waitedMs >= kBoxFlushAckMs) ? kBfaTimedOut : kBfaWait;
+}
+/* THE NEW WRITER'S WAIT FOR A CHANGE IT SAW. seenHave / seenKeptGen: this game saw a box no player owns change while another game
+   wrote it, and kept the stored generation seenKeptGen at that change. As the box's writer, about to put the kept record into the box
+   (keptHave / keptGen), a record not above seenKeptGen lacks that change: laid, it would put an older box over the live one. It waits
+   (BoxStoredWait, for generation seenKeptGen + 1: the old writer's write of the change, sent before its area record at a hand-over, so
+   stored before the role moved, and on its way here) up to kBoxRoleSeenWaitMs (waitedMs: since the wait began); then the kept record is
+   laid as before, and counted (kBrsLayOlder). */
+const unsigned int kBoxRoleSeenWaitMs = 10000u;   /* the old writer's write lands within the hand-over limit (kBoxFlushAckMs) */
+const int kBrsLay = 0, kBrsWait = 1, kBrsLayOlder = 2;
+inline int BoxRoleSeenWait(int seenHave, unsigned int seenKeptGen, int keptHave, unsigned int keptGen, unsigned int waitedMs)
+{
+    if (seenHave == 0) return kBrsLay;
+    if (BoxStoredWait(1, seenKeptGen + 1u, 0, 0u, keptHave, keptGen) == kBrWaitNo) return kBrsLay;
+    return (waitedMs >= kBoxRoleSeenWaitMs) ? kBrsLayOlder : kBrsWait;
+}
+/* T-1533 (F2349): WHETHER THE APPLY'S DECISION ENDS A CHANGE SEEN HERE (seenHave / seenKeptGen / roleWaitAt). applyNeeded:
+   BoxApplyNeeded's answer; rs: BoxRoleSeenWait's (read only when applyNeeded is 1). Not needed: this game's box is that stored record
+   or newer and nothing is laid over it - the seen change is in the live box here (applied to this game's copy, or made here), so the
+   wait that guards a lay has nothing left to guard. Laid, or laid older: decided. Only a lay still waiting keeps it. Every reader of
+   seenHave (the lay, the RETURN holder's readiness HovRetBoxReady) then reads the apply's own decision: a box decided here never
+   waits for a write the apply did not wait for - a wait whose clock nothing started would never end. 1 = clear the three */
+inline int BoxSeenSettled(int applyNeeded, int rs)
+{
+    if (applyNeeded == 0) return 1;
+    return (rs == kBrsWait) ? 0 : 1;
+}
+/* WHETHER AN AREA'S BOXES ARE WRITTEN AT ONCE NOW. saveRoad: the engine's save of the area (not a WRITE round); holdsPutBack: a game
+   save has every held item back in its box until it returns (items.cpp g_hdInSave). Read then, a box would be written with an item
+   that is out on a hold - its marks stay for the 1 s scan, after the items are lifted out again. An unload's save ends the holds
+   before it (HdZoneWrite), so it writes; a WRITE round writes before it puts the holds back. */
+const int kBfrRun = 0, kBfrGameSave = 1;
+inline int BoxFlushRunPick(int saveRoad, int holdsPutBack)
+{
+    return (saveRoad != 0 && holdsPutBack != 0) ? kBfrGameSave : kBfrRun;
+}
+/* WHETHER A CHANGE OF A BOX ANOTHER GAME WRITES IS A CHANGE SEEN HERE (BoxRoleSeenWait). playerBox: a player's box (its journal and
+   snapshot roads carry it); notFill: the change is not only an engine fill's (every game fills its own copy, so a fill is no change
+   the old writer owes) - a player's move here, a request, or another game's published move applied here. */
+inline int BoxSeenNote(int playerBox, int notFill)
+{
+    return (playerBox == 0 && notFill != 0) ? 1 : 0;
+}
+/* the stored generation a seen change is waited past: the newest one kept at any change seen (a record above it carries them all) */
+inline unsigned int BoxSeenGen(int seenHave, unsigned int seenKeptGen, unsigned int keptNow)
+{
+    return (seenHave == 0 || keptNow > seenKeptGen) ? keptNow : seenKeptGen;
+}
 /* the asks one box's change may make (a box holds at most kBrMaxRows items, so its change at most twice that) */
 const size_t kBjAskCap = 2u * kBrMaxRows;
 /* THE ENDING OF A JOURNALLED ASK. answer: kBjaAccept the writer's yes, kBjaRefuse its no, kBjaTimeout no answer in the request's time,
@@ -1943,11 +2159,12 @@ inline void BoxJrnLinkLost(BoxJrnState* s)
 {
     if (s != 0 && !s->waiting.empty()) s->lost = 1;
 }
-/* a waiting write with no answer for ms (now - its send): treated as one the link lost. 1 = it is lost now */
+/* a waiting write with no answer for ms (now - its send; a send stamped after now has waited 0): treated as one the link lost.
+   1 = it is lost now */
 inline int BoxJrnStale(BoxJrnState* s, unsigned int now, unsigned int ms)
 {
     if (s == 0 || s->waiting.empty() || s->lost != 0) return 0;
-    if (now - s->waiting[0].at < ms) return 0;
+    if (tickage::TickAge(now, s->waiting[0].at) < ms) return 0;
     s->lost = 1;
     return 1;
 }

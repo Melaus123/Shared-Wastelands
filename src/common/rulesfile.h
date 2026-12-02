@@ -41,7 +41,7 @@
 namespace rulesfile {
 
 const unsigned int kMsgRulesChanged = 92u;   /* down only: {u32 count, [str key, str value]...}, an empty value = the row was removed */
-const unsigned int kProtocol = 177u;          /* the world-server protocol that carries RULES_CHANGED */
+const unsigned int kProtocol = 187u;          /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries RULES_CHANGED */
 
 
 const char* const kFile = "rules.txt";
@@ -58,7 +58,7 @@ const int kShownLines = 3;                    /* the chat lines one change shows
 
 enum Kind { kNumber = 0, kTick = 1, kPick = 2, kAmount = 3, kWhole = 4, kOnOff = 5, kRace = 6, kHidden = 7 };
 struct Rule { const char* key; const char* label; int kind; const char* note; };
-const int kRuleCount = 27;   /* T-1392: + MENUS AND BUILDING */
+const int kRuleCount = 28;   /* T-1392: + MENUS AND BUILDING; T-1550: + LOADING AREAS */
 /* The GAME OPTIONS rows, in the screen's order (panelstatus.h OptDefs - the offline suite checks the two agree), each with its note.
    Decision 1360 (2026-11-02): EXTRA RECRUITS IN BARS, BASE ACCESS, RESURRECTION FEE and FEE GROWTH say what their GAME OPTIONS hover
    notes say (panelstatus.h OptHoverText). A note is written only into a new file or with a rule the file lacks (WriteBack): an
@@ -83,8 +83,9 @@ inline const Rule* Rules()
         { "gt.limbloss", "LIMB LOSS", kWhole, "how easily limbs are lost. 0 Never, 1 Rare, 2 Frequent." },
         { "recruitmult", "EXTRA RECRUITS IN BARS", kPick, "how many times the usual recruits bars offer - Auto is one set per player, up to 4. Auto, 1, 2, 3 or 4." },
         { "basepolicy", "BASE ACCESS", kPick, "who may open a player's chests - teammates always share the whole base. Everyone, Owner only or Locked." },
-        { "timemode", "GAME SPEED CONTROL", kPick, "who sets the game speed. Admin only, Slowest wins, Everyone agrees or Normal speed only." },
+        { "timemode", "GAME SPEED CONTROL", kPick, "who sets the game speed. Admin only, Slowest wins, Everyone agrees, Latest choice wins or Normal speed only." },
         { "menupause", "MENUS AND BUILDING", kPick, "with Slowest wins, whether a player's open menu or build mode pauses everyone. Keep running or Pause everyone." },   /* T-1392 (the approved page) */
+        { "loadpause", "LOADING AREAS", kPick, "with Slowest wins, whether a player's game loading new ground pauses everyone. Keep running or Pause everyone." },   /* T-1550 (the approved page) */
         { "profilecap", "PROFILES PER PLAYER", kWhole, "how many profiles one player may have. 1 to 16." },
         { "resurrect", "RESURRECTION", kOnOff, "fallen characters can be brought back. on or off." },
         { "resurrectfee", "RESURRECTION FEE", kAmount, "the price of bringing one back, in cats - the first is free, then it rises with each one currently reanimated. 0 or more." },
@@ -97,7 +98,7 @@ inline const Rule* Rules()
 }
 /* The words a pick row shows for each value the world server stores (panelstatus.h OptChoices). */
 struct Word { const char* key; const char* wire; const char* word; };
-const int kWordCount = 32;   /* T-1392: + MENUS AND BUILDING's two */
+const int kWordCount = 35;   /* T-1392: + MENUS AND BUILDING's two; T-1499: + Latest choice wins; T-1550: + LOADING AREAS' two */
 inline const Word* Words()
 {
     static const Word w[kWordCount] = {
@@ -107,8 +108,9 @@ inline const Word* Words()
         { "recruitmult", "auto", "Auto" },
         { "basepolicy", "shared", "Everyone" }, { "basepolicy", "owner", "Owner only" }, { "basepolicy", "locked", "Locked" },
         { "timemode", "fixed", "Admin only" }, { "timemode", "consensus", "Slowest wins" },
-        { "timemode", "vote", "Everyone agrees" }, { "timemode", "locked", "Normal speed only" },
+        { "timemode", "vote", "Everyone agrees" }, { "timemode", "latest", "Latest choice wins" }, { "timemode", "locked", "Normal speed only" },
         { "menupause", "run", "Keep running" }, { "menupause", "pause", "Pause everyone" },   /* T-1392 */
+        { "loadpause", "run", "Keep running" }, { "loadpause", "pause", "Pause everyone" },   /* T-1550 */
         { "resurrectgrowth", "steady", "Steady" }, { "resurrectgrowth", "steep", "Steep" },
         { "spimport", "all", "Allowed for everyone" }, { "spimport", "owner", "Owner and admins only" }, { "spimport", "off", "Not allowed" },
         { "spimportmoney", "yes", "Yes" }, { "spimportmoney", "no", "No" },

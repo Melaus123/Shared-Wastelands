@@ -42,6 +42,19 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlBackstopLines;   /* [CRIME] backstop - */
+static swlogbudget::Gate s_rlCapLines;   /* [CRIME] copy-capture uid */
+static swlogbudget::Gate s_rlCopyReplayLines;   /* [CRIME] copy crime NOT */
+static swlogbudget::Gate s_rlCrEvLines;   /* [CRIME] event - */
+static swlogbudget::Gate s_rlCrTsLines;   /* [CRIME] time-left set uid */
+static swlogbudget::Gate s_rlCrimeL202;   /* [CRIME] */
+static swlogbudget::Gate s_rlCrimeL2137;   /* [CRIME] */
+static swlogbudget::Gate s_rlK1Lines;   /* [CRIME] */
+static swlogbudget::Gate s_rlBLines;   /* [BOUNTY] line */
+
 namespace coop {
 /* T-1293: the thread inside ApplyRemoteHit's played hit right now (0 none) - combat.cpp sets it around that one engine call (the
    main thread in practice); the setCrime detour compares it with its own thread, so another thread's crime is never taken for it */
@@ -99,7 +112,6 @@ long long g_recv = 0, g_malformed = 0, g_droppedBlocked = 0, g_notOwner = 0, g_q
 long long g_applied = 0, g_clearApplied = 0, g_engineRefused = 0, g_clearRefused = 0, g_noCopy = 0, g_noFaction = 0,
           g_victimNone = 0, g_faulted = 0, g_applyBlocked = 0, g_noAddr = 0, g_clearForced = 0;
 long long g_lines = 0;
-const long long kCrimeLineCap = 40;
 
 int CrReadOwner(const void* c, int* crime, void** faction, unsigned int* hand5, float* expiry)
 {
@@ -199,12 +211,13 @@ std::string S(unsigned long long v) { char b[32]; std::sprintf(b, "%llu", v); re
 
 void CrLog(const char* what, unsigned int uid, const coopcrime::CrimeState& s, const char* extra)
 {
-    if (g_lines >= kCrimeLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlCrimeL202, "[CRIME]", 0, 0)) == kLogGateDrop) return;
     ++g_lines;
     char b[360];
     std::sprintf(b, "[CRIME] %s uid=%u crime=%d expiry=%.1f victim=%u faction='%.96s' %s", what, uid, s.crime, s.expiry, s.victimUid,
                  s.factionSid.c_str(), extra ? extra : "");
-    DebugLog(std::string(b));
+    RateLogOut(sw_qd, std::string(b));
 }
 
 /* T276: every MSG_CRIME for a PLAYER'S character landed on noCopy on both games - neither registry listed the other player's
@@ -280,7 +293,6 @@ int g_bCursor = 0;
 long long g_bListsSent = 0, g_bAddsSent = 0, g_bListsApplied = 0, g_bAddsApplied = 0, g_bErased = 0, g_bReadFault = 0,
           g_bNoFaction = 0, g_bPlayerSkipped = 0, g_bNoCopy = 0, g_bNotOwner = 0, g_bQueueDropped = 0, g_bNoAddr = 0,
           g_bMalformed = 0, g_bWriteFault = 0, g_bLines = 0, g_bDroppedBlocked = 0;
-const long long kBountyLineCap = 40;
 
 /* -1: unreadable or implausible (never acted on); else the number of entries read (a map above kRawBountyMax is -1 too). */
 int BmRead(const void* c, RawBounty* out)
@@ -377,9 +389,8 @@ void BmToList(const RawBounty* raw, int n, coopbounty::BountyList* out)
 
 void BountyLog(const std::string& line)
 {
-    if (g_bLines >= kBountyLineCap) return;
     ++g_bLines;
-    DebugLog(line);
+    SW_RATELOG(s_rlBLines, "[BOUNTY] line", LogKindKey(line), 0, line);   /* T-1546 g: the family names the tag its lines carry */
 }
 std::string BountyListText(const coopbounty::BountyList& l)
 {
@@ -983,27 +994,28 @@ const long long kCopyReplayLineCap = 20;
 /* T-1293: one line per copy crime not sent because a replayed hit recorded it (shared cap 20) */
 void CopyReplayLog(unsigned int uid, int crime, unsigned int victim, const char* why)
 {
-    if (g_copyReplayLines >= kCopyReplayLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlCopyReplayLines, "[CRIME] copy crime NOT", 0, 0)) == kLogGateDrop) return;
     ++g_copyReplayLines;
     char b[320];
     std::sprintf(b, "[CRIME] copy crime NOT sent uid=%u crime=%d victim=%u - %s (#%lld/%lld)", uid, crime, victim, why, g_copyReplayLines, kCopyReplayLineCap);
-    DebugLog(std::string(b));
+    RateLogOut(sw_qd, std::string(b));
 }
 long long g_ownerK1Recv = 0, g_ownerK1Applied = 0, g_ownerK1Refused = 0, g_ownerK1NotMine = 0, g_ownerK1PlayerVictim = 0,
           g_ownerK1Bad = 0, g_ownerK1Engine = 0, g_ownerK1NoChar = 0, g_ownerK1Overflow = 0, g_ownerK1Dropped = 0, g_ownerK1NoFaction = 0;
 long long g_clearsKeptLocal = 0, g_localCrimeEnded = 0;
 long long g_k1Lines = 0;
-const long long kK1LineCap = 40;
 volatile LONG64 g_witnessEv[4] = { 0, 0, 0, 0 }, g_witnessEvRepl[4] = { 0, 0, 0, 0 };   /* 0x29, 0x2A, 8, 0x11 */
 
 void K1Log(const char* what, unsigned int uid, const coopcrime::CrimeState& s, const char* extra)
 {
-    if (g_k1Lines >= kK1LineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlK1Lines, "[CRIME]", 0, 0)) == kLogGateDrop) return;
     ++g_k1Lines;
     char b[400];
     std::sprintf(b, "[CRIME] %s uid=%u crime=%d expiry=%.1f victim=%u faction='%.96s' %s", what, uid, s.crime, s.expiry, s.victimUid,
                  s.factionSid.c_str(), extra ? extra : "");
-    DebugLog(std::string(b));
+    RateLogOut(sw_qd, std::string(b));
 }
 
 bool MarkRunOut(const CopyMark& m, DWORD now) { return (DWORD)(now - m.ms) >= m.runOutMs; }
@@ -1034,16 +1046,16 @@ void CopyNoteLive(::Character* c, unsigned int uid, int src)
 
 /* One line per copy-side crime the drain decides on (bounded): where it was seen, what the owner's state holds, the verdict. */
 long long g_capLines = 0;
-const long long kCapLineCap = 30;
 void CapLog(unsigned int uid, int crime, int src, int known, int pending, float ownerLeft, int toSend)
 {
-    if (g_capLines >= kCapLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlCapLines, "[CRIME] copy-capture uid", 0, 0)) == kLogGateDrop) return;
     ++g_capLines;
     const char* from = src == kCapSrcRefused ? "the owner's state refused for it" : (src == kCapSrcBounty ? "a guard's bounty added here" : "setCrime");
     char b[320];
     std::sprintf(b, "[CRIME] copy-capture uid=%u crime=%d seen=%s ownerKnown=%d pending=%d ownerLeft=%.1f -> %s", uid, crime, from,
                  known, pending, CrClampForLog(ownerLeft), toSend ? "send" : "already (the owner holds it or was sent it)");
-    DebugLog(std::string(b));
+    RateLogOut(sw_qd, std::string(b));
 }
 
 /* MAIN THREAD (CrimeTick). The writes the detours noted: a copy's crime, read live now, that the owner neither holds nor has been
@@ -1652,9 +1664,7 @@ long long g_crEvDropped = 0;                  /* notes dropped while the world l
 long long g_backstop[coopcrime::kCrimeBackstopKinds] = { 0, 0, 0, 0, 0, 0, 0, 0 };   /* sampler sends, by coopcrime::kCrimeBackstop* */
 int g_linkResetPasses = 0;   /* > 0: a record made now is a link reset's (set at a reset; down one at each sampler pass start) */
 long long g_crEvLines = 0, g_backstopLines = 0;
-const long long kCrEvLineCap = 60, kBackstopLineCap = 60;
 long long g_crTsLines = 0;                    /* fix attempt 2: 'time-left set .. noted' lines (one per character per crime) */
-const long long kCrTsLineCap = 60;
 std::map<unsigned int, int> g_crTsLogged;     /* uid -> the crime its time-left line was printed for */
 
 static void CrimeLinkGenCheck()
@@ -1736,12 +1746,12 @@ static int CrimeDecideSend(unsigned int uid, int from, coopcrime::CrimeState* se
         }
         const int why = coopcrime::CrimeBackstopWhy(bi);
         ++g_backstop[why];
-        if (++g_backstopLines <= kBackstopLineCap)
+        if (const int sw_qd = (++g_backstopLines, QuietLogDecide(&s_rlBackstopLines, "[CRIME] backstop -", 0, 0)))
         {
             char b[200];
-            std::sprintf(b, "[CRIME] backstop -> uid=%u crime=%d expiry=%.1f (%s) (line %lld of %lld)", uid, cur.crime, cur.expiry,
-                         coopcrime::CrimeBackstopWord(why), g_backstopLines, kBackstopLineCap);
-            DebugLog(std::string(b));
+            std::sprintf(b, "[CRIME] backstop -> uid=%u crime=%d expiry=%.1f (%s) (line %lld)", uid, cur.crime, cur.expiry,
+                         coopcrime::CrimeBackstopWord(why), g_backstopLines);
+            RateLogOut(sw_qd, std::string(b));
         }
     }
     return kCrOutSent;
@@ -1775,13 +1785,13 @@ void CrimeEventDrainTick()
             int lc = 0; float le = 0.0f;
             if (!CrReadCrime(got[j], &lc, &le)) lc = -1;
             std::map<unsigned int, int>::iterator tl = g_crTsLogged.find(uid);
-            if ((tl == g_crTsLogged.end() || tl->second != lc) && g_crTsLines < kCrTsLineCap)
+            if ((tl == g_crTsLogged.end() || tl->second != lc) && QuietLogPass(&s_rlCrTsLines, "[CRIME] time-left set uid", 0, 0))
             {
                 g_crTsLogged[uid] = lc;
                 ++g_crTsLines;
                 char b[200];
-                std::sprintf(b, "[CRIME] time-left set uid=%u %.1f -> %.1f noted crime=%d mine=%d (line %lld of %lld)", uid, CrClampForLog(tsOld[j]),
-                             CrClampForLog(tsNew[j]), lc, net::IsUidMine(uid) ? 1 : 0, g_crTsLines, kCrTsLineCap);
+                std::sprintf(b, "[CRIME] time-left set uid=%u %.1f -> %.1f noted crime=%d mine=%d (line %lld)", uid, CrClampForLog(tsOld[j]),
+                             CrClampForLog(tsNew[j]), lc, net::IsUidMine(uid) ? 1 : 0, g_crTsLines);
                 DebugLog(std::string(b));
             }
         }
@@ -1789,15 +1799,15 @@ void CrimeEventDrainTick()
         const int out = CrimeDecideSend(uid, kCrFromEvent, &cur);
         ++g_crEvOut[out];
         if (out != kCrOutSent && out != kCrOutFailed && out != kCrOutFailedReSet) continue;   /* gone / notMine / unchanged: counted only */
-        if (++g_crEvLines <= kCrEvLineCap)
+        if (const int sw_qd = (++g_crEvLines, QuietLogDecide(&s_rlCrEvLines, "[CRIME] event -", 0, 0)))
         {
             char b[240];
-            std::sprintf(b, "[CRIME] event -> uid=%u crime=%d expiry=%.1f %s (line %lld of %lld)", uid, cur.crime, cur.expiry,
+            std::sprintf(b, "[CRIME] event -> uid=%u crime=%d expiry=%.1f %s (line %lld)", uid, cur.crime, cur.expiry,
                          out == kCrOutSent ? "sent"
                              : (out == kCrOutFailed ? "send FAILED (the record keeps the old state: the next look sends it)"
                                                     : "send FAILED (a re-set only: the next look sends it while the time is over 1 s above the last sent)"),
-                         g_crEvLines, kCrEvLineCap);
-            DebugLog(std::string(b));
+                         g_crEvLines);
+            RateLogOut(sw_qd, std::string(b));
         }
     }
 }
@@ -2134,13 +2144,13 @@ static void CrimeApplyDrainBody()
                 if (had || g_held.size() < kCrimeHoldCap) { Held hd; hd.p = it->second; hd.ms = ::GetTickCount(); g_held[uid] = hd; if (!had) ++g_heldNew; }
                 else ++g_heldFull;
             }
-            if (g_lines < kCrimeLineCap)
+            if (const int sw_qd = QuietLogDecide(&s_rlCrimeL2137, "[CRIME]", 0, 0))
             {
                 ++g_lines;
                 char nb[320];
                 std::sprintf(nb, "[CRIME] <- uid=%u crime=%d NO COPY here: retiredHere=%d twin=%d %s", uid, s.crime,
                              KnownUidRetired(uid) ? 1 : 0, IsTwinUid(uid) ? 1 : 0, PeerFactionCopies().c_str());
-                DebugLog(std::string(nb));
+                RateLogOut(sw_qd, std::string(nb));
             }
             continue;
         }

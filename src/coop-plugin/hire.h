@@ -46,5 +46,6 @@ std::string CopySquadLever(unsigned int uid);                            // `cop
 std::string SplitSquadArm(const std::string& arg);                        // `splitsquad [n]` (TEST-ONLY): arms moving the last n members of the first player squad into a new player squad
 std::string EditorStateArm(const std::string& arg);                       // `editorstate [watch <N>]` (TEST-ONLY, read-only): the character editor's state at the safe point
 void EditorStateTick();                                                   // MAIN THREAD, worker paused (HireSafePointDrain): writes an armed / watched [EDITOR] state line
+std::string EditorOpenFacts();                                            // MAIN THREAD, read-only: the character screen's controls / bodies and the world's pause, for store.cpp's line at the screen's opening
 void SplitSquadDrain();                                                   // MAIN THREAD, worker paused (combat.cpp K2): runs an armed splitsquad, writes the result to the status file
 }

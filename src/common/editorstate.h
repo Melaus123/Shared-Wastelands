@@ -1,6 +1,6 @@
 /* src/common/editorstate.h - the TEST-ONLY read-only verb `editorstate` (hire.cpp): the character editor a hire with editing
-   opens, read at the safe point. Pure parts: the argument and the per-recruit body test; and when the paused editor's recruits
-   get the animation update call (hire.cpp EditorBodyStep - shipped behaviour, not a test lever). No engine types. */
+   opens, read at the safe point. Pure parts: the argument and the per-recruit body test; and when the paused editor's characters
+   (hire editor or new-game screen) get the animation update call (hire.cpp EditorBodyStep - shipped behaviour, not a test lever). No engine types. */
 #pragma once
 #include <string>
 #include <cstdlib>
@@ -47,12 +47,13 @@ inline int EditorBodyReady(int entityHere, int pendingHere, int doneByte)
    window gets before the one-time give-up line. */
 const int kBodyStepGiveUpFrames = 600;
 
-/* The editor window may have its recruits stepped this frame: the game is paused, the window was made in the hire mode (mode 1),
-   it shows no recruit yet (it is still waiting on bodies) and it has had fewer than kBodyStepGiveUpFrames frames of calls.
-   1 yes, 0 no. */
-inline int EditorBodyStepDue(int paused, int modeOne, int onShowSet, int framesStepped)
+/* The editor window may have its characters stepped this frame: the game is paused, it shows no character yet (it is still
+   waiting on bodies) and it has had fewer than kBodyStepGiveUpFrames frames of calls. Either mode: the hire editor (mode 1) and
+   the new-game screen (mode 0) both drop the bodies in the setup 0x5F4340 and wait on them in the update 0x5F0C10 (T-1454,
+   F2054). 1 yes, 0 no. */
+inline int EditorBodyStepDue(int paused, int onShowSet, int framesStepped)
 {
-    if (paused == 0 || modeOne == 0 || onShowSet != 0) return 0;
+    if (paused == 0 || onShowSet != 0) return 0;
     return framesStepped < kBodyStepGiveUpFrames ? 1 : 0;
 }
 
@@ -65,9 +66,9 @@ inline int EditorRecruitStepDue(int engineSkips, int bodyHere, int ready)
 
 /* The one-time give-up line: the window would still be stepped but for the frame limit, and a recruit still has no ready body.
    1 yes, 0 no. */
-inline int EditorBodyGiveUpDue(int paused, int modeOne, int onShowSet, int framesStepped, int notReady)
+inline int EditorBodyGiveUpDue(int paused, int onShowSet, int framesStepped, int notReady)
 {
-    if (paused == 0 || modeOne == 0 || onShowSet != 0 || notReady <= 0) return 0;
+    if (paused == 0 || onShowSet != 0 || notReady <= 0) return 0;
     return framesStepped >= kBodyStepGiveUpFrames ? 1 : 0;
 }
 

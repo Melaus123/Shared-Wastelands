@@ -102,6 +102,12 @@ int TalkNearPoint(const std::string& arg, float* x, float* z, std::string* why);
    (net::IsUidMine - never another game's copy; not a player's or a stand-in's faction) within maxDist of (x, z). *count = how many
    such characters are loaded; 0 = none within maxDist. MAIN THREAD. */
 ::Character* LeverNearestOwnNpc(float x, float z, float maxDist, unsigned int* uid, float* dist, std::string* name, int* count);
+/* T-578 (F2147 / F2149) TEST-ONLY, read-only: `tasks near <x> <z> [<r>]` (leverpick::TasksNearParse; r 10 when left out) - every
+   loaded character on THIS game within r (flat x / z) of the point, nearest first, up to leverpick::kTasksNearPrintMax: one
+   `[M1] tasks near #<i> uid=<u> mine=<0|1> dist=<d> pos=<x,height,z>` line (mine=1 this game's own, 0 another game's copy; uid 0 =
+   not replicated, own) then the `[M1] tasks` reading (ReportTask: goal, orders, height, animation), then a `[M1] tasks near tally`
+   line. Returns the echo (`ok tasks near ..` / `error tasks near: ..`). Creates, moves and sends nothing. MAIN THREAD. */
+std::string TasksNearCommand(const std::string& rest);
 int TalkWaitTick(float* x, float* z, unsigned long* waitedMs);
 /* P25 T729 (TEST-ONLY): `talktest nearestname <npc name> <targetUid> [event] [copy | mine]` (P25 T729b: copy / mine = only a copy
    the other game drives / only this game's own) - the nearest living, conscious non-player character

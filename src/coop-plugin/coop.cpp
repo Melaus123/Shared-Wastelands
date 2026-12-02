@@ -28,6 +28,7 @@
 #include "hire.h"     /* recruit1 */
 #include "crime.h"    /* pvp1: InstallCrime */
 #include "build.h"    /* build1-a: InstallBuild */
+#include "navlist.h"  /* T-1480: InstallNavList, the [NAVLIST] log lines */
 #include "settings.h" /* settings2 S2: InstallSettings */
 #include "policy.h"
 #include "spawn.h"   // P011 WatchTaskTick rides the in-game pump
@@ -245,6 +246,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::SlaveTick();        // slave1: an owned character's slave-state change (marked by the hooks) -> MSG_SLAVE
     coop::RestApplyTick();    // R3 (read-ragdoll): post / verify the move of a settled copy's ragdoll to its owner's rest
     coop::P306Tick();         // PROBE P306 (LOG ONLY): a body after a put-down and during a carry
+    coop::FightDetailTick();  /* T-1481: this game's camera to the other games, their cameras for the keep-updated hook; the fight detail phase's frame time and every-frame count */
     coop::GetupPulseTick();   // G1 (read-getup): a copy still ragdolled after its owner got up gets one AI decision pulse
     coop::SneakApplyTick();   // copies sneak or stand as their owners' STATE says, through the engine's setStealthMode
     coop::PoseWatchTick();    // POSE (read-poses): an owned character's in-place pose changed -> STATE at once
@@ -956,6 +958,7 @@ static void startPluginOn(const char* road)
     coop::InstallPeace();          // E42: peace on|off - read-time is-enemy / is-ally overrides, writes nothing
     coop::InstallTownGen();        // P4: the client refuses town squad generation in host-held sectors (decision 25)
     coop::InstallZonesAreaUpdate();   /* T-1442 step 1b: the area update 0xA0A960 - an area loaded / unloaded marks the area report owed */
+    coop::InstallSquadKeepCheck();   /* T-1008: the squad keep check 0x4FEBD0 - a stand-in squad in its own loaded area is not put away at an unloaded side */
     // P032: counts world population generation. Counters only by default - `worldGenOn` starts at
     // 1, meaning the engine generates its world exactly as it does today. Phrased as the ENGINE's
     // state rather than "the gate is off", because two log labels have already cost a reader time
@@ -972,6 +975,7 @@ static void startPluginOn(const char* road)
     coop::InstallSpeech();     /* P3 (read-parity3 GAP 3): Dialogue::say 0x67F2F0 - speech from the driving game */
     coop::InstallCrime();      /* pvp1: no crime is recorded between players (user decision 2026-09-24) */
     coop::InstallBuild();      /* build1-a: observe construction (P082); nothing is sent */
+    coop::InstallNavList();    /* T-1480 (owner 1892 c): [NAVLIST] release log lines - which engine road empties a listed walking-map piece, who asked; log only */
     coop::InstallSettings();   /* settings2 S2: GameplayOptions::load 0x3EEDE0 post-hook - the world's advanced options over the save's */
     coop::InstallPing();       /* T-1437: InputHandler::initialise post-hook + the Controls list's spacer - the Ping key, a rebindable 'Ping' row */
     coop::InstallNames();      /* names1: Character::setName 0x5CB840 - an owned character's rename is sent */

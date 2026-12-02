@@ -48,6 +48,21 @@ int WorldStateDeadWalk(std::vector<std::pair<std::string, int> >* dead, long lon
 long long WorldStateGeneration();   // MAIN THREAD: grows by one whenever a named character's state changes on this game (seen in the drain, or applied from the world); towns2 reads it
 void WorldStateWorldTeardown();   // MAIN THREAD, from the store's teardown broadcast: the shadow, the register and the ring all name the world being destroyed
 void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolved, unsigned int back);   // MAIN THREAD: a state from the notebook; back = how many times the world server says that character was brought back
+// T-1498 (H-T1498-townrulers, F2215 A) - THE WORLD'S VALUE per named character (src/common/uniqslot.h WorldValueNote): received
+// states, this game's sends the link took (dead stays dead, as the world server stores them) and the world creator's WORLD_START
+// dead list; never written into the engine's table. MAIN THREAD ONLY (off it: false / -1, counted).
+bool WsWorldValue(const char* sid, int* state, int* playerInvolved);   // true = the world has a row (*state 0 dead / 1 alive / 2 imprisoned); false = no row = ALIVE, not involved
+bool WsWorldValuesIn();                                                // true once this world's record download is applied (StoreSnapshotApplied)
+void WsWorldNoteWorldStart(const std::string& sid, int playerInvolved); // store.cpp: one dead row of the WORLD_START the link took (an id already held is left as it is)
+int WsRecordSid(void* gd, char* out, int cap);                         // a named character's record -> its string id (1 = read)
+int WsOwnStateOf(void* gd);                                            // THIS game's table for that record (0/1/2; -1 unread) - for the log only
+// T-1498 CLASS FIX (F2223 design A) - THE WORLD'S VALUES AS AN ANY-THREAD SNAPSHOT, keyed by the engine's record pointer: rebuilt on
+// the main thread (WorldStateTick) whenever the world's values change or the download flag turns, read under the sets' lock. The
+// lookup allocates nothing and may be called on ANY thread (the engine's squad spawner runs isTrue on a worker).
+int WsWorldSnapIn();                                          // ANY THREAD: 1 = the snapshot was built after this world's record download was applied
+int WsWorldSnapGet(void* gd, int* state, int* playerInvolved); // ANY THREAD: 1 = a world row (*state 0/1/2), 0 = no row, -1 = no snapshot (before the download)
+int WsRaidCaller(const void* ret);                            // ANY THREAD: cooptv::kTvCallRaidStart / kTvCallRaidFinder / kTvCallOther for an engine return address
+std::string WsWorldSnapReport();                              // MAIN THREAD: " wsSnap[...]" for the worldstate detail line (built in WorldStateDetail)
 
 // T-556 (owner 493) - MAIN THREAD: this game has just brought a named character back (resurrect.cpp, right after the new
 // character exists and the TAKE went to the world server). The map entry, which reads DEAD, is written ALIVE at once the way the

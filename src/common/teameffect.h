@@ -1,4 +1,6 @@
 #pragma once
+// TO PLAYERS A TEAM MEMBER IS IN THE TEAM'S FACTION: the member's own faction stays underneath only for technical reasons,
+// and any player-visible difference (names, labels, refusals, reactions) is a defect - see team.h.
 // T-546 step 4 (t546b): WHAT MEMBERSHIP DOES ON EACH GAME. Pure: the plugin (team.cpp, tags.cpp, relations.cpp, policy.cpp)
 // and the offline suite compile this same header. The table itself is src/common/teamwire.h (the world server's, as each
 // game last received it).
@@ -17,6 +19,7 @@
 #include <vector>
 #include <algorithm>
 #include <iterator>
+#include <utility>   /* std::pair: ShownRaidArg's (own, shown) names */
 
 namespace swteam {
 
@@ -86,6 +89,109 @@ inline std::string TagFactionLine(const std::string& own, bool inTeam, const std
     if (!inTeam) return own;
     for (size_t i = 0; i < founderNow.size(); ++i) if (founderNow[i] != ' ' && founderNow[i] != '\t') return founderNow;
     return teamName.empty() ? own : teamName;
+}
+
+/* ------------------------------------------------- THE SHOWN FACTION NAME ------------------------------------------------- */
+/* the faction name players see for a player's faction - the one answer every display that names a player's faction uses (the
+   name tags, the PLAYERS rows, the outpost copy label's fallback, the recruit refusal, the standing-change line, the FACTION
+   tab's name box, the raid lines): while that player is in a team the team's name (the line-2 rule above), in no team the faction's own name.
+   inTeam and founderNow are read from the team table and the founder's faction at the moment of asking, so a rename shows at
+   the next read and a leave gives the own name back. The real faction is never renamed: its name is a save's, the world store's
+   key and unique per world. */
+inline std::string ShownFactionName(const std::string& own, bool inTeam, const std::string& founderNow, const std::string& teamName)
+{
+    return TagFactionLine(own, inTeam, founderNow, teamName);
+}
+/* the FACTION tab's name box on this game is held at the shown name while this game's player is a member (in a team, not its
+   founder) whose shown name is not its own: an accepted edit is then not handed to the engine's rename, which would refuse the
+   team's name as another faction's ("This faction name already exists"), and the team's name is the founder's to change. The
+   founder and a player in no team edit their own name as before. */
+inline bool TabNameHeld(bool inTeam, bool founder, const std::string& own, const std::string& shown)
+{
+    return inTeam && !founder && shown != own;
+}
+/* the box text this game wants: the shown name while held; else the own name, written only to put the own name back over a team
+   name this game wrote (wroteTeamName) - the engine's own box is otherwise left alone. "" = write nothing. */
+inline std::string TabBoxWant(bool held, const std::string& own, const std::string& shown, bool wroteTeamName)
+{
+    if (held) return shown;
+    return wroteTeamName ? own : std::string();
+}
+/* the box's text reaches the engine's rename (on Enter or when the box loses focus) while this game's player is no longer held - a
+   leave, a lost link, a cleared table - and the box still shows the team name this game wrote there (wrote): that text is the team's,
+   not a name the player chose. The engine's rename would refuse it as another faction's name or write it into the real faction's name
+   fields, so the own name is put back instead and the rename is not run. Any other text is the player's own edit. */
+inline bool TabEditIsTeamNameLeft(bool held, const std::string& wrote, const std::string& box)
+{
+    return !held && !wrote.empty() && box == wrote;
+}
+/* the team name this game wrote into the box (wrote, "" = none) after this game put `text` there; put = the box shows text now (a
+   write that did not take changes nothing: the box still shows what it showed). A write into the FACTION screen's own box (kept:
+   the box the handler's screen holds at +0x48, or the kept one) records the team name while held and it is the shown name, else
+   no team name of this game's is left there. A box found only by the widget search may be a second FactionNameText, so a write
+   there can record the team name (more guard against handing it to the engine's rename) but never clears it. */
+inline std::string TabWroteAfter(const std::string& wrote, bool put, bool kept, bool held, const std::string& shown, const std::string& text)
+{
+    if (!put) return wrote;
+    if (held && text == shown) return text;
+    return kept ? std::string() : wrote;
+}
+/* what the FACTION tab's handler does with an accepted edit: a member's (held) is not handed on and the box shows the team's name
+   again; not held, a box that could not be read (read != 1) while a team name this game wrote may be in it is not handed on (the
+   keeper looks again); a box still showing that team name gets the own name back and is not handed on; anything else is the
+   player's own rename, handed to the engine */
+enum { kTabEditHandOn = 0, kTabEditHeld = 1, kTabEditUnread = 2, kTabEditTeamNameLeft = 3 };
+inline int TabEditAction(bool held, int read, const std::string& wrote, const std::string& box)
+{
+    if (held) return kTabEditHeld;
+    if (read != 1) return wrote.empty() ? kTabEditHandOn : kTabEditUnread;
+    return TabEditIsTeamNameLeft(false, wrote, box) ? kTabEditTeamNameLeft : kTabEditHandOn;
+}
+/* the keeper's mark after one look at the box (r: UiFactionTabShow's answer - 2 written, 1 it showed the name already, 0 no box
+   yet, -2 no box until the FACTION screen's builder or its handler hands one, -1 not written): it stays up for the next tick only
+   when there is no box yet (0) or the write did not take (-1) at most cap times in a row (fails = that count, this one included).
+   With the box showing the name, or no box until the builder or the handler (either raises the mark again), it is cleared. */
+inline bool TabMarkStays(int r, long long fails, long long cap)
+{
+    if (r == 0) return true;
+    if (r == -1) return fails <= cap;
+    return false;
+}
+/* THE RAID LINES: the engine's four sentences - "{1} against {2} has ended", "{1} against {2} has been defeated", "{1} was defeated
+   on their way to {2}", "{1} to {2} has failed" (decomp_9cad50 / decomp_9cb050), {2} the target faction's name - are each given
+   their names one argument at a time, and the sentence in the game's language is chosen only when the line is shown. So a name is
+   handed on per argument, in every language: an argument that is a player faction's whole name `own` whose shown name differs is
+   handed on as the shown name; any other argument (the raid's own name, another faction's, a longer name holding a member's as a
+   word) stays as the engine made it. names = (own, shown) pairs. */
+inline std::string ShownRaidArg(const std::string& arg, const std::vector<std::pair<std::string, std::string> >& names)
+{
+    for (size_t k = 0; k < names.size(); ++k)
+        if (!names[k].first.empty() && names[k].first == arg && names[k].second != arg) return names[k].second;
+    return arg;
+}
+/* THE ENGINE'S OWN DISPLAYS (the character panel's faction line, the town hover's 'Faction:', the dialogue's faction words, the
+   bail window's 'Faction:'): each reads a faction's name itself, so they are handed ShownRaidArg's names. Only the (own, shown)
+   pairs whose shown name differs are kept for them - none at all while no player faction here shows another name, so a display
+   then costs one read. */
+inline std::vector<std::pair<std::string, std::string> > ShownPairsDiffering(const std::vector<std::pair<std::string, std::string> >& names)
+{
+    std::vector<std::pair<std::string, std::string> > out;
+    for (size_t k = 0; k < names.size(); ++k)
+        if (!names[k].first.empty() && names[k].second != names[k].first) out.push_back(names[k]);
+    return out;
+}
+/* the dialogue's word swap: of the tags it resolves (the text between the slashes), only these two are a faction's name -
+   /TARGETFACTION/ the listener's faction, /PLAYERFACTION/ this game's own (decomp_679aa0) */
+inline bool ShownWordTag(const std::string& tag)
+{
+    return tag == "TARGETFACTION" || tag == "PLAYERFACTION";
+}
+/* the engine's list of label / value pairs (begin, end; elem bytes apart): empty, or begin <= end, whole elements, at most cap */
+inline bool PairListSane(unsigned long long first, unsigned long long last, unsigned long long elem, unsigned long long cap)
+{
+    if (first == 0) return last == 0;
+    if (elem == 0 || last < first || (last - first) % elem != 0) return false;
+    return (last - first) / elem <= cap;
 }
 
 /* --------------------------------------------------------- BASES ---------------------------------------------------------- */

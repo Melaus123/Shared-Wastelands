@@ -279,6 +279,8 @@ enum MsgType
     // receiver's VERDICT (1 holds, 0 not placed, 2 unknown), the holder's CLOSED (1 closed, 2 returned); also the receiver's QUERY.
     // 78 is left to effort/t811's world-server SHOW, 73-77 to effort/t810's MONEY (the world-server message numbers).
     // RELIABLE.  u8 kind | u32 askerSlot | u32 reqId | u32 holderSlot | u8 value   (src/common/handrec.h)
+    // T-1533 (protocol 254): kinds 5 RETURN / 6 RETURN ANSWER carry their own longer bodies (src/common/itemreturn.h) - an escrowed
+    // take's unit sent to the game that writes its box now, and that game's answer.
     MSG_ITEM_HANDOVER = 79,
     // BLOCK_PICK (T-1101 step 5, game-to-game protocol 184; the defender's owner -> every game in the defender's area, on the
     // character stream's road; taken only by the attacker's owner, from the defender's owner): the block pose the defender's

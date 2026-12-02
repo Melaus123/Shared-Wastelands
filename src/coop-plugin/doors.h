@@ -82,7 +82,8 @@ void DoorsRecMapEvent(const std::set<int>* newly);
 // ANY THREAD (build.cpp's door hit and repair step): the door's broken flag flipped (a break or a mend) - DoorsTick writes the record of
 // a laid door of a building no player owns (a player's piece's door is skipped there); before the door's lay the flip is engine work
 // (a repair step at load) and is taken into the door's facts, never held.
-void DoorsRecNoteBrokenChanged(void* door);
+// T-1488 (log only): brokenNow = the flag after the flip (1 broken, 0 mended) and why = what flipped it, for the [DOORREC] line.
+void DoorsRecNoteBrokenChanged(void* door, int brokenNow, const char* why);
 // ANY THREAD (build.cpp's door hit and repair step), T-1333 fold 3: the door's health moved with no broken flip (a hit, a repair gain) -
 // DoorsTick writes the record of a laid town door the same way (DoorsRecNoteBrokenChanged's road; doorrec kDrChHealth).
 void DoorsRecNoteHealthChanged(void* door);

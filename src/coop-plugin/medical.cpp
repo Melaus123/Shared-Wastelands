@@ -55,6 +55,21 @@
 #include "game/MedicalSystem.h"
 #include "game/GameWorld.h"   /* T-306 lever (destroybody): GameWorld::destroy 0x798F50 */
 #include <stdint.h>   /* mig3: what <core/Functions.h> also brought in */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlDecayPinned;   /* [DECAY] pin uid */
+static swlogbudget::Gate s_rlKoHoldLinesOut;   /* [KOHOLD] release uid */
+static swlogbudget::Gate s_rlMedicalL1479;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1490;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1497;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1520;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1660;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1689;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1729;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1735;   /* [DEATH] uid */
+static swlogbudget::Gate s_rlMedicalL1766;   /* [DEATH] uid */
 /* These hook targets are our own address-table rows (coop::AddrAbs gives image base + RVA, or 0 when the
    row is unbound, which each call site below guards). */
 static unsigned long long kMig3StartKnockoutTimer = 0; static coop::AddrReg kMig3StartKnockoutTimer_reg("MedicalSystem_beginKnockout", &kMig3StartKnockoutTimer);   /* Steam_1.0.65 0x643D40 */
@@ -464,9 +479,10 @@ void KoHoldEnded(unsigned int uid, int why, int ownerKo, int ownerProne)
     else if (why == 2) InterlockedIncrement64(&g_koHoldEndForgot);
     else InterlockedIncrement64(&g_koHoldEndOwnerGone);
     DrainKoHolds();   // its start line first
-    if (g_koHoldLinesOut >= kKoHoldLines) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlKoHoldLinesOut, "[KOHOLD] release uid", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_koHoldLinesOut;
-    DebugLog("[KOHOLD] release uid=" + N(uid) + ": " + kKoHoldEndWhy[why] + " (owner's word ko=" + N((long long)ownerKo) + ", owner prone=" + N((long long)ownerProne)
+    RateLogOut(sw_qd, "[KOHOLD] release uid=" + N(uid) + ": " + kKoHoldEndWhy[why] + " (owner's word ko=" + N((long long)ownerKo) + ", owner prone=" + N((long long)ownerProne)
              + ") - the copy's own engine wakes it from here (line " + N((long long)g_koHoldLinesOut) + " of at most " + N((long long)kKoHoldLines) + ")");
 }
 
@@ -478,13 +494,14 @@ volatile LONG64 g_puppetKoAllowedApplying = 0;   // called from inside ApplyStat
 volatile LONG64 g_puppetKoRefusedRebuild  = 0;   // crash1c (R2c): refused because a body rebuild is in flight on the copy
 volatile LONG64 g_puppetKoAwaitingOwner   = 0;   // refused too: a sneak knockout's own knockout of a copy whose owner applies it
 
-// The first kKoRefusalLog refusals, for the main thread to log: uid, which function, its argument, and the clock
+// The refusals, for the main thread to log (T-1546 e: a ring of kKoRefusalLog slots the drain empties; a refusal that finds its slot
+// still unread is counted only): uid, which function, its argument, and the clock
 // as it stood. The engine computes the timer INSIDE these functions (floor 3.0 s) - startKnockoutTimer takes no
 // argument and knockout takes a 0..1 skill - so the timer it would have set does not exist before the call;
 // the argument and the current clock are what a refusal can honestly show.
 const int kKoRefusalLog = 16;
 // A sneak knockout's own knockout of a copy (awaitReq != 0) is logged AWAITING STATE instead.
-struct KoRefusal { volatile LONG ready; unsigned int uid; int fn; float arg; float timerNow; unsigned int awaitReq; };
+struct KoRefusal { volatile LONG ready; LONG seq; unsigned int uid; int fn; float arg; float timerNow; unsigned int awaitReq; };
 KoRefusal g_koRefusal[kKoRefusalLog];
 volatile LONG g_koRefusalTaken  = 0;
 int           g_koRefusalLogged = 0;   // main thread only
@@ -636,11 +653,11 @@ bool PuppetKoAllowed(MedicalSystem* self, int fn, float arg, unsigned long long 
     const unsigned int awaitReq = (fn == 2) ? EffectKoAwaitingReq(ret, uid) : 0u;
     if (awaitReq != 0) InterlockedIncrement64(&g_puppetKoAwaitingOwner);
     else InterlockedIncrement64(&g_puppetKoRefused);
-    LONG slot = InterlockedIncrement(&g_koRefusalTaken) - 1;
-    if (slot < kKoRefusalLog)
+    const LONG seq = InterlockedIncrement(&g_koRefusalTaken) - 1;
+    KoRefusal& r = g_koRefusal[(unsigned long)seq % (unsigned long)kKoRefusalLog];
+    if (InterlockedCompareExchange(&r.ready, 2, 0) == 0)   /* T-1546 e: a free ring slot (2 = being written, 1 = ready, 0 = free) */
     {
-        KoRefusal& r = g_koRefusal[slot];
-        r.uid = uid; r.fn = fn; r.arg = arg; r.timerNow = self->knockoutClock; r.awaitReq = awaitReq;
+        r.seq = seq; r.uid = uid; r.fn = fn; r.arg = arg; r.timerNow = self->knockoutClock; r.awaitReq = awaitReq;
         InterlockedExchange(&r.ready, 1);
     }
     return false;
@@ -1023,22 +1040,26 @@ bool OwnerSaysDead(unsigned int uid)
 const int kDeathRefusalLog = 16;
 // T-1420 (F1878): callerRva = the killing call's return address minus the exe's base (0 = not in the exe); taken from
 // GetModuleHandleA(0), not g_eventKillBase, which stays 0 when a caller-range row is unbound.
-struct DeathRefusal { volatile LONG ready; unsigned int uid; int why; int medDead; float blood; float hunger; unsigned long tid; int cause; unsigned long long callerRva; };
+struct DeathRefusal { volatile LONG ready; LONG seq; unsigned int uid; int why; int medDead; float blood; float hunger; unsigned long tid; int cause; unsigned long long callerRva; };
 DeathRefusal g_deathRefusal[kDeathRefusalLog];
 volatile LONG g_deathRefusalTaken  = 0;
 int           g_deathRefusalLogged = 0;   // main thread only
 
-// MAIN THREAD. Logs each of the first kDeathRefusalLog copy-death refusals once, in the order they were taken.
+// MAIN THREAD. Logs each copy-death refusal of the ring once (T-1546 e: the slot freed after; the lines refill per uid, about 5 a minute).
+static swlogbudget::Gate s_rlDeathRefusal;   /* [DEATH] copy declareDead REFUSED */
 void DrainDeathRefusals()
 {
-    while (g_deathRefusalLogged < kDeathRefusalLog && g_deathRefusal[g_deathRefusalLogged].ready)
+    for (int sw_k = 0; sw_k < kDeathRefusalLog; ++sw_k)
     {
-        const DeathRefusal& r = g_deathRefusal[g_deathRefusalLogged];
+        DeathRefusal& r = g_deathRefusal[sw_k];
+        if (r.ready != 1) continue;
         ++g_deathRefusalLogged;
+        const int sw_qd = QuietLogDecide(&s_rlDeathRefusal, "[DEATH] copy declareDead REFUSED", (unsigned long long)r.uid, SW_UIDKEY);
+        if (sw_qd == kLogGateDrop) { InterlockedExchange(&r.ready, 0); continue; }
         char rva[32];
         if (r.callerRva != 0) _snprintf(rva, sizeof(rva), "0x%llX", r.callerRva); else _snprintf(rva, sizeof(rva), "?");
         rva[sizeof(rva) - 1] = 0;
-        DebugLog("[DEATH] copy declareDead REFUSED #" + N(g_deathRefusalLogged) + " uid=" + N(r.uid)
+        RateLogOut(sw_qd, "[DEATH] copy declareDead REFUSED #" + N((long long)r.seq + 1) + " uid=" + N(r.uid)
                  + (r.why == 2 ? std::string(" - a body rebuild is in flight on the copy")
                                : std::string(" - the owner's latest STATE does not say dead"))
                  + " medDead=" + N(r.medDead) + " blood=" + F2(r.blood) + " hunger=" + F2(r.hunger)
@@ -1046,27 +1067,31 @@ void DrainDeathRefusals()
                     : r.cause == 2 ? std::string(" caller=unequip (death request queued for the owner)") : std::string())
                  + " callerRva=" + rva
                  + " thread=" + N((long long)r.tid) + (r.tid == (unsigned long)::GetCurrentThreadId() ? " (main)" : " (off-main)"));
+        InterlockedExchange(&r.ready, 0);
     }
 }
 
-// MAIN THREAD. Logs each of the first kKoRefusalLog refusals once, in the order they were taken.
+// MAIN THREAD. Logs each refusal of the ring once (T-1546 e: the slot freed after; the lines refill per uid, about 5 a minute).
+static swlogbudget::Gate s_rlKoRefusal;   /* [C2] puppet knockout */
 void DrainKoRefusals()
 {
     DrainKoHolds();   // T-540 D1: the hold lines ride the same main-thread drain
-    while (g_koRefusalLogged < kKoRefusalLog && g_koRefusal[g_koRefusalLogged].ready)
+    for (int sw_k = 0; sw_k < kKoRefusalLog; ++sw_k)
     {
-        const KoRefusal& r = g_koRefusal[g_koRefusalLogged];
+        KoRefusal& r = g_koRefusal[sw_k];
+        if (r.ready != 1) continue;
         ++g_koRefusalLogged;
-        if (r.awaitReq != 0)
-        {
-            DebugLog("[C2] puppet knockout AWAITING STATE uid=" + N(r.uid) + " via StealthKO (req=" + N(r.awaitReq) + ")");
-            continue;
-        }
-        DebugLog("[C2] puppet knockout timer REFUSED #" + N(g_koRefusalLogged) + " uid=" + N(r.uid)
+        const int sw_qd = QuietLogDecide(&s_rlKoRefusal, "[C2] puppet knockout", (unsigned long long)r.uid, SW_UIDKEY);
+        if (sw_qd == kLogGateDrop) { }
+        else if (r.awaitReq != 0)
+            RateLogOut(sw_qd, "[C2] puppet knockout AWAITING STATE uid=" + N(r.uid) + " via StealthKO (req=" + N(r.awaitReq) + ")");
+        else
+            RateLogOut(sw_qd, "[C2] puppet knockout timer REFUSED #" + N((long long)r.seq + 1) + " uid=" + N(r.uid)
                  + (r.fn == 1 ? std::string(" via startKnockoutTimer()")
                               : std::string(" via knockout(skill01=") + F2(r.arg) + ")")
                  + " timerNow=" + F2(r.timerNow)
                  + " - the owner's latest STATE does not say knocked out");
+        InterlockedExchange(&r.ready, 0);
     }
 }
 
@@ -1436,11 +1461,11 @@ bool CopyDeathAllowed(void* character, unsigned long long callerRet, bool worldR
     // review-par6 #1: a live copy's kill by a one-shot event caller goes to the owner as a death request.
     const int cause = copyDead == 0 ? EventKillCause(callerRet) : 0;
     if (cause != 0) QueueDeathRequest(uid, cause);
-    LONG slot = InterlockedIncrement(&g_deathRefusalTaken) - 1;
-    if (slot < kDeathRefusalLog)
+    const LONG seq = InterlockedIncrement(&g_deathRefusalTaken) - 1;
+    DeathRefusal& r = g_deathRefusal[(unsigned long)seq % (unsigned long)kDeathRefusalLog];
+    if (InterlockedCompareExchange(&r.ready, 2, 0) == 0)   /* T-1546 e: a free ring slot (2 = being written, 1 = ready, 0 = free) */
     {
-        DeathRefusal& r = g_deathRefusal[slot];
-        r.uid = uid; r.why = why; r.medDead = medDead; r.blood = blood; r.hunger = hunger;
+        r.seq = seq; r.uid = uid; r.why = why; r.medDead = medDead; r.blood = blood; r.hunger = hunger;
         r.tid = (unsigned long)::GetCurrentThreadId();
         r.cause = cause;
         const unsigned long long exeBase = (unsigned long long)(uintptr_t)::GetModuleHandleA(0);
@@ -1476,7 +1501,7 @@ void ApplyOwnerDeath(unsigned int uid, int dead)
         if (c->hasDied())
         {
             const LONG64 n = InterlockedIncrement64(&g_deathOwnerAliveCopyDead);
-            if (n <= 8) DebugLog("[DEATH] uid=" + N(uid) + " the owner says ALIVE but the copy is dead - not resurrected (#" + N(n) + ")");
+            if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1479, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY)) RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the owner says ALIVE but the copy is dead - not resurrected (#" + N(n) + ")");
         }
         return;
     }
@@ -1487,14 +1512,14 @@ void ApplyOwnerDeath(unsigned int uid, int dead)
            body, before any kill - the STATE route waits too (bounded: kSpawnDeathLookWaitMs after the body is built, 30 s after
            the SPAWN). */
         const LONG64 n = InterlockedIncrement64(&g_deathHeldForLook);
-        if (n <= 8) DebugLog("[DEATH] uid=" + N(uid) + " the owner says dead - held: its first APPEARANCE is applied alive first"
+        if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1490, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY)) RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the owner says dead - held: its first APPEARANCE is applied alive first"
                              " (T-303 fold 1, decision 223; deathHeldForLook=" + N(n) + ")");
         return;
     }
     if (CopyRebuildInFlightAny(c) != 0)
     {
         const LONG64 n = InterlockedIncrement64(&g_deathDeferred);
-        if (n <= 8) DebugLog("[DEATH] uid=" + N(uid) + " the owner says dead - deferred: a body rebuild is in flight on the copy (the next STATE retries, #" + N(n) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1497, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY)) RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the owner says dead - deferred: a body rebuild is in flight on the copy (the next STATE retries, #" + N(n) + ")");
         return;
     }
     MedicalSystem* med = (MedicalSystem*)((char*)c + kMedicalOffset);
@@ -1517,8 +1542,8 @@ void ApplyOwnerDeath(unsigned int uid, int dead)
                 ErrorLog("[DEATH] uid=" + N(uid) + " the owner says dead - declareDead FAULTED; flag cleared, deferred to the next STATE"
                          " (fault #" + N(g_deathFaultLogged) + "; logged: first 5, then every 100th)");
         }
-        else if (n <= 8)
-            DebugLog("[DEATH] uid=" + N(uid) + " the owner says dead - declareDead refused by the copy gate; flag cleared, deferred to the next STATE (#" + N(n) + ")");
+        else if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1520, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the owner says dead - declareDead refused by the copy gate; flag cleared, deferred to the next STATE (#" + N(n) + ")");
         return;
     }
     InterlockedIncrement64(&g_deathApplied);
@@ -1657,8 +1682,8 @@ void SpawnDeathNoteLookApplied(unsigned int uid, bool ok)
     if (it == g_spawnDeadPending.end() || it->second.look != 0) return;
     it->second.look = ok ? 1 : 2;
     const LONG64 n = InterlockedIncrement64(ok ? &g_spawnDeadLookApplied : &g_spawnDeadNoLook);
-    if (n <= 8)
-        DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN said dead - its first APPEARANCE " + std::string(ok ? "applied" : "FAILED")
+    if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1660, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+        RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - its first APPEARANCE " + std::string(ok ? "applied" : "FAILED")
                  + " on the alive copy; the kill follows once its body is built again (T-303 fold 1, decision 223; "
                  + std::string(ok ? "spawnDeadLookApplied=" : "spawnDeadNoLook=") + N(n) + ")");
 }
@@ -1686,8 +1711,8 @@ static int SpawnDeathTry(unsigned int uid, ::Character* c, SpawnDeadEntry* e, in
         if ((DWORD)(now - e->builtAt) < kSpawnDeathLookWaitMs) { *whyOut = 5; return 0; }
         e->look = 2;
         const LONG64 n = InterlockedIncrement64(&g_spawnDeadNoLook);
-        if (n <= 8)
-            DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN said dead - no APPEARANCE applied within "
+        if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1689, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - no APPEARANCE applied within "
                      + N((long long)kSpawnDeathLookWaitMs) + " ms of its body being built;"
                      " killed with the look it has (T-303 fold 1, decision 223; spawnDeadNoLook=" + N(n) + ")");
     }
@@ -1726,14 +1751,14 @@ void ApplyOwnerDeathAtSpawn(unsigned int uid)
     {
         g_spawnDeadPending.erase(uid);
         const LONG64 d = InterlockedIncrement64(&g_spawnDeadDropped);
-        if (d <= 8)
-            DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN says dead - declareDead FAULTED on the copy; not retried, left to the"
+        if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1729, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN says dead - declareDead FAULTED on the copy; not retried, left to the"
                      " owner's STATE (T-303 fold 1; spawnDeadDropped=" + N(d) + ")");
         return;
     }
     const LONG64 n = InterlockedIncrement64(&g_spawnDeadNotYet);
-    if (n <= 8)
-        DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN says dead - the copy is not dead yet (" + std::string(SpawnDeathWhy(why))
+    if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1735, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+        RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN says dead - the copy is not dead yet (" + std::string(SpawnDeathWhy(why))
                  + "); retried every ~0.25 s for up to 30 s, its appearance and clothing held meanwhile (T-303; logged: first 8, #"
                  + N(n) + ")");
 }
@@ -1763,8 +1788,8 @@ void SpawnDeathRetryTick()
         if (r < 0)
         {
             const LONG64 d = InterlockedIncrement64(&g_spawnDeadDropped);
-            if (d <= 8)
-                DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN said dead - declareDead FAULTED on a retry "
+            if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1766, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
+                RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - declareDead FAULTED on a retry "
                          + N((long long)(DWORD)(now - it->second.at)) + " ms after its SPAWN; dropped from the retry, left to the owner's"
                          " STATE (T-303 fold 1; spawnDeadDropped=" + N(d) + ")");
             g_spawnDeadPending.erase(it++);
@@ -1969,8 +1994,8 @@ void CorpseDecayTick()
                                       &pinned) == 0) continue;
         if (DecayWritePod(c, pinned) == 0) { ++g_decayUnread; continue; }
         if (g_decayUids.size() < kDecayUidsCap) g_decayUids.insert(uid);
-        if (g_decayPinned++ < kDecayLogFirst)
-            DebugLog("[DECAY] pin uid=" + N(uid) + " start=" + F3(start) + " -> " + F3(pinned) + " now=" + F3(now)
+        if (const int sw_qd = (g_decayPinned++, QuietLogDecide(&s_rlDecayPinned, "[DECAY] pin uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[DECAY] pin uid=" + N(uid) + " start=" + F3(start) + " -> " + F3(pinned) + " now=" + F3(now)
                      + " (a copy; its owner decides)");
     }
 }

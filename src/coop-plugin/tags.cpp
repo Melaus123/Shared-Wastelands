@@ -81,6 +81,11 @@
 #include <cstring>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlChangesLogged;   /* [TAGS] uid */
+
 namespace coop {
 
 /* The address table fills these (Steam_1.0.65).  Both are `var` entries - writable globals, not verifiable at start.
@@ -424,7 +429,7 @@ void BuildCaption(unsigned int uid, ::Character* c, Label& L, ::Faction* mine, b
         DebugLog("[TAGS] created uid=" + N(uid) + " slot=" + N(slot) + " player='" + player + "' ("
                  + (named == 1 ? "roster" : named == 0 ? "not on the roster" : "no roster") + ") faction='" + fac
                  + "' lines='" + cap.line1 + "' / '" + cap.line2 + "' colour=" + ColourWord(level, teammate));
-    else if (L.level != nametag::kUnknown && (g_changesLogged < kLogChanges || teammate != L.teammate))   /* into or out of team blue: always said */
+    else if (L.level != nametag::kUnknown && (QuietLogPass(&s_rlChangesLogged, "[TAGS] uid", (unsigned long long)(uid), SW_UIDKEY) || teammate != L.teammate))   /* into or out of team blue: always said */
     {
         ++g_changesLogged;
         DebugLog("[TAGS] uid=" + N(uid) + " slot=" + N(slot) + " now '" + cap.line1 + "' / '" + cap.line2 + "' colour=" + ColourWord(level, teammate)

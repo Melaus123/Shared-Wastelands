@@ -3,6 +3,7 @@
 #include "../../common/hirewire.h"   /* recruit1: coophire::HireMsg */
 #include "../../common/talkwire.h"   /* P26 stages 1-3: cooptalk::TalkMsg */
 
+namespace aiplan { struct Plan; struct WalkEnd; }   /* T-1482: src/common/aiplan.h; protocol 253: the walk-end block */
 namespace coopstate { struct PoseWire; }   /* POSE (read-poses): src/common/statewire.h */
 namespace cooplimb { struct LimbsWire; }   /* LIMBS: src/common/limbwire.h */
 namespace coopcrime { struct CrimeState; struct CrimeRelEvent; struct CrimeCaught; }   /* crime3: src/common/crimewire.h */
@@ -138,7 +139,10 @@ bool SendMove(unsigned int uid, float x, float y, float z, float velX, float vel
               unsigned int stampMs);
 // MSG_MOVESTOP: this game's character `uid` (any it streams) stopped at (x, y, z) at stampMs (the clock SendMove stamps with).
 bool SendMoveStop(unsigned int uid, float x, float y, float z, unsigned int stampMs);
-bool SendIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority);   // H019
+bool SendIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority, const aiplan::Plan* plan = 0, const aiplan::WalkEnd* walk = 0);   // H019; T-1482 (protocol 249): + the plan block (0: an empty one); protocol 253: + the walk-end block after it (0: none)
+// T-1482 review fold 1: when this game last had any game-to-game message from the player whose owner key this is (seconds on the
+// QueryPerformanceCounter clock coop::NowSeconds reads), -1 never. MAIN THREAD.
+double LastHeardFromSec(unsigned int ownerKey);
 // P25 fold 2: MSG_INSIDE - the owner's word on which building its own character is in (key: nul-terminated, "" = none).
 bool SendInside(unsigned int uid, int inside, const char* key);
 // M-D - handoff wire records (POD; sizeof must match on both instances - same binary).
@@ -166,12 +170,14 @@ unsigned int CopyGenOf(unsigned int uid);
 unsigned int GenForTake(unsigned int uid, unsigned int giverGen);
 int PeerSlotOfKey(unsigned int key);
 int OwnerSlotOf(unsigned int uid);
+bool UidRunsElsewhereNow(unsigned int uid);   /* T-1429 s17: another game runs uid now - its recorded owner is another player's and its last UNLOAD (if any) did not put it away; MAIN THREAD */
 int OwnerPlayerSlotOf(unsigned int uid);   /* T-1318 a5 fold 1: uid's recorded owner's player slot (PlayerSlotOfKey, link fallback); -2 no owner record */
 int OwnerMovedClaimed(unsigned int uid);   /* T-1135 review fold 6: 1 when an OWNER_MOVED word named another game the owner of a character this game runs (or the note list overflowed) */
 void SessionCatchupApplyTick();   /* M7a2 fold 1 [m7a2f-ap3]: MAIN THREAD, CommandChannelTick right after coop::InQueueDrain() - the catch-up's engine writes */
 bool SendContext(unsigned int uid, const std::string& squadSid, int squadType, const std::string& townSid,
                  const unsigned char* handRaw32, const unsigned char* charRaw32, float bx, float by, float bz, int memberType,
-                 const std::string& platoonId, unsigned int loadAgeMs, unsigned int birthWire, unsigned int originWire, const std::string& campKey);   // + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
+                 const std::string& platoonId, unsigned int loadAgeMs, unsigned int birthWire, unsigned int originWire, const std::string& campKey,
+                 unsigned int keySerial, unsigned int keyType);   // + the character's lasting dialogue lock key (dlglockwire.h KeyBook; 0 / 0 none - T-1429 s14, F1907 SHOULD-FIX 2); + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
 bool SendRelSync();   // ask the peer to re-send its owned standings (after my world was rebuilt)
 bool SessionPeerRelayOk();   // M5a fold 1, MAIN THREAD: the session peer is KNOWN reachable through the notebook (a relayed standing stamped with its slot arrived on this session link and this welcomed notebook link)
 void SetRecordTownLookup(std::string (*fn)(const std::string&));   /* decision 34: the store supplies each note's home town to the encoder */
@@ -443,6 +449,8 @@ bool EncodeItemConfirmBody(const coop::ItemConfirmMsg& c, std::vector<char>* out
 bool DecodeItemConfirmBody(const std::vector<char>& bytes, coop::ItemConfirmMsg* out);
 /* T-889 step 2: MSG_ITEM_HANDOVER (RELIABLE) to one player by slot - kind 1 QUERY / 2 VERDICT / 3 CLOSED (src/common/handrec.h). */
 bool SendItemHandover(int kind, unsigned int asker, unsigned int reqId, unsigned int holder, int value, int toSlot);
+/* T-1533 (protocol 254): an encoded RETURN / RETURN ANSWER body (src/common/itemreturn.h) on MSG_ITEM_HANDOVER to one player by slot. */
+bool SendItemHandoverBody(const std::vector<char>& body, int toSlot);
 /* T-1122 build: MSG_RAID_LEND (RELIABLE) to one player by slot - an encoded raidsq::LendMsg (src/common/raidsquad.h). false = no road now. */
 bool SendRaidLend(const std::vector<char>& body, int toSlot);
 /* T-1122 awake hand (owner 1524): MSG_RAID_LEND (RELIABLE) by the road XFER / RELEASE take (WorldFirstRoute) - an AWAKE block goes ahead of
@@ -513,6 +521,13 @@ void MarkReleasedHere(unsigned int uid);    /* T-574: a body of this game's own 
 // M4 fold (review 2026-09-29 H1, defence in depth): does the session hold a row for this uid - an owner record (g_owner) or
 // a character this game runs (g_localOwned)? spawn.cpp AllocateUid skips (and counts) a minted uid that does. MAIN THREAD.
 bool UidHasSessionRow(unsigned int uid);
+// T-1508 fold (F2359): a body of this game's own was registered under uid (spawn.cpp AdoptExisting) - a CONTEXT held at the relayed-stream
+// gate for it is dropped and counted: the person is this game's. MAIN THREAD.
+void UidKeepHeldCtxBodyBack(unsigned int uid);
+// T-1508 fold: the SPAWNs held in the load gap whose uid's release no longer waits on it are queued again (worldsync.cpp, at a sweep pass
+// that finds nothing left once the gap closed); the held CONTEXTs and SPAWNs forgotten (the world teardown, SessionForgetRows). MAIN THREAD.
+void UidKeepHeldSpawnRetry();
+void UidKeepHeldForget(const char* why);
 
 // O1 (recheck-c2b): IsUidMine for ANY thread - a lock-free, allocation-free read of a fixed mirror of the owned set
 // (common/ownedmirror.h) updated beside every g_localOwned insert/erase. Same answer as of the last update.

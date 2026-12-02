@@ -65,6 +65,11 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlTradewinL193;   /* [TRADE] line */
+
 namespace {
 
 /* our widgets: "SW" names, no '_' (ui.cpp's rule) */
@@ -190,9 +195,10 @@ MyGUI::Colour Lit() { return MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f); }    /
 std::string IdText(unsigned long long id) { return tradew::N(id); }
 void Say(const std::string& line)
 {
-    if (g_said >= kSayCap) { ++g_unsaid; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlTradewinL193, "[TRADE] line", LogKindKey(line), 0)) == kLogGateDrop) { ++g_unsaid; return; }
     ++g_said;
-    DebugLog(line + (g_said == kSayCap ? std::string(" (the last such line this game prints; the rest are counted on the REPORT line)") : std::string()));
+    RateLogOut(sw_qd, line);
 }
 
 bool Inside(MyGUI::Widget* mine, MyGUI::Widget* gone)

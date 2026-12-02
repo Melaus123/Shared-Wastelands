@@ -38,7 +38,7 @@
 
 namespace cagerec {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries cage records */
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries cage records */
 
 
 const unsigned int kCrMarker = 0x31474143u;    /* 'C','A','G','1' little-endian */
@@ -59,6 +59,9 @@ struct CageLock
     CageLock(int l, int b, int v) : locked(l), broken(b), level(v) {}
 };
 inline bool CageLockSame(const CageLock& a, const CageLock& b) { return a.locked == b.locked && a.broken == b.broken && a.level == b.level; }
+/* the level a cage's lock carries in this record and its decisions: the level of the cage's PIECE record when that knows it (piecerec.h
+   flag bit 11 - the owner's roll at the cage's make; a copy made under a stand-in faction holds its own, 0), else the engine's */
+inline int CageLevelOfPiece(int liveLevel, int pieceKnown, int pieceLevel) { return pieceKnown != 0 ? pieceLevel : liveLevel; }
 inline bool CageLockValid(const CageLock& l)
 {
     return (l.locked == 0 || l.locked == 1) && (l.broken == 0 || l.broken == 1) && l.level >= 0 && l.level <= kCrLevelMax;

@@ -36,6 +36,12 @@
 #include "store.h"     // AUD: EngineWritesBlocked (interlocked reads, any thread)
 
 #include "coop_log.h"
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlCaptureLinesShown;   /* [P006] captured target */
+static swlogbudget::Gate s_rlForgetLinesShown;   /* [P006] watched target */
 namespace { swlogbudget::Gate g_qM2bSuppressed, g_qM2bReleased; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
 #include "game/Character.h"
 #include "game/CharMovement.h"
@@ -91,6 +97,7 @@ static unsigned long long kMig3AiPeriodicUpdate = 0; static coop::AddrReg kMig3A
 static unsigned long long kMig3CombatPeriodicUpdate = 0; static coop::AddrReg kMig3CombatPeriodicUpdate_reg("CombatClass_periodicTick", &kMig3CombatPeriodicUpdate);   /* Steam_1.0.65 0x60C9E0 */
 static unsigned long long kMig3AiUpdate4Frame = 0; static coop::AddrReg kMig3AiUpdate4Frame_reg("AI_frameTick4", &kMig3AiUpdate4Frame);   /* Steam_1.0.65 0x595B20 */
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
+#include "../common/seatworker.h"   /* T-578 attempt 2 (F2179): the seated copies' table the worker hold reads */
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -115,6 +122,11 @@ volatile Character* g_target      = 0;
 long long g_targetForgotten = 0;   // H030: the watched target was destroyed and the watch cleared
 long long g_targetAutoCaptured = 0;   // AUD: the mod armed its own watch (role host/client, no target held)
 long long g_targetVerbCaptured = 0;   // AUD: captured because `watchplayer`/`watch` had armed the capture
+/* T-1479 (F2050): why the auto pick took nothing. MAIN THREAD (detour_update) plain increments, only while no target is held;
+   read by PickReport for the release [ZONES] REPORT line. idle = updates seen with nothing held; the rest are the auto pick's
+   refusals: role single, engine writes blocked, the game said 'not player-controlled', the capture body busy. */
+long long g_pickIdle = 0, g_pickRoleSingle = 0, g_pickWritesBlocked = 0, g_pickNotPlayer = 0, g_pickBusy = 0;
+unsigned int g_captureLinesShown = 0, g_forgetLinesShown = 0;   /* T-1479: SW_FIRSTN - the release build writes the first 20 of each */
 volatile AI*        g_targetAI    = 0;   // target->getBrain(), resolved at capture (main thread)
 volatile LONG       g_armCapture  = 0;   // 1 = capture the next character we see
 volatile LONG       g_captureBusy = 0;   /* AUD-b (review-aud M-1): one capture body at a time, whichever path armed it */
@@ -232,6 +244,95 @@ static AI* SafeGetAI(Character* c)
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// T-578 attempt 2 (F2179) - A SEATED COPY IS PUT ON ITS SEAT AGAIN INSIDE ITS OWN threadedUpdate, BEFORE THE ENGINE'S MOVEMENT
+// UPDATE, as the engine's seat job does for its own user (decomp_35bc30:55-67) - see common/seatworker.h for why. The main thread
+// (spawn.cpp PoseSeatStep, after its own SeatHoldPod) stores each held copy's address with the seat's position and floor in
+// g_seatWk; the AI worker below compares `self` against it (address compares and plain reads; no allocation, lock or log - the
+// rules above the M2b table) and repeats the job's steps with the STORED values: isSitting, the click hull (vt+0x48), the teleport
+// (CharMovement vt+0xB8 - reached through the object's own table, so no address row on either build). The seat is never touched here.
+// `self` is alive: the engine is updating it. Counters interlocked here, logged from the main thread (SeatWorkerToken).
+seatwk::SeatWkTable g_seatWk;   // zero-initialised (a global)
+volatile LONG64 g_seatWkHolds = 0;       // workerHolds: worker holds made
+volatile LONG64 g_seatWkFaults = 0;      // workerFaults: worker holds that faulted
+volatile LONG64 g_seatWkReadyWasSet = 0; // workerReadyWasSet: the ground probe's ready byte was set just before the worker's teleport
+volatile LONG64 g_seatWkReadFaults = 0;  // workerReadFaults: the ready-byte read faulted (its own guard; the hold still ran after it)
+volatile LONG64 g_seatWkIdMismatch = 0;  // workerIdMismatch: `self` was at a held address but its handle was not the stored copy's
+                                         // (or unreadable) - no hold; on the main thread: a Set whose handle did not read (slot cleared)
+typedef void* (*SwBroadcastFn)(void* c);                           // Character vt+0x70 getStateBroadcast (as spawn.cpp SeatBroadcastFn)
+typedef void (*SwHullFn)(void* hull, const float* p);              // click hull vt+0x48 (as spawn.cpp SeatHullFn)
+typedef void (*SwTeleportFn)(void* mv, const float* p, int floor); // CharMovement vt+0xB8 _setPositionAndTeleport (as spawn.cpp SeatTeleportFn)
+
+// MAIN THREAD (SeatWorkerHoldSet) and AI WORKER (SeatWorkerHold). The character's identity: its own engine handle's index and serial
+// (seatworker.h kSwHandIndexOff / kSwHandSerialOff - two aligned loads inside the object, no pointer followed). 1 read, -1 faulted.
+static int SeatWorkerReadId(const void* c, __int64* id)
+{
+    __try
+    {
+        const unsigned int ix = *(const unsigned int*)((const char*)c + seatwk::kSwHandIndexOff);
+        const unsigned int se = *(const unsigned int*)((const char*)c + seatwk::kSwHandSerialOff);
+        *id = (__int64)(((unsigned __int64)ix << 32) | (unsigned __int64)se);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// AI WORKER. The ground probe's ready byte (movement +0x328, then +0x18 - unverified on 1.0.68), read on ITS OWN guard so a fault
+// here only counts (workerReadFaults) and never skips the hold. Read before the teleport: it measures the flag the teleport clears.
+// 1 set, 0 clear (or no movement / probe), -1 faulted.
+static int SeatWorkerReadReady(void* c)
+{
+    __try
+    {
+        void* mv = *(void**)((char*)c + seatwk::kSwMovementOff);
+        if (mv == 0) return 0;
+        void* probe = *(void**)((char*)mv + seatwk::kSwProbeOff);
+        return (probe != 0 && *((unsigned char*)probe + seatwk::kSwProbeReadyOff) != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// AI WORKER. The job's steps for copy c at the stored p / floor. 1 placed, 0 no movement, -1 faulted. No C++ object here (C2712).
+static int SeatWorkerHoldPod(void* c, const float* p, int floor)
+{
+    __try
+    {
+        void* mv = *(void**)((char*)c + seatwk::kSwMovementOff);
+        if (mv == 0) return 0;
+        void* bc = ((SwBroadcastFn)((*(void***)c)[0x70 / 8]))(c);
+        if (bc != 0) *((unsigned char*)bc + seatwk::kSwSittingOff) = 1;
+        void* hull = *(void**)((char*)mv + seatwk::kSwClickHullOff);
+        if (hull != 0) ((SwHullFn)((*(void***)hull)[0x48 / 8]))(hull, p);
+        ((SwTeleportFn)((*(void***)mv)[0xB8 / 8]))(mv, p, floor);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// AI WORKER (detour_threadedUpdate, right before the engine's own update). Nothing when no copy is seated (one read).
+// The hold runs BEFORE the copy's own task tick, not between it and the movement update as the engine's seat job does - both come
+// before the movement update (decomp_5c71a0:18), the step whose ground check the teleport must precede.
+// The slot matches by address; the copy's handle is then read from `self` and must be the one stored with the slot, so a different
+// character later built at a destroyed copy's address is skipped (workerIdMismatch), never seated.
+static void SeatWorkerHold(Character* self)
+{
+    if (g_seatWk.used == 0) return;
+    float p[3];
+    int floor = 0;
+    __int64 want = 0;
+    if (seatwk::SeatWkFind(&g_seatWk, (const void*)self, p, &floor, &want) != 1) return;
+    __int64 live = 0;
+    if (SeatWorkerReadId((const void*)self, &live) != 1 || live != want) { InterlockedIncrement64(&g_seatWkIdMismatch); return; }
+    const int ready = SeatWorkerReadReady((void*)self);   // its own guard: a fault here is counted and the hold below still runs
+    if (ready < 0) InterlockedIncrement64(&g_seatWkReadFaults);
+    const int r = SeatWorkerHoldPod((void*)self, p, floor);
+    if (r == 1)
+    {
+        InterlockedIncrement64(&g_seatWkHolds);
+        if (ready == 1) InterlockedIncrement64(&g_seatWkReadyWasSet);
+    }
+    else if (r < 0) InterlockedIncrement64(&g_seatWkFaults);
+}
+
 // --- AI backthread. Keep this as close to free as possible. ---
 void detour_threadedUpdate(Character* self)
 {
@@ -251,6 +352,7 @@ void detour_threadedUpdate(Character* self)
         }
     }
 
+    SeatWorkerHold(self);   // T-578 attempt 2 (F2179): a held seated copy is put on its seat here, before its movement update
     orig_threadedUpdate(self);
 }
 
@@ -506,18 +608,24 @@ void detour_update(Character* self)
     // target lost to ForgetTarget or to a world teardown is picked up again by itself.
     if (g_target == 0)
     {
+        ++g_pickIdle;   /* T-1479: plain increments, main thread, this branch only - no lock, no allocation, no line */
         const int armed = (g_armCapture != 0) ? 1 : 0;
         int autoWatch = 0;
-        if (!armed && coop::ConfigRole() != coop::kRoleSingle && !coop::EngineWritesBlocked())
-            autoWatch = 1;
+        if (!armed)   /* the same tests in the same order as before, each refusal counted */
+        {
+            if (coop::ConfigRole() == coop::kRoleSingle) ++g_pickRoleSingle;
+            else if (coop::EngineWritesBlocked())        ++g_pickWritesBlocked;
+            else                                         autoWatch = 1;
+        }
         if (armed || autoWatch)
         {
         bool acceptable = autoWatch ? SafeIsPlayerCharacter(self)
                                     : ((g_wantPlayer == 0) || SafeIsPlayerCharacter(self));
+        if (autoWatch && !acceptable) ++g_pickNotPlayer;
         if (acceptable && (autoWatch ? (InterlockedCompareExchange(&g_captureBusy, 1, 0) == 0)
                                      : (InterlockedCompareExchange(&g_armCapture, 0, 1) == 1)))
         {
-            if (autoWatch && g_target != 0) { InterlockedExchange(&g_captureBusy, 0); } else {
+            if (autoWatch && g_target != 0) { ++g_pickBusy; InterlockedExchange(&g_captureBusy, 0); } else {
             AI* ai = SafeGetAI(self);
             if (LooksLikeObject(ai))
             {
@@ -531,7 +639,9 @@ void detour_update(Character* self)
             }
             InterlockedExchangePointer((PVOID volatile*)&g_target, self);
             if (autoWatch) ++g_targetAutoCaptured; else ++g_targetVerbCaptured;
-            SW_DEVLOG(std::string("[P006] captured target ") + Ptr(self)
+            /* T-1479: a release line too - a capture happens once per world or per forget; the first 20 per process, the
+               count is the REPORT line's pick[...autoCaptured,byVerb...] (PickReport, on the [ZONES] REPORT line) */
+            SW_RATELOG(s_rlCaptureLinesShown, "[P006] captured target", 0, 0, std::string("[P006] captured target ") + Ptr(self)
                      + " ai=" + Ptr((const void*)g_targetAI)
                      + (autoWatch ? " (player-squad)"
                                   : (g_wantPlayer ? " (player-squad)" : " (any character)"))
@@ -539,6 +649,7 @@ void detour_update(Character* self)
                                   : " (by verb)"));
             if (autoWatch) InterlockedExchange(&g_captureBusy, 0); }
         }
+        else if (acceptable && autoWatch) ++g_pickBusy;   /* T-1479: the capture body was taken */
         }
     }
 
@@ -866,9 +977,23 @@ void ForgetTarget(const void* obj)
     InterlockedExchangePointer((PVOID volatile*)&g_target, 0);
     InterlockedExchangePointer((PVOID volatile*)&g_targetAI, 0);
     ++g_targetForgotten;
-#ifdef SW_DEV_BUILD   /* T-879 G: P006 is a DEV probe - the line's text and its building are the test build's only; the watch is cleared in both */
-    ErrorLog(std::string("[P006] watched target ") + Ptr(obj) + " was destroyed - watch cleared (H030); until re-armed the zone tick keeps reporting the areas loaded around the last known position (T-306 orphan mode) - when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
-#endif   /* SW_DEV_BUILD - T-879 G */
+    /* T-1479: a release line too (was DEV-only under T-879 G) - a forget happens only when the watched character itself is
+       destroyed; the first 20 per process, the count is pick[...forgotten] on the [ZONES] REPORT line (PickReport) */
+    if (QuietLogPass(&s_rlForgetLinesShown, "[P006] watched target", 0, 0))
+        ErrorLog(std::string("[P006] watched target ") + Ptr(obj) + " was destroyed - watch cleared (H030); until re-armed the zone tick keeps reporting the areas loaded around the last known position (T-306 orphan mode) - when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
+}
+
+/* T-1479 (F2050): true while a watched character is held, whether or not the engine still knows it (GetTarget's test). Main thread. */
+bool TargetHeld() { return g_target != 0; }
+
+/* T-1479 (F2050): the auto pick's state for the release [ZONES] REPORT line - what is held and why nothing was taken. Main thread,
+   at report time only. */
+std::string PickReport()
+{
+    return " pick[held,target,autoCaptured,byVerb,forgotten]=" + Num(g_target != 0 ? 1 : 0) + "," + Ptr((const void*)g_target)
+         + "," + Num(g_targetAutoCaptured) + "," + Num(g_targetVerbCaptured) + "," + Num(g_targetForgotten)
+         + " pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=" + Num(g_pickIdle) + "," + Num(g_pickRoleSingle)
+         + "," + Num(g_pickWritesBlocked) + "," + Num(g_pickNotPlayer) + "," + Num(g_pickBusy);
 }
 
 // --- M2b per-character gating (main thread only) ---
@@ -946,6 +1071,25 @@ int ReleaseGateForObject(const void* ch)
         ++n;
     }
     return n;
+}
+
+// T-578 attempt 2 (F2179) - the main thread's side of the worker seat hold (ai_spike.h). MAIN THREAD, AI worker idle (PoseApplyTick
+// runs after coop.cpp's TickWaitAi); each slot is still written under its sequence word (seatworker.h), so a worker that overlapped
+// would only miss one hold.
+// The copy's handle is stored with its slot (the worker compares it with `self`'s); one that does not read empties the slot instead.
+void SeatWorkerHoldSet(unsigned int uid, const void* c, const float* p, int floor)
+{
+    __int64 id = 0;
+    if (c == 0 || SeatWorkerReadId(c, &id) != 1 || id == 0) { seatwk::SeatWkClearUid(&g_seatWk, uid); InterlockedIncrement64(&g_seatWkIdMismatch); return; }
+    seatwk::SeatWkSet(&g_seatWk, uid, c, p, floor, id);
+}
+void SeatWorkerHoldClear(unsigned int uid) { seatwk::SeatWkClearUid(&g_seatWk, uid); }
+void SeatWorkerHoldForgetObject(const void* c) { seatwk::SeatWkClearObj(&g_seatWk, c); }
+std::string SeatWorkerToken()
+{
+    return " seatWorker[holds,faults,readyWasSet,readFaults,idMismatch,slots,full]=" + Num((long long)g_seatWkHolds) + ","
+         + Num((long long)g_seatWkFaults) + "," + Num((long long)g_seatWkReadyWasSet) + "," + Num((long long)g_seatWkReadFaults) + ","
+         + Num((long long)g_seatWkIdMismatch) + "," + Num((long long)g_seatWk.used) + "," + Num((long long)g_seatWk.full);
 }
 
 bool PulseCharacterQuiet(::Character* c)
@@ -1255,6 +1399,7 @@ void AiSpikeWorldTeardown()
         g_gated[i].ch = 0;   // mirror1 fold (review-mirror1 #2)
     }
     InterlockedExchange(&g_gatedHigh, 0);   // T-354 fold 1: AFTER the clear - the next world's claims start the mark again
+    seatwk::SeatWkReset(&g_seatWk);   // T-578 attempt 2: the seated copies' addresses go with the world (a stranger may get one)
 
     SW_DEVLOG(std::string("[P006] world teardown: forgot the watched target (")
              + (hadTarget ? "one was armed" : "none was armed") + ") and " + Num((long long)gated)

@@ -26,6 +26,7 @@
    WIRE: kind u8 (kRsAsk / kRsAnswer) | n u8 (1..kResendMax) | n x (uid u32 | verdict u8)      2 + 5n bytes, little-endian.
    In an ASK every verdict is kRvAsk (0). */
 #include <vector>
+#include <set>
 #include <cstddef>
 
 namespace lostcopy {
@@ -147,12 +148,14 @@ inline int SpawnKeepDecide(int uidMine, int copyHere, int spotRead, int twinHere
 }
 /* spotRead from the live reads a lost-copy look takes: worldUp = a running world with engine writes allowed; zoneLoaded = the engine's
    zone byte at the spot (1 / 0 / -1); engineKeeps = the engine's keep test at the spot with kLostKeepMarginUnits (1 / 0 / -1; read only
-   when zoneLoaded is 1). */
-inline int LostSpawnSpotRead(int worldUp, int zoneLoaded, int engineKeeps)
+   when zoneLoaded is 1). standIn: the copy is made in a stand-in faction (T-1008, owner 1971 road b): the mod's keep-check hook keeps such
+   a squad wherever it stands in its own loaded area, so its loaded area alone is kept and engineKeeps is not read. */
+inline int LostSpawnSpotRead(int worldUp, int zoneLoaded, int engineKeeps, int standIn = 0)
 {
     if (!worldUp) return -1;
     if (zoneLoaded == 0) return 0;
     if (zoneLoaded != 1) return -1;
+    if (standIn) return 1;
     return engineKeeps == 1 ? 1 : (engineKeeps == 0 ? 0 : -1);
 }
 
@@ -161,7 +164,7 @@ enum { kLcWaiting = 0, kLcAsked = 1, kLcAnswered = 2, kLcRefused = 3, kLcHere = 
 const int kLostAsksPerVisit = 3;
 const int kLostAnswerLooks = 5;    /* once-a-second looks an ASKED row waits for its answer before it is taken as lost and asked again */
 const int kLostBackoffLooks = 3;   /* once-a-second looks a row waits after an answer that sent nothing for a passing reason */
-/* 2048 rows of 64 bytes (128 KB): every character of another game near this game's area but where this engine does not keep it can
+/* 2048 rows of 68 bytes (136 KB): every character of another game near this game's area but where this engine does not keep it can
    hold a row (its SPAWN was booked, not made); LostFind and the once-a-second look walk the rows. */
 const size_t kLostBookMax = 2048;
 struct LostRow
@@ -179,8 +182,9 @@ struct LostRow
     int edgeWaitLine;     /* the caller wrote its edge-strip WAIT line for this waiting stretch (no decision here reads it) */
     int ownerFromMove;    /* booked from a held MOVE: no owner record here, ownerKey is the MOVEs' sender (LostRowOwner) */
     int waitLooks;        /* once-a-second looks since the last ask went out (ASKED) or the last passing refusal (BACKOFF) */
+    int standIn;          /* T-1008: the copy is made in a stand-in faction - its spot is kept wherever its own area is loaded (LostSpotKept) */
     LostRow() : uid(0), ownerKey(0), x(0.0f), y(0.0f), z(0.0f), hasPos(0), state(kLcWaiting), asksThisVisit(0), loadedPrev(0), asksTotal(0),
-                noRoad(0), hereMoves(0), backThisVisit(0), edgeWaitLine(0), ownerFromMove(0), waitLooks(0) {}
+                noRoad(0), hereMoves(0), backThisVisit(0), edgeWaitLine(0), ownerFromMove(0), waitLooks(0), standIn(0) {}
 };
 struct LostBook
 {
@@ -198,8 +202,39 @@ inline int LostSectorOf(float c)
 }
 /* Is the row's spot KEPT here: its area loaded (zoneLoaded, the engine's zone byte) and the engine keeping a squad at that spot
    (engineKeeps: not within the edge strip of a side whose neighbour area is not loaded). Each reads 1 yes, 0 no, -1 unreadable;
-   only 1 and 1 is kept. */
-inline int LostSpotKept(int zoneLoaded, int engineKeeps) { return (zoneLoaded == 1 && engineKeeps == 1) ? 1 : 0; }
+   only 1 and 1 is kept. standIn: the row's copy is made in a stand-in faction (LostRow::standIn; T-1008, owner 1971 road b) - the mod's
+   keep-check hook keeps it wherever it stands in its own loaded area, so its loaded area alone is kept (engineKeeps not read). */
+inline int LostSpotKept(int zoneLoaded, int engineKeeps, int standIn = 0)
+{
+    if (zoneLoaded != 1) return 0;
+    return (standIn || engineKeeps == 1) ? 1 : 0;
+}
+/* T-1008 fold (MED-1): THE STAND-IN WORD of a uid - which uids' last SPAWN named a stand-in faction, so a row booked after the copy is
+   gone (the engine put it away) reads its spot by the stand-in rule. Only a stand-in word is held: a SPAWN naming any other faction
+   erases the uid (StandInWordNote 0), and the uid goes when its row and copy are forgotten for good - DESPAWN, UNLOAD, the owner row
+   ending with the session, the withdrawal of a held MOVE's booking (StandInWordForget from session.cpp LostCopyForget) - and with the
+   whole book. At `cap` uids a new stand-in word is not held and is counted in `full` (the REPORT line's lostCopy standInFull): that uid's
+   later row reads by the engine's own edge rule, the old answer, not silently. */
+const size_t kStandInWordMax = 8192;
+struct StandInWords
+{
+    std::set<unsigned int> uids;
+    long long full;
+    StandInWords() : full(0) {}
+};
+/* 1 = held now (new or already), 0 = erased or not held (a SPAWN naming any other faction), -1 = the cap was reached (counted), -2 uid 0 */
+inline int StandInWordNote(StandInWords* w, unsigned int uid, int standIn, size_t cap = kStandInWordMax)
+{
+    if (w == 0 || uid == 0) return -2;
+    if (!standIn) { w->uids.erase(uid); return 0; }
+    if (w->uids.count(uid) != 0) return 1;
+    if (w->uids.size() >= cap) { ++w->full; return -1; }
+    w->uids.insert(uid);
+    return 1;
+}
+inline void StandInWordForget(StandInWords* w, unsigned int uid) { if (w != 0) w->uids.erase(uid); }
+/* the word a booking passes to LostNote: 1 = its last SPAWN named a stand-in, -1 = not held (the row keeps its word, a new row 0) */
+inline int StandInWordOf(const StandInWords& w, unsigned int uid) { return w.uids.count(uid) != 0 ? 1 : -1; }
 inline int LostFind(const LostBook& b, unsigned int uid)
 {
     for (size_t i = 0; i < b.rows.size(); ++i) if (b.rows[i].uid == uid) return (int)i;
@@ -218,8 +253,10 @@ inline size_t LostEvictIndex(const LostBook& b)
    another sector (the next kept look starts a new visit), and a HERE row is lost again (WAITING); a row whose owner changed
    starts again (the new owner was never asked). Past kLostBookMax a row makes room (LostEvictIndex)
    (counted in `full`). fromMove: this booking names the owner by a held MOVE's sender, not by an owner record (the row's
-   ownerFromMove takes the latest booking's word). Answers 1 for a new row, 0 for a refreshed one, -1 for uid 0. */
-inline int LostNote(LostBook* b, unsigned int uid, unsigned int ownerKey, int hasPos, float x, float y, float z, int fromMove = 0)
+   ownerFromMove takes the latest booking's word). standIn: 1 / 0 = this booking knows whether the copy is made in a stand-in faction
+   (the row's standIn takes it); -1 = it does not know (a refreshed row keeps its word, a new row starts 0, the engine's own rule).
+   Answers 1 for a new row, 0 for a refreshed one, -1 for uid 0. */
+inline int LostNote(LostBook* b, unsigned int uid, unsigned int ownerKey, int hasPos, float x, float y, float z, int fromMove = 0, int standIn = -1)
 {
     if (b == 0 || uid == 0) return -1;
     const int i = LostFind(*b, uid);
@@ -229,6 +266,7 @@ inline int LostNote(LostBook* b, unsigned int uid, unsigned int ownerKey, int ha
         if (r.ownerKey != ownerKey) { r.ownerKey = ownerKey; r.state = kLcWaiting; r.asksThisVisit = 0; r.loadedPrev = 0; r.backThisVisit = 0; r.waitLooks = 0; }
         if (r.state == kLcHere) r.state = kLcWaiting;
         r.ownerFromMove = fromMove ? 1 : 0;
+        if (standIn >= 0) r.standIn = standIn ? 1 : 0;
         if (hasPos)
         {
             if (r.hasPos && (LostSectorOf(r.x) != LostSectorOf(x) || LostSectorOf(r.z) != LostSectorOf(z))) r.loadedPrev = 0;
@@ -240,7 +278,7 @@ inline int LostNote(LostBook* b, unsigned int uid, unsigned int ownerKey, int ha
     LostRow r;
     r.uid = uid; r.ownerKey = ownerKey; r.x = hasPos ? x : 0.0f; r.y = hasPos ? y : 0.0f; r.z = hasPos ? z : 0.0f;
     r.hasPos = hasPos ? 1 : 0; r.state = kLcWaiting; r.asksThisVisit = 0; r.loadedPrev = 0; r.asksTotal = 0; r.noRoad = 0; r.hereMoves = 0;
-    r.backThisVisit = 0; r.edgeWaitLine = 0; r.ownerFromMove = fromMove ? 1 : 0;
+    r.backThisVisit = 0; r.edgeWaitLine = 0; r.ownerFromMove = fromMove ? 1 : 0; r.standIn = standIn > 0 ? 1 : 0;
     b->rows.push_back(r);
     return 1;
 }

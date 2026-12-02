@@ -67,6 +67,11 @@
 #include <map>
 #include <set>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlRefusedThisWorld;   /* [PLAYERS] tab NOT added */
+
 namespace {
 
 unsigned long long kMakeKnownRva = 0; static coop::AddrReg kMakeKnownRva_reg("PlayerInterfaceMakeKnown", &kMakeKnownRva);   /* Steam_1.0.65 0x7F72F0 */
@@ -628,7 +633,7 @@ bool BuildPage(MyGUI::TabItem* item)
 void Refused(const std::string& why)
 {
     ++g_insertRefused;
-    if (++g_refusedThisWorld <= 3) DebugLog("[PLAYERS] tab NOT added: " + why);
+    if (const int sw_qd = (++g_refusedThisWorld, QuietLogDecide(&s_rlRefusedThisWorld, "[PLAYERS] tab NOT added", 0, 0))) RateLogOut(sw_qd, "[PLAYERS] tab NOT added: " + why);
     if (g_refusedThisWorld == kGiveUpAfter) DebugLog("[PLAYERS] tab NOT added " + S(kGiveUpAfter) + " times in this world - not tried again until the next world");
 }
 void Insert(MyGUI::TabControl* tabs)

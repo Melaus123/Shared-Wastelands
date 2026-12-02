@@ -216,6 +216,19 @@ inline int AnswerFinal(int kind, int ok, int reason)
     if (ok != 0 || reason == kReasonGone) return 1;
     return (kind == 0 && reason == kReasonPolicy) ? 1 : 0;
 }
+/* WHEN A REFUSED LAND IS FINAL on the writer. "Gone" is final (AnswerFinal). "Not the writer" is asked again under the same id (the
+   asker's delay doubles from 1 s to 30 s), so the writer counts those refusals on its hold row: the kLandNotWriterFinal-th (about 4
+   minutes of asking) is answered "gone" instead - remembered, so a repeat of that id gets the same answer; the asker re-reads the box
+   and stops - and the row is PARKED, ending on its own road by the end order (endorder.h): a box this game no longer writes puts the
+   item on the ground at the box once the box is loaded here; a character's item takes its put-back. So one writer is asked a LAND at
+   most kLandNotWriterFinal times, never forever. The parked row itself waits while its box is neither written nor loaded here: no end
+   exists for it without a new message, and a save or teardown before then loses the item (the saved-escrow stage). */
+const int kLandNotWriterFinal = 12;
+inline int LandRefusalFinal(int reason, int notWriterSeen)
+{
+    if (reason == kReasonGone) return 1;
+    return (reason == kReasonNotWriter && notWriterSeen >= kLandNotWriterFinal) ? 1 : 0;
+}
 /* FOLD 2 (H3 / H4): THE WRITER'S FIRST LOOK AT A HOLD, before HoldServeStep. An open row for the id: the ordinary step (its repeat
    answer). No row but a remembered final answer for the id: that answer again, nothing moved (a duplicate HOLD after its hold ended).
    No row, no record, but a LAND for this hold id already refused "gone": the LAND overtook the HOLD (the road switched between the two

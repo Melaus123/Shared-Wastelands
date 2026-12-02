@@ -31,6 +31,12 @@
 #include "u8file.h"
 #include "../common/ownrecwire.h"
 #include "../common/fileprobe.h"
+#include "../common/busyread.h"   /* T-1496 (F2188): a note file another program holds for a moment - wait for it, bounded */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlTkSendFailed;   /* [OWNREC] take */
 
 namespace coop {
 
@@ -52,13 +58,17 @@ long long g_upSentN = 0, g_upConfirmed = 0, g_upDuplicate = 0, g_upSuperseded = 
 long long g_upResent = 0, g_upLocalUnread = 0, g_upLocalChanged = 0, g_upTooBig = 0, g_upOkMalformed = 0, g_upOkNotInFlight = 0, g_upSentWriteFail = 0;
 long long g_upLines = 0, g_upWelcomes = 0;
 /* T-885 piece 2: the take - one exchange per (link, store) */
-enum { kTkNone = 0, kTkAsked = 1, kTkFetch = 2, kTkWrite = 3, kTkDone = 4 };
+enum { kTkNone = 0, kTkAsked = 1, kTkFetch = 2, kTkWrite = 3, kTkDone = 4, kTkBusy = 5 };   /* T-1496: kTkBusy = the INDEX is in, a note file is busy - re-read each step */
 struct TakeSt
 {
     int phase; unsigned int token; long linkGen; std::string store;
     ownrecw::IndexMsg idx; ownrecw::TakePlan plan; size_t next, localHad; std::vector<std::string> batch; std::set<std::string> batchGot, failed;
     std::vector<std::string> taken; DWORD startMs, progressMs; unsigned int restarts, rounds;
-    TakeSt() : phase(kTkNone), token(0), linkGen(-1), next(0), localHad(0), startMs(0), progressMs(0), restarts(0), rounds(0) {}
+    std::map<std::string, ownrecw::LocalVer> local;               /* T-1496: every key's local state, read at the INDEX (kept while the take waits) */
+    std::map<std::string, std::pair<int, unsigned long> > busy;   /* T-1496: note file -> (coopbusy class, Windows error) of its last read that failed */
+    std::map<std::string, unsigned long> unreadErr;               /* T-1496: key -> the Windows error of its last failed read (for the refusal line) */
+    unsigned long long busyFromMs;                                /* T-1496: TakeNowMs of the first busy read; 0 = no wait began */
+    TakeSt() : phase(kTkNone), token(0), linkGen(-1), next(0), localHad(0), startMs(0), progressMs(0), restarts(0), rounds(0), busyFromMs(0) {}
 };
 TakeSt g_tk;
 unsigned int g_tkToken = 0;
@@ -69,6 +79,7 @@ DWORD g_tkHeardMs = 0; bool g_tkHeard = false;   /* fold round 2: the last time 
 long long g_tkRestarted = 0, g_tkReleased = 0, g_tkRefetch = 0, g_tkUnread = 0, g_tkRefusedN = 0;
 long long g_tkTakes = 0, g_tkRows = 0, g_tkGot = 0, g_tkSame = 0, g_tkNewer = 0, g_tkOnly = 0, g_tkFailed = 0, g_tkStale = 0, g_tkMalformed = 0, g_tkStatusBad = 0;
 long long g_tkSentFixed = 0, g_tkSendFailed = 0, g_tkLastMs = -1, g_tkNotOpen = 0;
+long long g_tkBusyWaits = 0, g_tkBusyReadAfter = 0, g_tkBusyRefused = 0;   /* T-1496: note files waited for / read within the bound / still busy at it */
 
 std::string N(long long v) { char b[32]; _snprintf(b, 31, "%lld", v); b[31] = 0; return b; }
 std::string U(unsigned long long v) { char b[32]; _snprintf(b, 31, "%llu", v); b[31] = 0; return b; }
@@ -113,8 +124,10 @@ void LoadSent()
 }
 
 /* this key's local version: W, its bytes (read from the records folder) and CRC. 1 = have it, 0 = nothing to send (none committed,
-   no file, the file is not what the index names - a newer commit is landing and its own note follows), -1 = a read failed (try later) */
-int LocalOf(const std::string& key, unsigned long long* w, std::vector<char>* bytes, unsigned int* crc, unsigned int* people, bool readBytes, unsigned long long* at = 0)
+   no file, the file is not what the index names - a newer commit is landing and its own note follows), -1 = a read failed (try later;
+   T-1496: `failed`, when given, gets that read's probe - its Windows error and size - without its bytes) */
+int LocalOf(const std::string& key, unsigned long long* w, std::vector<char>* bytes, unsigned int* crc, unsigned int* people, bool readBytes, unsigned long long* at = 0,
+            coopstore::FileProbe* failed = 0)
 {
     const bool text = ownrecw::IsTextKey(key);
     unsigned long long seq = 0; long long len = 0; unsigned int icrc = 0; int chars = 0; long long wat = 0;
@@ -123,14 +136,14 @@ int LocalOf(const std::string& key, unsigned long long* w, std::vector<char>* by
     if (!text && !readBytes) { *w = seq; *crc = icrc; *people = (unsigned int)(chars < 0 ? 0 : chars); return 1; }
     coopstore::FileProbe p = coopstore::ProbeFile(g_upDir + "\\" + (text ? key : coopown::RecFile(key)));
     if (text && p.kind == coopstore::kFileAbsent) return 0;
-    if (p.kind != coopstore::kFileReadable && p.kind != coopstore::kFileAbsent) { ++g_upLocalUnread; return -1; }
+    if (p.kind != coopstore::kFileReadable && p.kind != coopstore::kFileAbsent) { ++g_upLocalUnread; if (failed != 0) { *failed = p; failed->bytes.clear(); } return -1; }
     unsigned int fcrc = p.kind == coopstore::kFileReadable ? coopstore::Crc32(p.bytes.empty() ? "" : &p.bytes[0], p.bytes.size()) : 0u;
     if (!text && (p.kind == coopstore::kFileAbsent || fcrc != icrc || (long long)p.bytes.size() != len))
     {   /* T-885 piece 2 fold round 2 (re-check fix 1 minor): <key>.rec is not the indexed copy - as the overlay's loader does, the indexed copy
            may be the kept <key>.rec.prev (a write that landed its file and not its index); sent from there. In neither file = 0 (it is gone). */
         const bool liveOther = p.kind == coopstore::kFileReadable;
         p = coopstore::ProbeFile(g_upDir + "\\" + coopown::PrevFile(key));
-        if (p.kind != coopstore::kFileReadable && p.kind != coopstore::kFileAbsent) { ++g_upLocalUnread; return -1; }
+        if (p.kind != coopstore::kFileReadable && p.kind != coopstore::kFileAbsent) { ++g_upLocalUnread; if (failed != 0) { *failed = p; failed->bytes.clear(); } return -1; }
         fcrc = p.kind == coopstore::kFileReadable ? coopstore::Crc32(p.bytes.empty() ? "" : &p.bytes[0], p.bytes.size()) : 0u;
         if (p.kind == coopstore::kFileAbsent || fcrc != icrc || (long long)p.bytes.size() != len) { if (liveOther) ++g_upLocalChanged; return 0; }
     }
@@ -319,7 +332,7 @@ static void TakeBegin(long linkGen, const std::string& want, unsigned int restar
     if (!ownrecw::EncodeIndexAsk(a, &b) || !TakeSend(b))
     {
         g_tk.phase = kTkNone;
-        if (g_tkSendFailed <= 8) DebugLog("[OWNREC] take: the index ask could not be sent - the load stays held and it is asked again (sendFailed=" + N(g_tkSendFailed) + ", first 8 logged)");
+        if (const int sw_qd = QuietLogDecide(&s_rlTkSendFailed, "[OWNREC] take", 0, 0)) RateLogOut(sw_qd, "[OWNREC] take: the index ask could not be sent - the load stays held and it is asked again (sendFailed=" + N(g_tkSendFailed) + ")");
         return;
     }
     g_tk.phase = kTkAsked; ++g_tkTakes;
@@ -366,6 +379,103 @@ static void TakeAskNext()
     std::vector<char> b;
     if (!ownrecw::EncodeGet(g, &b) || !TakeSend(b)) TakeRestartOrRelease("a GET could not be sent (sendFailed=" + N(g_tkSendFailed) + ")");
 }
+static void TakePlanFromIndex();   /* T-1496: below TakeOnIndex */
+/* T-1496 (F2188): one key's local state into g_tk.local; a note file whose read failed goes into g_tk.busy with its class (coopbusy) */
+static void TakeReadLocal(const std::string& k)
+{
+    ownrecw::LocalVer v; unsigned int people = 0; coopstore::FileProbe bad;
+    if (ownrecw::IsTextKey(k))
+    {
+        const int lo = LocalOf(k, &v.w, 0, &v.crc, &people, true, 0, &bad);
+        v.have = lo != 0; v.file = lo;
+    }
+    else
+    {
+        v.have = LocalOf(k, &v.w, 0, &v.crc, &people, false) == 1;
+        if (v.have) { unsigned long long fw = 0; unsigned int fc = 0, fp = 0; v.file = LocalOf(k, &fw, 0, &fc, &fp, true, 0, &bad); }
+    }
+    if (v.have && v.file < 0) g_tk.unreadErr[k] = bad.err; else g_tk.unreadErr.erase(k);
+    if (ownrecw::IsTextKey(k) && v.have && v.file < 0) g_tk.busy[k] = std::make_pair(coopbusy::BusyReadClass(bad), bad.err);
+    else g_tk.busy.erase(k);
+    g_tk.local[k] = v;
+}
+/* T-1496 (F2188): true while the take waits for a busy note file (phase kTkBusy). A note file that cannot be read refuses the load (the
+   plan's kept-unreadable key, TakeRefuses) - right for one that will never read, wrong for one another program (a scanner, a cloud-sync
+   program, run T3107's harness) holds for a moment. So such a file is read again each take step - once per frame, on the main thread, no
+   sleep: the frame and everything else in it go on - until every one reads or coopbusy::kBusyWaitMs (10 s) of REAL time has passed since
+   the first busy read. This is the one timed wait in the take, and it is justified: Windows sends no event when another program lets go of
+   a file, and an outside hold runs on real time, not on game frames. At the bound (or when a wanted note file can never be read) the wait
+   ends and the plan's existing refusal refuses the load, with the Windows error named. A lost link or another store ends it as any take
+   (OwnTakeHold begins a new take); the load request going away forgets it (OwnTakeLoadGone). */
+/* T-1496: a 64-bit real-time millisecond clock from GetTickCount (GetTickCount64 is not declared for this build's Windows target);
+   MAIN THREAD only (the take runs there), so the wrap carry needs no lock. */
+static unsigned long long TakeNowMs()
+{
+    static DWORD s_last = 0; static unsigned long long s_high = 0;
+    const DWORD t = ::GetTickCount();
+    if (t < s_last) s_high += 0x100000000ULL;
+    s_last = t;
+    return s_high + t;
+}
+static bool TakeBusyHolds()
+{
+    unsigned int again = 0, never = 0;
+    for (std::map<std::string, std::pair<int, unsigned long> >::const_iterator it = g_tk.busy.begin(); it != g_tk.busy.end(); ++it)
+    {
+        if (it->second.first == coopbusy::kReadAgain) ++again;
+        else if (it->second.first == coopbusy::kReadNever) ++never;
+    }
+    const unsigned long long now = TakeNowMs();
+    const bool waiting = g_tk.phase == kTkBusy;
+    if (!waiting && again != 0) g_tk.busyFromMs = now;
+    const int step = coopbusy::BusyWaitDecide(again, never, g_tk.busyFromMs, now);
+    if (step == coopbusy::kBusyWait)
+    {
+        if (!waiting)
+        {
+            for (std::map<std::string, std::pair<int, unsigned long> >::const_iterator it = g_tk.busy.begin(); it != g_tk.busy.end(); ++it)
+            {
+                if (it->second.first != coopbusy::kReadAgain) continue;
+                ++g_tkBusyWaits;
+                ErrorLog("[OWNREC] take: " + it->first + " is busy (held by another program, Windows error " + N((long long)it->second.second) + ") - waiting up to "
+                         + N((long long)(coopbusy::kBusyWaitMs / 1000ULL)) + " s; the load stays held and the file is read again each frame (busyWaits=" + N(g_tkBusyWaits) + ")");
+            }
+            g_tk.phase = kTkBusy;
+        }
+        return true;
+    }
+    if (waiting && coopbusy::BusyRefuses(step))
+    {
+        for (std::map<std::string, std::pair<int, unsigned long> >::const_iterator it = g_tk.busy.begin(); it != g_tk.busy.end(); ++it)
+        {
+            if (it->second.first != coopbusy::kReadAgain) continue;
+            ++g_tkBusyRefused;
+            ErrorLog("[OWNREC] take: " + it->first + (step == coopbusy::kBusyRefuseLate ? " still busy after " + N((long long)(coopbusy::kBusyWaitMs / 1000ULL)) + " s"
+                     : " still busy after " + U(now - g_tk.busyFromMs) + " ms, and another note file can never be read") + " - this load is refused (Windows error "
+                     + N((long long)it->second.second) + ", busyRefused=" + N(g_tkBusyRefused) + ")");
+        }
+    }
+    return false;
+}
+/* T-1496: OwnTakeHold, phase kTkBusy, each frame: only the busy note files are read again; then the wait goes on or ends (TakeBusyHolds) */
+static void TakeBusyStep()
+{
+    const long long unreadBefore = g_upLocalUnread;
+    std::vector<std::string> ks;
+    for (std::map<std::string, std::pair<int, unsigned long> >::const_iterator it = g_tk.busy.begin(); it != g_tk.busy.end(); ++it)
+        if (it->second.first == coopbusy::kReadAgain) ks.push_back(it->first);
+    const unsigned long long now = TakeNowMs();
+    for (size_t i = 0; i < ks.size(); ++i)
+    {
+        TakeReadLocal(ks[i]);
+        if (g_tk.busy.count(ks[i]) != 0) continue;
+        ++g_tkBusyReadAfter;
+        DebugLog("[OWNREC] take: " + ks[i] + " read after " + U(now - g_tk.busyFromMs) + " ms - the take goes on (busyReadAfter=" + N(g_tkBusyReadAfter) + ")");
+    }
+    g_upLocalUnread = unreadBefore;   /* a file counted unreadable at the INDEX is not counted again at every frame's re-read */
+    if (TakeBusyHolds()) return;
+    TakePlanFromIndex();
+}
 static void TakeOnIndex(const ownrecw::IndexMsg& m)
 {
     if (g_tk.phase != kTkAsked || m.token != g_tk.token) { ++g_tkStale; return; }
@@ -383,26 +493,24 @@ static void TakeOnIndex(const ownrecw::IndexMsg& m)
        is read only to tell whether it is still that copy (ownrecw::TakeDecide). A text file is its own local state. */
     std::vector<std::string> keys; AllKeys(&keys);
     for (std::map<std::string, ownrecw::Held>::const_iterator it = m.rows.begin(); it != m.rows.end(); ++it) keys.push_back(it->first);
-    std::map<std::string, ownrecw::LocalVer> local;
+    g_tk.local.clear(); g_tk.busy.clear(); g_tk.unreadErr.clear(); g_tk.busyFromMs = 0;
+    for (size_t i = 0; i < keys.size(); ++i) if (g_tk.local.count(keys[i]) == 0) TakeReadLocal(keys[i]);
+    /* T-1496 (F2188): a note file another program holds for a moment is waited for (bounded) BEFORE the plan below can refuse the load for it;
+       OwnTakeHold steps the wait each frame (TakeBusyStep) and plans when it ends */
+    if (TakeBusyHolds()) return;
+    TakePlanFromIndex();
+}
+/* T-1496: the plan from the INDEX (g_tk.idx) and every key's local state (g_tk.local) - at the INDEX, or when a busy note file's wait ends */
+static void TakePlanFromIndex()
+{
+    const ownrecw::IndexMsg& m = g_tk.idx;
+    std::map<std::string, ownrecw::LocalVer>& local = g_tk.local;
     std::vector<std::string> unreadNow;
-    for (size_t i = 0; i < keys.size(); ++i)
+    g_tk.localHad = 0;
+    for (std::map<std::string, ownrecw::LocalVer>::const_iterator it = local.begin(); it != local.end(); ++it)
     {
-        const std::string& k = keys[i];
-        if (local.count(k) != 0) continue;
-        ownrecw::LocalVer v; unsigned int people = 0;
-        if (ownrecw::IsTextKey(k))
-        {
-            const int lo = LocalOf(k, &v.w, 0, &v.crc, &people, true);
-            v.have = lo != 0; v.file = lo;
-        }
-        else
-        {
-            v.have = LocalOf(k, &v.w, 0, &v.crc, &people, false) == 1;
-            if (v.have) { unsigned long long fw = 0; unsigned int fc = 0, fp = 0; v.file = LocalOf(k, &fw, 0, &fc, &fp, true); }
-        }
-        if (v.have && v.file < 0) unreadNow.push_back(k);
-        local[k] = v;
-        if (v.have) ++g_tk.localHad;
+        if (it->second.have && it->second.file < 0) unreadNow.push_back(it->first);
+        if (it->second.have) ++g_tk.localHad;
     }
     const std::map<std::string, ownrecw::SentRow> none;
     const std::map<std::string, ownrecw::SentRow>& sentBefore = g_upSentState == ownrecw::kSentRead ? g_upSent : none;
@@ -414,7 +522,9 @@ static void TakeOnIndex(const ownrecw::IndexMsg& m)
         std::map<std::string, ownrecw::Held>::const_iterator sv = m.rows.find(k);
         std::map<std::string, ownrecw::SentRow>::const_iterator sr = sentBefore.find(k);
         const int t = ownrecw::TakeDecide(local[k], sv != m.rows.end() ? sv->second : ownrecw::Held(), ownrecw::IsTextKey(k), sr != sentBefore.end() ? &sr->second : 0);
-        ErrorLog("[OWNREC] take: " + k + " - its file could not be read just now (held by another program?) - " + (ownrecw::IsTextKey(k)
+        std::map<std::string, unsigned long>::const_iterator ue = g_tk.unreadErr.find(k);
+        ErrorLog("[OWNREC] take: " + k + " - its file could not be read just now (held by another program? Windows error " + N((long long)(ue != g_tk.unreadErr.end() ? ue->second : 0ul))
+                 + ") - " + (ownrecw::IsTextKey(k)
                  ? std::string("its local state cannot be settled, so this load is refused (fold round 2); the next load judges it again")
                  : "judged from its committed index entry W=" + U(local[k].w) + ": " + ownrecw::TakeName(t)));
     }
@@ -493,6 +603,11 @@ bool OwnTakeRefusedFor(const std::string& store, long linkGen)
 /* fold round 2: the load request went away (refused or not) - a refused take is forgotten, so the next load takes again */
 void OwnTakeLoadGone()
 {
+    if (g_tk.phase == kTkBusy)
+    {   /* T-1496: a busy note file's wait whose load went away is forgotten - the next load takes again from its own INDEX (its own 10 s) */
+        g_tk.phase = kTkNone;
+        DebugLog("[OWNREC] take: the load's request went away while a note file was busy - the wait is dropped; the next load takes again (store " + g_tk.store + ")");
+    }
     if (!g_tkDoneValid || !g_tkDoneRefused) return;
     g_tkDoneValid = false; g_tkDoneRefused = false;
     DebugLog("[OWNREC] take: the refused load's request is gone - the next load takes again (store " + g_tkDoneStore + ")");
@@ -522,6 +637,11 @@ int OwnTakeHold(long linkGen)
         const unsigned int keep = (g_tk.phase == kTkNone && g_tk.linkGen == linkGen && g_tk.store == want) ? g_tk.restarts : 0u;
         TakeBegin(linkGen, want, keep);
         return 1;
+    }
+    if (g_tk.phase == kTkBusy)
+    {   /* T-1496 (F2188): a note file another program holds - read again this frame; the load stays held until it reads or the 10 s bound */
+        TakeBusyStep();
+        if (g_tk.phase == kTkBusy) return 1;
     }
     if (g_tk.phase == kTkAsked || g_tk.phase == kTkFetch)
     {   /* review fold (finding 4): the world server's answers are still arriving - unless nothing came for kTakeStallMs; fold round 2: ANY
@@ -620,7 +740,8 @@ std::string OwnUpReportToken()
          + " ownrectake[takes,rows,got,same,localNewer,localOnly,failed,stale,malformed,statusNotOk,sentFixed,sendFailed,notOpen,lastMs,phase,restarted,released,refetchRounds,unreadKept,refused]=" + N(g_tkTakes) + "," + N(g_tkRows) + "," + N(g_tkGot)
          + "," + N(g_tkSame) + "," + N(g_tkNewer) + "," + N(g_tkOnly) + "," + N(g_tkFailed) + "," + N(g_tkStale) + "," + N(g_tkMalformed) + "," + N(g_tkStatusBad) + "," + N(g_tkSentFixed)
          + "," + N(g_tkSendFailed) + "," + N(g_tkNotOpen) + "," + N(g_tkLastMs) + "," + N((long long)g_tk.phase)
-         + "," + N(g_tkRestarted) + "," + N(g_tkReleased) + "," + N(g_tkRefetch) + "," + N(g_tkUnread) + "," + N(g_tkRefusedN);   /* T-885 piece 2 (+ review fold) */
+         + "," + N(g_tkRestarted) + "," + N(g_tkReleased) + "," + N(g_tkRefetch) + "," + N(g_tkUnread) + "," + N(g_tkRefusedN)   /* T-885 piece 2 (+ review fold) */
+         + " ownrecbusy[waits,readAfter,refused]=" + N(g_tkBusyWaits) + "," + N(g_tkBusyReadAfter) + "," + N(g_tkBusyRefused);   /* T-1496: busy note files at the take */
 }
 
 /* TEST-ONLY: `ownrec compare` | `ownrec hold on|off` */

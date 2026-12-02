@@ -19,6 +19,7 @@ std::string BuildTestArm(const std::string& arg);     // MAIN THREAD: `buildtest
 void* BuildTestPlacedLive(std::string* why);         /* TEST-ONLY, MAIN THREAD: the piece the last `buildtest place` made while it is loaded, else 0 and why */
 void BuildCopyDrain();                                // build1-b, K2 safe point next to BuildTestDrain: pending PLACEs -> coop-peer copies
 void BuildNoteRecv(const coopbuild::BuildMsg& m, unsigned int fromPeer);   // build1-b/c/d, MAIN THREAD (session dispatch): a decoded PLACE, STATE or REMOVE (build1-d), queued
+void BuildShowNamesDirty();                           // MAIN THREAD (team.cpp): a team table change - the outpost copy labels written again at the next drain
 void BuildForgetWorld();                              // build1-c (review-build1b M2): world teardown - pending PLACEs / STATEs and the copy rows
 void BuildNoteBad();                                  // build1-b: a MSG_BUILD that did not decode
 void PowerNoteRecv(const powerwire::PowerMsg& m, unsigned int fromPeer);   // P47, MAIN THREAD (session dispatch): a POWER_STATE / POWER_ASK, kept for the K2 safe point
@@ -104,7 +105,7 @@ void PieceRefuseArrive(const std::vector<char>& payload);   // MAIN THREAD (stor
 /* T-1333 (src/common/bldgrec.h): ONE TOWN BUILDING AS ONE WORLD-SERVER RECORD - a town wall's ruin flag and health, written by the
    holder of its area from the engine's own hit / ruin / repair, laid on every game through the engine's own setDestroyed and the
    construction state. MAIN THREAD, each. */
-void TownBldgRecordArrive(const std::string& id, const std::vector<char>& bytes);   /* store.cpp: a building record from the world server - kept, laid when its area is laid */
+void TownBldgRecordArrive(const std::string& id, const std::vector<char>& bytes, unsigned long long seq, long long writtenAt);   /* store.cpp: a building record from the world server - kept, laid when its area is laid */
 void TownBldgRecordGone(const std::string& id);   /* store.cpp: a building record removed on the world server - forgotten */
 void TownBldgRecordEcho(const std::string& id, int hasStamp, long long stamp);   /* store.cpp: RECORD_SEQ - this game's write was stored */
 void TownBldgRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* items.cpp: BOX_REFUSE for a building record */

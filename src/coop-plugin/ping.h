@@ -24,6 +24,9 @@ void PingMapFrame(MyGUI::Widget* windowW, MyGUI::Widget* page, MyGUI::Widget* im
 void PingLiveIn(int originSlot, const void* p, unsigned n);
 // MAIN THREAD: the world is being torn down - every ping taken down and forgotten.
 void PingWorldTeardown();
+/* T-1481: this game's camera eye (world space) and its four screen-corner directions (common/camview.h). MAIN THREAD. 1 read, 0 not
+   now (no camera, row, export or scene origin), -1 faulted. */
+int PingCameraCorners(float* eye, float* dir12);
 // TEST-ONLY lever (DEV build; command_channel `pingtest ...`): world <x> <z> | map <x> <z> | burst <n> world|map <x> <z> [nogate]
 // | press | show. Returns "ok pingtest ..." or "error pingtest ...". MAIN THREAD.
 std::string PingTestCommand(const std::string& args);

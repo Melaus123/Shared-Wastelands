@@ -10,7 +10,12 @@
  *
  *   u32 marker 'BLD1' | u32 format (kBgFormat) | u32 flags (kBgFlagSeed: this game's first write of a building it had no record of) |
  *   u32 generation | i32 writer slot | u32 length + the building's key (1..kBgKeyMax bytes, no control byte) | u8 ruined (+0x1A1) |
- *   f32 wall health (the progress +0x164 of its construction state) | f32 its full health (+0x188, needed). Nothing follows.
+ *   f32 wall health (the progress +0x164 of its construction state) | f32 its full health (+0x188, needed). Nothing follows (format 1).
+ *   T-1554 (F2385 design c), format 2 (kBgFormatLive): then u32 length + the piece record's LIVE part (piecerec.h PieceLivePut /
+ *   PieceLiveGet) - a machine's switch, gets battery, battery, input stocks and work bar, and a farm's crop, of a building NO PLAYER OWNS
+ *   (a town's generator, battery, light, mine or farm: BgLiveClassKept), written by the area holder (build.cpp TbLiveNote) at the piece
+ *   record's own steps (a twentieth of the battery / stocks / bar - PieceLiveDue; a hundredth of the crop - PieceFarmDue) and laid on every
+ *   game with the area's records (TbLayOne: PwLiveApply, FarmRecordLay). The part carries only those values (BgLiveOk). Nothing follows.
  *
  * A record that is cut short, carries an unknown marker, format or flag, a key that makes no id, a ruined byte other than 0 or 1, a
  * health that is not finite or is below 0, or bytes after its last field DECODES TO REFUSED.
@@ -38,17 +43,22 @@
 #include <vector>
 #include "boxrec.h"    /* the refusal reasons and the BOX_REFUSE message the building record shares */
 #include "doorrec.h"   /* the key's area square and hash (DrKeySector, DrHash), the id's area parse (DrParseSector) */
+#include "piecerec.h"  /* T-1554: the LIVE part a format-2 record carries (PieceLivePut / PieceLiveGet) and its step rules */
 
 namespace bldgrec {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries building records */
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries building records */
 
 
 const unsigned int kBgMarker = 0x31444C42u;    /* 'B','L','D','1' little-endian */
 const unsigned int kBgFormat = 1u;
+const unsigned int kBgFormatLive = 2u;         /* T-1554: a LIVE part follows the full health */
 const unsigned int kBgFlagSeed = 1u;
 const unsigned int kBgKeyMax = 63u;            /* build.cpp kKeyCap - 1 (the position key ObjectPositionKey writes) */
-const unsigned int kBgMaxBytes = 256u;
+const unsigned int kBgLiveFlags = piecerec::kPrLiveFlagOn | piecerec::kPrLiveFlagGets | piecerec::kPrLiveFlagBar | piecerec::kPrLiveFlagNoPower
+                                 | piecerec::kPrLiveFlagFarm;   /* T-1554: the LIVE part's flag bits a building record carries */
+const unsigned int kBgLiveMaxBytes = 12u + 4u * piecerec::kPrLiveMaxStocks + 8u + 20u;   /* flags, battery, count | stocks | bar, state | crop */
+const unsigned int kBgMaxBytes = 384u;         /* 256 for format 1's longest (24 + 63 + 9) and format 2's u32 + kBgLiveMaxBytes */
 const int kBgMaxSector = 63;
 const float kBgMaxNumber = 1.0e7f;
 const int kBgBands = 20;                       /* THE STEP: a hit writes when the health crosses a twentieth of full (piecerec.h kPieceLiveDoorBands) */
@@ -63,6 +73,7 @@ struct BldgRec
     std::string key;
     int ruined;
     float progress, needed;
+    piecerec::PieceLive live;   /* T-1554: a town machine's or farm's live values (have 0 = none: format 1) */
     BldgRec() : flags(0), generation(0), writerSlot(0), ruined(0), progress(0.0f), needed(0.0f) {}
 };
 
@@ -115,9 +126,20 @@ inline int BgKeyArea(const std::string& key)
 
 /* ---- validity ---- */
 inline bool BgNumberOk(float f) { return f == f && f >= 0.0f && f < kBgMaxNumber; }
+/* T-1554: 1 = a LIVE part a building record may carry: none (have 0), or one in range (piecerec PieceLiveValid) holding only the power
+   values (switch, gets battery, battery, stocks, bar and work state) and a farm's crop - no doors, outpost link, town fact, craft list,
+   pause or lock level (a town building's doors keep their door records; the rest are a player's piece's) */
+inline bool BgLiveOk(const piecerec::PieceLive& l)
+{
+    if (l.have == 0) return true;
+    if (l.have != 1 || !piecerec::PieceLiveValid(l)) return false;
+    if (l.hasDoors != 0 || l.hasTown != 0 || l.townFact != 0u || l.hasCraft != 0 || l.hasPause != 0 || l.hasLock != 0) return false;
+    return l.hasPower != 0 || l.hasFarm != 0;   /* a part that carries nothing is not written */
+}
 inline bool BldgRecValid(const BldgRec& r)
 {
-    return (r.flags & ~kBgFlagSeed) == 0 && !MakeBldgRecId(r.key).empty() && (r.ruined == 0 || r.ruined == 1) && BgNumberOk(r.progress) && BgNumberOk(r.needed);
+    return (r.flags & ~kBgFlagSeed) == 0 && !MakeBldgRecId(r.key).empty() && (r.ruined == 0 || r.ruined == 1) && BgNumberOk(r.progress) && BgNumberOk(r.needed)
+           && BgLiveOk(r.live);
 }
 
 /* ---- bytes ---- */
@@ -128,7 +150,7 @@ inline bool EncodeBldgRec(std::vector<char>* out, const BldgRec& r)
     out->clear();
     if (!BldgRecValid(r)) return false;
     doorrec::DrPutU32(out, kBgMarker);
-    doorrec::DrPutU32(out, kBgFormat);
+    doorrec::DrPutU32(out, r.live.have != 0 ? kBgFormatLive : kBgFormat);
     doorrec::DrPutU32(out, r.flags);
     doorrec::DrPutU32(out, r.generation);
     doorrec::DrPutU32(out, (unsigned int)r.writerSlot);
@@ -137,6 +159,14 @@ inline bool EncodeBldgRec(std::vector<char>* out, const BldgRec& r)
     out->push_back((char)r.ruined);
     doorrec::DrPutF32(out, r.progress);
     doorrec::DrPutF32(out, r.needed);
+    if (r.live.have != 0)
+    {   /* T-1554: the LIVE part, its length first */
+        std::vector<char> lv;
+        piecerec::PieceLivePut(&lv, r.live);
+        if (lv.empty() || lv.size() > (size_t)kBgLiveMaxBytes) { out->clear(); return false; }
+        doorrec::DrPutU32(out, (unsigned int)lv.size());
+        out->insert(out->end(), lv.begin(), lv.end());
+    }
     return true;
 }
 /* kBgOk: *out holds the record; anything else: refused, *out untouched */
@@ -150,7 +180,7 @@ inline int DecodeBldgRec(const char* p, size_t size, BldgRec* out)
     doorrec::DrGet4(p, size, &off, &marker);
     if (marker != kBgMarker) return kBgBadMarker;
     doorrec::DrGet4(p, size, &off, &format);
-    if (format != kBgFormat) return kBgBadFormat;
+    if (format != kBgFormat && format != kBgFormatLive) return kBgBadFormat;
     if (!doorrec::DrGet4(p, size, &off, &r.flags) || !doorrec::DrGet4(p, size, &off, &r.generation) || !doorrec::DrGet4(p, size, &off, &r.writerSlot)
         || !doorrec::DrGet4(p, size, &off, &len)) return kBgShort;
     if (len == 0 || len > kBgKeyMax) return kBgBadRecord;
@@ -158,6 +188,18 @@ inline int DecodeBldgRec(const char* p, size_t size, BldgRec* out)
     r.key.assign(p + off, len);
     off += len;
     if (!doorrec::DrGet1(p, size, &off, &r.ruined) || !doorrec::DrGet4(p, size, &off, &r.progress) || !doorrec::DrGet4(p, size, &off, &r.needed)) return kBgShort;
+    if (format == kBgFormatLive)
+    {   /* T-1554: the LIVE part - exactly its length, read by the piece record's own reader, carrying only what BgLiveOk allows */
+        unsigned int ll = 0;
+        if (!doorrec::DrGet4(p, size, &off, &ll)) return kBgShort;
+        if (ll == 0 || ll > kBgLiveMaxBytes) return kBgBadRecord;
+        if (size - off < (size_t)ll) return kBgShort;
+        unsigned int lf = 0;
+        size_t lo = 0;
+        if (!doorrec::DrGet4(p + off, ll, &lo, &lf) || (lf & ~kBgLiveFlags) != 0) return kBgBadRecord;
+        if (piecerec::PieceLiveGet(p + off, ll, &r.live) == 0) return kBgBadRecord;
+        off += ll;
+    }
     if (off != size) return kBgTrailing;
     if (!BldgRecValid(r)) return kBgBadRecord;
     if (out) *out = r;
@@ -433,6 +475,83 @@ inline int BgRefuseNext(int reason, int rewrites) { return doorrec::DoorRecRefus
    known yet waits for the area map (an event); another game holding the area drops it (that game removes them). */
 const int kBgGoneWait = 0, kBgGoneSend = 1, kBgGoneDrop = 2;
 inline int BgGoneDecide(int weHold) { return (weHold < 0) ? kBgGoneWait : ((weHold == 1) ? kBgGoneSend : kBgGoneDrop); }
+
+/* ---- T-1554 (F2385 design c): A TOWN MACHINE'S OR FARM'S LIVE VALUES ON ITS BUILDING RECORD ----
+   The classes whose live values a building no player owns keeps on its record (RTTI type names, keptwire.h's lists): the power kinds
+   (generator, wind generator, a useable machine - a battery among them - and a production machine: a mine, a water pump, a rain
+   collector), the farm and the light. A crafting bench, furnace, torture rack, storage, research bench and turret are not (F2385 scope). */
+const char* const kBgLiveClasses[] = { ".?AVProductionBuilding@@", ".?AVFarmBuilding@@", ".?AVGeneratorBuilding@@", ".?AVWindGeneratorBuilding@@",
+                                       ".?AVRainCollectorBuilding@@", ".?AVUseableStuff@@", ".?AVLightBuilding@@" };
+inline int BgLiveClassKept(const char* cls)
+{
+    if (cls == 0) return 0;
+    for (size_t i = 0; i < sizeof(kBgLiveClasses) / sizeof(kBgLiveClasses[0]); ++i) if (std::strcmp(cls, kBgLiveClasses[i]) == 0) return 1;
+    return 0;
+}
+/* which half of the LIVE part a note carries: the power values (the POWER_STATE look) or the crop (the farm drain) */
+const int kBgLivePower = 1, kBgLiveFarm = 2;
+/* the power values of from into *to (its crop kept); from without power values clears them */
+inline void BgLivePowerCopy(piecerec::PieceLive* to, const piecerec::PieceLive& from)
+{
+    if (to == 0) return;
+    const int has = (from.have != 0 && from.hasPower != 0) ? 1 : 0;
+    to->hasPower = has; to->on = has != 0 ? from.on : 0; to->gets = has != 0 ? from.gets : 0; to->battery = has != 0 ? from.battery : 0.0f;
+    to->n = has != 0 ? from.n : 0;
+    for (unsigned int i = 0; i < piecerec::kPrLiveMaxStocks; ++i) to->stock[i] = (has != 0 && (int)i < from.n) ? from.stock[i] : 0.0f;
+    to->hasBar = has != 0 ? from.hasBar : 0; to->bar = (has != 0 && from.hasBar != 0) ? from.bar : 0.0f; to->state = (has != 0 && from.hasBar != 0) ? from.state : 0;
+}
+/* the LIVE part the record carries after a note of `which` (part): the record's own part (base; have 0 = none) with that half replaced */
+inline piecerec::PieceLive BgLiveMerge(const piecerec::PieceLive& base, const piecerec::PieceLive& part, int which)
+{
+    piecerec::PieceLive o;
+    o.have = 1;
+    BgLivePowerCopy(&o, which == kBgLivePower ? part : base);
+    piecerec::PieceFarmCopy(&o, which == kBgLiveFarm ? part : (base.have != 0 ? base : piecerec::PieceLive()));
+    return o;
+}
+/* THE STEP RULE - 1 = the noted values are written against the record's (rec; haveRec 0 / rec.have 0 = no record or no LIVE part: the
+   first write): the crop at the piece record's farm rule (a clear event, or growth / death crossing a hundredth - PieceFarmDue); the power
+   values at its machine rule (the switch or gets battery flipped, the battery or a stock crossing a twentieth of full, the stock count,
+   a stock rising or emptied, the bar crossing its band - PieceLiveDue; a work state change once it has held stateHeldMs: the POWER_STATE
+   look passes the default, kPieceLiveStateHoldMs - its looks are already spaced, so a change is written at once; the town node's note
+   (build.cpp TbLiveNoteMine, every 500 ms farm pass) passes its state's real hold time - piecerec PieceLiveStateHeld - so a worker
+   flipping between working and idle writes nothing of its own) */
+inline int BgLiveDue(int haveRec, const piecerec::PieceLive& rec, const piecerec::PieceLive& now, int which, float capacity, const float* peak, int barBands,
+                     unsigned int stateHeldMs = piecerec::kPieceLiveStateHoldMs)
+{
+    if (which == kBgLiveFarm)
+    {
+        if (now.hasFarm == 0) return 0;
+        if (haveRec == 0 || rec.have == 0 || rec.hasFarm == 0) return 1;
+        return piecerec::PieceFarmDue(rec, now);
+    }
+    if (now.have == 0 || now.hasPower == 0) return 0;
+    if (haveRec == 0 || rec.have == 0 || rec.hasPower == 0) return 1;
+    return piecerec::PieceLiveDue(rec, peak, capacity, -1, now, -1, barBands, stateHeldMs);
+}
+/* THE FIRST WRITE: a note the holder made before its area's records were laid is kept (the values are the area save's); at the lay it is
+   written as the first record (a seed) only when this game holds the area and no record of it is kept - a kept record was just laid over
+   the save's values, so the note is dropped and the next look notes from the laid values. 1 = write it */
+inline int BgLivePendWrite(int weHold, int haveRec) { return (weHold == 1 && haveRec == 0) ? 1 : 0; }
+/* the lay: which halves of a record's LIVE part are laid on a building no player owns (a wall's record carries none) */
+inline int BgLiveLayParts(const BldgRec& rec, int isWall)
+{
+    if (isWall != 0 || rec.live.have == 0) return 0;
+    return (rec.live.hasPower != 0 ? kBgLivePower : 0) | (rec.live.hasFarm != 0 ? kBgLiveFarm : 0);
+}
+/* T-1554 after T3242: A TOWN NODE'S WORK BAR. A worked node (a mine: a production machine off the power network) sends no POWER_STATE, so
+   its bar reached the record only through that send's note - never (T3242: the iron rock's bar 0.344 kept by nothing). Now where its
+   MINE_STATE is sent (farm.cpp MsSendRound, on the game running its step) its bar and work state are noted as a power-half note (no new
+   kind: the power half carries a bar, and a bar rides only with power values - piecerec PieceLiveValid): the machine's own power read
+   (power) with the MINE_STATE read's bar and state. 1 = *out is the note; 0 none - a building a player owns (townOwned not 1: its piece
+   record or MINE_STATE carries the bar), the power values unread, or a bar out of range */
+inline int BgMineNotePart(int townOwned, const piecerec::PieceLive& power, float bar, int state, piecerec::PieceLive* out)
+{
+    if (out == 0 || townOwned != 1 || power.have == 0 || power.hasPower == 0 || !piecerec::PrLiveBarOk(bar, state)) return 0;
+    *out = power;
+    out->hasBar = 1; out->bar = bar; out->state = state;
+    return 1;
+}
 
 /* ---- TEST-ONLY lever `buildtest townhit <key> <cut> <blunt> [door | door=<i>] [times]` (build.cpp BdTestTownHit) ----
    The words after `townhit`: a town building's whole position key (no space; at most kBgKeyMax bytes), the two damage numbers the

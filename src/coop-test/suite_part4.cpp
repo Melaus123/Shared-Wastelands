@@ -801,6 +801,37 @@ void t_par16_farm()
             Fail("T-853 re-check #4: a full answer to a granted row's keep-alive did not end the grant");
         if (SpotAnswerFor(0, 1) != -1) Fail("T-674: a game that does not run the building answered");
         if (SpotAnswerFor(1, 1) != kSpotYes || SpotAnswerFor(1, 0) != kSpotFull) Fail("T-674 / T-853: the runner's answer is not its take (the engine's, or a counted spot)");
+        /* T-1500 (F2229) LOG ONLY: why an ask was dropped, the unanswered ask, the cap and the words of the two [SPOT] lines */
+        if (SpotDropWhy(0, 1, kProdWriterHere) != kSpotDropNotLoaded || SpotDropWhy(0, 0, kProdWriterNone) != kSpotDropNotLoaded)
+            Fail("T-1500: a building that does not resolve was not 'notLoaded'");
+        if (SpotDropWhy(1, 0, kProdWriterHere) != kSpotDropNoSpot) Fail("T-1500: a building with no work spot was not 'noSpot'");
+        if (SpotDropWhy(1, 1, kProdWriterOther) != kSpotDropOtherWriter || SpotDropWhy(1, 1, kProdWriterNone) != kSpotDropNoWriter)
+            Fail("T-1500: the runner read was not told apart (another game / nobody)");
+        if (std::strcmp(SpotDropWord(kSpotDropNotLoaded), "notLoaded") != 0 || std::strcmp(SpotDropWord(kSpotDropNoSpot), "noSpot") != 0
+            || std::strcmp(SpotDropWord(kSpotDropOtherWriter), "otherWriter") != 0 || std::strcmp(SpotDropWord(kSpotDropNoWriter), "noWriter") != 0
+            || std::strcmp(SpotDropWord(9), "?") != 0) Fail("T-1500: the dropped line's why words changed");
+        if (SpotUnansweredDue(kSpotAsked, 1, kSpotAskGiveUpMs + 1, 0) != 1) Fail("T-1500: an ask unanswered past the re-ask time was not said");
+        if (SpotUnansweredDue(kSpotAsked, 1, kSpotAskGiveUpMs, 0) != 0 || SpotUnansweredDue(kSpotAsked, 0, kSpotAskGiveUpMs + 1, 0) != 0
+            || SpotUnansweredDue(kSpotAsked, 1, kSpotAskGiveUpMs + 1, 1) != 0 || SpotUnansweredDue(kSpotGranted, 1, kSpotAskGiveUpMs + 1, 0) != 0
+            || SpotUnansweredDue(kSpotRefused, 1, kSpotAskGiveUpMs + 1, 0) != 0)
+            Fail("T-1500: an ask was said unanswered too early, before it went out, twice, or after its answer");
+        if (SpotDiagSayDue(0) != 0 || SpotDiagSayDue(1) != 1 || SpotDiagSayDue(kSpotDiagPerBuilding) != 1 || SpotDiagSayDue(kSpotDiagPerBuilding + 1) != 0)
+            Fail("T-1500: the per-building cap is not the first kSpotDiagPerBuilding (0 = the table full, not said)");
+        if (std::strcmp(SpotMapWord(1), "1") != 0 || std::strcmp(SpotMapWord(0), "0") != 0 || std::strcmp(SpotMapWord(-1), "?") != 0)
+            Fail("T-1500: the map bit's words changed");
+        if (std::strcmp(SpotRuleWord(coopown::kWhyMine), "owner-is-this-game") != 0 || std::strcmp(SpotRuleWord(coopown::kWhyHeld), "owner-game-has-area") != 0
+            || std::strcmp(SpotRuleWord(coopown::kWhyAbsent), "owner-game-lacks-area>area-rule") != 0 || std::strcmp(SpotRuleWord(coopown::kWhyNone), "no-owner>area-rule") != 0
+            || std::strcmp(SpotRuleWord(coopown::kWhyUnreadable), "owner-unread>area-rule") != 0 || std::strcmp(SpotRuleWord(coopown::kWhyShared), "shared-faction>area-rule") != 0
+            || std::strcmp(SpotRuleWord(coopown::kWhyUnresolved), "owner-slot-unknown>nobody") != 0 || std::strcmp(SpotRuleWord(coopown::kWhyStale), "no-fresh-map>nobody") != 0
+            || std::strcmp(SpotRuleWord(-1), "unread") != 0)
+            Fail("T-1500: the rule words do not match the owner rung's reasons (src/common/boxowner.h coopown::kWhy*, build.cpp PwDiagWhy)");
+        {   /* the two lines' formats in farm.cpp, pinned */
+            const std::string fm = T313ReadFile("../coop-plugin/farm.cpp");
+            if (fm.find("\"[SPOT] ask dropped key=%s uid=%u from slot %d why=%s writer=slot %d rule=%s owner=slot %d ownerMap=%s\"") == std::string::npos
+                || fm.find("\"[SPOT] ask unanswered key=%s uid=%u runner=slot %d runnerMapLoaded=%s rule=%s waited=%.1f\"") == std::string::npos
+                || fm.find(" T-1500 dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld") == std::string::npos)
+                Fail("T-1500 pins: the [SPOT] ask dropped / ask unanswered lines or the REPORT counters");
+        }
         if (SpotReleaseDue(kSpotGranted, 1) != 1) Fail("T-674: a granted worker's leaving was not released");
         if (SpotReleaseDue(kSpotGranted, 0) != 0 || SpotReleaseDue(kSpotAsked, 1) != 0 || SpotReleaseDue(kSpotNone, 1) != 0) Fail("T-674: a release went out for no granted spot");
         if (SpotRunnerFree(1, 0, 1) != 1 || SpotRunnerFree(0, 1, 1) != 1 || SpotRunnerFree(0, 0, 0) != 1) Fail("T-674: a runner spot was not freed");
@@ -5895,8 +5926,13 @@ void t_t1266_undo_cell_rule()
         "        const int oldFree = (gsec != 0 && ItUndoFitsRulePod(gsec, p.showObj, p.ghostX, p.ghostY, undoarm::kCellJustLeft) == 1) ? 1 : 0;",
         "        if (where == coopshow::kTbOldCell) put = coopshow::PutOutcome(ItShowPutGhostBackPod(gsec, p.showObj, p.ghostX, p.ghostY, undoarm::kCellJustLeft));",
         "        else if (where == coopshow::kTbAnyCell) put = coopshow::PutOutcome(ItShowPutGhostPod(gsec, p.showObj, fx, fy));",
-        /* fold 1 (F2): the owner side's take rollback */
-        "    const int placed = (sec != 0 && ItObj((::Item*)p->item)) ? ItPlaceBackPod(sec, p->item, p->x, p->y, 1) : 0;",
+        /* fold 1 (F2): the owner side's take rollback, by the end order - the cell it just left by the undo's rule; any other cell keeps fitsAt */
+        "    const int placed = (sec != 0 && ItObj((::Item*)p->item)) ? ItEndPutBack(p, sec, inv, &endStep) : 0;",
+        "    __try { return ItUndoBackCellFree(sec, (::Item*)item, x, y) ? 1 : 0; }",
+        "        const int cellOk = (cellShut == 0 && ItUndoBackCellFreePod(sec, item, p->x, p->y) == 1) ? 1 : 0;",
+        "            const int r = ItPlaceBackPod(sec, item, p->x, p->y, 0);",
+        "        const int anyOk = (anyShut == 0 && ItFirstFreeSlot(sec, item, &fx, &fy) == 1 && fx >= 0) ? 1 : 0;",
+        "            const int r = ItPlacePod(sec, item, fx, fy, 0);",
         /* fold 1 (F1): the right-click and drag merged-take roads - the source cell they left; any other cell keeps fitsAt */
         "    int placed = (ItSlotInSectionWhy(sec, px, py) == 1) ? ItPlaceBackPod(sec, it, px, py, 0) : 0;",
         "    if (placed == 0 && ItFirstFreeSlot(sec, it, &px, &py) != 0) placed = ItPlacePod(sec, it, px, py, 0);",
@@ -8094,7 +8130,7 @@ void t_m6_road_local_inner_types()
     for (unsigned int t = 0; t < 256; ++t)
     {
         const bool local = cooplive::LiveInnerRoadLocal(t);
-        if (local != (t == 200 || t == 201 || t == 202 || t == 3 || t == 4 || t == 56 || t == 203 || t == 204 || t == 205 || t == 206 || t == 207 || t == 208 || t == 209)) { Fail("the notebook road's own inner types are not exactly 200, 201, OWNER_MOVED 202, PING 3, PONG 4, SESSION_CLOSING 56, LOG_ASK 203, LOG_PART 204, CHAT 205, MAP_DOTS 206, SPOT_PING 207 (T-1393), LOG_REPLY 208 and LOG_THREAD 209 (T-1401 2c)"); break; }
+        if (local != (t == 200 || t == 201 || t == 202 || t == 3 || t == 4 || t == 56 || t == 203 || t == 204 || t == 205 || t == 206 || t == 207 || t == 208 || t == 209 || t == 210)) { Fail("the notebook road's own inner types are not exactly 200, 201, OWNER_MOVED 202, PING 3, PONG 4, SESSION_CLOSING 56, LOG_ASK 203, LOG_PART 204, CHAT 205, MAP_DOTS 206, SPOT_PING 207 (T-1393), LOG_REPLY 208, LOG_THREAD 209 (T-1401 2c) and CAM_VIEW 210 (T-1481)"); break; }
         if (local && cooplive::LiveInnerAccepted(t)) { Fail("a road-local inner type would also be dispatched to the session layer"); break; }
     }
 }

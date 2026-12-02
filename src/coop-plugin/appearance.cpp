@@ -48,6 +48,15 @@
 
 #include "coop_log.h"
 #include <stdint.h>   /* mig3: what <core/Functions.h> also brought in */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlAppearanceL3315;   /* [FIRSTBUILD] look after build */
+static swlogbudget::Gate s_rlCopyBodyLines;   /* [COPY] body rebuild of */
+static swlogbudget::Gate s_rlCopyBodyOwnedLines;   /* [COPY] body rebuild of */
+static swlogbudget::Gate s_rlCopyBodyOwnedRanLines;   /* [COPY] body rebuild of */
+static swlogbudget::Gate s_rlKitDownLines;   /* [P022] CLOTHING uid */
 /* These hook targets are our own address-table rows (coop::AddrAbs gives image base + RVA, or 0 when the
    row is unbound, which each call site below guards). */
 static unsigned long long kMig3HumanIsFlayed = 0; static coop::AddrReg kMig3HumanIsFlayed_reg("AppearanceHuman_skinRemoved", &kMig3HumanIsFlayed);   /* Steam_1.0.65 0x544620 */
@@ -913,9 +922,10 @@ static void CopyBodyHeldOwnedNote(unsigned int uid, const char* cls, const char*
 {
     ep->ownedSeen = true;
     ::InterlockedIncrement(&g_copyBodyHeldOwned);
-    if (g_copyBodyOwnedLines >= kCopyBodyOwnedLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlCopyBodyOwnedLines, "[COPY] body rebuild of", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_copyBodyOwnedLines;
-    DebugLog("[COPY] body rebuild of uid=" + S((long long)uid) + " held while this game owns it: " + why + cls);
+    RateLogOut(sw_qd, "[COPY] body rebuild of uid=" + S((long long)uid) + " held while this game owns it: " + why + cls);
 }
 
 // T-293 fold 2 (F2-A): the uids of the episode map (the copies whose createBody the guard holds now), mirrored for ANY thread -
@@ -975,9 +985,8 @@ static long CopyBodyHeldCount()
 static firsthold::Book g_fh;
 static LONG g_fhNotBegunBody = 0, g_fhOffMain = 0, g_fhLookSexSkip = 0;
 static LONG g_fhNoLookSent = 0, g_fhNoLookRecv = 0, g_fhNoLookNoHold = 0;
-// fold 1 (review 6): one line cap per kind - held, released, built, dropped / other, no-look
+// fold 1 (review 6): one line count per kind - held, released, built, dropped / other, no-look (T-1546 e: each kind's gate refills)
 static LONG g_fhHeldLines = 0, g_fhRelLines = 0, g_fhBuiltLines = 0, g_fhOtherLines = 0, g_fhNoLookLines = 0;
-static const LONG kFhLineCap = 40;
 // the copies' look applies AFTER the first build (the ordinary road) and how many of them set the rebuild byte (+0x143 read 0 before,
 // 1 after) - the not-reached question of F1829, counted
 static LONG g_lookApplyPost = 0, g_lookSet143 = 0, g_lookPre143 = 0;
@@ -991,7 +1000,18 @@ static LONG g_lookSexAfterBuild = 0, g_lookSexAfterBuildFirst = 0, g_lookSexAfte
 static firsthold::BuiltBook g_fhBuilt;
 static firsthold::AfterCounts g_fhAfter;
 
-static bool FhCap(LONG* n) { if (*n >= kFhLineCap) return false; ++*n; return true; }
+/* T-1546 e: each kind's lines refill (about 5 a minute, then a count line) - no kind goes silent for the session */
+static swlogbudget::Gate s_rlFhHeld, s_rlFhRel, s_rlFhBuilt, s_rlFhOther, s_rlFhNoLook;   /* [FIRSTBUILD] */
+static bool FhCap(LONG* n)
+{
+    swlogbudget::Gate* const g = (n == &g_fhHeldLines) ? &s_rlFhHeld : (n == &g_fhRelLines) ? &s_rlFhRel : (n == &g_fhBuiltLines) ? &s_rlFhBuilt
+                               : (n == &g_fhNoLookLines) ? &s_rlFhNoLook : &s_rlFhOther;
+    const char* const fam = (n == &g_fhHeldLines) ? "[FIRSTBUILD] held" : (n == &g_fhRelLines) ? "[FIRSTBUILD] released" : (n == &g_fhBuiltLines) ? "[FIRSTBUILD] built"
+                          : (n == &g_fhNoLookLines) ? "[FIRSTBUILD] no look" : "[FIRSTBUILD] other";
+    if (!QuietLogPass(g, fam, 0, 0)) return false;
+    ++*n;
+    return true;
+}
 
 // No C++ object with a destructor here (C2712). 1 = read: ent = +0xD8 (the body), ent2 = +0xE0, creating = +0xE8 - both set only inside
 // createBody itself (decomp_539440.txt:123 / 297, decomp_539c50.txt:98 / 336); the deferred build 0x538590 clears +0xE8 at its entry
@@ -1494,10 +1514,10 @@ static bool AnimalBodyMustWait(void* app, int human)
             if (!modMarked && r.owned != 0 && r.fault == 0 && r.entity != 0 && (r.ragdoll != 0 || inPass != 0))
             {
                 ++g_copyBodyOwnedRanInRagdoll;
-                if (g_copyBodyOwnedRanLines < kCopyBodyOwnedRanLineCap)
+                if (const int sw_qd = QuietLogDecide(&s_rlCopyBodyOwnedRanLines, "[COPY] body rebuild of", (unsigned long long)(r.uid), SW_UIDKEY))
                 {
                     ++g_copyBodyOwnedRanLines;
-                    DebugLog("[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " RAN on a body this game owns "
+                    RateLogOut(sw_qd, "[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " RAN on a body this game owns "
                              + (r.ragdoll != 0 ? "lying in ragdoll" : "inside the engine's ragdoll pass")
                              + " - no hold, no mod mark: the engine queued it (ownedRanInRagdoll="
                              + S((long long)g_copyBodyOwnedRanInRagdoll) + ")");
@@ -1506,10 +1526,10 @@ static bool AnimalBodyMustWait(void* app, int human)
             return false;
         }
         ::InterlockedIncrement(cResumed);
-        if (g_copyBodyLines < kCopyBodyLineCap)
+        if (const int sw_qd = QuietLogDecide(&s_rlCopyBodyLines, "[COPY] body rebuild of", (unsigned long long)(r.uid), SW_UIDKEY))
         {
             ++g_copyBodyLines;
-            DebugLog("[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " rebuilt after deferral (ms="
+            RateLogOut(sw_qd, "[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " rebuilt after deferral (ms="
                      + S((long long)(DWORD)(now - e->second.since)) + " deferredCalls=" + S((long long)e->second.calls) + ")");
         }
         CopyBodyHeldRemove(r.uid);
@@ -1548,10 +1568,10 @@ static bool AnimalBodyMustWait(void* app, int human)
     if (r.owned != 0) CopyBodyHeldOwnedNote(r.uid, cls, why, &g_copyBodyEpisodes[r.uid]);
     CopyBodyHeldAdd(r.uid);   // the gates' any-thread view of the episode
     if (byPass) ::InterlockedIncrement(&g_copyBodyPassEpisodes);
-    if (g_copyBodyLines < kCopyBodyLineCap)
+    if (const int sw_qd = QuietLogDecide(&s_rlCopyBodyLines, "[COPY] body rebuild of", (unsigned long long)(r.uid), SW_UIDKEY))
     {
         ++g_copyBodyLines;
-        DebugLog("[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " deferred: " + why
+        RateLogOut(sw_qd, "[COPY] body rebuild of uid=" + S((long long)r.uid) + cls + " deferred: " + why
                  + " - the engine retries each update");
     }
     return true;
@@ -3313,7 +3333,7 @@ void AppearanceTick()
                 long long sinceFirst = -1;
                 int sexRace = -1;
                 if (firsthold::AfterBuildLook(&g_fhBuilt, &g_fhAfter, uid, ::GetTickCount(), post143 < 0 ? -1 : post143, &sinceFirst, &sexRace)
-                    && g_fhAfter.lines < firsthold::kAfterLineCap)
+                    && QuietLogPass(&s_rlAppearanceL3315, "[FIRSTBUILD] look after build", (unsigned long long)(uid), SW_UIDKEY))
                 {
                     ++g_fhAfter.lines;
                     DebugLog(firsthold::AfterBuildLookLine(uid, sinceFirst, sexRace, post143 < 0 ? -1 : post143));
@@ -3389,8 +3409,8 @@ static void KitDownReattachTick()
         if (cbPending < 0)
         {
             ++g_kitDownReattachNoApp;
-            if (++g_kitDownLines <= 20)
-                DebugLog("[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit, but it has no appearance object - the"
+            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
+                RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit, but it has no appearance object - the"
                          " re-attach is given up (T-1244 kitDownReattachDropped[noAppearance]=" + S(g_kitDownReattachNoApp)
                          + "; 20 lines at most)");
             g_kitDownReattach.erase(it++);
@@ -3402,8 +3422,8 @@ static void KitDownReattachTick()
         }
         const int r = KitReattachPod(c);
         if (r == 1) ++g_kitDownReattached;
-        if (++g_kitDownLines <= 20)
-            DebugLog("[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit (put on while it was held) - items re-attached"
+        if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit (put on while it was held) - items re-attached"
                      " once " + (r == 1 ? std::string("(+0x141 set)") : std::string("FAILED (no appearance object)"))
                      + " (T-1244 kitDown[reattached]=" + S(g_kitDownReattached) + "; 20 lines at most)");
         g_kitDownReattach.erase(it++);
@@ -3621,8 +3641,8 @@ void ApplyPendingGarments()
         if (ok && clothDownKit)
         {
             ++g_kitDownApplied;
-            if (++g_kitDownLines <= 20)   // in release builds too: the report this fixes came from one
-                DebugLog("[P022] CLOTHING uid=" + S(uid) + " put on while the copy is "
+            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))   // in release builds too: the report this fixes came from one
+                RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " put on while the copy is "
                          + (clothDowned != 0 ? std::string("down") : std::string("standing"))
                          + (clothOwnerKo ? " and its owner says knocked out" : "")
                          + (kitPastLook ? " - its look is still held and goes on when it stands" : "")

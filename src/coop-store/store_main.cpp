@@ -75,7 +75,7 @@
 //                   after AREAMAP: where each game's own player is standing. decision 37 amended: this is what the
 //                   ring-1 tie-break reads, because the session link's own answer is unavailable in the very
 //                   window (H047) the tie-break exists for.
-//   39 MSG_CLOCK    hours (f64), effectiveSpeed (f32), mode (u8: 0 fixed Admin only, 1 consensus Slowest wins, 2 vote Everyone agrees, 3 locked Normal speed only; coopclock kTimeMode*), seedState (u8).
+//   39 MSG_CLOCK    hours (f64), effectiveSpeed (f32), mode (u8: 0 fixed Admin only, 1 consensus Slowest wins, 2 vote Everyone agrees, 3 locked Normal speed only, 4 latest Latest choice wins (protocol 179); coopclock kTimeMode*), seedState (u8).
 //                   BOTH DIRECTIONS.
 //                   store -> game: THE WORLD'S CLOCK, broadcast once a second and once at WELCOME. `hours` is
 //                   absolute in-game hours - the same quantity the game keeps at clock+0xA0 (day*24 + hours into
@@ -102,6 +102,11 @@
 //                   counted; vote - the speed every game agrees on, a pause being one (all paused = paused), else 1x;
 //                   locked - 1x, no pause. A game that disconnects has its vote dropped; a vote of -1
 //                   (kSpeedVoteWithdrawn, protocol 136) says the game's world closed and drops it the same way.
+//                   latest (protocol 179, T-1499) - the world's ONE stored speed, replaced by every accepted press and kept
+//                   when its chooser leaves; a vote of -2 (kSpeedVoteResume, sent only under latest) is an unpause and
+//                   gives back the speed from before the pause. A press that changes it is followed by SPEED_CHANGED.
+//  106 MSG_SPEED_CHANGED (protocol 179, T-1499) store -> game only, under latest: {u32 slot, u8 kind 1 paused / 2 unpaused /
+//                   3 set, f32 the new speed} (coopclock::SpeedChangedEncode) - every game says who changed the speed.
 //   41 MSG_WEATHER  (protocol 44, P7s) nameLen (u32, 1..96), the region's FCS stringID (nameLen bytes),
 //                   seasonIndex (u32), seasonEndDay (i32), weatherIndex (u32), then 16 raw 32-bit
 //                   words - the WeatherInstance scalars in the order WeatherInstance::load 0x9DC710 reads its
@@ -133,6 +138,16 @@
 #include "../coop-plugin/third_party/enet/include/enet/time.h"   /* B13-c: ENET_TIME_DIFFERENCE - enet.h does not pull this header in; protocol.c includes it by hand too */
 #include "../common/storegate.h"   /* the entry rules: who may talk to this server, the field bounds, the per-connection allowance, the recycle folder */
 #include "../common/clockmath.h"   /* P7u: the SAME clock arithmetic the game and the offline test exe compile - one translation unit, so the three cannot hold different constants */
+#include "../common/logbudget.h"   /* T-1547: SW_RATELOG (defined below the log writer) - a line refilling per subject, never a whole-run cap */
+/* T-1547: THE WORLD SERVER'S RATE-LIMITED LINE (the game's coop_log.h SW_RATELOG, the same gate - swlogbudget::Pass): each key (a
+   subject: a slot, 0 = the family) writes up to swlogbudget::kFullLines lines in full, one more back every 12 s, and a held line
+   is counted and said once a minute at most. Refills per subject - never a whole-run cap. `gate` a static swlogbudget::Gate
+   (zeroed); keyText names the subject in the count line, or 0. Loop thread only. */
+#define SW_RATELOG(gate, family, key, keyText, msg) do { unsigned int sw_held_ = 0, sw_span_ = 0; \
+    const bool sw_full_ = swlogbudget::Pass(&(gate), (unsigned long long)(key), (unsigned int)::GetTickCount(), &sw_held_, &sw_span_); \
+    if (sw_held_ != 0) Log(std::string(family) + (((const char*)(keyText)) != 0 ? std::string(" (") + (const char*)(keyText) + ")" : std::string()) \
+                           + ": " + N((long long)sw_held_) + " line(s) not written in the last " + N((long long)(sw_span_ / 1000u)) + " s"); \
+    if (sw_full_) Log(msg); } while (0)
 #include "../common/names.h"   /* the on-disk names (mod folder, files, window texts) */
 #include "../common/deferredmerge.h"   /* P8l: the two DECISIONS a deferred load makes when its file finally opens - which unique row wins, and which clock - pure, header-only, and compiled into the offline suite as well, because a decision that can only be reproduced by locking a file is a decision nobody tests */
 #include "../common/fileprobe.h"   /* P8d / T-1280: ProbeFile - absent / unreadable / readable, the SAME translation unit the game and the offline suite compile */
@@ -144,6 +159,7 @@
 // PROBE-END: P199
 #include "../common/barwire.h"   /* refill1: TOWN_BAR and town_bars.txt lines */
 #include "../common/worldrelwire.h"   /* par24: WORLD_REL and world_relations.txt lines */
+#include "../common/dlglockwire.h"   /* T-1429 s14: DLG_LOCK (107) and dlglocks.txt lines */
 #include "../common/gpoptions.h"   /* settings2 S2: the gp.* / gt.* keys and their ranges - the SAME table the plugin and the offline suite compile */
 #include "../common/areadrop.h"   /* M9 (T-197; protocol 65): the seat book and the AREAMAP writer - the SAME header the game and the offline suite compile */
 #include "../common/areaclaim.h"   /* B13: the area-claim rule, the slot rule and the three file lines - the SAME header the offline suite sweeps, so what this process writes is what it reads back */
@@ -200,6 +216,7 @@
 #include "../common/worldpw.h"     /* the world's passwords from rules.txt to their keys; the kept-world start; the export's rules.txt */
 #include "../common/accessrule.h"   /* access.txt and the admission decision - the SAME header the offline suite compiles */
 #include "../common/netthrottle.h"   /* T-1168 TEST-ONLY netthrottle off|on: ENet's throttle terms, the request file, the log line - the SAME header the game and the offline suite compile */
+#include "../common/stalllever.h"   /* T-1547 TEST-ONLY loopstall: the seconds, the request file - the SAME header the game and the offline suite compile */
 #include "../common/authlock.h"   /* the wait after too many wrong passwords */
 #include "../common/groundrec.h"   /* an area's ground items as one record, ground.<sx>.<sy>: its format and the rule that takes it */
 #include "../common/moneywire.h"   /* T-810: MONEY_SEND / SENT_OK / DELIVER / APPLIED / REFUSE (73-77) and money.txt - the SAME header the plugin and the offline suite compile */
@@ -213,10 +230,13 @@
 #include "../common/bldgrec.h"    /* T-1333: one town building's ruin flag and wall health as one record, bldg.<sx>.<sy>.#<hash8>: its format and the rules that take and remove it */
 
 #include "../common/towntime.h"   /* T-4: one town's 5-day rebuild clock as one record, towntime.<sx>.<sy>.<sid>: its format and the rule that takes it */
+#include "../common/raidcamprec.h"   /* T-1555: one raid campaign as one record, raidcamp.<starter>.<serial>.<start>.<faction>: its format, the claim and the writer rule */
+#include "../common/raidrollrec.h"   /* T-1497 fix 2: the stand-in raid roller's memory for an offline owner, raidroll.<owner>.<faction>: its format and the rule that takes it */
 #include "../common/camplaid.h"   /* T-1429 design b: an area's camp mark, camplaid.<sx>.<sy>: its format and the rule that takes it (compare-and-set on the area copy) */
 #include "../common/cagerec.h"    /* T-860: one cage's lock as one record, cage.<sx>.<sy>.#<hash>.<x10>.<z10>: its format and the rules that take and remove it */
 #include "../common/arearec.h"   /* T-1084 step 3: AREA_RECORDED (83) - the area-recorded marks, their wire and the holder rule */
 #include "../common/townverwire.h"   /* TOWN_VER (87): one town version per placed town, the revision rule */
+#include "../common/logbudget.h"   /* T-1429 F2380 A: the per-town refilling gate of the TOWN_VER not-holder line */
 #include "../common/starttown.h"   /* T-1365 stage 2 (protocol 157): a NEW GAME's start town -> its areas, from the "built with" notes in the area records */
 #include "../common/campwire.h"   /* T-929: CAMP (93) - the world's camp list, its accept / refuse / seed / gone rules and camps.txt */
 #include "../common/areafresh.h"   /* T-1129 (owner 1215 a): AREA_FRESH (89) - a fresh area file from its holder before another game loads it */
@@ -241,7 +261,7 @@ namespace {
 using coopstore::FileProbe;   /* T-1280 fold 1 (H1): here, before the first use (LoadSlots), not beside the definitions further down */
 using coopstore::ProbeFile;
 
-const unsigned int kProtocol = 177;   /* 177 (T-1429 F1796 design b, unreleased): ground record format 3 - after its rows a gone block (u32 n, n x {str name, u32 slot, u32 stamp}); a map item (not made during play) is removed by a record apply only when a gone row names it, an absent row reads 'untouched'; format 2 is still read as no gone rows; a world server of 176 refuses a format-3 record as unreadable, so the pair SHIPS TOGETHER; 176 (T-1429 F1753 design a, unreleased): camplaid record format 3 - each camp piece carries its inside byte (0 made outdoors, 1 made inside the camp's nest building, 2 not known; format 2 still read, its pieces 'not known'); 175 (T-1429 re-check fold F1622, unreleased): AREA_FRESH kind 7 HELD carries the holder-only camp layer rule and waits for the camp pieces record to settle; 174 (T-1429 design b, owner 1777 / 1788, F1600): camplaid.<sx>.<sy> records - an area's camp mark, taken only from the area's holder and only when no entry names an area copy newer than the stored one (BOX_REFUSE reason 15 aheadOfArea); 173 (T-1452, design B): PROFILES kind 7 (NEW with import) ends with {u32 ask, str folder} - the single-player save folder, kept on the profile's row (profiles.txt field 11 'imports:<folder>') until the profile is played or deleted - and every PROFILES row carries it (profiles.h Row::imports), so a leave no longer loses the import; a NEW with import naming the asker's own never-played profile ATTACHES the import (coopprof::NewImportDecide) instead of nameTaken. A world server of 172 reads the folder as a malformed request and a game of 172 reads the longer rows as malformed, so the pair SHIPS TOGETHER. 172 (T-1391, F1565): an area record's three silent refusals answer its sender (CANT recNotHolder / recLease / recNotNewer) - a game that holds its load for its queued area saves' answers needs them; 171 (T-1429 s3, owner 1777 / 1788): a piece record's LIVE part may carry a building's CONSTRUCTION PAUSE - flag bits 9 / 10 (piecerec.h kPrLiveFlagPauseKnown / kPrLiveFlagPaused, no bytes), written by the piece's record writer at each engine change of the 'PAUSE CONSTRUCTION' byte; a world server of 170 refuses such a record as an unknown bit, so the pause would never reach the other games or survive a restart - the pair SHIPS TOGETHER (another open effort may also take 171: whichever merges second renumbers). 170 (merge of effort/t1408a and main, 2026-11-19, above both; effort/t1408a's own 165-167, made on its branch, are never reused): main's 169 (below: T-1429's area-upload base, creation lease and settle ask, T-1021's race look-alike id, T-1427's town fact) and T-1408's wall group facts in a piece record's STATE - the group step stamp (buildwire.h kBuildStateStampBit) and fold 13's wall group fact (buildwire.h kBuildStateGroupBit: the owner's group lead key and join index; the world server reads both through piecerec.h DecodeBuild) - a world server of 169 refuses such a record as unreadable and one of effort/t1408a's 167 lacks the lease, so the pair SHIPS TOGETHER. 169 (merge of effort/t1429b and main, above both; T-1429's own 165-168, made on its branch, are never reused): main's 166 (T-1021: LOOKALIKE (90) may carry a race look-alike id, src/common/lookalikelist.h IdOk, which a world server without it drops as malformed), main's 165 (T-1427 fold 1: a piece record's LIVE part may carry the builder's town, piecerec.h kPrLiveFlagTownFact) and T-1429's area-upload base, creation lease and settle ask (its 165-168 below) - a world server of 165 or 166 lacks one set or the other, so the pair SHIPS TOGETHER. 168 (T-1429 s2 fold 3, review F1372): an area RECORD's seq field (sent as 0 by every game until now) carries the seq of the stored copy the upload was made from, and an area record whose base is not the stored copy's (nor this connection's own last accepted upload) is refused and its sender told AREA_FRESH CANT staleBase (21); a world server of 167 ignores the base and takes any newer copy, so the pair SHIPS TOGETHER. 167 (T-1429 s2 fold 2, review F1364 B / C): the settle ask carries the game's whole ordered area list in ONE message (areafresh.h EncodeSettleList: the 20-byte ASK why settle, then u16 n, n * u16 keys) and this process answers each area in order up to the first WAIT; AREA_FRESH gains why worldFirst (20) - a brand-new world's one reserved lease (ASK / LEASE / WAIT / FRESH, x 0 y 0); a world server of 166 refuses the list as malformed and the game's load would wait, so the pair SHIPS TOGETHER. 166 (T-1429 s2 fold 1, review F1337 item 1): AREA_FRESH's ASK gains why settle (19) - a game in its pre-load hold asks every area its world load will read and is answered with the decision only (FRESH / CANT current / LEASE / WAIT); a world server of 165 would take it as a plain ASK and send the record whole, so the pair SHIPS TOGETHER. 165 (T-1429 s2, owner 1788; src/common/areafresh.h): AREA_FRESH (89) gains the CREATION LEASE - down 5 LEASE ("you create it": this process holds no copy of the area and no lease is out) and 6 WAIT (another game holds the lease; the asker is answered with that game's copy when it lands), and an ASK with why loadedOwn is a world-load CLAIM; while a lease is out only its holder's area record is taken. A world server of 164 would answer an unrecorded area CANT current and every game would load its own, differently rolled copy; a game of 164 would drop LEASE / WAIT as malformed and hold its read for ever, so the pair SHIPS TOGETHER. 165 (T-1427 fold 1, owner request 2026-11-18 'the shared building record carries every important fact, town included'): a piece record's LIVE part may carry flag bit 8 (piecerec.h kPrLiveFlagTownFact) - the builder's town when it is no player outpost: a world town by its game-data stringID, or the wilderness town 'Nowhere'; a world server of 164 refuses such a record as an unknown bit, so the builder's town would never reach the other games. 166 (merge of effort/t1021a and main, above main's 165; effort/t1021a's own 165 is never reused): both sets of changes below are in it - T-1021's LOOKALIKE (90) race look-alike id ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid; lookalikelist.h IdOk), which a world server of 165 drops as malformed, and main's 165 (T-1427 fold 1, piecerec.h kPrLiveFlagTownFact, the builder's town). 165 (T-1021, its branch only, never reused): LOOKALIKE (90) may carry a race look-alike id ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid; lookalikelist.h IdOk) - kept and sent on as an import copy id is (a world server of 164 drops it as malformed). 166 (merge of effort/t1408a and main, the world server's protocol above main's 165; both sides' 165 are in it and 165 is never reused as a merged number): T-1408's group step stamp in a piece record's STATE and T-1427's town fact (LIVE flag bit 8) - a world server of 165 knows only one of them and refuses the other's records as unreadable. 165 (T-1408 group step stamp): a piece record's STATE may carry a wall group step stamp (buildwire.h kBuildStateStampBit) - a world server of 164 refuses such a record as unreadable, a game of 164 such a STATE. 164 (merge of effort/t1167b and main, the world server's protocol above main's 163; effort/t1167b's own 163 is never reused): both sets of changes below are in it - T-1167's TRADE (94) kinds 1-13 (its 154 / 155 / 156, made on its branch, never reused) and main's 157-163; a world server of 163 drops message 94, so no trade window would open. 163 (T-885 piece 2, design docs/design-ownrec.md sections 3 / 6): OWNREC 105 gains INDEX_ASK / GET up and INDEX / REC / END down - before every load the game asks what this process holds for its profile, fetches every copy newer than its own and takes them into its records folder; a deleted profile's own\<profile>\ folder moves into recycle\. A world of 162 would refuse the new kinds as a malformed PUT and the game would wait at its loading screen. 162 (T-885 piece 1, owner 1752 a): message 105 OWNREC (src/common/ownrecwire.h) - up PUT (one record of a player's own records folder), down OK (stored / duplicate / superseded / refused, with a receipt number R from this world's record counter); the copies are kept in <world folder>/own/<profile id>/ and read by nothing yet; a world of 161 logs 105 as unknown and never answers, so a game of 162 would send its records into nothing. 161 (T-1392, owner 1082): the OPTIONS map holds MENUS AND BUILDING (menupause = run / pause, rules.txt's row) - a game of 160 ignores the row and casts its menu pause vote under every Slowest wins world, so a mixed pair would pause differently with no warning; the protocol refusal makes an old game update. 160 (merge of T-1383's 159 and T-938 / T-247's 158, which each moved 157 on its own branch; both sets of changes below are in this protocol, 158 and 159 are never reused). 158 (T-938 / T-247, owner 1679 / 1680 / 1681 / 1686 / 1692): message 104 PLAYER_MODS (src/common/playermods.h) - the world's mod list (none, a list, who set it, DIFFERENT MODS) and every player's verdict, to every game; ADMIN_REQ verb 21 USE MY MODS FOR THIS WORLD with reply 51; a mods REFUSE's fourth word says what a login shown at the door did (playermods / coopstore kModsLogin*); a world of 157 would read a 104 as unknown. 159 (T-1383, decision 1704): PROFILES kind 7 (NEW with import) may end with a u32 - the parts the world's creator asks for (worldhist.h kAskDead / kAskRelations); the answer's import word has bit 4 CREATOR (spimport::kWordCreator: an import now would make the world's creator / the profile just made holds the claim); WORLD_START (95, up only) carries the creator's dead named characters - a world server of 157 refuses kind 7 with the extra word as malformed and does not know 94. 157 (T-1365 stage 2, owner 1675; 154-156 are T-1167's on its branch, never reused): RECORD_FEED's INDEX_ASK may carry aoiVersion 2 - its area field followed by a NEW GAME's start town (a town record id, src/common/starttown.h) - and every INDEX_PAGE ends with {u16 t, t * (u8 x, u8 y)}: on the first page of an ask naming a town, the areas of that town's placements as the "built with" notes in this process's area records place them (none when no note names it); a world server of 153 refuses version 2 as malformed and a game of 153 reads a page's last two bytes as a trailing field. 156 (T-1167 piece 3 build 3, owner 1641 "if no room the trade doesn't happen, the window stays open"): TRADE (94) LOCK_REFUSED carries a reason (missing / NO ROOM) and the other side's offer rows that did not fit, ABORT carries those rows (AbortWhy no-room, 8); on a no-room ABORTED this process puts the trade back on the relay with both accepts cleared (tradewire.h Reopen) - a world server of 155 would refuse both messages as malformed (they are read to their end), so a no-room lock would only end by its 10 s clock and close both windows. 155 (T-1167 piece 3, owner 1635 "the swap's commit through the world server"): TRADE (94) kinds 8-13 - LOCK_NOW / LOCKED / LOCK_REFUSED / COMMIT / ABORT / APPLIED: at READY this process locks the trade, keeps it in trade.txt and writes the ONE decision (COMMITTED or ABORTED) there before it answers; COMMITTED puts each side's money in the other's money inbox under the transfer number its LOCKED reserved (src/common/tradebook.h); a world server of 154 drops kinds 8-13, so no trade would ever lock and both escrows would wait for nothing. 154 (T-1167 piece 2, owner 1633 / 1635): TRADE (94) - the player trade window's ASK / ANSWER / OFFER / ACCEPT / CANCEL go through this process, which relays each to the other player's game and itself decides whether both sides accepted the same offer serials (src/common/tradewire.h); a world server of 153 drops message 94, so the other game's window never opens. 153 (T-1339; 152 is T-1333's, never reused): RECORD_FEED kind 11 AREA_STALE {u32 epoch, u32 n, n * u16 area} - a record write of a named area was NOT forwarded to this game (outside its area of interest: its last AREAS report's areas, the areas it holds, one ring around both); the game reads that area as not done until an AREA_DONE all=0 naming it, which follows the area's catch-up (its records written since) on the same line; a game of 152 would read every area done from its first download on and never learn of a withheld write. 152 (T-1333, design a): bldg.<sx>.<sy>.#<hash8> records (src/common/bldgrec.h) - one town building's ruin flag and wall health, written only by the holder of its area; a world server of 151 would keep one as a squad's record. 151 (T-4): towntime.<sx>.<sy>.<sid> records (src/common/towntime.h) - one town's 5-day rebuild clock, written only by the holder of the town's area with a rising generation; a world server of 150 would keep one as a squad's record. 150 (T-1329, design C): an area record (zone.<x>.<y>) may be EMPTY - the bytes of zonerec::kZoneEmptyMark in place of an area file, published by the game whose one-area save wrote nothing (ZoneMap+0x24 = 0); it is stored, judged and forwarded as any area record (zonecheck::Readable takes it), so it replaces an older copy and answers later askers from the records - a world server of 149 refuses it as unreadable; 149 (T-1279, design B): AREA_FRESH's ASK for an area no live game holds (nobody, a holder not in the world, or the asker) is answered from this process's records - the area's record when newer than the asker's stamp, then FRESH; else CANT current (areafresh.h ServerRecordAnswer) - where 148 answered CANT noHolder and the game loaded an older copy; 148 (decision 1556, on top of T-860's 147): AREAS ends with a flags byte - kAreasFlagLoading marks a report sent while the game's zone manager is loading, on which this process changes no listing and no holder; an unmarked report's pairs are the areas the game's engine KEEPS (areadrop.h, areaclaim.h AreasReportListing); 147 (T-860): cage.<sx>.<sy>.#<hash>.<x10>.<z10> records (src/common/cagerec.h) - a cage's lock, written only by the holder of its area; a world server of 146 would keep one as a squad's record. 146 (T-1269): SQUAD_RELEASE with the id "*" ends a returning game's re-claim batch - the squads it registered before this process started and did not re-claim are released (store_main.cpp SquadReclaimEnd, squadwriterreg.h ReclaimEndStep); 145 (T-1061): a box record may end with its LOCK BLOCK (boxrec.h kBrFlagLock), which a reader of 144 refuses; 144 (T-23): a piece record may be a HAND-OVER SEED (piecerec.h kPrFlagHanded) naming another player the owner; the world-server protocol: raise it when any message's meaning changes; the reason goes in the commit message (owner 356, 2026-10-02) */
+const unsigned int kProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged) (bldgrec.h format 2: a town machine's switch, battery, stocks and bar and a farm's crop, written by the area holder) - a world server of 184 or older refuses a format-2 building record as unreadable and a game of 184 or older refuses one it is sent, so the pair SHIPS TOGETHER. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged) - owner 1991, F2376: the AREAS loading mark gains a meaning - a holder whose ENet link is live and whose latest report carries the mark is not judged gone by its report silence until coopstore::kLoadingHoldLimitSec (90 s) since that report, and the game sends that mark at its loader's own pause press and keeps its link serviced through the load; a world server of 183 still moves a loading game's areas after 10 s of silence and a game of 183 sends no mark at the press, so the pair SHIPS TOGETHER. 183 (T-1429 F2380 design A, owner 1995): TOWN_VER (87) is taken only from the game holding the town's area (the town clock's holder test, OwedHolderOf), and a refusal for that reason is the new kind 4 REFUSED_NOT_HOLDER carrying the stored record (townverwire.h) - a game of 182 would read kind 4 as malformed and keep a lost write pending, and a world server of 182 takes any game's write, so the pair SHIPS TOGETHER (renumber: if another branch took 183 first, this reason moves to the next free number on both sides and in every header that pins it). 182 (T-1550, owner 1989): the OPTIONS map holds LOADING AREAS (loadpause = run / pause, rules.txt's row) - a world server of 181 refuses the row as an unknown key and a game of 181 ignores it and never casts its loading pause vote, so a mixed pair would pause differently with no warning; the protocol refusal makes an old game update. 181 (T-1429, owner 1777: a piece record's LIVE part may carry a lockable piece's lock level, flag bit 11 - piecerec.h); 180 (T-1429 s14, owner 1846, unreleased; 178 on effort/t1429r, never reused - main's T-1497 took 178 and T-1499's SPEED_CHANGED took message 106): DLG_LOCK (107, src/common/dlglockwire.h) - the per-NPC dialogue lock table, dlglocks.txt, pushed at WELCOME, a game's CHANGE answered (ECHO) and sent to the other games, a SEED taken first-writer, a CHANGE_IF (kind 5: a change a game kept while its link was down, with the value it changed from) taken only while the row still holds that value or is absent and else answered REFUSED (kind 6) with the table's row, each row keyed by the NPC's key - a named NPC's template stringID 'U=<sid>' (up to 97 bytes), which every game works out itself, or any other NPC's lasting key 'S=<serial>;T=<type>' that travels in CONTEXT (two u32 after the camp key, F1907 SHOULD-FIX 2 design C; relayed unread here); a game of 179 never sends or reads it, so the pair SHIPS TOGETHER. 179 (T-1499, F2219): GAME SPEED CONTROL mode 4 Latest choice wins (timemode `latest`, CLOCK mode byte 4), SPEEDVOTE -2 = RESUME (kSpeedVoteResume) and SPEED_CHANGED 106 down (src/common/clockmath.h); a world server of 178 refuses `latest` and never sends 106, so the pair SHIPS TOGETHER. 178 (T-1497 fix 2, F2212): raidroll.<owner>.<faction> records (src/common/raidrollrec.h) - the stand-in raid roller's timer and repeat stamps for an offline owner, written only by a teammate's game with a rising generation; a world server of 177 would keep one as a squad's record. 177 (T-1429 F1796 design b, unreleased): ground record format 3 - after its rows a gone block (u32 n, n x {str name, u32 slot, u32 stamp}); a map item (not made during play) is removed by a record apply only when a gone row names it, an absent row reads 'untouched'; format 2 is still read as no gone rows; a world server of 176 refuses a format-3 record as unreadable, so the pair SHIPS TOGETHER; 176 (T-1429 F1753 design a, unreleased): camplaid record format 3 - each camp piece carries its inside byte (0 made outdoors, 1 made inside the camp's nest building, 2 not known; format 2 still read, its pieces 'not known'); 175 (T-1429 re-check fold F1622, unreleased): AREA_FRESH kind 7 HELD carries the holder-only camp layer rule and waits for the camp pieces record to settle; 174 (T-1429 design b, owner 1777 / 1788, F1600): camplaid.<sx>.<sy> records - an area's camp mark, taken only from the area's holder and only when no entry names an area copy newer than the stored one (BOX_REFUSE reason 15 aheadOfArea); 173 (T-1452, design B): PROFILES kind 7 (NEW with import) ends with {u32 ask, str folder} - the single-player save folder, kept on the profile's row (profiles.txt field 11 'imports:<folder>') until the profile is played or deleted - and every PROFILES row carries it (profiles.h Row::imports), so a leave no longer loses the import; a NEW with import naming the asker's own never-played profile ATTACHES the import (coopprof::NewImportDecide) instead of nameTaken. A world server of 172 reads the folder as a malformed request and a game of 172 reads the longer rows as malformed, so the pair SHIPS TOGETHER. 172 (T-1391, F1565): an area record's three silent refusals answer its sender (CANT recNotHolder / recLease / recNotNewer) - a game that holds its load for its queued area saves' answers needs them; 171 (T-1429 s3, owner 1777 / 1788): a piece record's LIVE part may carry a building's CONSTRUCTION PAUSE - flag bits 9 / 10 (piecerec.h kPrLiveFlagPauseKnown / kPrLiveFlagPaused, no bytes), written by the piece's record writer at each engine change of the 'PAUSE CONSTRUCTION' byte; a world server of 170 refuses such a record as an unknown bit, so the pause would never reach the other games or survive a restart - the pair SHIPS TOGETHER (another open effort may also take 171: whichever merges second renumbers). 170 (merge of effort/t1408a and main, 2026-11-19, above both; effort/t1408a's own 165-167, made on its branch, are never reused): main's 169 (below: T-1429's area-upload base, creation lease and settle ask, T-1021's race look-alike id, T-1427's town fact) and T-1408's wall group facts in a piece record's STATE - the group step stamp (buildwire.h kBuildStateStampBit) and fold 13's wall group fact (buildwire.h kBuildStateGroupBit: the owner's group lead key and join index; the world server reads both through piecerec.h DecodeBuild) - a world server of 169 refuses such a record as unreadable and one of effort/t1408a's 167 lacks the lease, so the pair SHIPS TOGETHER. 169 (merge of effort/t1429b and main, above both; T-1429's own 165-168, made on its branch, are never reused): main's 166 (T-1021: LOOKALIKE (90) may carry a race look-alike id, src/common/lookalikelist.h IdOk, which a world server without it drops as malformed), main's 165 (T-1427 fold 1: a piece record's LIVE part may carry the builder's town, piecerec.h kPrLiveFlagTownFact) and T-1429's area-upload base, creation lease and settle ask (its 165-168 below) - a world server of 165 or 166 lacks one set or the other, so the pair SHIPS TOGETHER. 168 (T-1429 s2 fold 3, review F1372): an area RECORD's seq field (sent as 0 by every game until now) carries the seq of the stored copy the upload was made from, and an area record whose base is not the stored copy's (nor this connection's own last accepted upload) is refused and its sender told AREA_FRESH CANT staleBase (21); a world server of 167 ignores the base and takes any newer copy, so the pair SHIPS TOGETHER. 167 (T-1429 s2 fold 2, review F1364 B / C): the settle ask carries the game's whole ordered area list in ONE message (areafresh.h EncodeSettleList: the 20-byte ASK why settle, then u16 n, n * u16 keys) and this process answers each area in order up to the first WAIT; AREA_FRESH gains why worldFirst (20) - a brand-new world's one reserved lease (ASK / LEASE / WAIT / FRESH, x 0 y 0); a world server of 166 refuses the list as malformed and the game's load would wait, so the pair SHIPS TOGETHER. 166 (T-1429 s2 fold 1, review F1337 item 1): AREA_FRESH's ASK gains why settle (19) - a game in its pre-load hold asks every area its world load will read and is answered with the decision only (FRESH / CANT current / LEASE / WAIT); a world server of 165 would take it as a plain ASK and send the record whole, so the pair SHIPS TOGETHER. 165 (T-1429 s2, owner 1788; src/common/areafresh.h): AREA_FRESH (89) gains the CREATION LEASE - down 5 LEASE ("you create it": this process holds no copy of the area and no lease is out) and 6 WAIT (another game holds the lease; the asker is answered with that game's copy when it lands), and an ASK with why loadedOwn is a world-load CLAIM; while a lease is out only its holder's area record is taken. A world server of 164 would answer an unrecorded area CANT current and every game would load its own, differently rolled copy; a game of 164 would drop LEASE / WAIT as malformed and hold its read for ever, so the pair SHIPS TOGETHER. 165 (T-1427 fold 1, owner request 2026-11-18 'the shared building record carries every important fact, town included'): a piece record's LIVE part may carry flag bit 8 (piecerec.h kPrLiveFlagTownFact) - the builder's town when it is no player outpost: a world town by its game-data stringID, or the wilderness town 'Nowhere'; a world server of 164 refuses such a record as an unknown bit, so the builder's town would never reach the other games. 166 (merge of effort/t1021a and main, above main's 165; effort/t1021a's own 165 is never reused): both sets of changes below are in it - T-1021's LOOKALIKE (90) race look-alike id ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid; lookalikelist.h IdOk), which a world server of 165 drops as malformed, and main's 165 (T-1427 fold 1, piecerec.h kPrLiveFlagTownFact, the builder's town). 165 (T-1021, its branch only, never reused): LOOKALIKE (90) may carry a race look-alike id ('<template id>~r<f|m><race id>', src/common/spimport.h RaceCopySid; lookalikelist.h IdOk) - kept and sent on as an import copy id is (a world server of 164 drops it as malformed). 166 (merge of effort/t1408a and main, the world server's protocol above main's 165; both sides' 165 are in it and 165 is never reused as a merged number): T-1408's group step stamp in a piece record's STATE and T-1427's town fact (LIVE flag bit 8) - a world server of 165 knows only one of them and refuses the other's records as unreadable. 165 (T-1408 group step stamp): a piece record's STATE may carry a wall group step stamp (buildwire.h kBuildStateStampBit) - a world server of 164 refuses such a record as unreadable, a game of 164 such a STATE. 164 (merge of effort/t1167b and main, the world server's protocol above main's 163; effort/t1167b's own 163 is never reused): both sets of changes below are in it - T-1167's TRADE (94) kinds 1-13 (its 154 / 155 / 156, made on its branch, never reused) and main's 157-163; a world server of 163 drops message 94, so no trade window would open. 163 (T-885 piece 2, design docs/design-ownrec.md sections 3 / 6): OWNREC 105 gains INDEX_ASK / GET up and INDEX / REC / END down - before every load the game asks what this process holds for its profile, fetches every copy newer than its own and takes them into its records folder; a deleted profile's own\<profile>\ folder moves into recycle\. A world of 162 would refuse the new kinds as a malformed PUT and the game would wait at its loading screen. 162 (T-885 piece 1, owner 1752 a): message 105 OWNREC (src/common/ownrecwire.h) - up PUT (one record of a player's own records folder), down OK (stored / duplicate / superseded / refused, with a receipt number R from this world's record counter); the copies are kept in <world folder>/own/<profile id>/ and read by nothing yet; a world of 161 logs 105 as unknown and never answers, so a game of 162 would send its records into nothing. 161 (T-1392, owner 1082): the OPTIONS map holds MENUS AND BUILDING (menupause = run / pause, rules.txt's row) - a game of 160 ignores the row and casts its menu pause vote under every Slowest wins world, so a mixed pair would pause differently with no warning; the protocol refusal makes an old game update. 160 (merge of T-1383's 159 and T-938 / T-247's 158, which each moved 157 on its own branch; both sets of changes below are in this protocol, 158 and 159 are never reused). 158 (T-938 / T-247, owner 1679 / 1680 / 1681 / 1686 / 1692): message 104 PLAYER_MODS (src/common/playermods.h) - the world's mod list (none, a list, who set it, DIFFERENT MODS) and every player's verdict, to every game; ADMIN_REQ verb 21 USE MY MODS FOR THIS WORLD with reply 51; a mods REFUSE's fourth word says what a login shown at the door did (playermods / coopstore kModsLogin*); a world of 157 would read a 104 as unknown. 159 (T-1383, decision 1704): PROFILES kind 7 (NEW with import) may end with a u32 - the parts the world's creator asks for (worldhist.h kAskDead / kAskRelations); the answer's import word has bit 4 CREATOR (spimport::kWordCreator: an import now would make the world's creator / the profile just made holds the claim); WORLD_START (95, up only) carries the creator's dead named characters - a world server of 157 refuses kind 7 with the extra word as malformed and does not know 94. 157 (T-1365 stage 2, owner 1675; 154-156 are T-1167's on its branch, never reused): RECORD_FEED's INDEX_ASK may carry aoiVersion 2 - its area field followed by a NEW GAME's start town (a town record id, src/common/starttown.h) - and every INDEX_PAGE ends with {u16 t, t * (u8 x, u8 y)}: on the first page of an ask naming a town, the areas of that town's placements as the "built with" notes in this process's area records place them (none when no note names it); a world server of 153 refuses version 2 as malformed and a game of 153 reads a page's last two bytes as a trailing field. 156 (T-1167 piece 3 build 3, owner 1641 "if no room the trade doesn't happen, the window stays open"): TRADE (94) LOCK_REFUSED carries a reason (missing / NO ROOM) and the other side's offer rows that did not fit, ABORT carries those rows (AbortWhy no-room, 8); on a no-room ABORTED this process puts the trade back on the relay with both accepts cleared (tradewire.h Reopen) - a world server of 155 would refuse both messages as malformed (they are read to their end), so a no-room lock would only end by its 10 s clock and close both windows. 155 (T-1167 piece 3, owner 1635 "the swap's commit through the world server"): TRADE (94) kinds 8-13 - LOCK_NOW / LOCKED / LOCK_REFUSED / COMMIT / ABORT / APPLIED: at READY this process locks the trade, keeps it in trade.txt and writes the ONE decision (COMMITTED or ABORTED) there before it answers; COMMITTED puts each side's money in the other's money inbox under the transfer number its LOCKED reserved (src/common/tradebook.h); a world server of 154 drops kinds 8-13, so no trade would ever lock and both escrows would wait for nothing. 154 (T-1167 piece 2, owner 1633 / 1635): TRADE (94) - the player trade window's ASK / ANSWER / OFFER / ACCEPT / CANCEL go through this process, which relays each to the other player's game and itself decides whether both sides accepted the same offer serials (src/common/tradewire.h); a world server of 153 drops message 94, so the other game's window never opens. 153 (T-1339; 152 is T-1333's, never reused): RECORD_FEED kind 11 AREA_STALE {u32 epoch, u32 n, n * u16 area} - a record write of a named area was NOT forwarded to this game (outside its area of interest: its last AREAS report's areas, the areas it holds, one ring around both); the game reads that area as not done until an AREA_DONE all=0 naming it, which follows the area's catch-up (its records written since) on the same line; a game of 152 would read every area done from its first download on and never learn of a withheld write. 152 (T-1333, design a): bldg.<sx>.<sy>.#<hash8> records (src/common/bldgrec.h) - one town building's ruin flag and wall health, written only by the holder of its area; a world server of 151 would keep one as a squad's record. 151 (T-4): towntime.<sx>.<sy>.<sid> records (src/common/towntime.h) - one town's 5-day rebuild clock, written only by the holder of the town's area with a rising generation; a world server of 150 would keep one as a squad's record. 150 (T-1329, design C): an area record (zone.<x>.<y>) may be EMPTY - the bytes of zonerec::kZoneEmptyMark in place of an area file, published by the game whose one-area save wrote nothing (ZoneMap+0x24 = 0); it is stored, judged and forwarded as any area record (zonecheck::Readable takes it), so it replaces an older copy and answers later askers from the records - a world server of 149 refuses it as unreadable; 149 (T-1279, design B): AREA_FRESH's ASK for an area no live game holds (nobody, a holder not in the world, or the asker) is answered from this process's records - the area's record when newer than the asker's stamp, then FRESH; else CANT current (areafresh.h ServerRecordAnswer) - where 148 answered CANT noHolder and the game loaded an older copy; 148 (decision 1556, on top of T-860's 147): AREAS ends with a flags byte - kAreasFlagLoading marks a report sent while the game's zone manager is loading, on which this process changes no listing and no holder; an unmarked report's pairs are the areas the game's engine KEEPS (areadrop.h, areaclaim.h AreasReportListing); 147 (T-860): cage.<sx>.<sy>.#<hash>.<x10>.<z10> records (src/common/cagerec.h) - a cage's lock, written only by the holder of its area; a world server of 146 would keep one as a squad's record. 146 (T-1269): SQUAD_RELEASE with the id "*" ends a returning game's re-claim batch - the squads it registered before this process started and did not re-claim are released (store_main.cpp SquadReclaimEnd, squadwriterreg.h ReclaimEndStep); 145 (T-1061): a box record may end with its LOCK BLOCK (boxrec.h kBrFlagLock), which a reader of 144 refuses; 144 (T-23): a piece record may be a HAND-OVER SEED (piecerec.h kPrFlagHanded) naming another player the owner; the world-server protocol: raise it when any message's meaning changes; the reason goes in the commit message (owner 356, 2026-10-02) */
 enum { MSG_RECORD = 28, MSG_STORE_HELLO = 29, MSG_STORE_WELCOME = 30, MSG_STORE_AUTH = 31, MSG_RECORD_GONE = 32, MSG_DELETED_BITS = 33, MSG_AREAS = 34, MSG_AREAMAP = 35, MSG_UNIQUE_STATE = 36, MSG_PLAYERSECTORS = 37, MSG_OPTIONS = 38, MSG_CLOCK = 39, MSG_SPEEDVOTE = 40, MSG_WEATHER = 41, MSG_STORE_REFUSE = 42, MSG_RECORD_SEQ = 43, MSG_RESEARCH_BOX = 44, MSG_PROFILES = 45, MSG_RESEARCH_TAKE = 46, MSG_TOWN_BAR = 47, MSG_WORLD_SAVED = 48, MSG_OWN_HIGH = 49, MSG_WORLD_REL = 51, MSG_UID_BLOCK = 52, MSG_LIVE = 53, MSG_PLAYERS = 54, MSG_JOIN_STAGE = 55, MSG_CATCHUP = 56, MSG_PLAYER_GONE = 57, MSG_RECORD_FEED = 58, MSG_BUNDLE = 59, MSG_TEAM = 60, MSG_FALLEN = 61, MSG_OWED = 63, MSG_TOWN_LOSS = 64, MSG_AUTH_CHALLENGE = 65, MSG_AUTH_PROOF = 66, MSG_STEAM_ID = 67, MSG_KEPT = 69, MSG_GROUND_REFUSE = 71, MSG_BOX_REFUSE = 72, MSG_MONEY_SEND = 73, MSG_MONEY_SENT_OK = 74, MSG_MONEY_DELIVER = 75, MSG_MONEY_APPLIED = 76, MSG_MONEY_REFUSE = 77, MSG_PIECE_REFUSE = 79, MSG_BOX_TAKEN = 80, MSG_BOX_ASK = 81, MSG_BOX_ASKED = 82 };   /* T-810: MONEY (73-77) - src/common/moneywire.h */
 const int MSG_AREA_RECORDED = 83;   /* T-1084 step 3 (protocol 121): AREA_RECORDED, up MARK / down LIST, MARK - src/common/arearec.h */
 const int MSG_SQUAD_TAKE = 84, MSG_SQUAD_WRITER = 85, MSG_SQUAD_RELEASE = 86;   /* T-1084 step 5 (protocol 122): a take up, the writer register's answer down, the writer's release up - src/common/squadwriterreg.h */
@@ -256,6 +276,8 @@ const int MSG_WORLD_START = 95;   /* T-1383 (protocol 159): up only - the world'
 typedef char WorldStartNumbersAgree[(MSG_WORLD_START == (int)worldhist::kMsgWorldStart) ? 1 : -1];   /* a compile error here = worldhist.h and this file disagree */
 typedef char TownVerNumbersAgree[(MSG_TOWN_VER == (int)cooptv::kMsgTownVer && kProtocol == cooptv::kTvProtocol) ? 1 : -1];   /* a compile error here = townverwire.h and this file disagree */
 const int MSG_OWNREC = 105;   /* T-885 piece 1 (protocol 162): up PUT, down OK - src/common/ownrecwire.h */
+const int MSG_SPEED_CHANGED = 106;   /* T-1499 (protocol 179): SPEED_CHANGED, down only - who paused, unpaused or set the speed under Latest choice wins - src/common/clockmath.h */
+typedef char SpeedChangedNumbersAgree[(MSG_SPEED_CHANGED == (int)coopclock::kMsgSpeedChanged) ? 1 : -1];   /* a compile error here = clockmath.h and this file disagree */
 typedef char OwnRecNumbersAgree[(MSG_OWNREC == (int)ownrecw::kMsgOwnRec && kProtocol == ownrecw::kProtocol) ? 1 : -1];   /* a compile error here = ownrecwire.h and this file disagree */
 const int MSG_AREA_FRESH = 89;   /* T-1129: up ASK / CANT / FRESH, down WRITE / CANT / FRESH - src/common/areafresh.h */
 const int MSG_LOOKALIKE = 90;   /* up ADD, down LIST / ADD: the world's look-alike list - src/common/lookalikelist.h */
@@ -284,6 +306,8 @@ long long g_afRoundJoinedQueued = 0, g_afAnswerLineRecords = 0, g_afFreshAnswerB
 long long g_afLineAnswer = 0, g_afLineLive = 0, g_afLineBehindRecord = 0;   /* T-1279 (T2290): AREA_FRESH sent on the ANSWER line / the LIVE line / CANTs kept on REST behind a waiting RECORD of their area - areaFreshLine[...] on the REPORT line (AfSend) */
 long long g_afRecSent = 0, g_afRecCurrent = 0, g_afRecNotTaken = 0;   /* T-1279 (design B): ASKs answered from the records - the record sent (then FRESH); CANT current; the record not taken by the send path (the game asks again) */   /* T-1129: areaFreshSrv[...] on the REPORT line (OnAreaFresh, AreaFreshLanded) */
 typedef char SquadWriterNumbersAgree[(MSG_SQUAD_TAKE == (int)sqwreg::kMsgSquadTake && MSG_SQUAD_WRITER == (int)sqwreg::kMsgSquadWriter && MSG_SQUAD_RELEASE == (int)sqwreg::kMsgSquadRelease && kProtocol == sqwreg::kProtocol) ? 1 : -1];   /* a compile error here = squadwriterreg.h and this file disagree */
+const int MSG_DLG_LOCK = 107;   /* T-1429 s14 (protocol 180): DLG_LOCK, both ways - src/common/dlglockwire.h */
+typedef char DlgLockNumbersAgree[(MSG_DLG_LOCK == (int)dlglk::kMsgDlgLock && kProtocol == dlglk::kProtocol) ? 1 : -1];   /* a compile error here = dlglockwire.h and this file disagree */
 const int MSG_SHOW = 78;   /* T-811 (protocol 100): SHOW, down only - src/common/baseshow.h */   /* KEPT (69) - src/common/keptwire.h */   /* AUTH_CHALLENGE / AUTH_PROOF / STEAM_ID (65-67; 68 unused) - src/common/authproof.h */   /* FALLEN (61) - src/common/fallenwire.h */   /* T-546 step 3 (protocol 72): TEAM (60) - src/common/teamwire.h */   /* M13 (protocol 68): BUNDLE (59) - src/common/sendbundle.h */   /* M8 (protocol 62): PLAYER_GONE (57) {u16 slot} down to every remaining admitted game - src/common/peergone.h */   /* M6 (protocol 60): CATCHUP (56) - src/common/liverelay.h; 54 and 55 are left for M11a (PLAYERS, JOIN_STAGE) */   /* M5a (protocol 59): LIVE (53) - src/common/liveenvelope.h */   /* M4 fold (protocol 58): UID_BLOCK (52) - src/common/uidblock.h */   /* par24: WORLD_REL (51) - src/common/worldrelwire.h */   /* 50 is unused (REPAIR, the world repair removed in T-716) */   /* restore1b1 (protocol 53 since its fold): OWN_HIGH (49) - src/common/restoreguard.h */   /* refill1 (protocol 50): TOWN_BAR (47) - src/common/barwire.h */   /* loot2c (protocol 49): RESEARCH_TAKE (46; 45 before the prof1 merge) - src/common/researchwire.h */   /* loot2b (protocol 47): RESEARCH_BOX (44) - src/common/researchwire.h */   /* B12-b (decision 52, protocol 41 - no further bump): RECORD_SEQ (43) - {str worldId, u32 seq lo, u32 seq hi, u32 stamp lo, u32 stamp hi} (the stamp: the writtenAt of the write it answers), sent to THE WRITER ALONE the moment this notebook has committed its record and stamped the number. It carries no payload and may not create a record on the receiving side; it exists so a game's cached seq for a key IT wrote is not one behind, which is what made a later queued change to that key read as another writer's. */   /* B10-b (review-b10 M-7): REFUSE (42) - {u32 this store's protocol, u32 the protocol the game sent}. It REPLACES the WELCOME for a game this store does not speak; no records follow it and the peer is disconnected. */   /* E40 / decision 45 */
 typedef char T581OwedNumbersAgree[(MSG_OWED == (int)owedpop::kMsgOwed && kProtocol == owedpop::kProtocol) ? 1 : -1];   /* T-581: a compile error here = owedpop.h and this file disagree */
 typedef char TownLossNumbersAgree[(MSG_TOWN_LOSS == (int)townrefill::kMsgTownLoss && kProtocol == townrefill::kProtocol) ? 1 : -1];   /* a compile error here = townrefill.h and this file disagree */
@@ -294,6 +318,8 @@ typedef char ShopNumbersAgree[(kProtocol == shoprec::kProtocol) ? 1 : -1];   /* 
 typedef char DoorNumbersAgree[(kProtocol == doorrec::kProtocol) ? 1 : -1];   /* a compile error here = doorrec.h and this file disagree */
 typedef char BldgNumbersAgree[(kProtocol == bldgrec::kProtocol) ? 1 : -1];   /* T-1333: a compile error here = bldgrec.h and this file disagree */
 typedef char TownTimeNumbersAgree[(kProtocol == towntime::kProtocol) ? 1 : -1];   /* T-4: a compile error here = towntime.h and this file disagree */
+typedef char RaidRollNumbersAgree[(kProtocol == raidrollrec::kProtocol) ? 1 : -1];
+typedef char RaidCampNumbersAgree[(kProtocol == raidcamprec::kProtocol) ? 1 : -1];   /* T-1555: a compile error here = raidcamprec.h and this file disagree */   /* T-1497 fix 2: a compile error here = raidrollrec.h and this file disagree */
 typedef char CampLaidNumbersAgree[(kProtocol == camplaid::kProtocol) ? 1 : -1];   /* T-1429 design b: a compile error here = camplaid.h and this file disagree */
 typedef char CageNumbersAgree[(kProtocol == cagerec::kProtocol) ? 1 : -1];   /* T-860: a compile error here = cagerec.h and this file disagree */
 typedef char BoxNumbersAgree[(MSG_BOX_REFUSE == (int)coopbrec::kMsgBoxRefuse && MSG_BOX_TAKEN == (int)coopbrec::kMsgBoxTaken && MSG_BOX_ASK == (int)coopbrec::kMsgBoxAsk && MSG_BOX_ASKED == (int)coopbrec::kMsgBoxAsked && kProtocol == coopbrec::kProtocol) ? 1 : -1];   /* a compile error here = boxrec.h and this file disagree */
@@ -467,10 +493,11 @@ std::map<long long, AreaRow> g_areas;   // key = y*64 + x
    teleport's freeze lasted 44 s in T2203) keeps listing, and holding, what its last unmarked report listed (coopstore::AreaListedNow). */
 std::map<int, double> g_areaReportAt;
 std::map<int, double> g_areaHeardAt;
+int AreaSlotHeardState(int slot, double now);   /* T-1547: defined beside AfPeerOfSlot - coopstore::AreaHolderHeardState for the slot now */
+double AreaSlotGrace(int slot);                 /* T-1547: defined beside AfPeerOfSlot - its silence grace now (coopstore::AreaSilenceGrace) */
 int AreaSlotReportingNow(int slot, double now)
 {
-    const std::map<int, double>::const_iterator h = g_areaHeardAt.find(slot);
-    return coopstore::AreaSlotHeard(h != g_areaHeardAt.end() ? 1 : 0, h != g_areaHeardAt.end() ? h->second : 0.0, now, kGraceSec);
+    return coopstore::AreaHeardCounts(AreaSlotHeardState(slot, now));   /* T-1547: a connected game whose latest report is marked loading is heard up to the limit */
 }
 int AreaRowListedBy(const AreaRow& r, int slot, double now)
 {
@@ -478,7 +505,7 @@ int AreaRowListedBy(const AreaRow& r, int slot, double now)
     const std::map<int, double>::const_iterator ls = r.lastSeen.find(slot);
     return coopstore::AreaListedNow(at != g_areaReportAt.end() ? 1 : 0, at != g_areaReportAt.end() ? at->second : 0.0,
                                     h != g_areaHeardAt.end() ? 1 : 0, h != g_areaHeardAt.end() ? h->second : 0.0,
-                                    ls != r.lastSeen.end() ? 1 : 0, ls != r.lastSeen.end() ? ls->second : 0.0, now, kGraceSec);
+                                    ls != r.lastSeen.end() ? 1 : 0, ls != r.lastSeen.end() ? ls->second : 0.0, now, AreaSlotGrace(slot));   /* T-1547 */
 }
 void AreaChargeSweep(double now, int reporter, const std::string& goneId, const std::string& event);   /* defined above OnAreas */
 void AfHeldTell(int x, int y, int slot, const char* why);   /* T-1429 re-check fold F1617 items 1 / 4: defined with the camp layer naming (AfLayerFor) */
@@ -697,6 +724,7 @@ long long g_areasRestored = 0, g_areasKeptOnRestore = 0, g_areasFileWriteFailed 
 long long g_chargeAssign = 0, g_chargePassDropped = 0, g_chargePassGone = 0, g_chargeReleased = 0, g_chargeReleasedDropped = 0, g_chargeSwitches = 0, g_chargeNoId = 0;   /* T-1285: AreaChargeSweep */
 long long g_areasLoadingIn = 0, g_areasLoadingSpells = 0;   /* decision 1556: AREAS reports taken with the loading mark / spells of them (a slot's first marked report after an unmarked one) */
 std::map<int, int> g_areasLoadingNow;   /* decision 1556: slot -> 1 while its latest report carried the loading mark (for the spell lines) */
+std::map<int, double> g_areasLoadingSince;   /* T-1547 review fold 2: slot -> when its loading mark FIRST appeared (the 0-to-1 change in OnAreas); its unmarked report or its disconnect erases it */
 long long g_pendingPosDroppedAtRestart = 0;     /* held position updates this process's PREDECESSOR was still holding when it died - see PendingPosCountFile below */
 
 std::string SlotsFile()      { return g_dir + "\\slots.txt"; }
@@ -1164,7 +1192,7 @@ void AreaChargeGameGone(ENetPeer* p, const std::string& event)
 {
     const std::string id = PeerIdOf(p);
     const int slot = SlotOf(p);
-    if (slot >= 0) { g_areaReportAt.erase(slot); g_areaHeardAt.erase(slot); g_areasLoadingNow.erase(slot); }
+    if (slot >= 0) { g_areaReportAt.erase(slot); g_areaHeardAt.erase(slot); g_areasLoadingNow.erase(slot); g_areasLoadingSince.erase(slot); }
     if (!id.empty()) AreaChargeSweep(NowSec(), -1, id, event);
 }
 /* JOIN_STAGE (55, up): {u32 LOADING | IN_WORLD} from an admitted game. */
@@ -1294,6 +1322,30 @@ void AreaChargeSweep(double now, int reporter, const std::string& goneId, const 
         if (goneEvent == 0 && restoredUnreported != 0 && notBack == 0 && here == 0)
             why = holder >= 0 ? "its restored holder is no longer 'not back' (its re-claim end mark without a report, or its slot-gone notice) and is not connected" : "its restored holder is a player slots.txt does not know";
         else if (goneEvent == 0 && restoredUnreported == 0 && held && heard == 0) why = "its reports stopped (silent > 10 s)";
+        if (goneEvent == 0 && restoredUnreported == 0 && held && holder >= 0)
+        {   /* T-1547 (F2376): a holder silent past the grace whose link is live and whose latest report is marked loading - kept up to the limit */
+            const int hs = AreaSlotHeardState(holder, now);
+            if (hs == coopstore::kHeardKeptLoading || hs == coopstore::kHeardLimitPassed)
+            {
+                const std::map<int, double>::const_iterator ha = g_areaHeardAt.find(holder);
+                const long long silentS = ha != g_areaHeardAt.end() ? (long long)(now - ha->second) : 0;
+                const std::map<int, double>::const_iterator ms = g_areasLoadingSince.find(holder);
+                const long long markS = ms != g_areasLoadingSince.end() ? (long long)(now - ms->second) : silentS;   /* review fold 2: the mark's age */
+                const std::string sl = "slot " + N((long long)holder);
+                char b[96]; _snprintf(b, 95, "%d,%d", x, y); b[95] = 0;
+                static swlogbudget::Gate s_qKept, s_qLimit;
+                if (hs == coopstore::kHeardKeptLoading)
+                    SW_RATELOG(s_qKept, "[AREAS] T-1547 kept", holder + 1, sl.c_str(), "[AREAS] T-1547: AREA " + std::string(b) + " " + sl + " kept: holder loading (connected) - silent "
+                               + N(silentS) + " s, its LOADING mark first seen " + N(markS) + " s ago; it keeps its areas until a report without the mark, its link closing, or "
+                               + N((long long)coopstore::kLoadingHoldLimitSec) + " s from its first marked report");
+                else
+                {
+                    why = "its reports stopped and the loading limit passed (> " + N((long long)coopstore::kLoadingHoldLimitSec) + " s since its first report with the LOADING mark)";
+                    SW_RATELOG(s_qLimit, "[AREAS] T-1547 limit", holder + 1, sl.c_str(), "[AREAS] T-1547: AREA " + std::string(b) + " " + sl + " loading limit passed - silent "
+                               + N(silentS) + " s, its LOADING mark first seen " + N(markS) + " s ago, although its link is live; its silence counts again (a frozen game holds no area for ever)");
+                }
+            }
+        }
         int w = coopstore::kChargeNone;
         int to = coopstore::AreaSweepDecide(held, holder, goneEvent, restoredUnreported, notBack, here, heard, (int)listers.size(), listers.empty() ? 0 : &listers[0],
                                             since.empty() ? 0 : &since[0], listerLoading.empty() ? 0 : &listerLoading[0], &w);
@@ -1410,12 +1462,14 @@ void OnAreas(ENetPeer* from, const std::vector<char>& payload)
         if (g_areasLoadingNow[slot] == 0)
         {
             g_areasLoadingNow[slot] = 1; ++g_areasLoadingSpells;
+            g_areasLoadingSince[slot] = now;   /* T-1547 review fold 2: the 90 s loading limit counts from here, not from each marked report */
             Log("[AREAS] slot " + N((long long)slot) + ": its report carries the LOADING mark (its engine is loading " + N((long long)n) + " area(s)) - no listing"
                 " and no holder changes on its reports until its first report without the mark (decision 1556)");
         }
     }
     else
     {
+        g_areasLoadingSince.erase(slot);   /* T-1547 review fold 2: the mark's end clears its start */
         if (g_areasLoadingNow[slot] != 0)
         {
             g_areasLoadingNow[slot] = 0;
@@ -2226,13 +2280,17 @@ void OnTownBar(ENetHost* host, ENetPeer* from, const std::vector<char>& payload)
     for (size_t p = 0; p < host->peerCount; ++p) { ENetPeer* q = &host->peers[p]; if (q->state == ENET_PEER_STATE_CONNECTED) SendMsg(q, MSG_TOWN_BAR, m); }
 }
 /* ONE TOWN VERSION PER PLACED TOWN (src/common/townverwire.h, TOWN_VER 87), kept in town_versions.txt for this world (it survives
-   every restart). Only the game running a town's area writes. THE REVISION RULE: a write is stored only when its revision is the
+   every restart). Only the game running a town's area writes (checked since protocol 183, T-1429 F2380 A: cooptv::TvJudgeWrite with
+   the area map's holder, OwedHolderOf - else REFUSED_NOT_HOLDER with the stored record). THE REVISION RULE: a write is stored only when its revision is the
    stored one + 1 (1 when nothing is stored); otherwise the writer is sent the stored record (REFUSED) and takes it. A file on disk
    that could not be read is never written over: every write is refused this session. A record is never removed. */
 std::map<std::string, cooptv::TownVer> g_townVers;
 int g_townVersLoadBad = 0;
 long long g_townVerStored = 0, g_townVerRefused = 0, g_townVerMalformed = 0, g_townVerWriteFailed = 0, g_townVerUnreadableRefused = 0;
 long long g_townVerNotAdmitted = 0, g_townVerForwarded = 0, g_townVerListsSent = 0;
+long long g_townVerNotHolder = 0;               /* T-1429 F2380 A: writes refused because the sender does not hold the town's area */
+swlogbudget::Gate g_townVerNotHolderGate;       /* its log line, per town (zeroed static data) */
+int OwedHolderOf(float x, float z);             /* the slot + 1 holding the area at (x, z), 0 = nobody - defined with OWED below */
 std::string TownVersFile() { return g_dir + "\\town_versions.txt"; }
 bool WriteTownVers()
 {
@@ -2279,7 +2337,27 @@ void OnTownVer(ENetHost* host, ENetPeer* from, const std::vector<char>& payload)
     std::map<std::string, cooptv::TownVer>::const_iterator ex = g_townVers.find(m.rec.key);
     const int have = ex != g_townVers.end() ? 1 : 0;
     cooptv::TownVer stored; if (have) stored = ex->second; else stored.key = m.rec.key;
-    if (g_townVersLoadBad || !cooptv::TvAccept(have, stored.rev, m.rec.rev))
+    /* T-1429 F2380 design A (protocol 183): only the game the area map names as the holder of the town's area writes - the town
+       clock record's holder test (zonerec::AreaRowHeld through OwedHolderOf) at the key's position; nobody holding refuses, as the
+       town clock does. A refusal for that reason is answered REFUSED_NOT_HOLDER with the stored record, which the writer takes. */
+    /* T-1429 review fold 3: the write carries no position but its key's whole-metre one, so the area is the key's through the area
+       map's own cell rule (OwedHolderOf -> poskey::SectorOf); the game asks its map about the same area (cooptv::TvKeySector). */
+    float tx = 0.0f, tz = 0.0f;
+    const int holder = cooptv::TvKeyPos(m.rec.key, &tx, &tz) ? OwedHolderOf(tx, tz) - 1 : -1;
+    const int verdict = cooptv::TvJudgeWrite(have, stored.rev, m.rec.rev, SlotOf(from), holder);
+    if (!g_townVersLoadBad && verdict == cooptv::kTvRefuseNotHolder)
+    {
+        ++g_townVerNotHolder;
+        std::vector<char> rb; if (cooptv::TvEncode(&rb, cooptv::kTvRefusedNotHolder, stored)) SendMsg(from, (unsigned char)MSG_TOWN_VER, rb);
+        unsigned int held = 0, spanMs = 0;   /* about 5 full lines a minute per town, refilling (logbudget.h), never a whole-run cap */
+        const bool full = swlogbudget::PassEx(&g_townVerNotHolderGate, swlogbudget::KeyOf(m.rec.key.c_str()), (unsigned int)(MonoUs() / 1000), &held, &spanMs, 0, m.rec.key.c_str());
+        if (held != 0) Log("TOWN_VER refused: not the holder '" + SanitizeForLog(m.rec.key) + "' - " + N((long long)held) + " more such line(s) not written in the last " + N((long long)(spanMs / 1000)) + " s");
+        if (full) Log("TOWN_VER refused: not the holder '" + SanitizeForLog(m.rec.key) + "' rev " + N((long long)m.rec.rev) + " from " + PeerName(from) + " slot " + N((long long)SlotOf(from))
+                      + " - the area map names " + (holder >= 0 ? "slot " + N((long long)holder) : std::string("nobody")) + "; the stored record (rev " + N((long long)stored.rev)
+                      + ") was sent back (townVerNotHolder " + N(g_townVerNotHolder) + ")");
+        return;
+    }
+    if (g_townVersLoadBad || verdict != cooptv::kTvTake)
     {
         if (g_townVersLoadBad) ++g_townVerUnreadableRefused; else ++g_townVerRefused;
         std::vector<char> rb; if (cooptv::TvEncode(&rb, cooptv::kTvRefused, stored)) SendMsg(from, (unsigned char)MSG_TOWN_VER, rb);
@@ -3445,6 +3523,124 @@ void CreatorHoldEndStep(ENetHost* host, const char* why)
     if (g_wrelOpSeeded != 0) WorldRelReleaseHeld(host, "the operator's walk is complete", false);
     else if (!WorldRelOperatorLinked()) WorldRelReleaseHeld(host, "the operator's game is no longer linked", true);   /* S2-62 fallback */
 }
+/* T-1429 s14 (owner 1846 a, 2026-11-21): THE DIALOGUE LOCK TABLE - one row per (NPC handle, conversation id, 0/1), newest change wins
+   (src/common/dlglockwire.h). dlglocks.txt beside world_relations.txt; every row to a game in its opening push (ROWS); a game's
+   CHANGE is answered to it (ECHO) and sent to every other admitted game; a CHANGE_IF (a change a game kept while its link was down)
+   is taken only while the row still holds the value it changed from or is absent (dlglk::MergeIf) - else its sender is answered
+   REFUSED with the table's row - and a taken one goes on as CHANGE; a SEED (a game's own save's rows) is taken first-writer and
+   the rows taken are sent to the other games as SEED. No operator hold (worldrelwire.h S2-62): a lock row is one NPC's history. */
+dlglk::Table g_dlk;
+int g_dlkLoadDeferred = 0, g_dlkDirty = 0;
+long long g_dlkIn = 0, g_dlkTaken = 0, g_dlkSame = 0, g_dlkRefused = 0, g_dlkIfRefused = 0, g_dlkMalformed = 0, g_dlkNotAdmitted = 0, g_dlkEchoed = 0,
+          g_dlkPushed = 0, g_dlkWrites = 0, g_dlkWriteFailed = 0, g_dlkLines = 0, g_dlkLastReported = -1;
+std::string DlgLockFile() { return g_dir + "\\dlglocks.txt"; }
+bool WriteDlgLocks()
+{
+    if (g_dlkLoadDeferred) return false;   /* on disk and unreadable at start: rewriting it from memory would erase its rows */
+    const std::string tmp = DlgLockFile() + ".tmp";
+    { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
+      for (dlglk::Table::const_iterator it = g_dlk.begin(); it != g_dlk.end(); ++it)
+      { std::string a, b; if (dlglk::SplitKey(it->first, &a, &b)) f << dlglk::Line(a, b, it->second); }
+      if (!f) return false; }
+    return U8MoveFileEx(tmp.c_str(), DlgLockFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+void LoadDlgLocks()
+{
+    g_dlkDirty = 0;
+    const FileProbe rp = ProbeFile(DlgLockFile());
+    if (rp.kind == coopstore::kFileUnreadable)
+    {
+        g_dlkLoadDeferred = 1;
+        Log("dlglock: dlglocks.txt is ON DISK (" + N(rp.attrLen) + " bytes) and could NOT BE READ (error " + N((long long)rp.err)
+            + ") - it is NOT rewritten this session; rows taken are kept in memory and sent only");
+        return;
+    }
+    g_dlkLoadDeferred = 0;
+    if (rp.kind != coopstore::kFileReadable) { Log("dlglock: no dlglocks.txt yet - the first game into this world offers its save's dialogue locks"); return; }
+    std::istringstream f(TextOf(rp));
+    std::string line; long long bad = 0;
+    while (std::getline(f, line)) { if (line.empty() || line == "\r") continue; if (dlglk::ParseLine(line, &g_dlk) == 0) ++bad; }
+    Log("dlglock: " + N((long long)g_dlk.size()) + " dialogue lock rows loaded from dlglocks.txt (" + N(bad) + " unusable lines)");
+}
+/* rows to one game (to != 0) or to every admitted game but `except` */
+void SendDlgLockRows(ENetHost* host, ENetPeer* to, const std::vector<dlglk::WireRow>& rows, int kind, ENetPeer* except)
+{
+    std::vector<std::vector<char> > msgs;
+    if (rows.empty()) return;
+    if (!dlglk::EncodeChunks(&msgs, kind, rows)) { Log("dlglock: " + N((long long)rows.size()) + " rows did not encode - not sent"); return; }
+    for (size_t m = 0; m < msgs.size(); ++m)
+    {
+        if (to != 0) SendMsg(to, MSG_DLG_LOCK, msgs[m]);
+        else if (host != 0) for (size_t p = 0; p < host->peerCount; ++p) { ENetPeer* q = &host->peers[p]; if (q != except && q->state == ENET_PEER_STATE_CONNECTED && g_peerId.count(q) != 0) SendMsg(q, MSG_DLG_LOCK, msgs[m]); }
+    }
+}
+/* every row to one game, inside the opening push (after the world-vs-world rows) */
+void SendDlgLockPush(ENetPeer* to)
+{
+    std::vector<dlglk::WireRow> all;
+    for (dlglk::Table::const_iterator it = g_dlk.begin(); it != g_dlk.end(); ++it)
+    { dlglk::WireRow w; if (!dlglk::SplitKey(it->first, &w.npc, &w.conv)) continue; w.val = it->second; all.push_back(w); }
+    if (all.empty()) return;
+    SendDlgLockRows(0, to, all, dlglk::kRows, 0);
+    g_dlkPushed += (long long)all.size();
+    Log("dlglock: pushed " + N((long long)all.size()) + " dialogue lock rows to " + PeerName(to));
+}
+void OnDlgLock(ENetHost* host, ENetPeer* from, const std::vector<char>& payload)
+{
+    if (g_peerId.count(from) == 0) { ++g_dlkNotAdmitted; return; }   /* a lobby connection has no world yet */
+    int kind = 0; std::vector<dlglk::WireRow> in;
+    if (dlglk::Decode(payload.empty() ? 0 : &payload[0], payload.size(), &kind, &in) == 0 || (kind != dlglk::kSeed && kind != dlglk::kChange && kind != dlglk::kChangeIf))
+    { ++g_dlkMalformed; Log("malformed DLG_LOCK from " + PeerName(from) + " - ignored"); return; }
+    std::vector<dlglk::WireRow> taken, echo, refusedIf;
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        ++g_dlkIn;
+        const int r = (kind == dlglk::kChangeIf) ? dlglk::MergeIf(&g_dlk, in[i].npc, in[i].conv, in[i].val, in[i].from) : dlglk::Merge(&g_dlk, in[i].npc, in[i].conv, in[i].val, kind);
+        if (kind == dlglk::kChange || kind == dlglk::kChangeIf)   /* every CHANGE / CHANGE_IF row is answered to its sender - the table's row after the merge */
+        {
+            dlglk::WireRow e = in[i];
+            dlglk::Table::const_iterator h = g_dlk.find(dlglk::Key(in[i].npc, in[i].conv));
+            if (h != g_dlk.end()) e.val = h->second;
+            if (r == -2) refusedIf.push_back(e); else echo.push_back(e);
+        }
+        if (r == -2)
+        {   /* a kept change made before the row another game wrote since: the table keeps its row */
+            ++g_dlkIfRefused;
+            if (g_dlkLines < 40) { ++g_dlkLines; Log("DLG_LOCK change-if " + SanitizeForLog(in[i].npc) + " " + SanitizeForLog(in[i].conv) + "=" + N((long long)in[i].val) + " from " + PeerName(from) + " REFUSED (the row changed since)"); }
+            continue;
+        }
+        if (r < 0) { ++g_dlkRefused; continue; }
+        if (r == 0) { ++g_dlkSame; continue; }
+        ++g_dlkTaken; taken.push_back(in[i]);
+        if (g_dlkLines < 40)
+        {
+            ++g_dlkLines;
+            Log(std::string("DLG_LOCK ") + (kind == dlglk::kChange ? "change " : (kind == dlglk::kChangeIf ? "change-if " : "seed ")) + SanitizeForLog(in[i].npc) + " " + SanitizeForLog(in[i].conv) + "="
+                + N((long long)in[i].val) + " from " + PeerName(from) + " (rows=" + N((long long)g_dlk.size()) + ")");
+        }
+    }
+    if (!taken.empty()) g_dlkDirty = 1;
+    if (!echo.empty()) { SendDlgLockRows(host, from, echo, dlglk::kEcho, 0); g_dlkEchoed += (long long)echo.size(); }
+    if (!refusedIf.empty()) SendDlgLockRows(host, from, refusedIf, dlglk::kRefused, 0);
+    SendDlgLockRows(host, 0, taken, kind == dlglk::kChangeIf ? dlglk::kChange : kind, from);
+}
+/* the 1 Hz tick: the file when a row changed; the counters once a minute when they moved */
+void DlgLockFlushTick()
+{
+    if (g_dlkDirty)
+    {
+        if (WriteDlgLocks()) { ++g_dlkWrites; g_dlkDirty = 0; }
+        else { ++g_dlkWriteFailed; if (g_dlkLoadDeferred) g_dlkDirty = 0; }
+    }
+    static int s = 0;
+    if (++s < 60) return;
+    s = 0;
+    if (g_dlkIn == g_dlkLastReported) return;
+    g_dlkLastReported = g_dlkIn;
+    Log("dlglock: REPORT rows=" + N((long long)g_dlk.size()) + " in=" + N(g_dlkIn) + " taken=" + N(g_dlkTaken) + " same=" + N(g_dlkSame) + " refused=" + N(g_dlkRefused) + " ifRefused=" + N(g_dlkIfRefused)
+        + " malformed=" + N(g_dlkMalformed) + " notAdmitted=" + N(g_dlkNotAdmitted) + " echoed=" + N(g_dlkEchoed) + " pushed=" + N(g_dlkPushed)
+        + " writes=" + N(g_dlkWrites) + " writeFailed=" + N(g_dlkWriteFailed));
+}
 void OnWorldRel(ENetHost* host, ENetPeer* from, const std::vector<char>& payload)
 {
     if (g_peerId.count(from) == 0) { ++g_wrelNotAdmitted; return; }   /* a lobby connection has no world yet */
@@ -3918,6 +4114,7 @@ void LoadOptions()
         if (g_options.find("basepolicy") == g_options.end()) g_options["basepolicy"] = "shared";
         if (g_options.find("timemode") == g_options.end()) g_options["timemode"] = coopclock::TimeModeWire(coopclock::kTimeModeAbsent);   /* T-1423 */
         if (g_options.find(coopclock::kMenusPauseKey) == g_options.end()) g_options[coopclock::kMenusPauseKey] = coopclock::MenusPauseWire(coopclock::kMenusPauseAbsent);   /* T-1392 (owner 1724 a) */
+        if (g_options.find(coopclock::kLoadPauseKey) == g_options.end()) g_options[coopclock::kLoadPauseKey] = coopclock::LoadPauseWire(coopclock::kLoadPauseAbsent);   /* T-1550 (owner 1989) */
         Log(std::string("options: ") + (fromOld ? "options.txt (this world has no rules.txt yet)" : "rules.txt") + " is ON DISK (" + N(probe.attrLen)
             + " bytes) and could NOT BE READ (error " + N((long long)probe.err) + "). This session runs on basepolicy=" + g_options["basepolicy"]
             + " timemode=" + g_options["timemode"]
@@ -3938,6 +4135,9 @@ void LoadOptions()
        wins included), so the file states it and every game's map holds it */
     if (g_options.find(coopclock::kMenusPauseKey) == g_options.end())
     { g_options[coopclock::kMenusPauseKey] = coopclock::MenusPauseWire(coopclock::kMenusPauseAbsent); add.insert(coopclock::kMenusPauseKey); }
+    /* T-1550: LOADING AREAS written the same way, at coopclock::kLoadPauseAbsent (owner 1989: Keep running for every world with no saved value) */
+    if (g_options.find(coopclock::kLoadPauseKey) == g_options.end())
+    { g_options[coopclock::kLoadPauseKey] = coopclock::LoadPauseWire(coopclock::kLoadPauseAbsent); add.insert(coopclock::kLoadPauseKey); }
     if (fromOld || rulesGone || !add.empty())
     {
         std::string why;
@@ -4129,12 +4329,14 @@ void OptionsDeferredRetry(ENetHost* host)
     if (merged.find("basepolicy") == merged.end()) only.insert("basepolicy");
     if (merged.find("timemode") == merged.end()) only.insert("timemode");
     if (merged.find(coopclock::kMenusPauseKey) == merged.end()) only.insert(coopclock::kMenusPauseKey);   /* T-1392 */
+    if (merged.find(coopclock::kLoadPauseKey) == merged.end()) only.insert(coopclock::kLoadPauseKey);   /* T-1550 */
     /* the held changes on the file's rows (a race row removed while the load was deferred is taken out), then the race rows past
        the most a world holds trimmed - kapi::MergeHeldChanges (T-1157 review fold: the pure step the offline suite tests) */
     if (kapi::MergeHeldChanges(&merged, g_optionsDeferredChanges) > 0) Log("options: race rows past the most a world holds were dropped from the merged map");
     if (merged.find("basepolicy") == merged.end()) merged["basepolicy"] = "shared";
     if (merged.find("timemode") == merged.end()) merged["timemode"] = coopclock::TimeModeWire(coopclock::kTimeModeAbsent);   /* T-1423 */
     if (merged.find(coopclock::kMenusPauseKey) == merged.end()) merged[coopclock::kMenusPauseKey] = coopclock::MenusPauseWire(coopclock::kMenusPauseAbsent);   /* T-1392 (owner 1724 a) */
+    if (merged.find(coopclock::kLoadPauseKey) == merged.end()) merged[coopclock::kLoadPauseKey] = coopclock::LoadPauseWire(coopclock::kLoadPauseAbsent);   /* T-1550 (owner 1989) */
     g_optionsLoadDeferred = 0;
     std::string why;
     if (!WriteOptionsMap(merged, &why, (fromOld || rulesGone) ? 0 : &only))
@@ -4211,6 +4413,13 @@ long long g_clockRestingTicks = 0;       // 1 Hz ticks spent resting - the clock
 std::map<ENetPeer*, float> g_votes;   // each connected game's LATEST speed setting; absent = has not voted yet
 std::map<ENetPeer*, long long> g_voteSeq;   // when each game's latest setting came (larger = later), kept only when that setting was pressed as an admin: Admin only reads the latest admin's
 long long g_voteSeqNext = 0;
+/* T-1499 LATEST CHOICE WINS (owner 1910 / 1928 a / 1929 a): the world's ONE stored speed - the speed last chosen by a player and the
+   speed before the last pause. Replaced by every accepted press under the mode; NOT dropped when its chooser leaves or withdraws (unlike
+   g_votes). Seeded from the world's speed when the world enters the mode (LatestSyncMode) - at a world-server start that is the speed
+   clock.txt restored (a paused world restarts at 1x, as clock.txt's own rule reads a stored 0). */
+coopclock::LatestSpeed g_latest = { 1.0f, 1.0f };
+int g_latestModeSeen = -1;   /* the mode byte LatestSyncMode last saw; -1 = none yet */
+long long g_latestPresses = 0, g_latestChanges = 0, g_latestResumeRefused = 0, g_latestSeeds = 0;   /* speedLatest[...] on the SPEEDVOTE lines */
 
 // ---------------------- P7j / E40 fold - THE SEED WINDOW, AND WHY THERE IS ONE ----------------------
 // read-e40 2c is the whole reason this exists: a clock set BACKWARD parks every stamped deadline in a world -
@@ -4316,6 +4525,20 @@ const size_t kWeatherRegionsMax = 4096;   // a bound on distinct names one autho
 std::string ClockFile() { return g_dir + "\\clock.txt"; }
 std::string TimeMode() { std::map<std::string, std::string>::const_iterator it = g_options.find("timemode"); return it == g_options.end() ? std::string(coopclock::TimeModeWire(coopclock::kTimeModeAbsent)) : it->second; }   /* T-1423 */
 unsigned char TimeModeByte() { const int m = coopclock::TimeModeOfWire(TimeMode().c_str()); return m < 0 ? (unsigned char)coopclock::kTimeModeAbsent : (unsigned char)m; }
+/* T-1499: the world entering Latest choice wins (a rule change, or this process starting in it) seeds the stored speed from the speed
+   the world runs at now. One place, read before every decision that uses the stored value, so no rule-change road can miss it. */
+void LatestSyncMode()
+{
+    const int m = (int)TimeModeByte();
+    if (m == coopclock::kTimeModeLatest && g_latestModeSeen != coopclock::kTimeModeLatest)
+    {
+        coopclock::LatestSpeedSeed(&g_latest, g_clockSpeed);
+        ++g_latestSeeds;
+        Log("clock: GAME SPEED CONTROL is Latest choice wins - the world's stored speed starts at " + F1(g_latest.speed) + "x (the world's speed now; "
+            + (g_latestModeSeen < 0 ? std::string("this world server started in the mode") : std::string("the mode was just chosen")) + "), resume speed " + F1(g_latest.beforePause) + "x");
+    }
+    g_latestModeSeen = m;
+}
 std::string F3(double v) { char b[64]; sprintf(b, "%.3f", v); return b; }
 // THE EFFECTIVE SPEED - the world's GAME SPEED CONTROL (`timemode`), and nothing else decides the pace. Only the games IN THE
 // WORLD have a say (a game connected but at the title screen or loading has none):
@@ -4323,6 +4546,7 @@ std::string F3(double v) { char b[64]; sprintf(b, "%.3f", v); return b; }
 //   consensus (Slowest wins)      - the MINIMUM over their votes, pause included; a game that has never voted is not counted.
 //   vote      (Everyone agrees)   - the speed they all voted for, a pause being one (a game that never voted is at 1x), else 1x.
 //   locked    (Normal speed only) - 1x; nobody can pause.
+//   latest    (Latest choice wins) - the world's one stored speed (g_latest), replaced by every accepted press (T-1499).
 float EffectiveSpeed()
 {
     /* The decision is coopclock::WorldSpeedFor (src/common/clockmath.cpp), which reads no global and is swept by the offline
@@ -4343,7 +4567,8 @@ float EffectiveSpeed()
     std::map<void*, long long> seq;
     for (std::map<ENetPeer*, long long>::const_iterator it = g_voteSeq.begin(); it != g_voteSeq.end(); ++it)
         seq[(void*)it->first] = it->second;
-    return coopclock::WorldSpeedFor((int)TimeModeByte(), inWorld, admins, votes, seq, g_clockLastRealSpeed);
+    LatestSyncMode();   /* T-1499 */
+    return coopclock::WorldSpeedFor((int)TimeModeByte(), inWorld, admins, votes, seq, g_clockLastRealSpeed, g_latest.speed);
 }
 // clock.txt, in the uniques.txt / options.txt shape (`v1<TAB>...`, rewritten whole through a temp file and a
 // MoveFileEx rename). THE MODE FIELD IS WRITTEN FOR A READER AND IGNORED ON LOAD: options.txt is the one
@@ -4738,18 +4963,59 @@ void OnSpeedVote(ENetHost* host, ENetPeer* from, const std::vector<char>& payloa
         ClockTick(host);
         return;
     }
-    if (!coopclock::ClockSpeedIsValid(v)) { ++g_voteRefused; Log("SPEEDVOTE " + F1(v) + " REFUSED from " + PeerName(from) + " - a speed is 0 (paused) or a pace above 0 up to " + F1(coopclock::kClockSpeedMax)); return; }   /* P7u: the shared predicate, one place instead of four */
+    LatestSyncMode();   /* T-1499 */
+    const int latestMode = (int)TimeModeByte() == coopclock::kTimeModeLatest ? 1 : 0;
+    if (v == coopclock::kSpeedVoteResume)
+    {
+        /* T-1499 (owner 1929 a): a game sends RESUME only under Latest choice wins; one that arrives under another mode (the rule changed
+           while it was on its way) is refused - the player's next unpause sends their own speed, as that mode expects */
+        if (!latestMode) { ++g_voteRefused; ++g_latestResumeRefused; Log("SPEEDVOTE resume REFUSED from " + PeerName(from) + " (slot " + N(SlotOf(from)) + ") - timemode " + TimeMode() + " is not Latest choice wins"); return; }
+    }
+    else if (!coopclock::ClockSpeedIsValid(v)) { ++g_voteRefused; Log("SPEEDVOTE " + F1(v) + " REFUSED from " + PeerName(from) + " - a speed is 0 (paused) or a pace above 0 up to " + F1(coopclock::kClockSpeedMax)); return; }   /* P7u: the shared predicate, one place instead of four */
     ++g_voteMsgs;
     const float was = g_clockSpeed;
+    /* T-1499 Latest choice wins: the press replaces the world's one stored speed (a RESUME gives back the speed before the pause) */
+    float latestOld = g_latest.speed;
+    const int latestKind = latestMode ? coopclock::LatestSpeedPress(&g_latest, v, &latestOld) : coopclock::kSpeedChangeNone;
+    if (v == coopclock::kSpeedVoteResume) v = g_latest.speed;   /* this game's own choice is now the speed it resumed to */
     g_votes[from] = v;   /* every game's current choice: Slowest wins and Everyone agrees read it */
     /* Admin only reads only a choice made while an admin. voteSeq is kept for a press made as an admin and removed by a press
        made as a non-admin, so a press from before a login never becomes the world's speed at the login. */
     if (PeerAdminNow(from, false)) g_voteSeq[from] = ++g_voteSeqNext;
     else g_voteSeq.erase(from);
-    Log("SPEEDVOTE " + F1(v) + " from " + PeerName(from) + " (slot " + N(SlotOf(from)) + ", timemode " + TimeMode() + ", admin=" + (PeerAdminNow(from, false) ? "1" : "0") + ")");
     /* Applied and broadcast NOW rather than on the next second. A pause the player has to wait a second for
        reads as a dropped keypress, and the tick is idempotent - it advances by the real time that has actually
        elapsed, which is a fraction of a second here. */
+    if (latestMode)
+    {
+        ++g_latestPresses;
+        const int changed = (latestKind == coopclock::kSpeedChangePaused || latestKind == coopclock::kSpeedChangeUnpaused || latestKind == coopclock::kSpeedChangeSet) ? 1 : 0;
+        if (changed) ++g_latestChanges;
+        ClockTick(host);   /* the world's new speed goes out in the CLOCK first, then who changed it */
+        int sent = 0;
+        if (changed)
+        {
+            /* T-1499 (owner 1930 a): every game IN THE WORLD is told who changed it - the presser too; each shows one line under this mode.
+               Review fold 2: the games in the world only (the test EffectiveSpeed uses) - a game at the title screen has nothing to show it in. */
+            char b[9];
+            coopclock::SpeedChangedEncode(b, (unsigned int)SlotOf(from), latestKind, g_latest.speed);
+            const std::vector<char> m(b, b + 9);
+            for (size_t i = 0; i < host->peerCount; ++i)
+            {
+                ENetPeer* p = &host->peers[i];
+                if (p->state != ENET_PEER_STATE_CONNECTED || g_peerId.count(p) == 0 || StageOf(p) != (int)coopjoin::kStageInWorld) continue;
+                if (SendMsg(p, (unsigned char)MSG_SPEED_CHANGED, m)) ++sent;
+            }
+        }
+        /* review fold 5: ONE line per press under this mode - who, kind, old -> new, and how many games were told */
+        Log("SPEEDVOTE latest: " + PeerName(from) + " (slot " + N(SlotOf(from)) + ", admin=" + (PeerAdminNow(from, false) ? "1" : "0") + ") " + coopclock::SpeedChangeKindName(latestKind) + " "
+            + F1(latestOld) + "x -> " + F1(g_latest.speed) + "x (resume speed " + F1(g_latest.beforePause) + "x)"
+            + (changed ? " - SPEED_CHANGED to " + N((long long)sent) + " game(s) in the world" : std::string(" - no change, nobody told"))
+            + " speedLatest[presses,changes,resumeRefused,seeds]=" + N(g_latestPresses) + "," + N(g_latestChanges) + "," + N(g_latestResumeRefused) + "," + N(g_latestSeeds));
+        (void)was;
+        return;
+    }
+    Log("SPEEDVOTE " + F1(v) + " from " + PeerName(from) + " (slot " + N(SlotOf(from)) + ", timemode " + TimeMode() + ", admin=" + (PeerAdminNow(from, false) ? "1" : "0") + ")");
     ClockTick(host);
     (void)was;
 }
@@ -5996,8 +6262,35 @@ void LogStoreCounters()
    deferred one, none of which has a fallback of any kind - so the number it printed as "the net's reach"
    was measured at four when exactly one of those four had a <id>.platoon.prev. What the net reaches is now
    COUNTED during the walk, one probe per record, and the two kinds of record are stated apart. */
+/* T-1488 (log only): a record stamp as a day (UTC) when it reads as Unix seconds of 2020-2100, else the number as it is */
+std::string StampDayText(long long at)
+{
+    if (at < 1577836800LL || at > 4102444800LL) return N(at);
+    const time_t t = (time_t)at; struct tm g;
+    if (gmtime_s(&g, &t) != 0) return N(at);
+    char b[16]; sprintf(b, "%04d-%02d-%02d", g.tm_year + 1900, g.tm_mon + 1, g.tm_mday);
+    return b;
+}
 void LogIndexCoverage()
 {
+    {   /* T-1488 (log only): what the folder held at this start - its records, the highest world number and the newest and oldest
+           record stamps (the records' writtenAt, read from the index already in memory); the first 5 a process */
+        static int s_folderLines = 0;
+        if (s_folderLines < 5)
+        {
+            ++s_folderLines;
+            long long newest = 0, oldest = 0; bool any = false;
+            for (std::map<std::string, Record>::const_iterator it = g_records.begin(); it != g_records.end(); ++it)
+            {
+                if (it->second.writtenAt <= 0) continue;
+                if (!any || it->second.writtenAt > newest) newest = it->second.writtenAt;
+                if (!any || it->second.writtenAt < oldest) oldest = it->second.writtenAt;
+                any = true;
+            }
+            Log("store: folder records=" + N((long long)g_records.size()) + " highSeq=" + N((long long)WorldSeqHighNow())
+                + " newest written " + (any ? StampDayText(newest) : std::string("-")) + " oldest " + (any ? StampDayText(oldest) : std::string("-")));
+        }
+    }
     Log("store: THE PREVIOUS-VERSION NET NOW COVERS BOTH KINDS OF RECORD, and here is how far. "
         + N(g_indexPositionOnly) + " of " + N(g_indexLoaded) + " indexed records carry a place in the world"
         " and no people; each of those keeps a fallback INDEX LINE (<id>.meta.prev), which is the only thing"
@@ -6725,6 +7018,8 @@ void DupReportRun()
             if (_strnicmp(name.c_str(), "shop.", 5) == 0) continue;   /* a shop record holds a shop's restock state, not a squad */
             if (_strnicmp(name.c_str(), "door.", 5) == 0) continue;   /* a door record holds a world door's state, not a squad */
             if (_strnicmp(name.c_str(), "towntime.", 9) == 0) continue;   /* T-4: a town clock record holds a town's rebuild clock, not a squad */
+            if (_strnicmp(name.c_str(), "raidroll.", 9) == 0) continue;   /* (kept) */
+            if (_strnicmp(name.c_str(), "raidcamp.", 9) == 0) continue;   /* T-1555: a raid campaign record holds one campaign, not a squad */   /* T-1497 fix 2: a raid roller record holds a roll timer and stamps, not a squad */
             const FileProbe p = ProbeFile(g_dir + "\\" + name);
             if (p.kind == coopstore::kFileAbsent) continue;   /* removed between the listing and the read */
             dupsquad::Report r;
@@ -8545,6 +8840,7 @@ void LoadMoney();   /* T-810: defined with the money ledger below */
 void LoadTrades();   /* T-1167 piece 3: defined with the trade book below */
 void LoadOwed();   /* T-581: defined with the owed rows below */
 void LoadOwedCompanions();   /* T-798 (d): owed_done.txt and owed_meta.txt, defined with the owed rows below */
+void OwedLivedNote(const Record& r);   /* T-1367: a stored record's 'people lived here' mark (owed_lived.txt), defined with the owed rows below */
 /* RECORD FILES UNDER THEIR EARLIER NAMES, MOVED TO THE NAMES coopwq::FileName GIVES - at the start, before the index is read, so
    every reader after it (the index walks, ProbeRecord, FileOf / MetaOf, the writer) finds a record's files under its one name.
    Only an id holding a byte from 0x80 up has two names (an English id's name never changed), and a stem is read only when it
@@ -8648,6 +8944,7 @@ void LoadIndex()
     LoadOwed();   /* T-581: owed_people.txt */
     LoadOwedCompanions();   /* T-798 (d): the filled buildings and the rows' retry counts */
     LoadWorldRel();   /* par24: world_relations.txt */
+    LoadDlgLocks();   /* T-1429 s14: dlglocks.txt */
     LoadTeams();   /* T-546: teams.txt */
     LoadFallen();   /* T-556: fallen.txt */
     LoadMoney();   /* T-810: money.txt */
@@ -9384,6 +9681,24 @@ void BoxKindChangeNote(const std::string& id, const std::string& fromName, int w
         + " taken - a box no player owns, its kind each game's label (boxKindChanged=" + N(g_boxKindChanged) + "; logged once per record, the first "
         + N((long long)kBoxKindSayCap) + " records)");
 }
+/* an ACCEPTED box record write (queued for the disk): the generation taken over the stored one, the writer's and owner's slots and the
+   record's size - each record's first 5 in full, then counted (boxTakenQuiet); at most 4096 records named */
+std::map<std::string, int> g_boxTakenSaid;
+long long g_boxTakenQuiet = 0;
+void BoxTakenSay(const std::string& fromName, const std::string& id, const coopbrec::BoxHeader& bh, unsigned int storedGen, size_t bytes)
+{
+    std::map<std::string, int>::iterator s = g_boxTakenSaid.find(id);
+    if (s == g_boxTakenSaid.end())
+    {
+        if (g_boxTakenSaid.size() >= 4096) { ++g_boxTakenQuiet; return; }
+        s = g_boxTakenSaid.insert(std::make_pair(id, 0)).first;
+    }
+    if (s->second >= 5) { ++g_boxTakenQuiet; return; }
+    ++s->second;
+    Log("BOX " + SanitizeForLog(id) + " from " + fromName + " ACCEPTED gen " + N((long long)storedGen) + " -> " + N((long long)bh.generation) + " writer=slot "
+        + N((long long)bh.writerSlot) + " owner=slot " + N((long long)bh.ownerSlot) + " bytes=" + N((long long)bytes) + " (boxTaken=" + N(g_boxTaken)
+        + "; each record's first 5 logged, then counted: boxTakenQuiet=" + N(g_boxTakenQuiet) + ")");
+}
 /* the writer is told why (while it is still that connection), and the refusal is logged once a minute per id */
 void BoxRefuse(ENetPeer* from, unsigned connect, const std::string& fromName, const std::string& id, int why, unsigned int storedGen, unsigned int sentGen)
 {
@@ -9709,6 +10024,133 @@ void TownTimeRefuse(ENetPeer* from, unsigned connect, const std::string& fromNam
     Log("TOWNTIME " + SanitizeForLog(id) + " from " + fromName + " REFUSED - " + coopbrec::BoxRefuseWhy(why) + " (stored generation " + N((long long)storedGen)
         + ", sent " + N((long long)sentGen) + "; logged once a minute per record: ttTaken=" + N(g_ttTaken) + " ttRefused=" + N(g_ttRefused)
         + " ttRefuseQuiet=" + N(g_ttRefuseQuiet) + " ttRepeat=" + N(g_ttRepeat) + " ttStoredSent=" + N(g_ttStoredSent) + ")");
+}
+/* T-1497 fix 2 (F2212): RAID ROLLER RECORDS (src/common/raidrollrec.h): the stand-in raid roller's timer and repeat stamps for one
+   (raiding faction, offline owner), id raidroll.<owner slot>.<faction sid>. Taken only from a game whose player is on the owner's
+   team in this process's team table (teams.txt, g_team) and is not the owner, naming that game as its writer, with a generation
+   above the stored one (the very same bytes at the stored generation are a repeat, nothing is written). Never removed by a game. A
+   refused write is answered with BOX_REFUSE; one refused as older or at the stored generation is also answered with the stored
+   record. Logged once a minute per id. */
+std::map<std::string, unsigned int> g_rrGen;                /* id -> the stored record's generation (read from its file after a restart) */
+std::map<std::string, double> g_rrRefuseLogAt;              /* id -> when its last refusal was logged */
+long long g_rrTaken = 0, g_rrRefused = 0, g_rrRefuseQuiet = 0, g_rrRepeat = 0, g_rrStoredSent = 0;
+int RaidRollSenderOnOwnerTeam(int sender, int owner);   /* below, beside the team table: 1 = both slots' profiles are in one team */
+unsigned int RaidRollStoredGen(const std::string& id, bool* locked = 0)
+{
+    if (locked != 0) *locked = false;
+    std::map<std::string, unsigned int>::const_iterator c = g_rrGen.find(id);
+    if (c != g_rrGen.end()) return c->second;
+    unsigned int gen = 0;
+    std::vector<char> b;
+    {
+        std::ifstream f(U8W(FileOf(id).c_str()).c_str(), std::ios::binary);
+        if (RecFileHeldNow(FileOf(id), f.is_open(), "RAIDROLL " + SanitizeForLog(id), kRecHeldKeep)) { if (locked != 0) *locked = true; return 0u; }
+        if (f)
+        {
+            std::vector<char> buf(raidrollrec::kRrMaxBytes);
+            f.read(&buf[0], (std::streamsize)buf.size());
+            const std::streamsize got = f.gcount();
+            if (got > 0) b.assign(buf.begin(), buf.begin() + (size_t)got);
+        }
+    }
+    raidrollrec::RaidRollRec r;
+    if (!b.empty() && raidrollrec::DecodeRaidRollRec(&b[0], b.size(), &r) == raidrollrec::kRrOk) gen = r.generation;
+    else Log("RAIDROLL " + SanitizeForLog(id) + ": the stored record could not be read from " + FileOf(id) + " - its generation is taken as 0");
+    g_rrGen[id] = gen;
+    return gen;
+}
+void RaidRollLanded(const std::string& id, const std::vector<char>& bytes)
+{
+    if (!raidrollrec::IsRaidRollId(id)) return;
+    raidrollrec::RaidRollRec r;
+    if (!bytes.empty() && raidrollrec::DecodeRaidRollRec(&bytes[0], bytes.size(), &r) == raidrollrec::kRrOk) g_rrGen[id] = r.generation;
+    else g_rrGen.erase(id);
+}
+/* the writer is told why (while it is still that connection), and the refusal is logged once a minute per id */
+void RaidRollRefuse(ENetPeer* from, unsigned connect, const std::string& fromName, const std::string& id, int why, unsigned int storedGen, unsigned int sentGen)
+{
+    ++g_rrRefused;
+    if (from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect)
+        SendMsg(from, (unsigned char)MSG_BOX_REFUSE, coopbrec::EncodeBoxRefuse(id, why, storedGen, sentGen));
+    const double now = NowSec();
+    std::map<std::string, double>::iterator l = g_rrRefuseLogAt.find(id);
+    if (l != g_rrRefuseLogAt.end() && now - l->second < 60.0) { ++g_rrRefuseQuiet; return; }
+    g_rrRefuseLogAt[id] = now;
+    Log("RAIDROLL " + SanitizeForLog(id) + " from " + fromName + " REFUSED - " + coopbrec::BoxRefuseWhy(why) + " (stored generation " + N((long long)storedGen)
+        + ", sent " + N((long long)sentGen) + "; logged once a minute per record: rrTaken=" + N(g_rrTaken) + " rrRefused=" + N(g_rrRefused)
+        + " rrRefuseQuiet=" + N(g_rrRefuseQuiet) + " rrRepeat=" + N(g_rrRepeat) + " rrStoredSent=" + N(g_rrStoredSent) + ")");
+}
+/* T-1555 (F2386 design A): RAID CAMPAIGN RECORDS (src/common/raidcamprec.h), id raidcamp.<starter>.<serial>.<start hour>.<faction sid>:
+   one record per raid campaign, written by its starting game at each change. The rule (RaidCampJudgeWrite): the first write only from
+   the starter, and a live one only while no other live record holds the same (faction, target base) - THE CLAIM; later writes only
+   from the stored writer (no hand-over: an absent starter's raid stays live and resumes at its load - except a stand-in record, which
+   its target base's owner may close while the starter's game is not connected); a rising generation; an over
+   record is final; never removed by a game. A refusal is answered with BOX_REFUSE (and the stored record
+   when the writer's view is behind or it is not the writer). Logged once a minute per id. LOOP THREAD. */
+struct RcInfo { int ok; raidcamprec::RaidCampRec r; RcInfo() : ok(0) {} };
+std::map<std::string, RcInfo> g_rcInfo;                     /* id -> the stored record decoded (read from its file after a restart) */
+std::map<std::string, double> g_rcRefuseLogAt;
+long long g_rcTaken = 0, g_rcRefused = 0, g_rcRefuseQuiet = 0, g_rcRepeat = 0, g_rcStoredSent = 0, g_rcClaimRefused = 0, g_rcOwnerClosed = 0;
+ENetPeer* AfPeerOfSlot(int slot);   /* below: the slot's connected game (0 = not connected) - the stand-in close asks it of the starter */
+/* the stored record of `id` (0 = none readable); *locked = its file is held by another program */
+const raidcamprec::RaidCampRec* RaidCampStored(const std::string& id, bool* locked)
+{
+    if (locked != 0) *locked = false;
+    std::map<std::string, RcInfo>::const_iterator c = g_rcInfo.find(id);
+    if (c != g_rcInfo.end()) return c->second.ok != 0 ? &c->second.r : 0;
+    std::vector<char> b;
+    {
+        std::ifstream f(U8W(FileOf(id).c_str()).c_str(), std::ios::binary);
+        if (RecFileHeldNow(FileOf(id), f.is_open(), "RAIDCAMP " + SanitizeForLog(id), kRecHeldKeep)) { if (locked != 0) *locked = true; return 0; }
+        if (f)
+        {
+            std::vector<char> buf(raidcamprec::kRcMaxBytes);
+            f.read(&buf[0], (std::streamsize)buf.size());
+            const std::streamsize got = f.gcount();
+            if (got > 0) b.assign(buf.begin(), buf.begin() + (size_t)got);
+        }
+    }
+    RcInfo& I = g_rcInfo[id];
+    I.ok = (!b.empty() && raidcamprec::DecodeRaidCampRec(&b[0], b.size(), &I.r) == raidcamprec::kRcOk) ? 1 : 0;
+    if (I.ok == 0) Log("RAIDCAMP " + SanitizeForLog(id) + ": the stored record could not be read from " + FileOf(id) + " - no write is taken over it");
+    return I.ok != 0 ? &I.r : 0;
+}
+void RaidCampLanded(const std::string& id, const std::vector<char>& bytes)
+{
+    if (!raidcamprec::IsRaidCampId(id)) return;
+    RcInfo& I = g_rcInfo[id];
+    I.ok = (!bytes.empty() && raidcamprec::DecodeRaidCampRec(&bytes[0], bytes.size(), &I.r) == raidcamprec::kRcOk) ? 1 : 0;
+    if (I.ok == 0) g_rcInfo.erase(id);
+}
+/* THE CLAIM: 1 = another live raid campaign record (not `except`) holds the same raiders and target as w (raidcamprec.h RcSameTarget -
+   the game's busy test asks the same) */
+int RaidCampClaimHeld(const raidcamprec::RaidCampRec& w, const std::string& except)
+{
+    for (std::map<std::string, Record>::const_iterator it = g_records.lower_bound("raidcamp."); it != g_records.end() && it->first.compare(0, 9, "raidcamp.") == 0; ++it)
+    {
+        if (it->first == except || it->second.gone != 0 || !it->second.hasFile) continue;
+        bool locked = false;
+        const raidcamprec::RaidCampRec* s = RaidCampStored(it->first, &locked);
+        if (locked) return 1;   /* not readable now: taken as held (the writer tries again at its next event) */
+        if (s != 0 && raidcamprec::RcLive(*s) != 0 && raidcamprec::RcSameTargetOf(*s, w) != 0) return 1;
+    }
+    for (std::map<std::string, RcInfo>::const_iterator c = g_rcInfo.begin(); c != g_rcInfo.end(); ++c)   /* taken but not yet on disk */
+        if (c->first != except && c->second.ok != 0 && raidcamprec::RcLive(c->second.r) != 0 && raidcamprec::RcSameTargetOf(c->second.r, w) != 0) return 1;
+    return 0;
+}
+void RaidCampRefuse(ENetPeer* from, unsigned connect, const std::string& fromName, const std::string& id, int why, unsigned int storedGen, unsigned int sentGen)
+{
+    ++g_rcRefused;
+    if (why == coopbrec::kBrRefuseSeedExists) ++g_rcClaimRefused;
+    if (from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect)
+        SendMsg(from, (unsigned char)MSG_BOX_REFUSE, coopbrec::EncodeBoxRefuse(id, why, storedGen, sentGen));
+    const double now = NowSec();
+    std::map<std::string, double>::iterator l = g_rcRefuseLogAt.find(id);
+    if (l != g_rcRefuseLogAt.end() && now - l->second < 60.0) { ++g_rcRefuseQuiet; return; }
+    g_rcRefuseLogAt[id] = now;
+    Log("RAIDCAMP " + SanitizeForLog(id) + " from " + fromName + " REFUSED - " + (why == coopbrec::kBrRefuseSeedExists ? std::string("another live raid campaign holds this faction and target base (the claim)") : std::string(coopbrec::BoxRefuseWhy(why)))
+        + " (stored generation " + N((long long)storedGen) + ", sent " + N((long long)sentGen) + "; logged once a minute per record: rcTaken=" + N(g_rcTaken) + " rcRefused=" + N(g_rcRefused)
+        + " rcClaimRefused=" + N(g_rcClaimRefused) + " rcRefuseQuiet=" + N(g_rcRefuseQuiet) + " rcRepeat=" + N(g_rcRepeat) + " rcStoredSent=" + N(g_rcStoredSent) + ")");
 }
 /* T-1429 design b: CAMP MARKS (src/common/camplaid.h), id camplaid.<sx>.<sy>: taken only from the game the area map names as the area's
    holder, naming that game as its writer, with a generation above the stored one, and only when every entry's area copy seq is no newer
@@ -10309,7 +10751,8 @@ bool SquadRegId(const std::string& id)
 {
     if (camplaid::IsCampLaidId(id)) return false;   /* T-1429 design b: an area's camp mark is not a squad */
     int zx = 0, zy = 0; std::string fac; unsigned n = 0;
-    if (coopgrec::IsGroundRecId(id) || coopbrec::IsBoxRecId(id) || piecerec::IsPieceRecId(id) || shoprec::IsShopRecId(id) || doorrec::IsDoorRecId(id) || cagerec::IsCageRecId(id) || bldgrec::IsBldgRecId(id) || towntime::IsTownTimeId(id) || zonerec::ZoneRecIdParse(id, &zx, &zy) != 0) return false;
+    if (coopgrec::IsGroundRecId(id) || coopbrec::IsBoxRecId(id) || piecerec::IsPieceRecId(id) || shoprec::IsShopRecId(id) || doorrec::IsDoorRecId(id) || cagerec::IsCageRecId(id) || bldgrec::IsBldgRecId(id) || towntime::IsTownTimeId(id) || raidrollrec::IsRaidRollId(id) || zonerec::ZoneRecIdParse(id, &zx, &zy) != 0) return false;
+    if (raidcamprec::IsRaidCampId(id)) return false;   /* T-1555: a raid campaign record is not a squad */
     return SplitGroupId(id, &fac, &n);
 }
 /* the sender's slot: its connection while it is still that one, else the slot of the player id it arrived with (a held message) */
@@ -10785,6 +11228,16 @@ void OnRecordGoneFrom(ENetHost* host, ENetPeer* from, unsigned connect, const st
         TownTimeRefuse(from, connect, fromName, wid, coopbrec::kBrRefuseNotWriter, 0u, 0u);
         return;
     }
+    if (raidrollrec::IsRaidRollId(wid))
+    {   /* T-1497 fix 2: a raid roller record is never removed by a game */
+        RaidRollRefuse(from, connect, fromName, wid, coopbrec::kBrRefuseNotWriter, 0u, 0u);
+        return;
+    }
+    if (raidcamprec::IsRaidCampId(wid))
+    {   /* T-1555: a raid campaign record is never removed by a game (its end is phase over) */
+        RaidCampRefuse(from, connect, fromName, wid, coopbrec::kBrRefuseNotWriter, 0u, 0u);
+        return;
+    }
     if (camplaid::IsCampLaidId(wid))
     {   /* T-1429 design b: a camp mark is never removed */
         CampLaidRefuse(from, connect, fromName, wid, coopbrec::kBrRefuseNotWriter, 0u, 0u, 0ULL);
@@ -10965,6 +11418,7 @@ void OnRecordFrom(ENetHost* host, ENetPeer* from, unsigned connect, const std::s
         if (why == coopbrec::kBrRepeat) { ++g_boxRepeat; return; }   /* the very same bytes again: nothing to write */
         if (why != coopbrec::kBrAccept) { BoxRefuse(from, connect, fromName, r.worldId, why, stored.gen, bh.generation); return; }
         ++g_boxTaken;
+        BoxTakenSay(fromName, r.worldId, bh, stored.gen, bytes.size());
         if (exists != 0 && stored.kind >= 0 && bh.kind != stored.kind) BoxKindChangeNote(r.worldId, fromName, stored.kind, bh.kind);   /* T-1130 */
         r.town.clear();   /* a box record names no town */
         r.posAt = r.writtenAt; r.hasFile = true; r.gone = 0;
@@ -11085,6 +11539,85 @@ void OnRecordFrom(ENetHost* host, ENetPeer* from, unsigned connect, const std::s
         r.posAt = r.writtenAt; r.hasFile = true; r.gone = 0;
         r.len = (long long)bytes.size(); r.crc = coopstore::Crc32(&bytes[0], bytes.size());
         r.seq = NextSeq();
+        WriterQueueCommit(kFromSquad, r, &bytes, kRotateBoth, from, connect, r, fromName);
+        return;
+    }
+    if (raidrollrec::IsRaidRollId(r.worldId))
+    {   /* T-1497 fix 2 (F2212): a raid roller record: only a game on the owner's team that is not the owner writes, with a rising
+           generation (raidrollrec.h RaidRollJudgeWrite - towntime's rule with the team test in place of the area holder test); a write
+           refused as older or at the stored generation is answered with the stored record too */
+        const int exists = g_records.find(r.worldId) != g_records.end() ? 1 : 0;
+        const int sender = (from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect) ? SlotOf(from) : -1;
+        int owner = -1;
+        raidrollrec::RaidRollIdParse(r.worldId, &owner, 0);
+        bool storedLocked = false;
+        const unsigned int stored = exists != 0 ? RaidRollStoredGen(r.worldId, &storedLocked) : 0u;
+        if (storedLocked) return;   /* T-1280: the stored file is held by another program - the write is dropped */
+        raidrollrec::RaidRollRec pre;
+        const int same = (exists != 0 && !bytes.empty() && raidrollrec::DecodeRaidRollRec(&bytes[0], bytes.size(), &pre) == raidrollrec::kRrOk
+                          && pre.generation == stored) ? BoxStoredSame(r.worldId, bytes) : 0;
+        raidrollrec::RaidRollRec rr;
+        const int why = bytes.empty() ? coopbrec::kBrRefusePosition
+                      : raidrollrec::RaidRollJudgeWrite(r.worldId, &bytes[0], bytes.size(), sender, (sender >= 0 && owner >= 0) ? RaidRollSenderOnOwnerTeam(sender, owner) : 0, exists, stored, same, &rr);
+        if (why == coopbrec::kBrRepeat) { ++g_rrRepeat; return; }
+        if (why != coopbrec::kBrAccept)
+        {
+            RaidRollRefuse(from, connect, fromName, r.worldId, why, stored, rr.generation);
+            if (raidrollrec::RrRefusalSendsStored(why) != 0 && from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect)
+            {   /* the writer's view is behind the stored record: it is sent the stored one, which it takes */
+                const std::map<std::string, Record>::const_iterator sr = g_records.find(r.worldId);
+                if (sr != g_records.end() && sr->second.gone == 0 && sr->second.hasFile) { SendRecordTo(from, sr->second); ++g_rrStoredSent; }
+            }
+            return;
+        }
+        ++g_rrTaken;
+        r.town.clear();   /* the record is not a squad of a town (TOWN_LOSS never counts it) */
+        r.posAt = r.writtenAt; r.hasFile = true; r.gone = 0;
+        r.len = (long long)bytes.size(); r.crc = coopstore::Crc32(&bytes[0], bytes.size());
+        r.seq = NextSeq();
+        WriterQueueCommit(kFromSquad, r, &bytes, kRotateBoth, from, connect, r, fromName);
+        return;
+    }
+    if (raidcamprec::IsRaidCampId(r.worldId))
+    {   /* T-1555 (F2386 design A): a raid campaign record - the claim on the first write, one writer after it (or the target area's
+           holder while the writer's game is away), a rising generation, over is final (raidcamprec.h RaidCampJudgeWrite) */
+        const int exists = g_records.find(r.worldId) != g_records.end() && g_records.find(r.worldId)->second.gone == 0 ? 1 : 0;
+        const int sender = (from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect) ? SlotOf(from) : -1;
+        bool storedLocked = false;
+        const raidcamprec::RaidCampRec* st = exists != 0 ? RaidCampStored(r.worldId, &storedLocked) : 0;
+        if (storedLocked) return;   /* T-1280: the stored file is held by another program - the write is dropped */
+        const unsigned int stored = st != 0 ? st->generation : 0u;
+        raidcamprec::RaidCampRec pre;
+        const int decoded = (!bytes.empty() && raidcamprec::DecodeRaidCampRec(&bytes[0], bytes.size(), &pre) == raidcamprec::kRcOk) ? 1 : 0;
+        const int same = (st != 0 && decoded != 0 && pre.generation == stored) ? BoxStoredSame(r.worldId, bytes) : 0;
+        const int claim = (exists == 0 && decoded != 0) ? RaidCampClaimHeld(pre, r.worldId) : 0;
+        raidcamprec::RaidCampRec rc;
+        const int why = bytes.empty() ? coopbrec::kBrRefusePosition
+                      : raidcamprec::RaidCampJudgeWrite(r.worldId, &bytes[0], bytes.size(), sender, exists, stored, st, same, claim, &rc,
+                                                        (st != 0 && AfPeerOfSlot(st->starterSlot) == 0) ? 0 : 1);   /* T-1555 re-check fold: the stand-in close - only while the starter's game is not connected */
+        if (why == coopbrec::kBrRepeat) { ++g_rcRepeat; return; }
+        if (why != coopbrec::kBrAccept)
+        {
+            RaidCampRefuse(from, connect, fromName, r.worldId, why, stored, rc.generation);
+            if (st != 0 && raidcamprec::RcRefusalSendsStored(why) != 0 && from != 0 && from->state == ENET_PEER_STATE_CONNECTED && from->connectID == connect)
+            {   /* the writer's view is behind the stored record, or it is not the writer: it is sent the stored one, which it takes */
+                const std::map<std::string, Record>::const_iterator sr = g_records.find(r.worldId);
+                if (sr != g_records.end() && sr->second.gone == 0 && sr->second.hasFile) { SendRecordTo(from, sr->second); ++g_rcStoredSent; }
+            }
+            return;
+        }
+        ++g_rcTaken;
+        if (st != 0 && sender != st->writerSlot)
+        {   /* T-1555 re-check fold: a stand-in record closed by its target base's owner while its starter's game is away */
+            ++g_rcOwnerClosed;
+            Log("RAIDCAMP " + SanitizeForLog(r.worldId) + " closed by its target base's owner " + fromName + " (slot " + N((long long)sender) + "; starter slot "
+                + N((long long)st->starterSlot) + " not connected; generation " + N((long long)rc.generation) + "; rcOwnerClosed=" + N(g_rcOwnerClosed) + ")");
+        }
+        r.town.clear();   /* the record is not a squad of a town (TOWN_LOSS never counts it) */
+        r.posAt = r.writtenAt; r.hasFile = true; r.gone = 0;
+        r.len = (long long)bytes.size(); r.crc = coopstore::Crc32(&bytes[0], bytes.size());
+        r.seq = NextSeq();
+        RaidCampLanded(r.worldId, bytes);   /* the claim reads it at once: a second claim in the same moment sees it */
         WriterQueueCommit(kFromSquad, r, &bytes, kRotateBoth, from, connect, r, fromName);
         return;
     }
@@ -11643,6 +12176,33 @@ ENetPeer* AfPeerOfSlot(int slot)
     for (std::map<ENetPeer*, int>::const_iterator it = g_slot.begin(); it != g_slot.end(); ++it)
         if (it->second == slot && it->first->state == ENET_PEER_STATE_CONNECTED && g_peerId.count(it->first) != 0) return it->first;
     return 0;
+}
+/* T-1547 (F2376): THE SLOT'S SILENCE, read live at the sweep. connected = its admitted ENet peer is CONNECTED now (AfPeerOfSlot);
+   latestMarked = its latest report carried the loading mark (g_areasLoadingNow, OnAreas); markedSince = when that mark first appeared
+   (g_areasLoadingSince - review fold 2; a marked slot with none reads its latest report's time). A lost link has no stamps at all
+   (AreaChargeGameGone erases them at its disconnect event), so it is never kept here. */
+void AreaSlotSilence(int slot, int* haveHeard, double* heard, int* marked, double* markedSince, int* connected)
+{
+    const std::map<int, double>::const_iterator h = g_areaHeardAt.find(slot);
+    const std::map<int, int>::const_iterator lo = g_areasLoadingNow.find(slot);
+    const std::map<int, double>::const_iterator ms = g_areasLoadingSince.find(slot);
+    *haveHeard = h != g_areaHeardAt.end() ? 1 : 0;
+    *heard = h != g_areaHeardAt.end() ? h->second : 0.0;
+    *marked = (lo != g_areasLoadingNow.end() && lo->second != 0) ? 1 : 0;
+    *markedSince = ms != g_areasLoadingSince.end() ? ms->second : *heard;
+    *connected = (*marked != 0 && AfPeerOfSlot(slot) != 0) ? 1 : 0;
+}
+int AreaSlotHeardState(int slot, double now)
+{
+    int hh = 0, mk = 0, cn = 0; double hd = 0.0, since = 0.0;
+    AreaSlotSilence(slot, &hh, &hd, &mk, &since, &cn);
+    return coopstore::AreaHolderHeardState(hh, hd, now, kGraceSec, mk, since, cn, coopstore::kLoadingHoldLimitSec);
+}
+double AreaSlotGrace(int slot)
+{
+    int hh = 0, mk = 0, cn = 0; double hd = 0.0, since = 0.0;
+    AreaSlotSilence(slot, &hh, &hd, &mk, &since, &cn);
+    return coopstore::AreaSilenceGrace(mk, since, hd, cn, kGraceSec, coopstore::kLoadingHoldLimitSec);
 }
 /* T-1363: the holder a hand-over may write to - connected, and in the world as OnAreaFresh's ask requires (live) */
 ENetPeer* AreaHandOverPeer(int slot)
@@ -12536,6 +13096,7 @@ void WriterApplyOne(WriteJob* j)
         }
         const Record& r = j->rec;
         g_records[id] = r;
+        OwedLivedNote(r);   /* T-1367: a stored record homed at a building marks it 'people lived here' */
         { int wzx = 0, wzy = 0; if (zonerec::ZoneRecIdParse(id, &wzx, &wzy) != 0) g_zoneWriterConn[id] = j->peerConnect; }   /* T-1429 s2 fold 4 (review F1376 SHOULD): the stored copy's writer, once its write has landed (a failed write leaves the earlier writer) */
         const int prevArea = g_aoiIndex.AreaOf(id);   /* T-1339: before the index moves it - a squad's write also goes where it was */
         AoiIndexPut(id, r);   /* T-985 step 2A */
@@ -12554,12 +13115,15 @@ void WriterApplyOne(WriteJob* j)
         CageLanded(id, j->payload);   /* T-860: a cage record: likewise */
         BldgLanded(id, j->payload);   /* T-1333: a building record: likewise */
         TownTimeLanded(id, j->payload);   /* T-4: a town clock record: likewise */
+        RaidRollLanded(id, j->payload);   /* T-1497 fix 2: a raid roller record: likewise */
+        RaidCampLanded(id, j->payload);   /* T-1555: a raid campaign record: likewise (the claim reads it) */
         CampLaidLanded(id, j->payload, peer, r.seq);   /* T-1429 design b: a camp mark: likewise (F1627 item 1: a grown record goes back to its writer) */
     }
     else if (j->from == kFromPosition)
     {
         if (!j->ok) { Log("RECORD " + SanitizeForLog(id) + " position - could not write " + MetaOf(id) + "; the index in memory is left unchanged"); return; }
         g_records[id] = j->rec;
+        OwedLivedNote(j->rec);   /* T-1367 */
         const int prevArea = g_aoiIndex.AreaOf(id);   /* T-1339 */
         AoiIndexPut(id, j->rec);   /* T-985 step 2A */
         SendSeqEcho(peer, id, j->rec.seq, j->rec.posAt);   /* B12-b: the writer learns the number its position update got; its stamp is the posAt it was sent with */
@@ -12600,6 +13164,7 @@ void WriterApplyOne(WriteJob* j)
     {
         if (!j->ok) return;   /* as before M14: the write's own lines said why; the hold stays and is retried next second */
         g_records[id] = j->rec;
+        OwedLivedNote(j->rec);   /* T-1367 */
         AoiIndexPut(id, j->rec);   /* T-985 step 2A */
         /* THE HOLD IS DROPPED BEFORE THE LINE IS PRINTED, so `pending` in that line is the count AFTER this
            record left the queue. Printed the other way round it reads as one still waiting. */
@@ -13351,6 +13916,15 @@ std::string ProfileOfSlot(int slot)
         if (it->second == slot) return coopprof::ProfileIdOfKey(it->first);
     return std::string();
 }
+/* T-1497 fix 2: 1 = the profiles of slots a and b are both in one team of the team table (g_team, teams.txt); 0 = not, or a slot names
+   no profile. A raid roller record is taken only from a teammate of its owner (raidrollrec.h RaidRollJudgeWrite). LOOP THREAD. */
+int RaidRollSenderOnOwnerTeam(int sender, int owner)
+{
+    const std::string ps = ProfileOfSlot(sender), po = ProfileOfSlot(owner);
+    if (ps.empty() || po.empty() || ps == po) return 0;
+    const int ts = swteam::TeamOf(g_team, ps);
+    return (ts >= 0 && ts == swteam::TeamOf(g_team, po)) ? 1 : 0;
+}
 /* T-985 C2b fold 3 (re-check MED, LOW): THE PLAYER FACTION NAMES AN ASKING GAME'S GROUPS CARRY in a RECORD's faction field
    (preload.h PreAskerFactionNames): the faction name this process keeps in the asker's profile row (profiles.txt, names2a), and
    the clash and placeholder names a stand-in for the asker's slot takes on another game - SlotOf(from) is the slot the WELCOME gave
@@ -14048,6 +14622,7 @@ std::string QuitSaveNow()
         else { ++g_wrelWriteFailed; said += "; world_relations.txt NOT saved (could not be written)"; }
     }
     else said += g_wrelDirty == 0 ? "; world relations: nothing unsaved" : "; world relations: world_relations.txt was unreadable at start - not rewritten";
+    if (g_dlkDirty) { if (WriteDlgLocks()) { ++g_dlkWrites; g_dlkDirty = 0; said += "; dlglocks.txt saved (" + N((long long)g_dlk.size()) + " rows)"; } else { ++g_dlkWriteFailed; said += "; dlglocks.txt NOT saved"; } }   /* T-1429 s14 */
     said += "; " + SecHeldFlushAll();   /* the admin security log's held line counts, before this process ends */
     said += "; " + WorldStoppingTellNow();   /* after the files: the games' leave saves start while the queue drains */
     return said;
@@ -14097,13 +14672,17 @@ typedef char T556FallenNumberAgrees[(MSG_FALLEN == (int)swfallen::kMsgFallen) ? 
    A named character's row (unique, with a string id) also moves its uniques.txt row: TAKE marks it BROUGHT BACK (ALIVE, BACK + 1),
    UNDO marks it DEAD again (BACK - 1). uniques.txt is written FIRST; if that write fails (and the file is not on a deferred load,
    where memory keeps the change and the merge adds it later) the request is refused and nothing changes; if fallen.txt then
-   fails, the uniques row is put back and written again. The changed row goes to every subscribed game, the sender included. */
+   fails, the uniques row is put back and written again. The changed row goes to every subscribed game, the sender included.
+   REMOVE (T-1492, decision 1920): the player removed a row in its FALLEN tab - deleted from the SENDER's own list only (BookDrop on
+   its profile), once fallen.txt holds the change; an unknown row is answered with the list unchanged. uniques.txt is not touched:
+   a named character's DEAD stays, and with its row gone nothing brings it back. Logged by uid only. */
 swfallen::Book g_fallen;
 int g_fallenLoadDeferred = 0;
 std::string g_fallenFileText;   /* the text fallen.txt holds (as read at start, or as last written) */
 int g_fallenNotSavedSaid = 0;
 long long g_fallenAdds = 0, g_fallenTakes = 0, g_fallenTakeMissing = 0, g_fallenAsks = 0, g_fallenMalformed = 0, g_fallenNotAdmitted = 0, g_fallenNotSaved = 0, g_fallenTables = 0;
 long long g_fallenBroughtBackUniques = 0, g_fallenAlive = 0, g_fallenSaved = 0, g_fallenUndone = 0, g_fallenUniqueRefused = 0;
+long long g_fallenRemoved = 0, g_fallenRemoveMissing = 0, g_fallenRemoveRefused = 0, g_fallenRemoveLines = 0;   /* T-1492 */
 std::string FallenFile() { return g_dir + "\\fallen.txt"; }
 std::string FallenRowText(const swfallen::Fallen& f)
 {
@@ -14122,19 +14701,13 @@ bool FallenNotSaved(const std::string& why)
     return false;
 }
 /* `next` (a changed copy of the book) becomes the book once fallen.txt holds it. false = refused: g_fallen is unchanged. */
+bool FallenWriteText(const std::string& text) { return WriteWholeFile(FallenFile(), text, true); }
 bool FallenCommit(swfallen::Book* next)
 {
     if (g_fallenLoadDeferred) return FallenNotSaved("fallen.txt is on disk and could not be read at start, so it is not rewritten this session");
-    const std::string text = swfallen::BookFile(*next);
-    if (text != g_fallenFileText)
-    {
-        if (!WriteWholeFile(FallenFile(), text, true)) return FallenNotSaved("fallen.txt could not be written");
-        g_fallenFileText = text;
-        g_fallenNotSavedSaid = 0;
-    }
-    g_fallen.lists.swap(next->lists);
-    g_fallen.pending.swap(next->pending);
-    g_fallen.back.swap(next->back);
+    int wrote = 0;   /* T-1492 fold 7: the pure step (fallenwire.h BookCommit) - written only when the text changed */
+    if (!swfallen::BookCommit(&g_fallen, next, &g_fallenFileText, FallenWriteText, &wrote)) return FallenNotSaved("fallen.txt could not be written");
+    if (wrote) g_fallenNotSavedSaid = 0;
     return true;
 }
 void LoadFallen()
@@ -14271,6 +14844,31 @@ void OnFallen(ENetHost* host, ENetPeer* from, const std::vector<char>& payload)
                                + N(livingDropped) + " oldest LIVING back row(s) dropped (those characters no longer count toward the resurrection price)");
         if (missing) Log("FALLEN saved from " + who + ": " + N(missing) + " more named, not pending (already final)");
         FallenTableSend(me, "a bring-back is in a finished save");
+        return;
+    }
+    if (u.kind == swfallen::kUpRemove)
+    {
+        swfallen::Fallen gone;
+        const bool lineOk = ++g_fallenRemoveLines <= 200;   /* a cap on these lines: a player's clicks, each one answered */
+        const int served = swfallen::BookServeRemove(g_fallen, me, u.uid, FallenCommit, &gone);   /* BookDrop on the sender's profile, FallenCommit */
+        if (served == swfallen::kServeNoRow)
+        {
+            ++g_fallenRemoveMissing;
+            if (lineOk) Log("FALLEN remove uid " + N((long long)u.uid) + " from " + who + " - no such row in that player's list (already gone) - the list sent unchanged");
+            FallenTableSend(me, "a remove named no row");
+            return;
+        }
+        if (served != swfallen::kServeRemoved)
+        {
+            ++g_fallenRemoveRefused;
+            if (lineOk) Log("FALLEN remove from " + who + " REFUSED (not-saved): uid " + N((long long)u.uid) + " stays listed");
+            FallenTableSend(me, "a remove was refused");
+            return;
+        }
+        ++g_fallenRemoved;
+        if (lineOk) Log("FALLEN remove from " + who + ": uid " + N((long long)u.uid) + (gone.unique ? " (named - its uniques.txt state is not touched)" : "")
+                        + " removed from that player's list by the player - " + N((long long)swfallen::BookList(g_fallen, me).size()) + " row(s) left (removed " + N(g_fallenRemoved) + ")");
+        FallenTableSend(me, "a row was removed");
         return;
     }
     if (u.kind == swfallen::kUpUndo)
@@ -14862,6 +15460,36 @@ bool WriteOwedDone()
       if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), OwedDoneFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
+/* T-1367 (F2110 / F2115 design a, owner 1905): owed_lived.txt - the 'people lived here' marks (owedpop::LivedSet): every building a
+   stored record named as its group's home, one l1 line each. A filled building with no mark had its residents rolled and the roll made
+   nobody, so its REOPEN is refused (owedpop::kReopenNeverLived) and it stays empty for the rest of the world, as in single player; an
+   accepted REOPEN clears the mark, so a second roll that also makes nobody is final. Rewritten whole through a temp file like
+   owed_done.txt, and moved to the old world at a world reset (worldreset.h). */
+owedpop::LivedSet g_owedLived;
+int g_owedLivedLoadDeferred = 0;
+long long g_owedLivedSet = 0, g_owedLivedCleared = 0, g_owedLivedWriteFailed = 0, g_owedLivedDeferred = 0;   /* deferred: marks set or cleared while owed_lived.txt is unread (kept in memory, the file not rewritten - not a write failure) */
+std::string OwedLivedFile() { return g_dir + "\\owed_lived.txt"; }
+bool WriteOwedLived()
+{
+    if (g_owedLivedLoadDeferred) return false;   /* on disk and unread at start: rewriting it from memory would erase its marks */
+    const std::string tmp = OwedLivedFile() + ".tmp";
+    { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
+      for (owedpop::LivedSet::const_iterator it = g_owedLived.begin(); it != g_owedLived.end(); ++it) f << owedpop::LivedLineOf(*it);
+      if (!f) return false; }
+    return U8MoveFileEx(tmp.c_str(), OwedLivedFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+/* LOOP THREAD (WriterApplyOne): a record now stored whose group has a home building marks that building 'people lived here'. Every
+   stored write of a living homed squad passes here (its position updates keep the home, OnRecord's MetaHomeMerge), so a building
+   filled before this update gets its mark at the next write of a squad homed there; one with no such squad has none and its REOPEN
+   counts as final (owner 1908). The file is rewritten only when a mark is new. A home of "-" (blanked or bought, storemeta.h) names no
+   building and marks none (coopstore::MetaHomeKey). */
+void OwedLivedNote(const Record& r)
+{
+    if (owedpop::LivedNote(&g_owedLived, coopstore::MetaHomeKey(r.home), r.gone) == 0) return;
+    ++g_owedLivedSet;
+    if (g_owedLivedLoadDeferred) { ++g_owedLivedDeferred; return; }   /* the file is on disk and unread: the mark is kept in memory only, by design */
+    if (!WriteOwedLived()) { ++g_owedLivedWriteFailed; if (g_owedLivedWriteFailed <= 20) Log("owed: owed_lived.txt could NOT be written - the 'people lived here' mark of building=" + SanitizeForLog(r.home) + " holds in memory only (livedWriteFailed=" + N(g_owedLivedWriteFailed) + ", first 20 logged)"); }
+}
 bool WriteOwedMeta()
 {
     if (g_owedLoadDeferred || g_owedMetaLoadDeferred) return false;   /* the rows or their counts are unread: a rewrite would erase counts */
@@ -14906,6 +15534,7 @@ void LoadOwed()
 void LoadOwedCompanions()
 {
     g_owedDone.clear(); g_owedDoneLoadDeferred = 0; g_owedMetaLoadDeferred = 0;
+    g_owedLived.clear(); g_owedLivedLoadDeferred = 0;
     const FileProbe dp = ProbeFile(OwedDoneFile());
     if (dp.kind == coopstore::kFileUnreadable)
     {
@@ -14919,6 +15548,20 @@ void LoadOwedCompanions()
         while (std::getline(f, line)) { if (line.empty() || line == "\r") continue; if (owedpop::ParseDoneLine(line, &g_owedDone) == 0) ++bad; }
         Log("owed: " + N((long long)g_owedDone.size()) + " filled building(s) loaded from owed_done.txt (" + N(bad) + " unusable lines) - an ADD for one is answered gone has");
     }
+    const FileProbe lp = ProbeFile(OwedLivedFile());   /* T-1367 */
+    if (lp.kind == coopstore::kFileUnreadable)
+    {
+        g_owedLivedLoadDeferred = 1;
+        Log("owed: owed_lived.txt is ON DISK (" + N(lp.attrLen) + " bytes) and could NOT BE READ (error " + N((long long)lp.err) + ") - it is NOT rewritten this session; a REOPEN of a filled building not marked this session is answered unknown");
+    }
+    else if (lp.kind == coopstore::kFileReadable)
+    {
+        std::istringstream f(TextOf(lp));
+        std::string line; long long bad = 0;
+        while (std::getline(f, line)) { if (line.empty() || line == "\r") continue; if (owedpop::ParseLivedLine(line, &g_owedLived) == 0) ++bad; }
+        Log("owed: " + N((long long)g_owedLived.size()) + " 'people lived here' mark(s) loaded from owed_lived.txt (" + N(bad) + " unusable lines) - a REOPEN of a filled building without one is refused neverLived");
+    }
+    else Log("owed: no owed_lived.txt yet - a REOPEN of a filled building is refused neverLived until a record homed there is stored (owner 1908)");
     const FileProbe mp = ProbeFile(OwedMetaFile());
     if (mp.kind == coopstore::kFileUnreadable)
     {
@@ -14977,7 +15620,7 @@ int OwedLivingHomes(const std::string& key)
     for (std::map<std::string, Record>::const_iterator it = g_records.begin(); it != g_records.end(); ++it) if (it->second.gone == 0 && it->second.home == key) ++n;
     return n;
 }
-long long g_owedReopen[owedpop::kReopenVerdicts] = { 0, 0, 0, 0, 0 };   /* by owedpop::kReopen* verdict */
+long long g_owedReopen[owedpop::kReopenVerdicts] = { 0, 0, 0, 0, 0, 0 };   /* by owedpop::kReopen* verdict */
 std::set<std::string> g_owedReopenLogged;   /* verdict|building - one line each, the first kOwedReopenLines */
 const size_t kOwedReopenLines = 200;
 long long g_owedReopenFullRestored = 0;   /* accepted REOPENs whose row did not fit (sender's table full): the filled mark put back */
@@ -14986,11 +15629,16 @@ long long g_owedSeeded = 0;   /* how many it has marked so far (owedSeeded= on t
 std::vector<std::string> g_owedSeedKeys;   /* --owed-seed-key (TEST ONLY): --owed-seed-filled seeds only a building key holding one of these; empty = any */
 std::string OwedReopenToken()
 {
-    return " reopen[accepted,notHolder,townLoss,livingHome,unknown]=" + N(g_owedReopen[owedpop::kReopenAccepted]) + "," + N(g_owedReopen[owedpop::kReopenNotHolder]) + ","
-        + N(g_owedReopen[owedpop::kReopenTownLoss]) + "," + N(g_owedReopen[owedpop::kReopenLivingHome]) + "," + N(g_owedReopen[owedpop::kReopenUnknown]) + " reopenFullRestored=" + N(g_owedReopenFullRestored) + " owedSeeded=" + N(g_owedSeeded);
+    return " reopen[accepted,notHolder,townLoss,livingHome,unknown,neverLived]=" + N(g_owedReopen[owedpop::kReopenAccepted]) + "," + N(g_owedReopen[owedpop::kReopenNotHolder]) + ","
+        + N(g_owedReopen[owedpop::kReopenTownLoss]) + "," + N(g_owedReopen[owedpop::kReopenLivingHome]) + "," + N(g_owedReopen[owedpop::kReopenUnknown]) + "," + N(g_owedReopen[owedpop::kReopenNeverLived])
+        + " lived[held,set,cleared,writeFailed,deferred]=" + N((long long)g_owedLived.size()) + "," + N(g_owedLivedSet) + "," + N(g_owedLivedCleared) + "," + N(g_owedLivedWriteFailed) + "," + N(g_owedLivedDeferred)
+        + " reopenFullRestored=" + N(g_owedReopenFullRestored) + " owedSeeded=" + N(g_owedSeeded);
 }
 /* a REOPEN of a building on the filled list (owedpop::ReopenDecide). true = accepted: the mark is lifted and written, and the caller
-   stores the row as an ADD. A refusal answers the sender GONE with the reason and the mark stays. */
+   stores the row as an ADD. A refusal answers the sender GONE with the reason and the mark stays. T-1367 (F2115 design a): a building
+   with no 'people lived here' mark is refused neverLived and answered GONE has (its roll made nobody and is used up, owner 1905; a
+   building filled before this update has no mark until a record homed there is stored, so with none it counts as final, owner 1908);
+   an accepted REOPEN clears the building's mark, so a second roll that also makes nobody is final. */
 bool OwedReopenJudge(ENetPeer* from, const owedpop::Msg& m, int who)
 {
     const std::string tk = owedpop::TableKey(m.row.kind, m.row.key);
@@ -14998,19 +15646,28 @@ bool OwedReopenJudge(ENetPeer* from, const owedpop::Msg& m, int who)
     const townrefill::Table::const_iterator lr = g_tloss.find(m.row.sid);
     const unsigned losses = (lr != g_tloss.end()) ? lr->second.losses : 0u;
     const int lossKnown = (g_tlossLoadDeferred == 0) ? 1 : 0;
-    const bool walk = holder == who && lossKnown != 0 && losses == 0;   /* the records are walked only when they decide */
+    const int lived = owedpop::LivedRead(g_owedLived, m.row.key, g_owedLivedLoadDeferred);   /* T-1367 */
+    const bool walk = holder == who && lived == 1 && lossKnown != 0 && losses == 0;   /* the records are walked only when they decide */
     const int homes = walk ? OwedLivingHomes(m.row.key) : 0;
-    const int v = owedpop::ReopenDecide(holder, who, lossKnown, losses, homes);
+    const int v = owedpop::ReopenDecide(holder, who, lossKnown, losses, homes, lived);
     ++g_owedReopen[v];
     if (g_owedReopenLogged.size() < kOwedReopenLines && g_owedReopenLogged.insert(std::string(owedpop::ReopenName(v)) + "|" + tk).second)
         Log("OWED REOPEN " + OwedRowText(m.row.kind, m.row.key, m.row.sid) + " from slot " + N((long long)(who - 1)) + " - " + owedpop::ReopenName(v)
             + " (area holder " + (holder > 0 ? "slot " + N((long long)(holder - 1)) : std::string("nobody")) + ", town losses " + (lossKnown != 0 ? N((long long)losses) : std::string("unread"))
-            + ", living homes " + (walk ? N((long long)homes) : std::string("not read")) + ")"
-            + (v == owedpop::kReopenAccepted ? std::string(": the filled mark is lifted and the row stored as an ADD") : std::string(": answered gone, the filled mark stays"))
+            + ", lived here " + (lived > 0 ? std::string("yes") : lived == 0 ? std::string("no") : std::string("unread")) + ", living homes " + (walk ? N((long long)homes) : std::string("not read")) + ")"
+            + (v == owedpop::kReopenAccepted ? std::string(": the filled mark is lifted, the lived-here mark cleared and the row stored as an ADD")
+               : v == owedpop::kReopenNeverLived ? std::string(": no stored record ever named it home - its roll made nobody and is used up (T-1367, owner 1905): answered gone has, the filled mark stays")
+               : std::string(": answered gone, the filled mark stays"))
             + " (one line per building per verdict, the first " + N((long long)kOwedReopenLines) + "; reopen[...] counts all)");
     if (v != owedpop::kReopenAccepted) { OwedSendGone(from, m.row.kind, m.row.key, owedpop::ReopenRefusalWhy(v)); return false; }
     owedpop::ReopenApply(&g_owedDone, m.row.kind, m.row.key, v);
     if (!WriteOwedDone()) { ++g_owedDoneWriteFailed; Log("owed: owed_done.txt could NOT be written - the lifted mark holds in memory only; a restart reads the building filled again (owedDoneWriteFailed=" + N(g_owedDoneWriteFailed) + ")"); }
+    if (owedpop::LivedClear(&g_owedLived, m.row.key, v) != 0)   /* T-1367: the new roll must earn its own mark */
+    {
+        ++g_owedLivedCleared;
+        if (g_owedLivedLoadDeferred) ++g_owedLivedDeferred;   /* the file is on disk and unread: the clear holds in memory only, by design */
+        else if (!WriteOwedLived()) { ++g_owedLivedWriteFailed; Log("owed: owed_lived.txt could NOT be written - the cleared lived-here mark holds in memory only; a restart reads the building lived in again (livedWriteFailed=" + N(g_owedLivedWriteFailed) + ")"); }
+    }
     return true;
 }
 /* every row to one game, in chunks of 256, each marked as that game's own or not */
@@ -17917,6 +18574,7 @@ void OnHello(ENetPeer* from, const std::vector<char>& payload)
     SendResearchPush(from);   /* loot2b: every lifted box, after the unique states (the game counts RESEARCH_BOX inside its opening push) */
     SendTakesPush(from);      /* loot2c: every take row, right after the boxes (inside the opening push too) */
     SendWorldRelPush(from);   /* par24: every faction-vs-faction row, inside the opening push (the game counts WORLD_REL in it) */
+    SendDlgLockPush(from);   /* T-1429 s14: every dialogue lock row, inside the opening push */
     SendBarsPush(from);   /* refill1: every town bar row, after the research boxes and the take rows (the game counts TOWN_BAR inside its opening push) */
     SendTownLossPush(from);   /* every town's recorded losses and refilled flag (inside the opening push) */
     SendOwedPush(from);   /* T-581: every owed row, each marked as this game's own or not (inside the opening push) */
@@ -18451,7 +19109,7 @@ void PeriodicPass(ENetHost* host)
     if (skipped > 0)
         Log("M15: the once-a-second jobs ran " + N((late + 500) / 1000) + " ms late - " + N(skipped) + " slot(s) skipped, not caught up"
             " (one piece of work held the loop that long; loopGapMaxMs on the next counters line)");
-    AreaTick(host); ClockTick(host); PendingPosTick(); PendingPosCountTick(); DeferredLoadTick(host); WorldRelFlushTick(host); TeamTick(); StoreCountersTick(); HelloDeadlineTick(); PlayerGoneHoldTick(); SquadNoteSlotGoneTick(); RowHoldTick(); RecycleHourTick(); AdminLoginsCheck(); AdminJobsTick(); TradeTick();   /* T-1167 piece 3: TradeTick - the trade locks' 10 s clock and the COMMITTED money. E40 / decision 45: the world's clock advances on THIS process's wall clock, not on any game's frame rate */
+    AreaTick(host); ClockTick(host); PendingPosTick(); PendingPosCountTick(); DeferredLoadTick(host); WorldRelFlushTick(host); DlgLockFlushTick(); TeamTick(); StoreCountersTick(); HelloDeadlineTick(); PlayerGoneHoldTick(); SquadNoteSlotGoneTick(); RowHoldTick(); RecycleHourTick(); AdminLoginsCheck(); AdminJobsTick(); TradeTick();   /* T-1167 piece 3: TradeTick - the trade locks' 10 s clock and the COMMITTED money. E40 / decision 45: the world's clock advances on THIS process's wall clock, not on any game's frame rate */
 }
 /* ONE MESSAGE FROM A GAME, by its type - a frame's own, or each message inside a BUNDLE in its order. `channel` is the one the
    packet arrived on (a bundle's messages share it). */
@@ -18508,6 +19166,7 @@ void OnGameMessage(ENetHost* host, ENetPeer* peer, unsigned char type, const std
     else if (type == MSG_KEPT) OnKept(host, peer, payload);   /* CLAIM / RELEASE / LAID / SETTLED */
     else if (type == MSG_TOWNS) OnTowns(host, peer, payload);   /* SAY: the sender's own outposts */
     else if (type == MSG_WORLD_REL) OnWorldRel(host, peer, payload);   /* par24 */
+    else if (type == MSG_DLG_LOCK) OnDlgLock(host, peer, payload);   /* T-1429 s14 */
     else if (type == MSG_TEAM) OnTeam(peer, payload);   /* T-546 step 3: INVITE / ANSWER / LEAVE / REMOVE / DISBAND / RESTORE_DONE */
     else if (type == MSG_FALLEN) OnFallen(host, peer, payload);   /* T-556: ADD / TAKE / ASK */
     else if (type == MSG_MONEY_SEND || type == MSG_MONEY_APPLIED) OnMoney(peer, type, payload);   /* T-810: a transfer, or the receiver's applied number */
@@ -18597,6 +19256,81 @@ void OnChunk(ENetHost* host, ENetPeer* peer, const std::vector<char>& payload, i
 /* THE ARGUMENTS ARRIVE AS UTF-16 (wmain) AND ARE HANDED ON AS UTF-8, the encoding of every path and name in this program, so
    --root and --world name a folder with any letter in it (a Russian user name, a world named in Cyrillic) exactly as the plugin -
    which starts this program with CreateProcessW - names it. */
+/* T-1547: ONE NETWORK EVENT, handled - the loop's own body (ServerMain), taken out so the stall drain (LoopStallDrain) handles an event
+   exactly as the loop does. */
+void NetThrottleOnConnect(ENetPeer* p);   /* T-1168 (c): defined below, beside the throttle's other hooks */
+void LoopEvent(ENetHost* host, ENetEvent& ev)
+{
+    switch (ev.type)
+    {
+    case ENET_EVENT_TYPE_CONNECT:
+        g_connNo[ev.peer] = ++g_connNext;   /* this run's number for the connection - every log line names it by this */
+        enet_peer_timeout(ev.peer, coopgl::kGameLinkTimeoutLimit, coopgl::kGameLinkTimeoutMinimumMs, coopgl::kGameLinkTimeoutMaximumMs);   /* M11a S3 (decision 6(a)): the game's end sets the same */
+        Log("connected: " + PeerName(ev.peer) + " - link1's timeout terms set (limit " + N((long long)coopgl::kGameLinkTimeoutLimit) + ", "
+            + N((long long)coopgl::kGameLinkTimeoutMinimumMs) + "-" + N((long long)coopgl::kGameLinkTimeoutMaximumMs) + " ms; M11a S3)");
+        g_helloDueFrom[ev.peer] = NowSec();   /* M1-b (review-m1 M2): the HELLO deadline starts here */
+        GateForget(ev.peer);   /* the entry gate starts afresh for a new connection in this peer slot */
+        AuthForget(ev.peer);   /* and so do its password, owner and Steam id state */
+        NetThrottleOnConnect(ev.peer);   /* T-1168 (c): every new link gets the shipped terms (held at full) */
+        break;
+    case ENET_EVENT_TYPE_DISCONNECT:
+    {
+        if (PeerGone(ev.peer, "disconnected")) AnnounceAuthority(host);   /* B13-c: the event's work lives in PeerGone, shared with the eviction in OnHello */
+        break;
+    }
+    case ENET_EVENT_TYPE_RECEIVE:
+    {
+        if (ev.packet->dataLength >= 5)
+        {
+            unsigned char type = ev.packet->data[0]; unsigned n = 0; memcpy(&n, &ev.packet->data[1], 4);
+            if (5 + n == ev.packet->dataLength)
+            {
+                std::vector<char> payload(ev.packet->data + 5, ev.packet->data + 5 + n);
+                if (type == MSG_BUNDLE) OnBundle(host, ev.peer, payload, (int)ev.channelID);   /* M13: its messages, in order, each as if it came alone */
+                else if (type == MSG_CHUNK) OnChunk(host, ev.peer, payload, (int)ev.channelID);   /* T-1118 (b): a piece of a big message, joined */
+                else OnGameMessage(host, ev.peer, type, payload, (int)ev.channelID);
+                if (type == MSG_ADMIN_REQ)
+                {   /* an admin request may carry the new admin password: its received bytes are wiped once handled */
+                    if (!payload.empty()) SecureZeroMemory(&payload[0], payload.size());
+                    SecureZeroMemory(ev.packet->data, ev.packet->dataLength);
+                }
+            }
+            else Log("bad frame from " + PeerName(ev.peer));
+        }
+        enet_packet_destroy(ev.packet);
+        break;
+    }
+    default: break;
+    }
+}
+/* T-1547 (F2339): AFTER THE LOOP'S OWN STALL, READ WHAT WAITS BEFORE THE ONCE-A-SECOND JOBS. A pass a whole period or more late
+   (cooptick::StallDrainFirst) means one piece of work held the loop; the games' reports from that time wait unread, and AreaTick would
+   judge every game silent (T3200: 17 s, every area of a connected host moved). The waiting events are handled first - LoopService
+   with no wait, the same handling as the loop (LoopEvent) - until none waits, backpressure holds them, or StallDrainGoesOn ends it. */
+void LoopStallDrain(ENetHost* host, long long lateUs)
+{
+    /* T-1547 review fold 3: FIRST the silence clocks move on by the stall's length (coopstore::AreaStallShifted, never past now) - a
+       holder is not judged silent for time this server was not reading, also when its backpressure leaves the drain below reading
+       nothing. Then the waiting reports are read (each stamped now). */
+    const double nowS = NowSec(), stallS = (double)lateUs / 1000000.0;
+    long long shifted = 0;
+    for (std::map<int, double>::iterator it = g_areaHeardAt.begin(); it != g_areaHeardAt.end(); ++it, ++shifted)
+        it->second = coopstore::AreaStallShifted(it->second, stallS, nowS);
+    for (std::map<int, double>::iterator it = g_areasLoadingSince.begin(); it != g_areasLoadingSince.end(); ++it)
+        it->second = coopstore::AreaStallShifted(it->second, stallS, nowS);
+    const long long from = MonoUs();
+    long long events = 0;
+    ENetEvent ev;
+    while (cooptick::StallDrainGoesOn(events, MonoUs() - from) != 0 && LoopService(host, &ev, 0) > 0)
+    {
+        ++events;
+        LoopEvent(host, ev);
+        AreaMapFlush(host);
+    }
+    static swlogbudget::Gate s_qDrain;
+    SW_RATELOG(s_qDrain, "M15: T-1547 stall drain", 0, 0, "M15: T-1547: the loop was " + N((lateUs + 500) / 1000) + " ms late - " + N(shifted) + " slot silence clock(s) moved on by it, then read " + N(events)
+               + " waiting event(s) in " + N((MonoUs() - from + 500) / 1000) + " ms before the once-a-second jobs, so the area check reads the reports that waited");
+}
 int ServerMain(int argc, char** argv);
 /* ================= THE SLOTS SHRINK CHECK, MOVING A WORLD AND ITS ALIASES (src/common/worldkeep.h) =================
    SlotsShrinkCheck reads slots.txt and slots.txt.1 and touches nothing. --export <folder>, --import <folder> and --alias /
@@ -19776,6 +20510,88 @@ int KeepResetWorld(bool keepBuildings, bool keepDead, bool keepRelations)
     return 0;
 }
 
+/* T-1505 --rename-world <new name>: RENAME WORLD. The world keeps its id and everything in its folder; only world.txt line 1 and the
+   folder's name change - a change of capital letters only changes line 1 alone (the folder's name is the name lower-cased). Done with
+   the reset's own steps and under the same world lock (KeepTakeLock: a world server running the world = exit
+   swformat::kServerExitWorldLocked, nothing changed): line 1 rewritten with the id and every other line as they are
+   (coopworld::WorldTxtRenamed, WriteSmallTextAtomic), the lock and the log closed, the folder renamed (ResetRenameRetried). A folder
+   rename that fails puts world.txt back under the lock again, as the reset's first rename does; a program holding a file in the
+   folder open is said with exit swformat::kServerExitWorldLocked. A run that stopped between the two left the old folder with a
+   world.txt naming the new name: the same command run again finishes it (only the folder rename is left) - the HOST GAME list runs it
+   (ui.cpp PanelRenameFinishLook). 0 = renamed; 1, 2, 6, 7 = refused or failed with nothing changed; kServerExitWorldLocked = the lock
+   is held or a file in the folder is open; kServerExitRenameHalfway = the folder rename failed and world.txt still names the new name. */
+int KeepRenameWorld(const std::string& newName)
+{
+    std::string wd = ResetFullPath(g_dir);   /* every path below is full, as the reset's */
+    while (wd.size() > 3 && (wd[wd.size() - 1] == '\\' || wd[wd.size() - 1] == '/')) wd.erase(wd.size() - 1);
+    if (wd.empty() || !KeepIsDir(wd)) { Log("rename: REFUSED - there is no world folder at " + g_dir + ". Nothing was changed."); return 2; }
+    std::string why;
+    if (!coopworld::WorldNameOk(newName, &why))
+    { Log("rename: REFUSED - '" + SanitizeForLog(newName) + "' is not a world name (" + why + "). Nothing was changed."); return 2; }
+    const std::string::size_type cut = wd.find_last_of('\\');
+    if (cut == std::string::npos || cut < 2 || cut + 1 >= wd.size())
+    { Log("rename: REFUSED - the world folder " + wd + " has no folder above it. Nothing was changed."); return 2; }
+    const std::string wtPath = wd + "\\world.txt", newDir = wd.substr(0, cut) + "\\" + coopworld::WorldFolderName(newName);
+    const bool caseOnly = coopcfg::CfgLower(wd.substr(cut + 1)) == coopworld::WorldFolderName(newName);   /* the folder keeps its name */
+    std::string text, stored, id;
+    if (!KeepReadFile(wtPath, &text) || !coopworld::WorldTxtParse(text, &stored, 0))
+    { Log("rename: REFUSED - " + wtPath + " is missing or cannot be read as a world.txt. Nothing was changed."); return 6; }
+    coopworld::WorldTxtParseId(text, &id, 0);
+    if (stored == newName && caseOnly) { Log("rename: '" + newName + "' is already this world's name - nothing to do."); return 0; }
+    const bool resume = stored == newName;   /* a rename that stopped after world.txt was written: only the folder rename is left */
+    if (!resume && !g_worldName.empty() && stored != g_worldName && !coopworld::WorldNamesCollide(stored, g_worldName))
+    {
+        Log("rename: REFUSED - " + wtPath + " names the world '" + SanitizeForLog(stored) + "', not '" + g_worldName + "'. Nothing was changed.");
+        return 6;
+    }
+    if (!caseOnly && KeepExists(newDir))
+    { Log("rename: REFUSED - " + newDir + " is already there (another world, or anything else, has that name). Nothing was changed."); return 7; }
+    HANDLE lock = KeepTakeLock(wd, &why);
+    if (lock == INVALID_HANDLE_VALUE) { Log("rename: REFUSED - " + why + ". Nothing was changed."); return swformat::kServerExitWorldLocked; }
+    g_log = U8fopen((wd + "\\" + swnames::kServerLog).c_str(), "a");   /* the rename is said in the world's own log too */
+    if (!resume)
+    {
+        const std::string named = coopworld::WorldTxtRenamed(text, newName);
+        if (named.empty() || !WriteSmallTextAtomic(wtPath, named))
+        {
+            const DWORD e = ::GetLastError(); ::CloseHandle(lock);
+            Log("rename: FAILED - " + wtPath + " could not be given the name '" + newName + "' (GetLastError=" + N((long long)e) + "). Nothing was changed.");
+            return 1;
+        }
+        Log("rename: " + wtPath + " now names the world '" + newName + "' (it was '" + SanitizeForLog(stored) + "') - its id "
+            + (id.empty() ? std::string("(none)") : id) + " and every other line unchanged");
+    }
+    if (caseOnly)
+    {
+        Log("rename: done - only capital letters changed, so the world folder " + wd + " keeps its name.");
+        ::CloseHandle(lock);
+        return 0;
+    }
+    /* THE FOLDER'S RENAME: nothing in the world folder may be open, so the log and the world lock are closed first (the reset's rule) */
+    if (g_log) { fclose(g_log); g_log = 0; }
+    ::CloseHandle(lock);
+    unsigned int tries = 0;
+    if (!ResetRenameRetried(wd, newDir, &tries))
+    {
+        const DWORD e = ::GetLastError();
+        HANDLE relock = KeepTakeLock(wd, &why);
+        const bool back = !resume && relock != INVALID_HANDLE_VALUE && WriteSmallTextAtomic(wtPath, text);
+        if (relock != INVALID_HANDLE_VALUE) ::CloseHandle(relock);
+        g_log = U8fopen((wd + "\\" + swnames::kServerLog).c_str(), "a");
+        const bool inUse = e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION;
+        Log("rename: FAILED - the world folder " + wd + " could not be renamed to " + newDir + " (GetLastError=" + N((long long)e) + ", "
+            + N((long long)tries) + " tr(ies))" + (inUse ? std::string(" - a program has a file in it open, perhaps Kenshi or a world server: close it") : std::string())
+            + ". " + (back ? "world.txt names the world '" + SanitizeForLog(stored) + "' again: the world is as it was."
+                           : "world.txt names it '" + newName + "': run --rename-world \"" + newName + "\" on it again - it finishes the rename."));
+        return inUse ? swformat::kServerExitWorldLocked : (back ? 1 : swformat::kServerExitRenameHalfway);   /* 1 only when nothing was changed */
+    }
+    g_log = U8fopen((newDir + "\\" + swnames::kServerLog).c_str(), "a");
+    Log("rename: done - the world is now '" + newName + "' in " + newDir + " (it was " + wd + "), its id " + (id.empty() ? std::string("(none)") : id)
+        + " and everything in it unchanged" + (tries > 1 ? " (Windows refused the rename for a moment; it took " + N((long long)tries) + " tries)" : std::string())
+        + (resume ? " - a rename that had stopped after world.txt, finished" : std::string()) + ".");
+    return 0;
+}
+
 /* THE WINDOW'S STOP (--keep-running, owner 1270): a thread of its own blocks on reading the window's typed lines - no timer. "stop" and
    Enter raise g_closeAsked (kCloseTyped); the main thread acts on it (CloseAskedCheck) through QuitDrain, the close button's road.
    Anything else typed is answered with one plain line. The thread ends at the stop, or when the input ends or fails (no window to
@@ -19877,6 +20693,47 @@ void NetThrottleStartAside()
     Log(std::string("[STORE] a netthrottle.request was already in the world folder at start - ") + (NetThrottleSetAside() ? "renamed netthrottle.request.taken" : "left")
         + ", NOT obeyed: ENet's throttle starts held at full (the shipped terms)");
 }
+/* T-1547 - THE TEST-ONLY `loopstall <seconds 1-60>` LEVER (src/common/stalllever.h): loopstall.request in the world folder - written by
+   the hosting game's `loopstall` command verb (store.cpp StoreLoopStallLever) - is read by the folder watch, renamed aside
+   (loopstall.request.taken, never deleted) and handed to the main loop, which sleeps that long ONCE at its next pass (LoopStallTick):
+   nothing is read, sent or judged meanwhile, as in a real server freeze. The tick after it is late by the stall, so the stall drain
+   (LoopStallDrain) and its `M15: T-1547: the loop was <ms> ms late ..` line follow as for any freeze. A file there at START is set
+   aside and not obeyed. */
+volatile LONG g_loopStallAsk = 0;   /* the watch thread's ask: 0 = none, else seconds - taken by LoopStallTick */
+std::string LoopStallFile() { return g_dir + "\\" + stalllever::kLoopStallFile; }
+bool LoopStallSetAside()
+{
+    const std::string aside = g_dir + "\\" + stalllever::kLoopStallFileAside;
+    if (U8MoveFileEx(LoopStallFile().c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    Log("[STORE] loopstall.request could not be renamed aside to " + aside + " (GetLastError=" + N((long long)::GetLastError()) + ")");
+    return false;
+}
+void LoopStallNoticeCheck()   /* THE WATCH THREAD, at each wake */
+{
+    if (!KeepExists(LoopStallFile())) return;
+    std::string text;
+    FILE* f = U8fopen(LoopStallFile().c_str(), "rb");
+    if (f != 0) { char buf[stalllever::kRequestMax + 2]; const size_t got = fread(buf, 1, sizeof buf, f); fclose(f); text.assign(buf, got); }
+    const bool aside = LoopStallSetAside();
+    const int secs = stalllever::RequestParse(text);
+    if (secs > 0) ::InterlockedExchange(&g_loopStallAsk, (LONG)secs);
+    Log(std::string("[STORE] T-1547 loopstall.request arrived in the world folder (TEST-ONLY): ") + (secs > 0 ? N((long long)secs) + " s - the main loop sleeps that long at its next pass"
+        : std::string("not whole seconds 1-") + N((long long)stalllever::kLoopStallMaxS) + " - ignored") + (aside ? " (the file is renamed loopstall.request.taken)" : " (the file stays)"));
+}
+void LoopStallStartAside()   /* AT START (StopFileWatchStart, after the watch is made): one from before this start is not obeyed */
+{
+    if (!KeepExists(LoopStallFile())) return;
+    Log(std::string("[STORE] a loopstall.request was already in the world folder at start - ") + (LoopStallSetAside() ? "renamed loopstall.request.taken" : "left") + ", NOT obeyed");
+}
+void LoopStallTick()   /* THE MAIN LOOP, each pass: an asked stall, slept here once */
+{
+    const LONG secs = ::InterlockedExchange(&g_loopStallAsk, 0);
+    if (secs <= 0) return;
+    Log("[STORE] T-1547 loopstall (TEST-ONLY): the main loop sleeps " + N((long long)secs) + " s now, as a server freeze - nothing is read, sent or judged until it wakes");
+    const long long from = MonoUs();
+    ::Sleep((DWORD)secs * 1000u);
+    Log("[STORE] T-1547 loopstall (TEST-ONLY): the main loop woke after " + N((MonoUs() - from) / 1000) + " ms - the stall drain and its M15 line follow");
+}
 /* one link's ENet terms set for the mode; off also puts the throttle itself back at its limit (it may already have fallen to 0) */
 void NetThrottleApply(ENetPeer* p, int mode)
 {
@@ -19947,6 +20804,7 @@ DWORD WINAPI StopFileThread(LPVOID)
         }
         RulesNoticeCheck();
         NetThrottleNoticeCheck();   /* T-1168 TEST-ONLY: netthrottle.request, handed to the main loop */
+        LoopStallNoticeCheck();   /* T-1547 TEST-ONLY: loopstall.request, handed to the main loop */
         if (!KeepExists(StopFilePath())) { g_stopFileStale = false; continue; }
         if (g_stopFileStale) { if (StopFileSetAside()) g_stopFileStale = false; continue; }
         const bool aside = StopFileSetAside();
@@ -19967,6 +20825,7 @@ void StopFileWatchStart()
             + ", NOT obeyed: it was written before this start");
     }
     NetThrottleStartAside();   /* T-1168 TEST-ONLY: a netthrottle.request from before this start is not obeyed */
+    LoopStallStartAside();   /* T-1547 TEST-ONLY: a loopstall.request from before this start is not obeyed */
     if (g_stopWatch == INVALID_HANDLE_VALUE) { ::InterlockedExchange(&g_rulesWatchOff, 1); Log("[STORE] the world folder could NOT be watched for stop.request (GetLastError=" + N((long long)watchErr) + ") - the stop file does nothing this run, and rules.txt is read only when a game arrives"); return; }
     HANDLE t = CreateThread(0, 0, StopFileThread, 0, 0, 0);
     if (t == 0) { ::InterlockedExchange(&g_rulesWatchOff, 1); Log("[STORE] the stop file watch could NOT start (CreateThread GetLastError=" + N((long long)::GetLastError()) + ") - the stop file does nothing this run, and rules.txt is read only when a game arrives"); return; }
@@ -20047,6 +20906,7 @@ int ServerMain(int argc, char** argv)
     bool resetWorld = false, keepBuildings = false, keepDead = false, keepRelations = false;   /* --reset-world [--keep-buildings] [--keep-dead] [--keep-relations] (KeepResetWorld) */
     bool parentSeen = false;   /* --parent was given (a kept world ignores it) */
     std::string exportTo, importFrom, aliasAdd, aliasRemove;
+    std::string renameTo; bool renameWorld = false;   /* T-1505: --rename-world <new name> (KeepRenameWorld) */
     for (int i = 1; i < argc; i += 2)
     {
         if (!strcmp(argv[i], "--unmigrate")) { unmigrate = true; i -= 1; continue; }   /* W2a: an option with no value */
@@ -20065,6 +20925,7 @@ int ServerMain(int argc, char** argv)
         else if (!strcmp(argv[i], "--root")) storeRoot = coopdata::TrimSep(argv[i + 1]);   /* PP3 */
         else if (!strcmp(argv[i], "--host-rules")) g_hostRulesFile = argv[i + 1];   /* T-1209 / decision 1417 a: the hosting game's own kenshi_api.cfg, copied into a NEW world's folder that has none */
         else if (!strcmp(argv[i], "--world")) { worldArg = argv[i + 1]; worldGiven = true; }
+        else if (!strcmp(argv[i], "--rename-world")) { renameTo = argv[i + 1]; renameWorld = true; }   /* T-1505: the world named above gets this name, its id kept; then end */
         else if (!strcmp(argv[i], "--migrate-selftest")) { selfTestDir = argv[i + 1]; selfTest = true; }
         else if (!strcmp(argv[i], "--export")) exportTo = coopdata::TrimSep(argv[i + 1]);
         else if (!strcmp(argv[i], "--import")) importFrom = coopdata::TrimSep(argv[i + 1]);
@@ -20183,11 +21044,12 @@ int ServerMain(int argc, char** argv)
     /* THE COMMAND-LINE MODES (worldkeep.h): each acts on the world named above, says what it did on the console and ends. */
     {
         const int modes = (exportTo.empty() ? 0 : 1) + (importFrom.empty() ? 0 : 1) + ((aliasAdd.empty() && aliasRemove.empty() && !aliasList) ? 0 : 1)
-                          + (resetWorld ? 1 : 0);
-        if (modes > 1) { printf("The world server will not start: --export, --import, --reset-world and the alias options each run alone - give one of them.\n"); return 2; }
+                          + (resetWorld ? 1 : 0) + (renameWorld ? 1 : 0);
+        if (modes > 1) { printf("The world server will not start: --export, --import, --reset-world, --rename-world and the alias options each run alone - give one of them.\n"); return 2; }
         if (!exportTo.empty()) return KeepExport(exportTo);
         if (!importFrom.empty()) { if (!dirGiven) U8Mkdir(storeRoot.c_str()); return KeepImport(importFrom, replaceWorld); }
         if (resetWorld) return KeepResetWorld(keepBuildings, keepDead, keepRelations);
+        if (renameWorld) return KeepRenameWorld(renameTo);
         if (modes == 1) return KeepAliasEdit(aliasAdd, aliasRemove, aliasList);
         if (replaceWorld) argNotes.push_back("--replace-world is used only with --import - IGNORED");
         if (keepBuildings) argNotes.push_back("--keep-buildings is used only with --reset-world - IGNORED");
@@ -20528,53 +21390,19 @@ int ServerMain(int argc, char** argv)
         CloseAskedCheck("from the loop");
         NetThrottleTick(host);   /* T-1168 TEST-ONLY: a netthrottle off / on the folder watch took */
         NetThrottleFollow(host);   /* T-1168 TEST-ONLY: a link a game switched off (its adopted terms) keeps its throttle at its limit */
-        if (g_tick.Due(MonoUs())) PeriodicPass(host);   /* M15: on its fixed schedule - never waiting for a quiet network */
+        LoopStallTick();   /* T-1547 TEST-ONLY: a loopstall the folder watch took - slept here once */
+        if (g_tick.Due(MonoUs()))
+        {
+            const long long lateUs = MonoUs() - g_tick.DueAt();
+            if (cooptick::StallDrainFirst(MonoUs(), g_tick.DueAt(), kTickPeriodUs) != 0) LoopStallDrain(host, lateUs);   /* T-1547 (F2339): after a stall, the waiting reports before the area check */
+            PeriodicPass(host);   /* M15: on its fixed schedule - never waiting for a quiet network */
+        }
         AreaMapFlush(host);   /* T-1442: a holder moved by the pass (a game gone, a hand-over's limit) or by a write landed while no event came - the map now */
         { const long long passFrom = MonoUs(); g_pass.Begin(passFrom, g_tick.UsUntilDue(passFrom)); }
         while (LoopService(host, &ev, g_pass.WaitMs(MonoUs(), kIdleWaitMs)) > 0)   /* M14: the loop's one wait - completions applied and stalls measured there; M15: never past the pass's end */
         {
             g_pass.Count();
-            switch (ev.type)
-            {
-            case ENET_EVENT_TYPE_CONNECT:
-                g_connNo[ev.peer] = ++g_connNext;   /* this run's number for the connection - every log line names it by this */
-                enet_peer_timeout(ev.peer, coopgl::kGameLinkTimeoutLimit, coopgl::kGameLinkTimeoutMinimumMs, coopgl::kGameLinkTimeoutMaximumMs);   /* M11a S3 (decision 6(a)): the game's end sets the same */
-                Log("connected: " + PeerName(ev.peer) + " - link1's timeout terms set (limit " + N((long long)coopgl::kGameLinkTimeoutLimit) + ", "
-                    + N((long long)coopgl::kGameLinkTimeoutMinimumMs) + "-" + N((long long)coopgl::kGameLinkTimeoutMaximumMs) + " ms; M11a S3)");
-                g_helloDueFrom[ev.peer] = NowSec();   /* M1-b (review-m1 M2): the HELLO deadline starts here */
-                GateForget(ev.peer);   /* the entry gate starts afresh for a new connection in this peer slot */
-                AuthForget(ev.peer);   /* and so do its password, owner and Steam id state */
-                NetThrottleOnConnect(ev.peer);   /* T-1168 (c): every new link gets the shipped terms (held at full) */
-                break;
-            case ENET_EVENT_TYPE_DISCONNECT:
-            {
-                if (PeerGone(ev.peer, "disconnected")) AnnounceAuthority(host);   /* B13-c: the event's work lives in PeerGone, shared with the eviction in OnHello */
-                break;
-            }
-            case ENET_EVENT_TYPE_RECEIVE:
-            {
-                if (ev.packet->dataLength >= 5)
-                {
-                    unsigned char type = ev.packet->data[0]; unsigned n = 0; memcpy(&n, &ev.packet->data[1], 4);
-                    if (5 + n == ev.packet->dataLength)
-                    {
-                        std::vector<char> payload(ev.packet->data + 5, ev.packet->data + 5 + n);
-                        if (type == MSG_BUNDLE) OnBundle(host, ev.peer, payload, (int)ev.channelID);   /* M13: its messages, in order, each as if it came alone */
-                        else if (type == MSG_CHUNK) OnChunk(host, ev.peer, payload, (int)ev.channelID);   /* T-1118 (b): a piece of a big message, joined */
-                        else OnGameMessage(host, ev.peer, type, payload, (int)ev.channelID);
-                        if (type == MSG_ADMIN_REQ)
-                        {   /* an admin request may carry the new admin password: its received bytes are wiped once handled */
-                            if (!payload.empty()) SecureZeroMemory(&payload[0], payload.size());
-                            SecureZeroMemory(ev.packet->data, ev.packet->dataLength);
-                        }
-                    }
-                    else Log("bad frame from " + PeerName(ev.peer));
-                }
-                enet_packet_destroy(ev.packet);
-                break;
-            }
-            default: break;
-            }
+            LoopEvent(host, ev);   /* T-1547: the event's handling, shared with the stall drain */
             AreaMapFlush(host);   /* T-1442: the holders this event moved go out now, one map for all of them (AreaTick stays the backstop) */
             if (g_pass.Spent(MonoUs())) break;   /* M15: the pass is over (its budget, or the jobs are due) - checked after EVERY event */
         }

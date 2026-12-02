@@ -272,6 +272,9 @@ enum PanelLayoutId
 const int kWorldDlgReset = 3;
 /* ...and STOP WORLD? (a world kept running, picked on HOST GAME) while it is this: DELETE WORLD?'s rows (kLayDeleteWorld). */
 const int kWorldDlgStop = 4;
+/* T-1505: screen 3 (NEW WORLD's dialog) is RENAME WORLD while its dialog number (PanelLayoutOf's profDlg on that screen) is this: the
+   same rows (kLayNewWorld), its WORLD NAME box filled with the picked world's name. */
+const int kWorldDlgRename = 5;
 /* T-1096 part 3: PROFILES' dialog number (PanelLayoutOf's profDlg on screen 7) for IMPORT FROM SINGLE PLAYER, after NEW PROFILE (1)
    and DELETE PROFILE? (2). */
 const int kProfDlgImport = 3;
@@ -397,7 +400,7 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
                                           { kSlotButtons, 2 } };
     /* GAME OPTIONS in a running world: the same window height, the two half-row gaps given to one full row for the admin line, so its
        words have a whole row (Kenshi's line height fits it at every row height the panel allows) under the option rows (the tenth
-       slot's; the eleventh row's while MENUS AND BUILDING is shown - PanelOptRowBand). */
+       slot's; the twelfth row's while MENUS AND BUILDING and LOADING AREAS are shown - PanelOptRowBand). */
     static const PanelSlot optionsWorld[] = { { kSlotTabs, 2 }, { kSlotOptRows, 20 }, { kSlotOptNote, 2 }, { kSlotButtons, 2 } };
     static const PanelSlot profiles[] = { { kSlotList, 8 }, { kSlotGap, 1 }, { kSlotListBtns, 2 }, { kSlotGap, 1 },
                                           { kSlotStatus, 8 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
@@ -564,13 +567,15 @@ inline PanelBand PanelSlotBand(int layout, int slot, int rowH, const PanelLive& 
     }
     return b;
 }
-/* T-1392 review fix 4: GAME OPTIONS' option row r. Every tab - and MULTIPLAYER while MENUS AND BUILDING is hidden - has main's ten
-   row slots: the option rows' band split in ten (kOptRowSlots). Only MULTIPLAYER with the row shown (`eleven`) has eleven rows
-   (kOptRowSlotsTall): from the tabs' bottom to the buttons' top, the title screen's two half-row gaps and, in a running world, the
-   admin line's row taken in - eleven whole rows, rowH each. While the admin line is up (`noteUp`: in a running world, not an admin)
-   its row stays, and the eleven share the band above it: 10 * rowH / 11, under the 14 px floor at rowH 14 and 15 (it holds from
-   rowH 16; T-1392 review fix 4 - said, not hidden). A row past the state's rows: { 0, 0 }. */
-const int kOptRowSlots = 10, kOptRowSlotsTall = 11;
+/* T-1392 review fix 4: GAME OPTIONS' option row r. Every tab - and MULTIPLAYER while MENUS AND BUILDING and LOADING AREAS are hidden -
+   has main's ten row slots: the option rows' band split in ten (kOptRowSlots). Only MULTIPLAYER with the two rows shown (`eleven`, the
+   tall rows: both are shown together, only under Slowest wins) has twelve rows (kOptRowSlotsTall, T-1550; eleven before it): the band
+   from the tabs' bottom to the buttons' top - the title screen's two half-row gaps and, in a running world, the admin line's row taken
+   in, eleven rows' height - shared by the twelve: 11 * rowH / 12 each, which holds the 14 px floor from rowH 16. While the admin line
+   is up (`noteUp`: in a running world, not an admin) its row stays, and the twelve share the band above it: 10 * rowH / 12, under the
+   14 px floor up to rowH 16 (it holds from rowH 17; said, not hidden, as T-1392 review fix 4's eleven). A row past the state's rows:
+   { 0, 0 }. */
+const int kOptRowSlots = 10, kOptRowSlotsTall = 12;
 inline PanelBand PanelOptRowBand(int layout, int rowH, int r, int eleven, int noteUp)
 {
     PanelBand b;
@@ -614,8 +619,11 @@ inline PanelPairRect PanelLabelBoxIn(int innerW, int gap, PanelBand band, int bo
 /* BACK / CANCEL (left) and the action (right) share one width; PASTE / COPY one; the port box a five-digit width. */
 inline int PanelBottomBtnW(int innerW) { return (innerW * 38) / 100; }
 inline int PanelSideBtnW(int innerW)   { return (innerW * 20) / 100; }
-/* HOST GAME's four world buttons (NEW WORLD, GAME OPTIONS, RESET WORLD, DELETE WORLD): one width, a gap between each two. */
+/* Four buttons in one row (GAME OPTIONS' four tabs): one width, a gap between each two. */
 inline int PanelQuarterBtnW(int innerW, int gap) { return (innerW - 3 * gap) / 4; }
+/* T-1505: HOST GAME's five world buttons (NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD): one width, a gap between
+   each two. */
+inline int PanelFifthBtnW(int innerW, int gap) { return (innerW - 4 * gap) / 5; }
 /* T-510: HOSTING's address-row buttons - LOCAL ADDRESS's COPY and INTERNET ADDRESS's SHOW and COPY, one width - narrower than
    PanelSideBtnW so the internet row's value (between the label column and its two buttons) has room; never narrower than a
    four-letter caption (SHOW / HIDE / COPY) at kPanelTextCharW plus kPanelAddrBtnPadPx each side. */

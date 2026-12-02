@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>   /* T-578: TasksNearNumber's strtod */
 #include <string>
 #include <vector>
 
@@ -156,5 +157,44 @@ private:
     unsigned long seq_;
     std::vector<Row> rows_;
 };
+
+/* T-578 (F2147 / F2149) TEST-ONLY `tasks near <x> <z> [<r>]` (speech.cpp TasksNearCommand): every loaded character within r (flat
+   x / z distance) of the point. TasksNearParse reads the words after "near": 1 = parsed (*r = kTasksNearR when left out); 0 = refused
+   with *why: x or z missing or not a number, r not above 0 or above kTasksNearRMax, a word after r. A number is a whole word that
+   strtod reads to its end, within +-1e7. kTasksNearPrintMax characters are printed per call, nearest first; the tally counts all. */
+const float kTasksNearR = 10.0f;
+const float kTasksNearRMax = 500.0f;
+const int kTasksNearPrintMax = 32;
+inline int TasksNearNumber(const std::string& w, float* v)
+{
+    if (w.empty()) return 0;
+    char* end = 0;
+    const double d = std::strtod(w.c_str(), &end);
+    if (end == 0 || *end != 0 || end == w.c_str() || !(d > -1.0e7 && d < 1.0e7)) return 0;
+    *v = (float)d;
+    return 1;
+}
+inline int TasksNearParse(const std::string& rest, float* x, float* z, float* r, std::string* why)
+{
+    *x = 0.0f; *z = 0.0f; *r = kTasksNearR; why->clear();
+    std::vector<std::string> w;
+    std::string cur;
+    for (std::string::size_type i = 0; i <= rest.size(); ++i)
+    {
+        const char c = (i < rest.size()) ? rest[i] : ' ';
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { if (!cur.empty()) { w.push_back(cur); cur.clear(); } }
+        else cur += c;
+    }
+    if (w.size() < 2 || !TasksNearNumber(w[0], x) || !TasksNearNumber(w[1], z)) { *why = "usage tasks near <x> <z> [<r>]"; return 0; }
+    if (w.size() > 3) { *why = "usage tasks near <x> <z> [<r>] (a word after r)"; return 0; }
+    if (w.size() == 3 && (!TasksNearNumber(w[2], r) || !(*r > 0.0f) || *r > kTasksNearRMax))
+    {
+        char b[96];
+        std::sprintf(b, "the radius must be a number above 0 and at most %.0f", (double)kTasksNearRMax);
+        *why = b; *r = kTasksNearR;
+        return 0;
+    }
+    return 1;
+}
 
 }   /* namespace leverpick */

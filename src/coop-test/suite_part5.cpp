@@ -2084,6 +2084,236 @@ void t_t650_engine_keeps_at()
     if (EngineKeepsAt(cx, cz, minX, minZ, sz, 1, -1, -1, -1, -1, m) != 1) Fail("unreadable sides far from the spot - not kept");
     if (EngineKeepsAt(minX + 100.0f, minZ + 100.0f, minX, minZ, sz, 1, -1, 1, 0, 1, m) != 0) Fail("an unloaded deciding side with another unreadable - not 0");
 }
+/* ---- T-1008 (owner 1971 road b): a stand-in squad's keep rule and the keep-check hook's decision (src/common/liveowner.h StandInKeepsAt,
+   KeepCheckSpare, KeepCheckStandIn) - F2341: the engine put a stand-in copy away 61.5 from the east side of its own loaded area ---- */
+void t_t1008_standin_keep_check()
+{
+    using namespace cooplo;
+    /* FAILS BEFORE: a stand-in copy within 160 of a side whose neighbour is not loaded read as not kept (EngineKeepsAt) */
+    if (StandInKeepsAt(1) != 1) Fail("a stand-in squad in its own loaded area - not kept");
+    if (StandInKeepsAt(0) != 0) Fail("a stand-in squad in an area not loaded - kept");
+    if (StandInKeepsAt(-1) != -1) Fail("an unreadable own-area flag - not -1");
+    const float sz = kAreaSizeUnits, minX = AreaMinUnits(21), minZ = AreaMinUnits(32);
+    if (EngineKeepsAt(minX + sz - 61.5f, minZ + 2000.0f, minX, minZ, sz, 1, 1, 0, 1, 1, 0.0f) != 0) Fail("F2341's spot (61.5 from the unloaded east side) - kept by the plain rule");
+    /* the hook's decision: every combination of the engine's answer, the stand-in read, the live-copy read and the own-area read */
+    for (int ek = 0; ek <= 1; ++ek) for (int si = -1; si <= 1; ++si) for (int lc = -1; lc <= 1; ++lc) for (int ol = -1; ol <= 1; ++ol)
+    {
+        const int want = (ek == 0 && si == 1 && lc == 1 && ol == 1) ? 1 : 0;
+        if (KeepCheckSpare(ek, si, lc, ol) != want) { Fail("KeepCheckSpare: only a put-away of a stand-in squad holding a live copy whose own area is loaded is overridden"); break; }
+    }
+    if (KeepCheckSpare(0, 1, 1, 1) != 1) Fail("a put-away stand-in squad holding a live copy in its own loaded area - not kept");
+    if (KeepCheckSpare(1, 1, 1, 1) != 0) Fail("an engine keep was touched");
+    if (KeepCheckSpare(0, 0, 1, 1) != 0) Fail("a squad of a real faction was kept against the engine");
+    if (KeepCheckSpare(0, -1, 1, 1) != 0) Fail("an unreadable faction was kept against the engine");
+    if (KeepCheckSpare(0, 1, 1, 0) != 0) Fail("a stand-in squad whose own area is not loaded was kept");
+    if (KeepCheckSpare(0, 1, 1, -1) != 0) Fail("an unreadable own-area flag was kept against the engine");
+    /* T-1008 fold (MED-2), FAILS BEFORE: the spare went by faction alone - a stand-in squad with no live copy (an offline player's saved
+       characters, this game's own twins waiting in the twin queue) was kept against the engine's edge rule */
+    if (KeepCheckSpare(0, 1, 0, 1) != 0) Fail("a stand-in squad with no live copy (offline player's characters, twins) was kept against the engine");
+    if (KeepCheckSpare(0, 1, -1, 1) != 0) Fail("a stand-in squad that does not read was kept against the engine");
+    /* the stand-in read: the table, else the record id (the table is empty just after a world load) */
+    if (KeepCheckStandIn(1, -1) != 1 || KeepCheckStandIn(1, -3) != 1) Fail("a stand-in in the table - not a stand-in");
+    if (KeepCheckStandIn(0, 0) != 1 || KeepCheckStandIn(0, 7) != 1) Fail("a record id naming a player's slot - not a stand-in");
+    if (KeepCheckStandIn(0, -2) != 1) Fail("the old two-player record id - not a stand-in");
+    if (KeepCheckStandIn(0, -1) != 0) Fail("any other record id - a stand-in");
+    if (KeepCheckStandIn(0, -3) != -1) Fail("an unreadable record id - not -1");
+    /* T-1008 fold (LOW-1): WireFactionStandIn's answer is 0 on every road where ResolveWireFaction finds no faction */
+    if (WireStandInDecide(1, 1, 0, 1, 3, 1, 1, 0) != 1) Fail("another player's slot wire with room - not a stand-in");
+    if (WireStandInDecide(0, 1, 0, 0, -1, 1, 0, 1) != 0) Fail("no wire name - a stand-in");
+    if (WireStandInDecide(1, 0, 0, 1, 3, 1, 1, 0) != 0) Fail("no world - a stand-in");
+    if (WireStandInDecide(1, 1, 1, 0, -1, 1, 0, 1) != 0) Fail("a protocol-67 name - a stand-in");
+    if (WireStandInDecide(1, 1, 0, 1, -1, 1, 1, 0) != 0) Fail("a slot wire with no slot known (none filled) - a stand-in");
+    if (WireStandInDecide(1, 1, 0, 1, 1, 1, 1, 0) != 0) Fail("a slot wire naming my own slot - a stand-in");
+    if (WireStandInDecide(1, 1, 0, 1, 3, -1, 1, 0) != 1) Fail("another player's slot before I have one - not a stand-in");
+    if (WireStandInDecide(1, 1, 0, 1, 3, 1, 0, 0) != 0) Fail("a slot wire with the stand-in table full - a stand-in");
+    if (WireStandInDecide(1, 1, 0, 0, -1, 1, 0, 1) != 1) Fail("a name whose faction is a stand-in - not a stand-in");
+    if (WireStandInDecide(1, 1, 0, 0, -1, 1, 0, 0) != 0) Fail("a name whose faction is not a stand-in (or none found) - a stand-in");
+    if (WireStandInDecide(1, 1, 0, 0, -1, 1, 0, -1) != 0) Fail("a name whose faction's kind is unreadable - a stand-in");
+}
+/* ---- T-1356 (design A, F2343 / F2344): the keep-check hook spares a lent raid copy whose lend is open and whose own area is loaded
+   (src/common/liveowner.h KeepCheckSpareLent) - T3204: the engine put Western Hive_65548 away 116.3 from A's unloaded south side every ~1.1 s ---- */
+/* drives cooplo::KeepCheckStep as zones.cpp detour_SquadKeepCheck does: each read the step asks for is answered from the given values;
+   the asked reads go to `asked` in order; the verdict is returned (-99 = the step never ended) */
+struct T1356Reads { int onMain, squadRead, standIn, lent, ended, own, live, named, written, moved, peerSeen; };
+static T1356Reads T1356LentOpen() { T1356Reads r = { 1, 1, 0, 1, 0, 1, -1, 1, 1, cooplo::kLmMoved, 0 }; return r; }
+static int T1356Drive(int engineKeeps, const T1356Reads& r, std::vector<int>* asked)
+{
+    using namespace cooplo;
+    asked->clear();
+    KeepCheckIn in; in.engineKeeps = engineKeeps;
+    for (int n = 0; n < 16; ++n)
+    {
+        const int s = KeepCheckStep(in);
+        if (s < kKcNeedMain) return s;
+        asked->push_back(s);
+        if (s == kKcNeedMain) in.onMain = r.onMain;
+        else if (s == kKcNeedSquad) in.squadRead = r.squadRead;
+        else if (s == kKcNeedStandIn) in.standIn = r.standIn;
+        else if (s == kKcNeedLent) { in.lent = r.lent; in.ended = r.ended; }
+        else if (s == kKcNeedOwnArea) in.ownAreaLoaded = r.own;
+        else if (s == kKcNeedLive) in.liveCopy = r.live;
+        else if (s == kKcNeedAreaNamed) in.areaNamed = r.named;
+        else if (s == kKcNeedWrite) in.written = r.written;
+        else if (s == kKcNeedMoved) in.moved = r.moved;
+        else if (s == kKcNeedPeerSeen) in.peerSeen = r.peerSeen;
+    }
+    return -99;
+}
+static int T1356Asked(const std::vector<int>& asked, int need) { for (size_t i = 0; i < asked.size(); ++i) if (asked[i] == need) return 1; return 0; }
+void t_t1356_lent_keep_check()
+{
+    using namespace cooplo;
+    /* the case (not itself a check of the change): the lent copy's stored point (T3204 A:25195, 116.3 from the unloaded south side of
+       area 16,32) is put away by the engine's plain rule - with or without the hook */
+    const float sz = kAreaSizeUnits, minX = AreaMinUnits(16), minZ = AreaMinUnits(32);
+    if (EngineKeepsAt(-72960.5f, minZ + 116.3f, minX, minZ, sz, 1, 1, 1, 0, 1, 0.0f) != 0) Fail("T3204's spot (116.3 from the unloaded south side) - kept by the plain rule");
+    std::vector<int> asked;
+    /* FAILS BEFORE (main 5e638e95b: the hook gave the engine's answer to every squad not of a stand-in faction): a put-away lent copy of a
+       real faction, its lend open, in its own loaded area, the area named and the keep written - kept, by the lent spare */
+    {
+        KeepCheckIn in; in.onMain = 1; in.squadRead = 1; in.standIn = 0; in.lent = 1; in.ended = 0; in.ownAreaLoaded = 1; in.areaNamed = 1; in.written = 1; in.moved = kLmMoved;
+        if (KeepCheckStep(in) != kKcSpareLent) Fail("a put-away lent copy (lend open, own area loaded, named, written) - not kept by the hook's order");
+    }
+    /* the hook's order, read by read */
+    {
+        const int want[] = { kKcNeedMain, kKcNeedSquad, kKcNeedStandIn, kKcNeedLent, kKcNeedOwnArea, kKcNeedAreaNamed, kKcNeedMoved, kKcNeedWrite };
+        const int v = T1356Drive(0, T1356LentOpen(), &asked);
+        if (v != kKcSpareLent) Fail("the lent copy's walk through the hook - not kept");
+        bool same = asked.size() == sizeof(want) / sizeof(want[0]);
+        for (size_t i = 0; same && i < asked.size(); ++i) same = asked[i] == want[i];
+        if (!same) Fail("the lent copy's reads are not main thread, squad, stand-in, lend, own area, area named, moved, write - in that order");
+        if (T1356Asked(asked, kKcNeedLive)) Fail("a lent copy's squad was walked for a live copy");
+    }
+    if (T1356Drive(1, T1356LentOpen(), &asked) != kKcEngine || !asked.empty()) Fail("an engine keep read anything or was changed");
+    { T1356Reads r = T1356LentOpen(); r.onMain = 0;
+      if (T1356Drive(0, r, &asked) != kKcEngine || asked.size() != 1) Fail("off the main thread: not the engine's answer at once"); }
+    { T1356Reads r = T1356LentOpen(); r.squadRead = 0;   /* a squad pointer that will not read */
+      if (T1356Drive(0, r, &asked) != kKcEngine || asked.size() != 2 || T1356Asked(asked, kKcNeedStandIn) || T1356Asked(asked, kKcNeedLent))
+          Fail("a squad that does not read: not the engine's answer before any faction or lend read"); }
+    /* stand-in first: a stand-in squad is never asked the lend, and an open lend at its pointer does not spare it without a live copy */
+    { T1356Reads r = T1356LentOpen(); r.standIn = 1; r.live = 1;
+      if (T1356Drive(0, r, &asked) != kKcSpareStandIn || T1356Asked(asked, kKcNeedLent)) Fail("a stand-in squad holding a live copy: not spared by the stand-in rule, or asked the lend"); }
+    { T1356Reads r = T1356LentOpen(); r.standIn = 1; r.live = 0;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedLent)) Fail("a stand-in squad with no live copy was spared (by a lend read)"); }
+    { T1356Reads r = T1356LentOpen(); r.standIn = -1;   /* an unreadable record id, not in the table: a real faction's road */
+      if (T1356Drive(0, r, &asked) != kKcSpareLent) Fail("a lent copy whose faction's record id does not read - not kept"); }
+    { T1356Reads r = T1356LentOpen(); r.lent = 0;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedOwnArea)) Fail("a squad not lent: not the engine's answer before the area read"); }
+    { T1356Reads r = T1356LentOpen(); r.ended = 1;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedOwnArea)) Fail("a lent copy whose lend ended: not the engine's answer before the area read"); }
+    for (int ol = -1; ol <= 0; ++ol)
+    { T1356Reads r = T1356LentOpen(); r.own = ol;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedAreaNamed)) Fail("a lent copy whose own area is not loaded (or unreadable) was kept"); }
+    { T1356Reads r = T1356LentOpen(); r.named = 0;   /* the area's own words name another area */
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedWrite)) Fail("an area-name mismatch: the keep branch was written"); }
+    { T1356Reads r = T1356LentOpen(); r.written = 0;
+      if (T1356Drive(0, r, &asked) != kKcEngine) Fail("a keep branch that did not write answered kept"); }
+    /* the lend registry's entry (store.cpp StoreRaidLentState / RaidLentHas): nothing lent, no entry, open, ended, marked */
+    {
+        int en = -5;
+        if (LentEntryState(0, 1, 0, 0, &en) != 0 || en != 0) Fail("nothing lent - read as lent");
+        if (LentEntryState(1, 0, 0, 0, &en) != 0 || en != 0) Fail("no entry for the pointer - read as lent");
+        if (LentEntryState(1, 1, 0, 0, &en) != 1 || en != 0) Fail("an open lend - not read as open");
+        if (LentEntryState(1, 1, 0, 1, &en) != 1 || en != 1) Fail("an ended lend - not read as ended");
+        /* FAILS BEFORE (16d70a827 read a marked entry as an open lend): an entry marked destroyed off the main thread counts as ended */
+        if (LentEntryState(1, 1, 1, 0, &en) != 1 || en != 1) Fail("an entry marked destroyed off the main thread - read as an open lend");
+        if (LentEntryState(1, 1, 1, 1, &en) != 1 || en != 1) Fail("a marked, ended entry - not read as ended");
+        T1356Reads r = T1356LentOpen(); r.lent = LentEntryState(1, 1, 1, 0, &en); r.ended = en;
+        if (T1356Drive(0, r, &asked) != kKcEngine) Fail("a squad at a marked entry's address was spared by the hook");
+        if (LentEntryLent(0, 1, 0) != 0 || LentEntryLent(1, 0, 0) != 0) Fail("RaidLentHas: nothing lent / no entry read as lent");
+        if (LentEntryLent(1, 1, 0) != 1) Fail("RaidLentHas: an entry not marked - not lent");
+        if (LentEntryLent(1, 1, 1) != 0) Fail("RaidLentHas: an entry marked destroyed off the main thread - still read as a lent copy");
+    }
+    /* every combination of the engine's answer, the lend read, the ended read and the own-area read */
+    for (int ek = 0; ek <= 1; ++ek) for (int le = 0; le <= 1; ++le) for (int en = 0; en <= 1; ++en) for (int ol = -1; ol <= 1; ++ol)
+    {
+        const int want = (ek == 0 && le == 1 && en == 0 && ol == 1) ? 1 : 0;
+        if (KeepCheckSpareLent(ek, le, en, ol) != want) { Fail("KeepCheckSpareLent: only a put-away of a lent copy whose lend is open and whose own area is loaded is overridden"); break; }
+    }
+    if (KeepCheckSpareLent(0, 1, 0, 1) != 1) Fail("a put-away lent copy, its lend open, in its own loaded area - not kept");
+    if (KeepCheckSpareLent(1, 1, 0, 1) != 0) Fail("an engine keep of a lent copy was touched");
+    if (KeepCheckSpareLent(0, 0, 0, 1) != 0) Fail("a squad not lent was kept against the engine");
+    if (KeepCheckSpareLent(0, 1, 1, 1) != 0) Fail("a lent copy whose lend ended was kept against the engine");
+    if (KeepCheckSpareLent(0, 1, 0, 0) != 0) Fail("a lent copy whose own area is not loaded (walked out) was kept - the give-back line must take over");
+    if (KeepCheckSpareLent(0, 1, 0, -1) != 0) Fail("a lent copy with an unreadable own-area flag was kept against the engine");
+    /* the stand-in rule is unchanged by the lend: a real faction's squad is never spared by KeepCheckSpare */
+    if (KeepCheckSpare(0, 0, 0, 1) != 0) Fail("a lent copy (a real faction) was spared by the stand-in rule");
+}
+/* ---- T-1356 design H (F2365 / F2366): the keep-check hook spares a lent copy only while it MOVES (liveowner.h LentMoveStep, the
+   moved step of KeepCheckStep), and a copy put away at rest in the strip of a held, loaded area is given back (raidsquad.h LentKeepRule's
+   kSlAtRestNoWake) - T3215: Western Hive_65548 stood at speed 0, 5 u inside its area's west side, spared to the end ---- */
+void t_t1356h_lent_moves()
+{
+    using namespace cooplo;
+    std::vector<int> asked;
+    /* the hook's order: a moved / first-sight lent copy is spared; at rest, a full table, a bad spot - the engine's answer (kKcStillLent) */
+    { T1356Reads r = T1356LentOpen(); r.moved = kLmFirst;
+      if (T1356Drive(0, r, &asked) != kKcSpareLent) Fail("t1356h: a lent copy at its first judged answer was not spared once"); }
+    /* FAILS BEFORE (cfd5db596, design A: every put-away answer of an open lend was spared, moving or not) */
+    {
+        const int notSpared[] = { kLmStill, kLmFull, kLmBadSpot };
+        for (int i = 0; i < 3; ++i)
+        { T1356Reads r = T1356LentOpen(); r.moved = notSpared[i];
+          if (T1356Drive(0, r, &asked) != kKcStillLent || T1356Asked(asked, kKcNeedWrite)) Fail("t1356h: a lent copy at rest (or a full table / bad spot) was kept, or its keep branch written"); }
+    }
+    { T1356Reads r = T1356LentOpen(); r.standIn = 1; r.live = 1; r.moved = kLmStill; r.peerSeen = 1;
+      if (T1356Drive(0, r, &asked) != kKcSpareStandIn || T1356Asked(asked, kKcNeedMoved) || T1356Asked(asked, kKcNeedPeerSeen)) Fail("t1356h: a stand-in squad was asked the lent copy's move or camera"); }
+    /* review fold 1 (single-player parity): at rest, but another game's camera sees a member - kept as that player's game would; only
+       asked of a copy the move did not spare; unreadable or not seen - the engine's answer */
+    {
+        const int notSpared[] = { kLmStill, kLmFull, kLmBadSpot };
+        for (int i = 0; i < 3; ++i)
+        { T1356Reads r = T1356LentOpen(); r.moved = notSpared[i]; r.peerSeen = 1;
+          if (T1356Drive(0, r, &asked) != kKcSpareLentSeen || !T1356Asked(asked, kKcNeedWrite)) Fail("t1356h fold 1: a lent copy at rest that another game's camera sees - not kept"); }
+        { T1356Reads r = T1356LentOpen(); r.moved = kLmStill; r.peerSeen = 1; r.written = 0;
+          if (T1356Drive(0, r, &asked) != kKcEngine) Fail("t1356h fold 1: a seen copy whose keep branch did not write answered kept"); }
+        { T1356Reads r = T1356LentOpen(); r.moved = kLmStill; r.peerSeen = -1;
+          if (T1356Drive(0, r, &asked) != kKcStillLent) Fail("t1356h fold 1: a squad that does not read for the camera test was kept"); }
+        { T1356Reads r = T1356LentOpen(); r.moved = kLmMoved; r.peerSeen = 0;
+          if (T1356Drive(0, r, &asked) != kKcSpareLent || T1356Asked(asked, kKcNeedPeerSeen)) Fail("t1356h fold 1: a moving copy was asked the camera (a squad walk for nothing)"); }
+        { T1356Reads r = T1356LentOpen(); r.moved = kLmStill; r.peerSeen = 0;
+          const int want[] = { kKcNeedMain, kKcNeedSquad, kKcNeedStandIn, kKcNeedLent, kKcNeedOwnArea, kKcNeedAreaNamed, kKcNeedMoved, kKcNeedPeerSeen };
+          bool same = T1356Drive(0, r, &asked) == kKcStillLent && asked.size() == sizeof(want) / sizeof(want[0]);
+          for (size_t i = 0; same && i < asked.size(); ++i) same = asked[i] == want[i];
+          if (!same) Fail("t1356h fold 1: the at-rest copy's reads are not ... area named, moved, camera - in that order"); }
+    }
+    { T1356Reads r = T1356LentOpen(); r.named = 0;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedMoved)) Fail("t1356h: the move was asked of a squad whose area is not named (the table written for no spare)"); }
+    { T1356Reads r = T1356LentOpen(); r.ended = 1;
+      if (T1356Drive(0, r, &asked) != kKcEngine || T1356Asked(asked, kKcNeedMoved)) Fail("t1356h: the move was asked of an ended lend"); }
+    /* the table: first sight, moved, at rest, the threshold's edge, staleness, forget, full, a bad spot */
+    {
+        LentMoveTable* t = new LentMoveTable();
+        const unsigned long long k = 0x1234560ULL;
+        const float x = -78331.0f, z = 932.0f;   /* T3215's copy, at rest near its area's west side */
+        if (LentMoveStep(t, k, x, z, 1000) != kLmFirst) Fail("t1356h: no row - not a first sight");
+        if (LentMoveStep(t, k, x + 60.0f, z, 1200) != kLmMoved) Fail("t1356h: 60 u in one answer (a slow walk's 4 s) - not moved");
+        if (LentMoveStep(t, k, x + 60.0f, z + 3.0f, 1400) != kLmStill) Fail("t1356h: 3 u (a shuffle at rest) - read as moving");
+        if (LentMoveStep(t, k, x, z, 1600) != kLmFirst) Fail("t1356h: an at-rest answer did not drop the row (the next is not a first sight)");
+        /* the edge: exactly kLentMoveMinUnits is at rest, a hair more moves (12/16/20 - exact in float) */
+        if (LentMoveStep(t, k, x + 12.0f, z + 16.0f, 1800) != kLmStill) Fail("t1356h: exactly 20 u read as moving");
+        if (LentMoveStep(t, k, x, z, 2000) != kLmFirst || LentMoveStep(t, k, x + 20.5f, z, 2200) != kLmMoved) Fail("t1356h: just over 20 u read as at rest");
+        if (kLentMoveMinUnits != 20.0f) Fail("t1356h: the threshold changed without its reasoning");
+        /* a row older than the stale time is a first sight (it left the strip and came back, or the pointer is another squad's) */
+        if (LentMoveStep(t, k, x + 20.5f, z, 2200 + kLentMoveStaleMs + 1) != kLmFirst) Fail("t1356h: a stale row was judged");
+        if (LentMoveStep(t, k, x + 20.5f, z, 2200 + kLentMoveStaleMs + 2) != kLmStill) Fail("t1356h: a fresh row at the same point - not at rest");
+        /* the clock wraps */
+        if (LentMoveStep(t, k, x, z, 0xFFFFFF00UL) != kLmFirst || LentMoveStep(t, k, x + 50.0f, z, 0x00000100UL) != kLmMoved) Fail("t1356h: a moving copy across the clock's wrap");
+        /* forget (its lend ended) */
+        if (LentMoveForget(t, k) != 1 || LentMoveForget(t, k) != 0 || LentMoveStep(t, k, x + 50.0f, z, 0x00000200UL) != kLmFirst) Fail("t1356h: a forgotten row was still judged");
+        LentMoveForget(t, k);
+        /* full: kLentMoveRows copies fresh - one more gets kLmFull (the engine's answer); a row gone stale makes room */
+        for (int i = 0; i < kLentMoveRows; ++i) if (LentMoveStep(t, 0x5000ULL + (unsigned long long)i * 16ULL, x, z, 5000) != kLmFirst) { Fail("t1356h: filling the table"); break; }
+        if (LentMoveStep(t, 0x9999ULL, x, z, 5001) != kLmFull) Fail("t1356h: a full table took one more row (unbounded) or spared it");
+        if (LentMoveStep(t, 0x5000ULL, x + 30.0f, z, 5002) != kLmMoved) Fail("t1356h: a full table stopped judging its own rows");
+        if (LentMoveStep(t, 0x9999ULL, x, z, 5003 + kLentMoveStaleMs) != kLmFirst) Fail("t1356h: a stale row's room was not reused");
+        /* a bad spot or no key: the engine's answer */
+        if (LentMoveStep(t, 0, x, z, 9000) != kLmBadSpot || LentMoveStep(t, k, std::numeric_limits<float>::quiet_NaN(), z, 9000) != kLmBadSpot || LentMoveStep(0, k, x, z, 9000) != kLmBadSpot)
+            Fail("t1356h: a NaN point, no key or no table - not the engine's answer");
+        if (kLmBadSpot == kKcUnread || kLmFull == kKcUnread || kLmStill == kKcUnread) Fail("t1356h: a move answer reads as unread (the hook would ask again)");
+        delete t;
+    }
+}
 /* ---- AreaReceiverOrder skips a game whose engine would not keep the squad at its spot (keeps = 0) ---- */
 void t_t650_area_receiver_keeps()
 {
@@ -2730,7 +2960,8 @@ void t_t417_log_copy_names()
             if (cooplogrot::RotatedName(w, a) == cooplogrot::RotatedName(w, b)) Fail("two kept copies share a name");
 }
 
-/* T-879: the release build's quiet-logging gate - the first kFullLines of a key in full, then one count line a minute per key */
+/* T-879: the quiet-logging gate - up to kFullLines of a key in full, one more back every kRefillMs, then one count line a minute
+   per key */
 void t_t879_log_budget()
 {
     using namespace swlogbudget;
@@ -2739,16 +2970,81 @@ void t_t879_log_budget()
     for (int i = 0; i < (int)kFullLines; ++i)
         if (!Pass(&g, 0, 1000u + (unsigned int)i, &held, &span) || held != 0) Fail("one of the first lines of a key was not written in full");
     if (Pass(&g, 0, 2000u, &held, &span) || held != 0) Fail("the line after the first few was written, or counted out early");
-    if (Pass(&g, 0, 30000u, &held, &span) || held != 0) Fail("a count line came before a minute had passed");
-    if (Pass(&g, 0, 1004u + kCountGapMs, &held, &span) || held != 3 || span != kCountGapMs) Fail("the count line a minute on did not count the three lines held back");
-    if (Pass(&g, 0, 1005u + kCountGapMs, &held, &span) || held != 0) Fail("the count did not start again after its line");
-    if (!Pass(&g, 7, 1006u + kCountGapMs, &held, &span)) Fail("a second key shared the first key's budget");
+    /* one full line comes back kRefillMs after the key's first line, not before, and only one */
+    if (Pass(&g, 0, 1000u + kRefillMs - 1u, &held, &span) || held != 0) Fail("a full line came back before 12 s had passed");
+    int refilled = 0;
+    if (!PassEx(&g, 0, 1000u + kRefillMs, &held, &span, &refilled) || refilled != 1 || held != 0) Fail("no full line came back 12 s on, or it was not marked refilled");
+    if (Pass(&g, 0, 1000u + kRefillMs, &held, &span) || held != 0) Fail("one refill gave two full lines");
+    /* the count line comes at most once a minute, counted from the first held line (2000): not at 61999, at 62000 - each with
+       a line written in full, the refill having given lines back by then */
+    if (!Pass(&g, 0, 1999u + kCountGapMs, &held, &span) || held != 0) Fail("a count line came before a minute had passed, or a refilled line was held");
+    if (!Pass(&g, 0, 2000u + kCountGapMs, &held, &span) || held != 3 || span != kCountGapMs) Fail("the count line a minute on did not count the three lines held back");
+    if (!Pass(&g, 0, 2001u + kCountGapMs, &held, &span) || held != 0) Fail("the count did not start again after its line");
+    if (!Pass(&g, 7, 2002u + kCountGapMs, &held, &span)) Fail("a second key shared the first key's budget");
     if (KeyOf("Beak Thing squad") == KeyOf("Beak Thing squad2") || KeyOf("x") != KeyOf("x") || KeyOf(0) != 0 || KeyOf("") != 0 || KeyOf("a") == 0)
         Fail("text keys are not stable and distinct");
-    static Gate full;
-    for (unsigned long long k = 1; k <= (unsigned long long)kMaxKeys + 5; ++k) Pass(&full, k, 0, &held, &span);
-    if (SlotFor(&full, (unsigned long long)kMaxKeys + 99) != &full.slots[kMaxKeys - 1]) Fail("a key after a full table did not share the last slot");
-    /* the flush: each key's held count once (its own count, not another key's), the span since its last written line, and
+    {   /* a subject key read from a line's text */
+        char name[16];
+        if (KeyAfter("[K1] carry carrier uid=123 body uid=9", "uid=", name, sizeof(name)) != KeyOf("123") || std::string(name) != "123")
+            Fail("KeyAfter: the word after the first field is not the key");
+        if (KeyAfter("camp 'Hub ruins' built", "camp ", name, sizeof(name)) != KeyOf("Hub ruins") || std::string(name) != "Hub ruins")
+            Fail("KeyAfter: a quoted word does not run to its closing quote");
+        if (KeyAfter("no field here", "uid=", name, sizeof(name)) != 0 || name[0] != 0 || KeyAfter("x uid=", "uid=", name, sizeof(name)) != 0)
+            Fail("KeyAfter: a missing field or an empty word gave a key");
+        if (KeyAfter("uid=123456 x", "uid=", name, 4) != KeyOf("123456") || std::string(name) != "123")
+            Fail("KeyAfter: a long word is not keyed whole and named cut to fit");
+        if (KeyAfter("[RELEASE] uid=7 id=12 key=3", "id=", name, sizeof(name)) != KeyOf("12") || std::string(name) != "12"
+            || KeyAfter("[RELEASE] uid=7 - re-woken", "id=", name, sizeof(name)) != 0 || KeyAfter("id=4 x", "id=", name, sizeof(name)) != KeyOf("4")
+            || KeyAfter("[RELEASE] squad id='Hub ruins' x", "id=", name, sizeof(name)) != KeyOf("Hub ruins"))
+            Fail("KeyAfter: a field is found inside another word (id= in uid=), or not at a word's start");
+    }
+    {   /* T-1546 fold: 300 subjects taking turns on one gate (10 rounds within 10 s: no refill yet) write at most kMaxKeys * 5 + 5
+           lines in full - the 44 past the table share the overflow slot's 5 and its count, which names them 'other subjects' */
+        static Gate many;
+        int fulls = 0;
+        for (unsigned int r = 0; r < 10; ++r)
+            for (unsigned long long k = 1; k <= 300; ++k) if (Pass(&many, k, 1000u + r * 1000u, &held, &span)) ++fulls;
+        if (fulls != (int)kMaxKeys * (int)kFullLines + (int)kFullLines)
+        {
+            std::printf("    fulls=%d\n", fulls);
+            Fail("300 subjects taking turns on one gate wrote other than kMaxKeys * 5 + 5 lines in full");
+        }
+        int cursor = 0;
+        unsigned long long key = 0;
+        const Slot* from = 0;
+        unsigned int overHeld = 0;
+        while (TakeHeld(&many, &cursor, 11000u, &key, &held, &span, &from)) if (from == &many.overflow) overHeld = held;
+        if (overHeld != 44u * 10u - (unsigned int)kFullLines || std::string(many.overflow.name) != kOverflowName || many.overflow.key != 0)
+            Fail("the overflow slot does not count the lines of the subjects past the table under 'other subjects'");
+    }
+    {   /* a slot is taken over only once its last full line is a minute old; a subject back after that gets its own 5 lines */
+        static Gate t;
+        for (unsigned long long k = 1; k <= (unsigned long long)kMaxKeys; ++k) Pass(&t, k, 0u, &held, &span);
+        if (SlotFor(&t, 500, 30000u) != &t.overflow) Fail("a slot was taken over before its last full line was a minute old");
+        int f500 = 0, f1 = 0;
+        for (int i = 0; i < (int)kFullLines + 1; ++i) if (Pass(&t, 500, 61000u, &held, &span)) ++f500;
+        for (int i = 0; i < (int)kFullLines + 1; ++i) if (Pass(&t, 1, 61000u, &held, &span)) ++f1;
+        if (f500 != (int)kFullLines || f1 != (int)kFullLines) Fail("a subject past a minute-old slot, or one back after a minute, did not get its own 5 lines");
+    }
+    {   /* no idle slot: the stalest of the minute-old ones, its held count, span and words handed out (Gone) first */
+        static Gate h;
+        const char uidKey[] = { kUidMark, 'u', 'i', 'd', 0 };   /* coop_log.h SW_UIDKEY */
+        Gone gone;
+        int refilled = 0;
+        PassEx(&h, 1, 0u, &held, &span, &refilled, "one", &gone);
+        for (int i = 0; i < (int)kFullLines; ++i) Pass(&h, 1, 0u, &held, &span);   /* key 1: 1 line held */
+        for (unsigned long long k = 2; k <= (unsigned long long)kMaxKeys; ++k) { Pass(&h, k, 0u, &held, &span); Pass(&h, k, 10000u, &held, &span); }
+        if (!PassEx(&h, 300, 61000u, &held, &span, &refilled, uidKey, &gone) || h.slots[0].key != 300 || h.slots[0].uid != 1
+            || gone.held != 1 || gone.key != 1 || gone.spanMs != 61000u || std::string(gone.name) != "one" || gone.uid != 0)
+            Fail("the stalest minute-old slot was not handed over with its held count, its span and its words said first");
+        for (int i = 0; i < (int)kFullLines; ++i) Pass(&h, 300, 61001u, &held, &span);
+        int cursor = 0;
+        unsigned long long key = 0;
+        const Slot* from = 0;
+        if (!TakeHeld(&h, &cursor, 61002u, &key, &held, &span, &from) || key != 300 || held != 1 || from == 0 || from->uid != 1)
+            Fail("a flushed count does not say its key is a uid");
+    }
+    /* the flush: each key's held count once (its own count, not another key's), the span since the first of its held lines, and
        the count started again */
     static Gate f;
     for (int i = 0; i < (int)kFullLines + 3; ++i) Pass(&f, 1, 100u, &held, &span);
@@ -2761,14 +3057,15 @@ void t_t879_log_budget()
     {
         ++n;
         if (key == 1) got1 = held; else if (key == 2) got2 = held; else Fail("the flush gave a key that held nothing");
-        if (span != 5000u) Fail("a flushed count's span is not the time since its key's last written line");
+        if (span != 5000u) Fail("a flushed count's span is not the time since the first of its held lines");
     }
     if (n != 2 || got1 != 3 || got2 != 2) Fail("the flush did not give each key's held count once");
     cursor = 0;
     if (TakeHeld(&f, &cursor, 6000u, &key, &held, &span)) Fail("a second flush with nothing new held gave a count");
     if (Pass(&f, 1, 5200u, &held, &span) || held != 0) Fail("a line just after the flush was written or counted out");
     cursor = 0;
-    if (!TakeHeld(&f, &cursor, 7000u, &key, &held, &span) || key != 1 || held != 1 || span != 1900u) Fail("the flush did not start the count again");
+    /* after a flush the next count is only the lines held since, its span from the first of them (5200) */
+    if (!TakeHeld(&f, &cursor, 7000u, &key, &held, &span) || key != 1 || held != 1 || span != 1800u) Fail("the flush did not start the count again");
 }
 
 /* T-879: the parts of one launch's log and their names in the kept launches */
@@ -3503,13 +3800,18 @@ void t_t461_send_outcome()
     if (FailKindOf(12002, 0) != kFailServer || FailKindOf(12030, 0) != kFailServer || FailKindOf(12152, 0) != kFailServer) Fail("a timeout / broken answer is not the server");
     if (FailKindOf(0, 502) != kFailServer || FailKindOf(0, 500) != kFailServer || FailKindOf(0, 599) != kFailServer) Fail("a 5xx is not the server");
     if (FailKindOf(0, 413) != kFailOther || FailKindOf(0, 404) != kFailOther || FailKindOf(12175, 0) != kFailOther) Fail("another failure is not 'error n'");
-    if (SendTraceText(kStepReach, 15032, 15010, 0, 5590668) != "stopped while reaching the server (finding it, connecting, the secure handshake) after 15032 ms (15010 ms in that step); 0 of 5590668 bytes uploaded")
+    if (SendTraceText(kStepReach, 15032, 15010, 0, 5590668) != "stopped while reaching the server (finding it, connecting, the secure handshake) after 15032 ms (15010 ms in that step); 0 of 5590668 bytes handed to Windows")   /* T-1488: the bytes WinHttpWriteData took */
         Fail("the send trace of a server never reached does not read as written");
-    if (SendTraceText(kStepUpload, 40000, 30000, 196608, 2986814).find("stopped while uploading after 40000 ms (30000 ms in that step); 196608 of 2986814 bytes uploaded") != 0)
+    if (SendTraceText(kStepUpload, 40000, 30000, 196608, 2986814).find("stopped while handing the report to Windows to upload after 40000 ms (30000 ms in that step); 196608 of 2986814 bytes handed to Windows") != 0)
         Fail("the send trace of an upload cut off does not name the step and the bytes");
     if (std::string(SendStepName(kStepOpen)) == SendStepName(kStepReach) || std::string(SendStepName(kStepUpload)) == SendStepName(kStepAnswer)
         || std::string(SendStepName(kStepAnswer)) == SendStepName(kStepRead) || std::string(SendStepName(99)) != "an unknown step")
         Fail("two send steps share a name, or an unknown step is not named as one");
+    /* T-1488: a send's log names the service by its mode only - "local" for a test mode sent to the bench's local copy */
+    if (std::string(RelayServiceName(kRelayReal, 0)) != "real" || std::string(RelayServiceName(kRelayReal, 8787)) != "real"
+        || std::string(RelayServiceName(kRelayTest, 0)) != "test" || std::string(RelayServiceName(kRelayTest, 8787)) != "local"
+        || std::string(RelayServiceName(kRelayTest503, 70000)) != "test503")
+        Fail("t1488: the report service is not named by its mode (real / test / local)");
     if (FailCodeOf(12175, 0) != 12175 || FailCodeOf(0, 413) != 413) Fail("the error number");
     /* decision 952 a: a 12175 send logs why the secure connection was refused */
     {
@@ -3709,7 +4011,7 @@ void t_t1401b_nearby_reply()
     if (cooplive::kInnerLogReply != 208u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogReply) || cooplive::LiveInnerAccepted(cooplive::kInnerLogReply)
         || cooplive::kInnerLogReply == cooplive::kInnerMapDots || cooplive::kInnerLogReply == cooplive::kInnerLogAsk || cooplive::kInnerLogReply == cooplive::kInnerLogPart)
         Fail("t1401b: LOG_REPLY is not inner type 208, the store layer's own");
-    if (hovrec::kGameProtocol != 248u) Fail("t1401b: the game-to-game protocol is not 248 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
+    if (hovrec::kGameProtocol != 254u) Fail("t1401b: the game-to-game protocol is not 254 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
     /* the queue: oldest first, at most 4, a slot waiting once */
     AskQueue q;
     AskWaiting w;
@@ -6988,6 +7290,17 @@ void t_t556_fallen_wire()
     if (DecodeUp(&b[0], b.size(), &u)) Fail("a SAVED of 41 was accepted");
     b.assign(1, (char)9);
     if (DecodeUp(&b[0], b.size(), &u)) Fail("an unknown kind was accepted");
+    /* T-1492: REMOVE, the 7th kind - {u8 7, u32 uid} */
+    if (kUpRemove != 7) Fail("REMOVE is not kind 7");
+    EncodeRemove(&b, 0x00C00032u);
+    if (b.size() != 5 || b[0] != 7 || !DecodeUp(&b[0], b.size(), &u) || u.kind != kUpRemove || u.uid != 0x00C00032u) Fail("a REMOVE round trip");
+    {
+        std::vector<char> rm(b); rm.push_back(0);
+        if (DecodeUp(&rm[0], rm.size(), &u)) Fail("a REMOVE with a trailing byte was accepted");
+        for (size_t cut = 1; cut < b.size(); ++cut) if (DecodeUp(&b[0], cut, &u)) { Fail("a truncated REMOVE was accepted"); break; }
+    }
+    b.assign(1, (char)8);
+    if (DecodeUp(&b[0], b.size(), &u)) Fail("kind 8 was accepted");
     std::vector<Fallen> rows, back; std::vector<Pend> pend; std::vector<PendWire> pw;
     for (unsigned int i = 1; i <= 3; ++i) rows.push_back(T556Snap(i, "r"));
     rows[1].unique = 0; rows[1].sid = "";
@@ -7005,6 +7318,14 @@ void t_t556_fallen_wire()
     EncodeAdd(&b, a);
     if (DecodeTable(&b[0], b.size(), &back, &pw)) Fail("an ADD read as a TABLE");
 }
+/* T-1492 fold 7: the world server's write as the test drives it - fallenwire.h BookCommit with a writer that can fail, as
+   store_main.cpp FallenCommit calls it with WriteWholeFile */
+swfallen::Book g_t1492Live;
+std::string g_t1492Text;
+bool g_t1492WriteOk = true;
+int g_t1492Writes = 0;
+static bool T1492Write(const std::string&) { ++g_t1492Writes; return g_t1492WriteOk; }
+static bool T1492Commit(swfallen::Book* next) { return swfallen::BookCommit(&g_t1492Live, next, &g_t1492Text, T1492Write); }
 void t_t556_fallen_book_file()
 {
     using namespace swfallen;
@@ -7065,6 +7386,47 @@ void t_t556_fallen_book_file()
     BookTake(&order, "q", 70, 1, &out);
     BookAdd(&order, "q", T556Snap(70, "died again"));
     if (!BookPending(order, "q").empty() || BookList(order, "q")[0].name != "died again") Fail("a new death of a pending uid replaces the pending row");
+    /* T-1492: REMOVE (store_main.cpp OnFallen = BookServeRemove with FallenCommit = BookCommit) - BookDrop on the SENDER's
+       profile, decided on a copy that becomes the book only once the file holds it; driven here with a writer that fails */
+    {
+        g_t1492Live = bk; g_t1492Text = BookFile(bk); g_t1492WriteOk = true; g_t1492Writes = 0;
+        const std::string before = g_t1492Text;
+        Fallen gone;
+        if (BookServeRemove(g_t1492Live, "p200.2", 45, T1492Commit, &gone) != kServeNoRow || g_t1492Text != before || BookFile(g_t1492Live) != before || g_t1492Writes != 0)
+            Fail("REMOVE: another profile's row (uid 45 is p100.1's) is not the sender's - nothing removed, nothing written");
+        if (BookServeRemove(g_t1492Live, "p200.2", 424242, T1492Commit, &gone) != kServeNoRow || BookFile(g_t1492Live) != before) Fail("REMOVE: an unknown row leaves the list unchanged");
+        if (BookServeRemove(g_t1492Live, "p999.1", 900, T1492Commit, &gone) != kServeNoRow || BookFile(g_t1492Live) != before) Fail("REMOVE: a profile with no list removes nothing");
+        /* fallen.txt cannot be written: refused - the book and the file text unchanged, the row still in the list the sender is sent */
+        g_t1492WriteOk = false;
+        if (BookServeRemove(g_t1492Live, "p200.2", 900, T1492Commit, &gone) != kServeRefused || g_t1492Writes != 1 || g_t1492Text != before || BookFile(g_t1492Live) != before)
+            Fail("REMOVE with fallen.txt not written: refused, the book and its file text unchanged");
+        bool listed = false; const std::vector<Fallen> sent = BookList(g_t1492Live, "p200.2");
+        for (size_t i = 0; i < sent.size(); ++i) if (sent[i].uid == 900) listed = true;
+        if (!listed) Fail("REMOVE refused: the table sent back still lists the row");
+        /* written: removed from the sender's own list only */
+        g_t1492WriteOk = true;
+        const size_t ownBefore = BookList(g_t1492Live, "p200.2").size(), otherBefore = BookList(g_t1492Live, "p100.1").size(), pendBefore = BookPendingRows(g_t1492Live);
+        if (BookServeRemove(g_t1492Live, "p200.2", 900, T1492Commit, &gone) != kServeRemoved || gone.uid != 900 || g_t1492Writes != 2
+            || BookList(g_t1492Live, "p200.2").size() != ownBefore - 1 || BookList(g_t1492Live, "p100.1").size() != otherBefore || BookPendingRows(g_t1492Live) != pendBefore)
+            Fail("REMOVE drops the sender's own row only, once written (other lists and pending rows stay)");
+        if (g_t1492Text != BookFile(g_t1492Live) || g_t1492Text.find(HexRow(T556Snap(900, "sam"))) != std::string::npos) Fail("the removed row is still written to the file");
+        if (BookServeRemove(g_t1492Live, "p200.2", 900, T1492Commit, &gone) != kServeNoRow) Fail("a REMOVE sent again for a row already removed finds nothing (the table is sent unchanged)");
+        /* a commit whose text did not change is not written again (a change counts once on disk) */
+        Book same = g_t1492Live; g_t1492WriteOk = false; const int w = g_t1492Writes;
+        if (!T1492Commit(&same) || g_t1492Writes != w) Fail("a commit with the same text writes nothing and holds");
+        if (BookServeRemove(g_t1492Live, "p200.2", 12, 0, &gone) != kServeRefused) Fail("no commit: refused");
+        const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+        const size_t rb = sm.find("if (u.kind == swfallen::kUpRemove)"), un = sm.find("if (u.kind == swfallen::kUpUndo)");
+        const size_t dr = sm.find("const int served = swfallen::BookServeRemove(g_fallen, me, u.uid, FallenCommit, &gone);"), nr = sm.find("FallenTableSend(me, \"a remove named no row\");");
+        const size_t cm = sm.find("FallenTableSend(me, \"a remove was refused\");"), ok = sm.find("FallenTableSend(me, \"a row was removed\");");
+        if (sm.empty() || rb == std::string::npos || un == std::string::npos || !(rb < dr && dr < nr && nr < cm && cm < ok && ok < un))
+            Fail("the world server's REMOVE: BookServeRemove on the sender's profile, then the table on every answer");
+        const std::string branch = sm.substr(rb, un - rb);
+        if (branch.find("FallenUniqueMove") != std::string::npos || branch.find("SanitizeForLog") != std::string::npos) Fail("the world server's REMOVE: uniques.txt untouched, no name in its lines");
+        if (sm.find("if (!swfallen::BookCommit(&g_fallen, next, &g_fallenFileText, FallenWriteText, &wrote))") == std::string::npos
+            || sm.find("bool FallenWriteText(const std::string& text) { return WriteWholeFile(FallenFile(), text, true); }") == std::string::npos)
+            Fail("FallenCommit is not BookCommit with the write-through file write");
+    }
     /* alive, profile deleted */
     if (!BookDrop(&bk, "p200.2", 900, &out) || BookList(bk, "p200.2").size() != 1) Fail("ALIVE drops a listed row");
     if (BookDrop(&bk, "p200.2", 900, &out)) Fail("a second ALIVE finds nothing");
@@ -7095,6 +7457,81 @@ void t_t556_fallen_table_apply()
     if (!taken.empty() || list.size() != 2) Fail("a taken row the table no longer lists is forgotten");
     TableApply(std::vector<Fallen>(), &taken, &list);
     if (!list.empty()) Fail("an empty table empties the copy");
+    /* T-1492: a REMOVE holds its row out like a TAKE until a table drops it; the drop answers it (removed) */
+    {
+        std::vector<Fallen> tb, ls; std::vector<Taken> tk; std::vector<Taken> done;
+        for (unsigned int u = 1; u <= 3; ++u) tb.push_back(T556Snap(u, "t"));
+        Taken rm; rm.uid = 2; rm.kind = kUpRemove; rm.gen = 1; rm.sentMs = 1000; rm.tries = 1; tk.push_back(rm);
+        Taken tkn; tkn.uid = 3; tkn.kind = kUpTake; tk.push_back(tkn);
+        TableApply(tb, &tk, &ls, &done);
+        if (ls.size() != 1 || ls[0].uid != 1 || tk.size() != 2 || !done.empty()) Fail("a table that still lists a removed row does not show it, and does not answer it");
+        std::vector<Fallen> later(1, tb[0]);   /* the server dropped 2 (the remove) and 3 (the take) */
+        TableApply(later, &tk, &ls, &done);
+        if (done.size() != 1 || done[0].uid != 2 || !tk.empty() || ls.size() != 1) Fail("the table dropping a removed row answers it removed; a dropped TAKE is no remove answer");
+        TableApply(later, &tk, &ls);   /* the answer is optional */
+        /* given up: the remove forgotten, the row shows again on the last table */
+        tk.clear(); tk.push_back(rm); done.clear();
+        TableApply(tb, &tk, &ls, &done);
+        tk.clear();
+        TableApply(tb, &tk, &ls, &done);
+        if (ls.size() != 3 || ls[1].uid != 2 || !done.empty()) Fail("a given-up remove: the row shows again in its place, no answer 'removed'");
+        /* the resend, bounded like an ADD */
+        Taken r2; r2.kind = kUpRemove; r2.gen = 1; r2.sentMs = 1000; r2.tries = 1;
+        if (RemoveRetry(r2, 1, 1000 + kRetryMs - 1) != kRemoveWait) Fail("a REMOVE is not sent again before the wait");
+        if (RemoveRetry(r2, 1, 1000 + kRetryMs) != kRemoveSend || RemoveRetry(r2, 2, 1001) != kRemoveSend) Fail("an unanswered REMOVE is sent again after the wait, and at once on a new link");
+        r2.tries = kAddTries - 1;
+        if (RemoveRetry(r2, 1, 1000 + kRetryMs) != kRemoveSend) Fail("the 6th send of a REMOVE still goes");
+        r2.tries = kAddTries;
+        if (RemoveRetry(r2, 1, 1000 + kRetryMs) != kRemoveGiveUp || RemoveRetry(r2, 1, 1001) != kRemoveWait) Fail("after 6 sends a due REMOVE is given up - never before it is due");
+        if (RemoveRetry(r2, -1, 99999) != kRemoveWait) Fail("no link: a REMOVE waits");
+    }
+    /* T-1492 fold 7: the game's resend and give-up path driven (RemovePass / RemoveSent, as resurrect.cpp PumpWaiting runs them) */
+    {
+        std::vector<Fallen> tb, ls; std::vector<Taken> tk, gave, done; std::vector<unsigned int> due;
+        for (unsigned int u = 1; u <= 3; ++u) tb.push_back(T556Snap(u, "t"));
+        Taken rm; rm.uid = 2; rm.kind = kUpRemove; rm.epoch = 4; rm.gen = 1; rm.sentMs = 1000; rm.tries = 1; rm.name = "Hana"; tk.push_back(rm);
+        Taken take; take.uid = 3; take.kind = kUpTake; take.epoch = 4; take.gen = 1; tk.push_back(take);
+        Taken old = rm; old.uid = 1; old.epoch = 3; tk.push_back(old);   /* an earlier world's: waits for the load's check */
+        TableApply(tb, &tk, &ls);
+        if (ls.size() != 0) Fail("the three held rows");
+        unsigned int now = 1000;
+        for (int send = 2; send <= kAddTries; ++send)   /* the server never drops row 2: sent again every kRetryMs, up to 6 sends */
+        {
+            now += kRetryMs; due.clear();
+            RemovePass(&tk, 4, 1, 1, now, &due, &gave);
+            if (due.size() != 1 || due[0] != 2 || !gave.empty()) { Fail("an unanswered REMOVE is due again after each wait (and only it)"); break; }
+            RemoveSent(&tk, 2, 1, now);
+            due.clear(); RemovePass(&tk, 4, 1, 1, now + 1, &due, &gave);
+            if (!due.empty()) { Fail("a REMOVE just sent is not due"); break; }
+        }
+        if (tk.size() != 3 || tk[0].tries != kAddTries) Fail("six sends counted");
+        now += kRetryMs; due.clear();
+        RemovePass(&tk, 4, 1, 0, now, &due, &gave);
+        if (!due.empty() || !gave.empty() || tk.size() != 3) Fail("not given up before this link's own table has come");
+        RemovePass(&tk, 4, 1, 1, now, &due, &gave);
+        if (!due.empty() || gave.size() != 1 || gave[0].uid != 2 || gave[0].name != "Hana" || tk.size() != 2) Fail("after 6 sends the REMOVE is given up (with its name for the message line)");
+        TableApply(tb, &tk, &ls, &done);
+        if (ls.size() != 1 || ls[0].uid != 2 || !done.empty()) Fail("the given-up row shows again on the last table, not answered 'removed'");
+    }
+    /* T-1492 fold 2: a REMOVE kept over a teardown is dropped when the next world is another world (uids repeat across worlds) */
+    {
+        std::vector<Taken> tk; std::vector<unsigned int> gone;
+        const std::string here = townrefill::WorldStamp("mptest-a", "id-1");
+        Taken a; a.uid = 5; a.kind = kUpRemove; a.epoch = 1; a.world = here; tk.push_back(a);
+        Taken b = a; b.uid = 6; b.world = townrefill::WorldStamp("mptest-b", "id-2"); tk.push_back(b);
+        Taken c = a; c.uid = 7; c.world = townrefill::WorldStamp("mptest-a", "id-9"); tk.push_back(c);   /* same name, another id */
+        Taken d = a; d.uid = 8; d.epoch = 2; d.world = townrefill::WorldStamp("mptest-b", "id-2"); tk.push_back(d);   /* made in this world (epoch 2): kept */
+        Taken e = a; e.uid = 9; e.kind = kUpTake; e.world.clear(); tk.push_back(e);   /* not a REMOVE */
+        Taken f = a; f.uid = 10; f.world.clear(); tk.push_back(f);   /* no world kept: never sent to an unknown one */
+        if (DropRemovesOfOtherWorlds(&tk, 2, here, townrefill::SameWorld, &gone) != 3 || gone.size() != 3 || gone[0] != 6 || gone[1] != 7 || gone[2] != 10)
+            Fail("a world change drops another world's pending REMOVEs (by name and id)");
+        if (tk.size() != 3 || tk[0].uid != 5 || tk[1].uid != 8 || tk[2].uid != 9) Fail("the same world's REMOVE, this world's own and other kinds stay");
+        std::vector<Fallen> table(1, T556Snap(6, "other world's uid 6")), ls;
+        TableApply(table, &tk, &ls);
+        if (ls.size() != 1 || ls[0].uid != 6) Fail("the other world's row of the same uid is not hidden");
+        std::vector<Taken> keep(1, a);
+        if (DropRemovesOfOtherWorlds(&keep, 2, townrefill::WorldStamp("mptest-a", ""), townrefill::SameWorld) != 0) Fail("an id not yet held is the same world by its name");
+    }
 }
 swfallen::LiveChar T556Live(unsigned int serial, const char* name, const char* tmpl, const char* race)
 {
@@ -7141,6 +7578,26 @@ void t_t556_fallen_reconcile()
     if (!TakenStillTrue(take, live) || !TakenStillTrue(alive, live) || TakenStillTrue(absent, live)) Fail("a carried-over TAKE / ALIVE is kept only while true in the new world");
     Taken noSerial; noSerial.kind = kUpAlive;
     if (TakenStillTrue(noSerial, live)) Fail("a carried-over message with no serial is dropped");
+    /* T-1492: an unanswered REMOVE is the player's choice about the list - kept in any loaded world, then sent again */
+    Taken rem; rem.kind = kUpRemove; rem.uid = 77;
+    if (!TakenStillTrue(rem, live) || !TakenStillTrue(rem, std::vector<LiveChar>())) Fail("a carried-over REMOVE is dropped at a load");
+    const std::string rs = T313ReadFile("../coop-plugin/resurrect.cpp");
+    size_t calls = 0; for (size_t at = rs.find("swfallen::TableApply("); at != std::string::npos; at = rs.find("swfallen::TableApply(", at + 1)) ++calls;
+    if (rs.empty() || calls != 1 || rs.find("swfallen::TableApply(table, &g_taken, &g_list, &removed);") == std::string::npos)
+        Fail("every table reaches this game's copy through ApplyTable, which answers a dropped REMOVE");
+    if (rs.find("swfallen::RemovePass(&g_taken, g_worldEpoch, gen, g_tableGen, now, &removeDue, &removeGivenUp);") == std::string::npos
+        || rs.find("if (!removeGivenUp.empty()) ApplyTable(g_table);") == std::string::npos
+        || rs.find("swfallen::RemoveSent(&g_taken, removeDue[i], gen, now);") == std::string::npos)
+        Fail("the resend: a REMOVE sent again (bounded), given up only against this link's own table, the row shown again");
+    if (rs.find("DropOtherWorldRemoves();   /* before this table answers anything") == std::string::npos
+        || rs.find("tk.world = StoreWorldStamp(); tk.name = swfallen::FallenName(g_list[at]);") == std::string::npos
+        || rs.find("swfallen::DropRemovesOfOtherWorlds(&g_taken, g_worldEpoch, StoreWorldStamp(), townrefill::SameWorld, &gone)") == std::string::npos)
+        Fail("fold 2: a REMOVE keeps its world and is dropped in another before any table answers it");
+    if (rs.find("SayRemove(removed[i].uid, 1, removed[i].name);") == std::string::npos || rs.find("SayRemove(removeGivenUp[i].uid, 0, removeGivenUp[i].name);") == std::string::npos
+        || rs.find("const int shown = StoreShowPlayerLine(playerstab::EscapeHash(line));") == std::string::npos
+        || rs.find("if (!g_removeSay.empty() && !blocked && GameplayRunning()) FlushRemoveSay();") == std::string::npos)
+        Fail("fold 1: the REMOVE's answer on the game's message line, from resurrect.cpp, held until gameplay runs");
+    if (rs.find("g_list.erase(g_list.begin() + (long)at);   /* hidden until a TABLE drops it (TableApply) */") == std::string::npos) Fail("the asked row is not hidden at once");
 }
 void t_t556_unique_bring_back()
 {
@@ -7461,6 +7918,18 @@ void t_t556_tab_box_and_lines()
         Fail("the refusals' words");
     if (RefusalOfBeside(swfallen::kBesideEnemyNear) != kRefEnemy || RefusalOfBeside(swfallen::kBesideKnockedOut) != kRefMateGone || RefusalOfBeside(swfallen::kBesideDead) != kRefMateGone)
         Fail("the road's placement refusals as the tab says them");
+    /* T-1492 (decision 1920, build/pages/fallen-remove-mockup.html): REMOVE's box and lines, word for word */
+    if (RemoveBoxText("Hana", 0) != "Remove Hana from the list? You will not be able to bring Hana back. Their body and gear stay where they fell.")
+        Fail("the REMOVE box, an ordinary character");
+    if (RemoveBoxText("Hana", 1) != "Remove Hana from the list? You will not be able to bring Hana back. Their body and gear stay where they fell.\nHana stays dead in this world.")
+        Fail("the REMOVE box, a named character: the further line");
+    if (std::string(kRemoveBoxTitle) != "REMOVE" || std::string(kRemoveBoxConfirm) != "REMOVE" || std::string(kRemoveCaption) != "REMOVE" || std::string(kBoxCancel) != "CANCEL")
+        Fail("REMOVE's button, the box's title and buttons");
+    if (RemovedLine("Hana") != "Hana was removed from the list." || RemoveFailedLine("Hana") != "Couldn't reach the world. Hana is still on the list.")
+        Fail("the remove's caption lines");
+    swfallen::Fallen named = T556Snap(9, "Hana");
+    swfallen::Fallen plain = named; plain.unique = 0;
+    if (!RowFor(named).unique || RowFor(plain).unique) Fail("a row knows whether its character is named");
 }
 void t_t556_tab_states()
 {
@@ -7486,6 +7955,61 @@ void t_t556_tab_states()
         || ParseLever("confirm").kind != kLeverConfirm || ParseLever("cancel").kind != kLeverCancel || ParseLever("").kind != kLeverReport
         || ParseLever("select").kind != kLeverBad || ParseLever("select -1").kind != kLeverBad || ParseLever("open now").kind != kLeverBad || ParseLever("fly").kind != kLeverBad)
         Fail("the lever's forms");
+    /* T-1492: REMOVE's states - lit with a row selected and nothing waiting; it asks nothing of the price, purse, squadmate or option */
+    {
+        ViewIn r; r.on = 1; r.rows = 3; r.mates = 2; r.price = 4000; r.money = 9000; r.moneyRead = 1;
+        View w = ViewFor(r);
+        if (w.removeEnabled || w.pickShown) Fail("no row selected: REMOVE greyed (and the button row not shown)");
+        r.selected = 1; w = ViewFor(r);
+        if (!w.removeEnabled || !w.pickShown || !w.btnEnabled || w.caption != kCapNone) Fail("a row selected: REMOVE lit, shown with the button row");
+        r.removing = 1; w = ViewFor(r);
+        if (w.removeEnabled || !w.btnEnabled) Fail("a remove unanswered: REMOVE greyed, BRING BACK as before");
+        r.removing = 0; r.busy = 1; w = ViewFor(r);
+        if (w.removeEnabled) Fail("a bring-back running: REMOVE greyed");
+        r.busy = 0; r.boxUp = 1; w = ViewFor(r);
+        if (w.removeEnabled) Fail("a box up: REMOVE greyed");
+        r.boxUp = 0; r.money = 10; w = ViewFor(r);
+        if (!w.removeEnabled || w.btnEnabled) Fail("short money greys BRING BACK only");
+        r.money = 9000; r.mates = 0; w = ViewFor(r);
+        if (!w.removeEnabled || w.btnEnabled) Fail("nobody to come back beside greys BRING BACK only");
+        r.mates = 2; r.on = 0; w = ViewFor(r);
+        if (!w.removeEnabled || w.btnEnabled || w.refusal != kRefOff) Fail("resurrection off: REMOVE still lit");
+        r.on = 1; r.selected = 0; r.removeNote = kRemDone; w = ViewFor(r);
+        if (w.caption != kCapRemoved || w.removeEnabled) Fail("removed: the success line, the row gone and nothing selected");
+        r.removeNote = kRemFailed; r.selected = 1; w = ViewFor(r);
+        if (w.caption != kCapRemoveFailed || w.refusal != kRefNone || !w.removeEnabled) Fail("failed: the failure line, the row back and REMOVE lit again");
+        r.on = 0; r.removeNote = kRemDone; w = ViewFor(r);
+        if (w.caption != kCapRemoved) Fail("the remove's line is said over the resurrection-off line");
+        r.on = 1; r.removeNote = kRemNone; r.note = kRefEnemy; w = ViewFor(r);
+        if (w.caption != kCapRefusal || w.refusal != kRefEnemy) Fail("with no remove line, BRING BACK's refusal as before");
+    }
+    {
+        Lever l = ParseLever("remove 1");
+        if (l.kind != kLeverRemove || l.u != 1) Fail("remove <row>");
+        l = ParseLever(" remove 4194303 ");
+        if (l.kind != kLeverRemove || l.u != 4194303u) Fail("remove <uid>");
+        if (ParseLever("remove 4294967295").u != 0xFFFFFFFFu || ParseLever("remove 4294967296").kind != kLeverBad || ParseLever("remove 99999999999").kind != kLeverBad) Fail("remove: a uid fits 32 bits");
+        if (ParseLever("remove").kind != kLeverBad || ParseLever("remove x").kind != kLeverBad || ParseLever("remove -1").kind != kLeverBad
+            || ParseLever("remove 1 2").kind != kLeverBad || ParseLever("remove 1x").kind != kLeverBad) Fail("remove's bad forms");
+        std::vector<unsigned int> uids; uids.push_back(70); uids.push_back(4194303u); uids.push_back(2);
+        if (LeverRemoveRow(0, uids) != 0 || LeverRemoveRow(2, uids) != 2 || LeverRemoveRow(4194303u, uids) != 1 || LeverRemoveRow(70, uids) != 0
+            || LeverRemoveRow(5, uids) != -1 || LeverRemoveRow(0, std::vector<unsigned int>()) != -1) Fail("remove: a number below the row count is a row, else a uid");
+    }
+    const std::string tab = T313ReadFile("../coop-plugin/fallentab.cpp");
+    if (tab.empty() || tab.find("remX = pickW + (gap - remW) / 2;") == std::string::npos || tab.find("kRemoveName);") == std::string::npos)
+        Fail("REMOVE is not made in the middle of the bottom row");
+    if (tab.find("OpenBox(text, swtab::kRemoveBoxTitle, swtab::kRemoveBoxConfirm)") == std::string::npos || tab.find("win->setCaption(MyGUI::UString(title));") == std::string::npos
+        || tab.find("b0->setCaption(MyGUI::UString(swtab::kBoxCancel));") == std::string::npos)
+        Fail("REMOVE's box is not BRING BACK's box with REMOVE's title and button");
+    if (tab.find("if (g_box != 0 && g_boxKind == 0)") == std::string::npos || tab.find("PollRemove();") == std::string::npos
+        || tab.find("const int sent = coop::ResurrectRemoveRow(dead);") == std::string::npos)
+        Fail("the tab's REMOVE wiring: the price checks close BRING BACK's box only; the answer read each frame; the row asked of resurrect.cpp");
+    if (tab.find("const int kRemoveMinW = 80;") == std::string::npos || tab.find("if (listH < 60 || pickW + btnW + kRemoveMinW + 2 * pad > W) return false;") == std::string::npos
+        || tab.find("remW = Clamp(gap - 2 * pad, kRemoveMinW, 160)") == std::string::npos)
+        Fail("fold 3: the page is built only with room for REMOVE at its least width");
+    if (tab.find("if (g_box != 0 && g_boxKind == 1 && swtab::RowOfUid(g_rows, g_boxDead) < 0)") == std::string::npos
+        || tab.find("else if (sent == 0)   /* fold 5: the row left the list while the box was up - nothing to say */") == std::string::npos)
+        Fail("fold 5: REMOVE's box closes with no line when its row leaves the list, and a confirm on a gone row says nothing");
 }
 void t_t556_tab_fold1()
 {

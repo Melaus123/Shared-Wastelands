@@ -69,11 +69,13 @@ const unsigned char kPoseNone   = 0;
 const unsigned char kPoseAction = 1;
 const unsigned char kPoseBed    = 2;
 const unsigned char kPoseCage   = 3;   /* arrest2 (session 56): in a cage - bedKey / outerKey name the cage as for a bed */
+const unsigned char kPoseUsing  = 4;   /* T-578 (session 251): on a seat the engine holds its user on (a UseableStuff of type chair 0x11 /
+                                          throne 0x18) - bedKey / outerKey name the object as for a bed; action carries the animation */
 const unsigned int  kPoseStrMax = 48;
 
 struct PoseWire
 {
-    unsigned char kind;                /* kPoseNone / kPoseAction / kPoseBed / kPoseCage */
+    unsigned char kind;                /* kPoseNone / kPoseAction / kPoseBed / kPoseCage / kPoseUsing */
     char action[kPoseStrMax + 1];      /* NUL-terminated; may be empty (a bed with no action) */
     char bedKey[kPoseStrMax + 1];      /* NUL-terminated; the bed's P7n building key, kind 2 only */
     char outerKey[kPoseStrMax + 1];    /* BED1 (51): NUL-terminated; the key of the building whose layout made the bed, or empty */
@@ -132,6 +134,75 @@ inline bool PoseToolSameCopy(const void* on, const void* c, bool handSet, const 
 {
     return c != 0 && c == on && handSet && handNowRead != 0 && handThen != 0 && handNow != 0
         && std::memcmp(handThen, handNow, 5 * sizeof(unsigned int)) == 0;
+}
+
+/* T-578 SEATS (F2154 / F2155). The engine's operate-machine job registers its user on the object (tryOperate, vt+0x4F8 of the
+   object's useable part, decomp_35b3d0:64) and, every tick, for a chair (0x11) or a throne (0x18) only, raises the user's sitting
+   flag, moves its click hull, teleports it onto the object's position and floor and faces it (decomp_35bc30:54-68); the job's end
+   erases the user from the object's set (decomp_3472f0:27). Other types are only registered, never held. */
+const int kSeatTypeChair = 0x11;
+const int kSeatTypeThrone = 0x18;
+inline bool PoseSeatType(int type) { return type == kSeatTypeChair || type == kSeatTypeThrone; }
+
+/* OWNER: kind 4 is sent for an own character standing still (not in a bed or cage) whose current job is the operate-machine job
+   and whose object (a seat type) lists it as a user. Each argument: 1 yes, 0 no, -1 not read (not read is never sent). */
+inline bool PoseUsingSendable(int inSomething, bool still, int operateJob, int seatType, int listed)
+{
+    return inSomething == 0 && still && operateJob == 1 && seatType == 1 && listed == 1;
+}
+
+/* COPY: what a kind-4 want does this pass. resolved: the object was found here (bed resolver). seatType: its type is a seat (1),
+   another type (0), not read (-1). listed: the copy is in the object's user set (1), not (0), not read (-1). aiBusy: the AI worker
+   runs now (1), idle (0), cannot be told (-1) - the set is the AI worker's too, so it is changed only while that worker is idle.
+   room: the set has room (count < limit) 1, full 0, not read -1. */
+/* review fold 8: refuses = the object's own dontNeedWorkRightNow (vt+0x4E8), the first test tryOperate makes (decomp_f7ff0:9-12):
+   1 it refuses every user now, 0 not, -1 not read. A refusal is counted apart from a full seat. */
+const int kSeatHold = 0, kSeatTake = 1, kSeatWait = 2, kSeatFull = 3, kSeatUnresolved = 4, kSeatNotSeat = 5, kSeatRefused = 6;
+inline int SeatDecide(bool resolved, int seatType, int listed, int aiBusy, int room, int refuses)
+{
+    if (!resolved) return kSeatUnresolved;          /* today's road: the animation alone, counted */
+    if (seatType < 0) return kSeatWait;
+    if (seatType == 0) return kSeatNotSeat;         /* the engine holds no user there: the animation alone */
+    if (listed == 1) return kSeatHold;
+    if (listed < 0 || aiBusy != 0) return kSeatWait;
+    if (refuses == 1) return kSeatRefused;          /* the copy stands: counted apart */
+    if (refuses < 0) return kSeatWait;
+    if (room == 0) return kSeatFull;                /* the copy stands: counted */
+    if (room < 0) return kSeatWait;
+    return kSeatTake;
+}
+
+/* review fold 2: a take (or a hold of a copy already listed) is made only once the object's handle ids AND the copy's own hand have
+   been read - both are what the release erases with, so a hold that could not be released is never begun. */
+inline bool SeatTakeReady(bool objIdsRead, bool copyHandRead) { return objIdsRead && copyHandRead; }
+
+/* review fold 1: the once-a-second check of a held seat. resolves: the object still resolves here. sameHand: the copy's hand now is
+   the hand saved at the take (1), another (0: the copy was rebuilt under the same uid), not read (-1). listed: the copy is in the
+   set (1), not (0), not read (-1). aiBusy as SeatDecide (the set is read only while the AI worker is idle). Every LOST owes the
+   erase of the SAVED hand: an absent hand erases nothing, and a rebuilt copy's old hand would otherwise stay in the set. */
+const int kSeatKeep = 0, kSeatLostEraseOld = 1, kSeatCheckLater = 2;
+inline int SeatHeldCheck(bool resolves, int sameHand, int listed, int aiBusy)
+{
+    if (!resolves) return kSeatLostEraseOld;
+    if (sameHand == 0) return kSeatLostEraseOld;
+    if (aiBusy != 0 || sameHand < 0) return kSeatCheckLater;
+    if (listed == 0) return kSeatLostEraseOld;
+    if (listed < 0) return kSeatCheckLater;
+    return kSeatKeep;
+}
+
+/* review fold 6: a held copy that is carried, a ragdoll (knocked out) or dead leaves its seat at once (the erase, the hold off) - the
+   engine's job ends for such a user too, and the hold would teleport a limp body onto the seat. */
+inline bool SeatReleaseOnBody(bool held, bool carried, bool ragdoll, bool dead)
+{
+    return held && (carried || ragdoll || dead);
+}
+
+/* COPY: a held seat is released (the copy erased from the object's set, the hold dropped) when the owner's pose is no longer
+   kind 4, or names another object. */
+inline bool SeatReleaseDue(bool held, unsigned char nextKind, bool sameObject)
+{
+    return held && (nextKind != kPoseUsing || !sameObject);
 }
 
 struct StateMsg
@@ -276,7 +347,7 @@ inline int DecodeState(const char* p, size_t size, unsigned int maxParts, unsign
     if (size - at >= 24) std::memcpy(&m->koTimer, p + at + 20, 4);
     if (size - at >= 28) { std::memcpy(&m->carryingUid, p + at + 24, 4); m->carryAbsent = false; }
     if (size - at >= 41 && p[at + 28] != 0) { m->restHas = 1; std::memcpy(m->rest, p + at + 29, 12); }   /* R3 (48) */
-    /* POSE (50): optional; a kind above kPoseCage (arrest2, 56), a string above kPoseStrMax or a cut block reads as absent. */
+    /* POSE (50): optional; a kind above kPoseUsing (T-578, 251; kPoseCage before), a string above kPoseStrMax or a cut block reads as absent. */
     m->poseAbsent = true;
     PoseClear(&m->pose);
     m->hungerHas = 0; m->hunger = 0.0f; m->fed = 0.0f;   /* par5 (79) */
@@ -286,7 +357,7 @@ inline int DecodeState(const char* p, size_t size, unsigned int maxParts, unsign
         const size_t q = at + 41;
         const unsigned char kind = (unsigned char)p[q];
         const size_t al = (unsigned char)p[q + 1];
-        if (kind <= kPoseCage && al <= kPoseStrMax && size - q - 2 >= al + 1)
+        if (kind <= kPoseUsing && al <= kPoseStrMax && size - q - 2 >= al + 1)
         {
             const size_t kl = (unsigned char)p[q + 2 + al];
             if (kl <= kPoseStrMax && size - q - 3 - al >= kl)

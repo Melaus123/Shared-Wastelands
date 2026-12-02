@@ -8,6 +8,9 @@
  * The research bench: ResearchBuilding::operate's two owner tests (1.0.65 0x29B8D3 / 0x29B90B, 1.0.68 0x29B913 / 0x29B94B),
  * `cmp qword [rax+0x250], 0` then `je` (0F 84 rel32) to the function's end - the test and the je's opcode are checked; the stub
  * replaces the 8-byte test and returns to the je. */
+#include <cmath>
+#include "camview.h"   /* T-1497: camview::Fresh - another player's camera is used only while fresh */
+
 namespace teamstub {
 
 const unsigned char kHouseOwnerOrig[13] = { 0x4C, 0x39, 0xA0, 0x50, 0x02, 0x00, 0x00, 0x0F, 0x85, 0x95, 0x00, 0x00, 0x00 };
@@ -301,6 +304,89 @@ inline int RaidNearPick(int ownerSlot, unsigned ownerTeam, const int* candSlot, 
     for (int k = 0; k < n && m < cap; ++k)
         if (RaidNearSameTeam(ownerSlot, ownerTeam, candSlot[k], candTeam[k]) != 0) out[m++] = k;
     return m;
+}
+
+/* T-1497 (owner rule 1579 a; H-T1497-ownerlogin, F2207 design B): A RAID WAITING AT A BASE STARTS WHEN A TEAM PLAYER'S CAMERA IS NEAR.
+ * The announcement update (1.0.65 0x355710 / 1.0.68 0x355770) starts the talk only when, first, the camera point of THIS game
+ * (GameWorld vt-less read 0x785450 / 0x785F90: GameWorld+0x580 the PlayerInterface, 0x7F1DC0 its camera's CENTRE node position - the
+ * point the camera orbits, not the eye) is within the radius of the speaker:
+ *     fVar10 = Ogre::Vector3::distance(speakerPos, cameraPoint);  if (fVar10 <= DAT_1416adf20) ...   (decomp_355710:89-92)
+ * - the full 3D distance (a square root, not squared), `<=`, the float 0x16ADF20 = 2500 - and then the owner test (:94). The holding
+ * game runs a waiting raid at an absent player's base; its own camera is elsewhere, so the owner logging in never started it (F2206).
+ * THE RULE: when this game's own camera point fails, the test also passes when a FRESH camera of another player on the base owner's
+ * team (the owner or a teammate) has its estimated camera point within the same radius by the same comparison. Another game's
+ * camera is known only as its eye and view direction (common/camview.h); its centre point is estimated as where the view's centre
+ * ray meets the horizontal plane at the speaker's height (the eye itself when the ray does not go down or meets that plane further
+ * than kRaidCamRayMax). The owner's team is known only inside the owner test (the find-near's faction), so the plugin decides in two
+ * steps: RaidCamNear (distance, freshness) before the engine's comparison, RaidCamTeamPick (team) inside the owner test. */
+const float kRaidCamRadius = 2500.0f;     /* the engine's float 0x16ADF20 (Read: decomp_355710:92, decomp_354930) */
+const float kRaidCamRayMax = 20000.0f;    /* a centre ray meeting the plane further than this is not trusted: the eye is used */
+const int kRaidCamMax = 64;               /* one camera per slot 0..63 (camview::kMaxCams) */
+/* the engine's comparison: Ogre::Vector3::distance (|a - b|, 3D, float) */
+inline float RaidCamDist(const float* a, const float* b)
+{
+    const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+inline int RaidCamPasses(float dist) { return (dist == dist && dist <= kRaidCamRadius) ? 1 : 0; }
+/* another game's camera point, estimated from its eye and unit view direction (fwd) at the speaker's height y; 1 the ray's point,
+ * 0 the eye (the ray does not go down, or too far) */
+inline int RaidCamPoint(const float* eye, const float* fwd, float y, float* out)
+{
+    out[0] = eye[0]; out[1] = eye[1]; out[2] = eye[2];
+    if (!(fwd[1] < -0.01f)) return 0;
+    const float t = (y - eye[1]) / fwd[1];
+    if (!(t >= 0.0f) || !(t <= kRaidCamRayMax)) return 0;
+    out[0] = eye[0] + t * fwd[0]; out[1] = y; out[2] = eye[2] + t * fwd[2];
+    return 1;
+}
+/* step 1 (before the engine's comparison): which of n other-game cameras are fresh (camview::Fresh against `now`) with their camera
+ * point within the radius of the speaker; their indices into in[] (at most cap) and distances into dist[]; returns how many */
+inline int RaidCamNear(const float* speaker, const float* eye, const float* fwd, const unsigned long* at, int n, unsigned long now, int* in, float* dist, int cap)
+{
+    if (speaker == 0 || eye == 0 || fwd == 0 || at == 0 || in == 0 || dist == 0) return 0;
+    int m = 0;
+    for (int k = 0; k < n && m < cap; ++k)
+    {
+        if (!camview::Fresh(at[k], now)) continue;
+        float p[3];
+        RaidCamPoint(eye + 3 * k, fwd + 3 * k, speaker[1], p);
+        const float d = RaidCamDist(speaker, p);
+        if (RaidCamPasses(d) == 0) continue;
+        in[m] = k; dist[m] = d; ++m;
+    }
+    return m;
+}
+/* the owner's team as the camera rule counts it: the owner's own camera, or a teammate's (RaidNearSameTeam); an NPC town's owner
+ * (slot -1) or an owner in no team (team 0): nobody */
+inline int RaidCamOnTeam(int ownerSlot, unsigned ownerTeam, int slot, unsigned team)
+{
+    if (ownerSlot < 0 || ownerTeam == 0 || slot < 0) return 0;
+    return (slot == ownerSlot || RaidNearSameTeam(ownerSlot, ownerTeam, slot, team) != 0) ? 1 : 0;
+}
+/* step 2 (inside the owner test): the first of the n near cameras on the owner's team; its index, or -1 (the engine's own camera
+ * answer - 'not near' - stands) */
+inline int RaidCamTeamPick(int ownerSlot, unsigned ownerTeam, const int* camSlot, const unsigned* camTeam, int n)
+{
+    if (camSlot == 0 || camTeam == 0) return -1;
+    for (int k = 0; k < n; ++k) if (RaidCamOnTeam(ownerSlot, ownerTeam, camSlot[k], camTeam[k]) != 0) return k;
+    return -1;
+}
+/* the whole camera test as the plugin's two steps make it: 1 this game's own camera point passes (the engine's answer, unchanged),
+ * 2 a fresh team camera passes (*pick its index into the n cameras), 0 no */
+inline int RaidCamAnswer(const float* speaker, const float* own, int ownerSlot, unsigned ownerTeam, const int* slot, const unsigned* team,
+                         const float* eye, const float* fwd, const unsigned long* at, int n, unsigned long now, int* pick)
+{
+    if (pick != 0) *pick = -1;
+    if (RaidCamPasses(RaidCamDist(speaker, own)) != 0) return 1;
+    if (n > kRaidCamMax) n = kRaidCamMax;
+    int in[kRaidCamMax]; float dist[kRaidCamMax]; int s[kRaidCamMax]; unsigned t[kRaidCamMax];
+    const int m = RaidCamNear(speaker, eye, fwd, at, n, now, in, dist, kRaidCamMax);
+    for (int i = 0; i < m; ++i) { s[i] = slot[in[i]]; t[i] = team[in[i]]; }
+    const int k = RaidCamTeamPick(ownerSlot, ownerTeam, s, t, m);
+    if (k < 0) return 0;
+    if (pick != 0) *pick = in[k];
+    return 2;
 }
 
 /* T-1309 (owner 1187 a, 512): the engine's "is this object mine" test isObjectMine (1.0.65 0x5A3180 / 1.0.68 0x5A3C10; its only

@@ -104,6 +104,7 @@
 #include "game/GameData.h"    // WsTemplateIsUnique: a template's bool-field table, walked
 #include "../common/fallenwire.h"   // T-556: BringBackWrite, DeadMayPublish
 #include "../common/uniqslot.h"     // FirstSightAlive, ElsewhereMember, DeadSetMember, MemberVerdict, DupDecide
+#include "../common/townverwire.h"   // T-1498 class fix: TvRaidStateAnswer, the caller classes
 #include "../common/lookalikelist.h"   // BuildStepFor and the copy id: a squad member on a look-alike not made yet
 #include "../common/removalreason.h"   // kDuplicateNamedRemoved - the reason a second living body is destroyed with
 #include "zones.h"          // SectorOf, AreaHolderSlotTS - which game runs a body's area
@@ -115,6 +116,12 @@
 #include "worldgen.h"   // WorldGenDestroyHooked - the destroy detour that announces a removal is installed
 #include "speech.h"     // T-831: TalkWindowBeforeRemove - a shown conversation naming a removed body ends first
 #include <Windows.h>
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlDupLogged;   /* [UNIQ] duplicate sid */
+static swlogbudget::Gate s_rlFirstSightAliveLogged;   /* [UNIQ] published alive at */
 namespace coop { bool AnyPlayersFaction(::Faction* f); }   // playerfaction.cpp: any player's faction - this game's own, a stand-in, a recorded stand-in
 namespace coop { void* LeadDeadSquadOf(const void* character); void LeadNoteDeath(const void* character, void* apBefore); }   /* T-1442 step 6: handoff.cpp - a dead character's squad announced the next frame (interlocked only) */
 #include <map>          // E19: g_wsShadow, the main-thread picture of the state map
@@ -737,8 +744,12 @@ void WsNoteReported(void* gd, int state)
 // an unload or a respawn clear writes the table for a character that is GONE by the time the drain looks, so nobody
 // can be asked who owned it and the flag is the only answer left. It is refreshed on every change, on every apply,
 // and on a bounded number of unchanged rung entries per drain (see kOwnRefreshPerDrain).
-struct WsShadow { int state; int playerInvolved; int ownedHere; int remote; char sid[64]; };   // remote: 1 the row is a state received from another game and applied here, 0 this game's own
+// T-1498 (F2215 D) adds `unsent`: 1 = the drain's send of this row's state was refused by the link, so the row is NOT yet what the
+// notebook was told; the drain's unchanged test lets such a row through to the send again when the record is rung (WorldStateTick
+// rings the resend list). Every other writer builds a fresh row, so a received or re-learned state clears it.
+struct WsShadow { int state; int playerInvolved; int ownedHere; int remote; int unsent; char sid[64]; WsShadow() : state(1), playerInvolved(0), ownedHere(0), remote(0), unsent(0) { sid[0] = 0; } };   // remote: 1 the row is a state received from another game and applied here, 0 this game's own
 std::map<void*, WsShadow> g_wsShadow;
+long long g_wsUnsentCarried = 0;   /* review fold 2: applies that left this game's own value standing and kept the row's unsent mark */
 
 // ---- THE DEAD SET AND THE ELSEWHERE SET ----
 // The dead set (uniqslot.h DeadSetMember) is what the record-member detour asks; the elsewhere set (ElsewhereMember) is what the "may make"
@@ -805,7 +816,7 @@ long long WsSetCount(const std::vector<void*>* set, const WsLogQueue* q)   // MA
 // body. When the body removed was the one whose squad the engine's table names, the template joins the no-make set while a
 // living body carries it here, and the "may make" detour refuses it (a respawn that clears the slot must not make him again).
 const DWORD kDupSettleMs = 5000, kDupRemoveGapMs = 1000;
-const int kDupPendMax = 16, kDupBodiesMax = 8, kDupLogMax = 20;
+const int kDupPendMax = 16, kDupBodiesMax = 8;
 struct WsDupKey { unsigned int uid; int owner; int runner; };
 inline bool operator==(const WsDupKey& a, const WsDupKey& b) { return a.uid == b.uid && a.owner == b.owner && a.runner == b.runner; }
 inline bool operator<(const WsDupKey& a, const WsDupKey& b) { return a.uid != b.uid ? a.uid < b.uid : (a.owner != b.owner ? a.owner < b.owner : a.runner < b.runner); }
@@ -818,7 +829,6 @@ bool g_wsDupRemovedOnce = false;
 long long g_dupFound = 0, g_dupRemoved = 0, g_dupProtectedKept = 0, g_dupCrossGame = 0, g_dupWaiting = 0, g_dupHandover = 0, g_dupFault = 0;
 long long g_dupNoHook = 0, g_dupTooMany = 0, g_dupNoMakeRefused = 0;
 int g_dupLogged = 0;
-std::set<std::pair<void*, int> > g_wsDupSaid;   // (template, result) refusals already logged
 std::set<void*> g_wsDupTableGone;               // templates whose table-named body this game removed (until world teardown)
 std::vector<void*> g_wsDupNoMake;               // sorted; guarded by g_wsSetCs: g_wsDupTableGone carried alive here
 /* a refused walk cannot say who still carries a template: the no-make set is emptied rather than kept stale */
@@ -928,7 +938,7 @@ int WsSetsRebuild()
 // in which case the row keeps whatever it already knew rather than being told it is not ours.
 // `remote` is 1 when the state noted is one received from another game and applied here (the elsewhere set is made only
 // from such rows), 0 when it is this game's own (a refusal, a re-assert, a bring-back made here, a test write).
-void WsShadowNote(void* gd, int state, int playerInvolved, const std::string& sid, int ownedHere, int remote)
+void WsShadowNote(void* gd, int state, int playerInvolved, const std::string& sid, int ownedHere, int remote, int arrived = -1)
 {
     if (!WsPlaus(gd) || state < 0) return;
     // E24.5c (review-p5o MEDIUM-6): THE REGISTER IS FED FROM APPLIES AS WELL AS SENDS. The register is the list of
@@ -942,6 +952,11 @@ void WsShadowNote(void* gd, int state, int playerInvolved, const std::string& si
     std::map<void*, WsShadow>::iterator it = g_wsShadow.find(gd);
     WsShadow ne; ne.state = state; ne.playerInvolved = playerInvolved; ne.remote = (remote != 0) ? 1 : 0;
     ne.ownedHere = (ownedHere >= 0) ? ownedHere : (it != g_wsShadow.end() ? it->second.ownedHere : 0);
+    /* T-1498 review fold 2: an apply that leaves this game's own value standing against the arrived one (the engine's setter never
+       lifts a DEAD) keeps the row's unsent mark, so a death whose send failed while the link was down is still sent after the
+       download (swuniq::ShadowUnsentCarry); `arrived` is -1 for a writer that is not an apply */
+    ne.unsent = (it != g_wsShadow.end()) ? swuniq::ShadowUnsentCarry(it->second.unsent, state, arrived) : 0;
+    if (ne.unsent != 0) ++g_wsUnsentCarried;
     std::memset(ne.sid, 0, 64);
     const size_t cn = sid.size() < (size_t)63 ? sid.size() : (size_t)63;
     if (cn != 0) std::memcpy(ne.sid, sid.c_str(), cn);
@@ -1060,6 +1075,271 @@ std::set<std::string> g_wsNotebookSids;
 std::set<std::string> g_unknownLogged;   // main thread only: one line per id we cannot resolve
 std::set<std::string> g_reassertLogged;  // E20, main thread only: one line per id we re-assert (the counter carries the rate)
 std::set<std::string> g_reassertDampLogged;  // E27, main thread only: one line per id whose re-assert was damped
+/* T-1498 (H-T1498-townrulers, F2215 A): THE WORLD'S VALUE PER NAMED CHARACTER (swuniq::WorldValueNote) - what the world server holds
+   for each id, apart from this game's own table, which drifts from it (a guard caging a copy, a local change never undone, a failed
+   send, a stale save's entry). The town chooser asks this instead of the engine's table (townver.cpp detour_tvIsTrue). Filled by a
+   received state (ApplyRemoteUniqueState, live or in the record download - both arrive on the MAIN THREAD through store.cpp
+   ApplyRecordClassMessage), by this game's own sends the link took (WorldStateTick's drain and first sight, the apply's re-assert,
+   `uniqueforce deadsend`, all MAIN THREAD), and by the world creator's WORLD_START dead list (store.cpp, MAIN THREAD). Never written
+   into the engine's table. MAIN THREAD ONLY: a fill or a read off it is refused and counted (offMain). Emptied at a world teardown
+   and with the notebook's id list (link down / WELCOME re-arm); the record download refills it, and the chooser decides nothing
+   until that download is applied (WsWorldValuesIn). */
+std::map<std::string, swuniq::WorldVal> g_wsWorld;
+long long g_wsWorldGen = 0;   /* T-1498 class fix (F2223 A), MAIN THREAD: grows at every change of g_wsWorld - the any-thread snapshot is rebuilt from it */
+void WsWorldSnapClear();      /* below: the snapshot emptied with g_wsWorld */
+long long g_wsWorldFromRemote = 0, g_wsWorldFromDownload = 0, g_wsWorldFromSend = 0, g_wsWorldDeadKept = 0, g_wsWorldFromStart = 0, g_wsWorldOffMain = 0;
+/* T-1498 (F2215 D): records whose drain send the link refused (their shadow row is marked `unsent`, or a first sight's row was taken
+   back out). WorldStateTick rings them into the drain again (swuniq::ResendDue); a drained record leaves the list and goes back on it
+   only when its send is refused again. MAIN THREAD ONLY; emptied at a world teardown (they name its records). */
+std::set<void*> g_wsResend;
+DWORD g_wsResendAt = 0;
+long long g_wsSendRetried = 0;
+long long g_wsResendNotOwned = 0;   /* review fold 2: resends dropped for a character not owned here */
+void WsWorldNote(const std::string& sid, int state, int playerInvolved, int source)
+{
+    if (!WsOnMainThread()) { ++g_wsWorldOffMain; return; }
+    if (sid.empty() || state < 0 || state > 2) return;
+    std::map<std::string, swuniq::WorldVal>::iterator it = g_wsWorld.find(sid);
+    const bool have = it != g_wsWorld.end();
+    swuniq::WorldVal row = have ? it->second : swuniq::WorldVal();
+    const int r = swuniq::WorldValueNote(have, &row, state, playerInvolved, source);
+    if (r == swuniq::kWvDeadKept) { ++g_wsWorldDeadKept; return; }
+    if (r != swuniq::kWvStored) return;
+    if (have) it->second = row; else g_wsWorld.insert(std::make_pair(sid, row));
+    ++g_wsWorldGen;
+    if (source == swuniq::kWvFromSend) ++g_wsWorldFromSend;
+    else if (source == swuniq::kWvFromWorldStart) ++g_wsWorldFromStart;
+    else if (StoreSnapshotApplied() != 0) ++g_wsWorldFromRemote;   /* live, after this world's record download */
+    else ++g_wsWorldFromDownload;                                  /* the download (or the HELLO replay) before its first page ended */
+}
+/* a send the link took: the world server's own rule decides what it stored (dead stays dead) */
+void WsWorldNoteSend(const std::string& sid, int state, int playerInvolved) { WsWorldNote(sid, state, playerInvolved, swuniq::kWvFromSend); }
+/* T-1498 review fold 1 MED-2: the resend list follows the drained record's outcome (swuniq::ResendLeaves) */
+void WsResendOutcome(void* gd, int outcome)
+{
+    if (swuniq::ResendLeaves(outcome)) { if (!g_wsResend.empty()) g_wsResend.erase(gd); }
+    else if (outcome == swuniq::kRsSendFailed) g_wsResend.insert(gd);
+}
+/* T-1498 review fold 1 (LOW): the world creator's WORLD_START rows are provisional - the world server may refuse the upload
+   (store_main.cpp OnWorldStart) and never says so to the creator. When this world's record download turns applied (the 0 -> 1 edge
+   of StoreSnapshotApplied, MAIN THREAD from WorldStateTick), every row still provisional was not confirmed by it and is dropped
+   (counted uploadDropped). A received row clears the mark (swuniq::WorldValueNote). */
+int g_wsSnapSeen = 0;
+long long g_wsWorldUploadDropped = 0;
+void WsWorldDownloadEdge()
+{
+    const int snap = StoreSnapshotApplied() != 0 ? 1 : 0;
+    const int edge = (snap != 0 && g_wsSnapSeen == 0) ? 1 : 0;
+    g_wsSnapSeen = snap;
+    if (!edge) return;
+    for (std::map<std::string, swuniq::WorldVal>::iterator it = g_wsWorld.begin(); it != g_wsWorld.end(); )
+    {
+        if (swuniq::WorldValueDropAtDownload(it->second)) { g_wsWorld.erase(it++); ++g_wsWorldUploadDropped; ++g_wsWorldGen; }
+        else ++it;
+    }
+}
+
+// ---- T-1498 CLASS FIX (F2223 design A): THE WORLD'S VALUES FOR ANY THREAD, AND THE RAID READERS' getState ----
+// g_wsWorld is keyed by string id and MAIN THREAD ONLY; the engine's other shared decisions about named characters ask from any
+// thread (the squad spawner's isTrue runs on a worker, towngen.cpp:182). So the main thread copies it - whenever it changed or the
+// download flag turned, and once a second while a row's record could not be found yet - into a vector sorted by the engine's
+// record pointer (the key of the engine's own table) and swaps that in under the sets' lock (g_wsSetCs, as g_wsDead). The lookup
+// is a binary search under the lock: no allocation, no engine call. Built only once this world's record download is applied
+// (StoreSnapshotApplied); before that it is empty and says "not in" (-1), and every caller takes the engine's road. Emptied with
+// g_wsWorld (world teardown, notebook reset). Nothing here is ever written into the engine's table.
+typedef swuniq::WorldSnapRow WsSnapRow;   /* sorted by swuniq::WorldSnapLess, searched by swuniq::WorldSnapFind (src/common/uniqslot.h) */
+std::vector<WsSnapRow> g_wsSnap;        // sorted by gd; guarded by g_wsSetCs
+LONG g_wsSnapIn = 0;                    // guarded by g_wsSetCs: 1 = built after this world's record download was applied
+long long g_wsSnapBuiltGen = -1;        // MAIN THREAD: g_wsWorldGen the snapshot was built from
+int g_wsSnapBuiltIn = -1;               // MAIN THREAD: the download flag it was built with
+int g_wsSnapUnresolved = 0;             // MAIN THREAD: rows of the last build whose record is not in this game's data (retried each second)
+DWORD g_wsSnapAt = 0;
+long long g_wsSnapRebuilds = 0, g_wsSnapClears = 0;
+long long g_wsSnapRows = 0;             // MAIN THREAD: rows of the last build
+void WsWorldSnapClear()   // MAIN THREAD
+{
+    g_wsSnapBuiltGen = -1; g_wsSnapBuiltIn = -1; g_wsSnapUnresolved = 0; g_wsSnapRows = 0; ++g_wsSnapClears;
+    if (::InterlockedCompareExchange(&g_wsSetCsReady, 0, 0) == 0) return;
+    std::vector<WsSnapRow> none;
+    ::EnterCriticalSection(&g_wsSetCs);
+    g_wsSnap.swap(none);
+    g_wsSnapIn = 0;
+    ::LeaveCriticalSection(&g_wsSetCs);
+}
+void WsWorldSnapRebuild()   // MAIN THREAD, every frame from WorldStateTick: cheap unless something changed
+{
+    if (::InterlockedCompareExchange(&g_wsSetCsReady, 0, 0) == 0) return;
+    const int in = StoreSnapshotApplied() != 0 ? 1 : 0;
+    const DWORD now = ::GetTickCount();   /* the unsigned difference is wrap-safe */
+    if (g_wsSnapBuiltGen == g_wsWorldGen && g_wsSnapBuiltIn == in && (g_wsSnapUnresolved == 0 || (DWORD)(now - g_wsSnapAt) < kSetsRefreshMs)) return;
+    g_wsSnapAt = now;
+    std::vector<WsSnapRow> rows;
+    int unresolved = 0;
+    if (in)
+    {
+        rows.reserve(g_wsWorld.size());
+        for (std::map<std::string, swuniq::WorldVal>::const_iterator it = g_wsWorld.begin(); it != g_wsWorld.end(); ++it)
+        {
+            void* const gd = WsGetDataPod(&it->first);
+            if (gd == 0) { ++unresolved; continue; }
+            WsSnapRow r; r.gd = gd; r.state = 1; r.pi = 0;
+            swuniq::WorldValueRead(true, it->second, &r.state, &r.pi);
+            rows.push_back(r);
+        }
+        std::sort(rows.begin(), rows.end(), swuniq::WorldSnapLess);
+    }
+    g_wsSnapRows = (long long)rows.size();
+    ::EnterCriticalSection(&g_wsSetCs);
+    g_wsSnap.swap(rows);
+    g_wsSnapIn = in;
+    ::LeaveCriticalSection(&g_wsSetCs);
+    g_wsSnapBuiltGen = g_wsWorldGen; g_wsSnapBuiltIn = in; g_wsSnapUnresolved = unresolved; ++g_wsSnapRebuilds;
+}
+
+// THE RAID READERS, recognised by the return address of their getState call: the raid start check 0x9C4000 (decomp_9c4000:47) and
+// the raid finder 0x9C4FB0 (decomp_9c4fb0:70). Each function's code ranges are read once from the running executable's own function
+// table (.pdata: its own entry and every fragment chained to it), so no function size is typed for either game version.
+unsigned long long kRaidMayStartRva = 0; static coop::AddrReg kRaidMayStartRva_reg("RaidKind_mayStart", &kRaidMayStartRva, coop::kAddrUseCallOnly);       /* Steam_1.0.65 0x9C4000, Steam_1.0.68 0x9C4ED0 - its address is only compared, never called or hooked */
+unsigned long long kRaidFindTargetRva = 0; static coop::AddrReg kRaidFindTargetRva_reg("RaidKind_findTarget", &kRaidFindTargetRva, coop::kAddrUseCallOnly); /* Steam_1.0.65 0x9C4FB0, Steam_1.0.68 0x9C5E80 - compared only */
+struct WsRange { uintptr_t lo, hi; int cls; };
+const int kWsRangesMax = 16;
+WsRange g_wsRaidRanges[kWsRangesMax];
+volatile LONG g_wsRaidRangeN = 0;       // written once at install, before the getState hook goes in; read on any thread
+// One .pdata entry (begin, end, unwind RVAs) -> the begin RVA of the function it belongs to (UNW_FLAG_CHAININFO followed, at most 8
+// hops); 0 unread.
+unsigned long WsPrimaryBeginPod(uintptr_t base, const unsigned long* rf)
+{
+    __try
+    {
+        unsigned long begin = rf[0], unwind = rf[2];
+        for (int hop = 0; hop < 8; ++hop)
+        {
+            const unsigned char* u = (const unsigned char*)(base + unwind);
+            if (((u[0] >> 3) & 4) == 0) return begin;                                            /* not chained: the function's own entry */
+            const unsigned long* next = (const unsigned long*)(u + 4 + ((u[2] + 1) & ~1) * 2);   /* after the even-padded unwind codes */
+            begin = next[0]; unwind = next[2];
+        }
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int WsPdataPod(uintptr_t base, const unsigned long** rf, unsigned long* n)
+{
+    __try
+    {
+        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+        const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
+        const IMAGE_DATA_DIRECTORY& d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        if (d.VirtualAddress == 0 || d.Size < 12) return 0;
+        *rf = (const unsigned long*)(base + d.VirtualAddress); *n = d.Size / 12;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void WsRaidRangesFind()   // install (main thread), before the getState hook
+{
+    const unsigned long want[2] = { (unsigned long)kRaidMayStartRva, (unsigned long)kRaidFindTargetRva };   /* index = cooptv::kTvCallRaidStart / kTvCallRaidFinder */
+    const unsigned long* rf = 0; unsigned long n = 0;
+    if (g_base == 0 || !WsPdataPod(g_base, &rf, &n)) { ErrorLog("[UNIQ] the executable's function table is unreadable - the raid readers ask this game's own table (wsSnap raidRanges=0)"); return; }
+    int k = 0;
+    for (unsigned long i = 0; i < n && k < kWsRangesMax; ++i)
+    {
+        const unsigned long* e = rf + i * 3;
+        for (int c = 0; c < 2; ++c)
+        {
+            if (want[c] == 0) continue;
+            if (e[0] != want[c] && WsPrimaryBeginPod(g_base, e) != want[c]) continue;
+            g_wsRaidRanges[k].lo = g_base + e[0]; g_wsRaidRanges[k].hi = g_base + e[1]; g_wsRaidRanges[k].cls = c;
+            ++k;
+            break;
+        }
+    }
+    ::InterlockedExchange(&g_wsRaidRangeN, k);
+    DebugLog("[UNIQ] raid readers: " + N(k) + " code range(s) of the raid start check and the raid finder found in the function table (their getState calls answer from the world's values)");
+}
+
+typedef int (*GetStateHookFn)(void* map, void* gd);
+GetStateHookFn orig_getState = 0;
+LONG g_getStateHook = 0;   /* MAIN THREAD (install / report): 1 hooked, -1 failed or no ranges */
+/* per caller class (cooptv::kTvCallRaidStart / kTvCallRaidFinder): [0] asked [1] answered [2] differed [3] noRow [4] beforeDownload;
+   MAIN THREAD (a raid reader's call off the main thread is counted in g_gsOffMain and takes the engine's road) */
+long long g_gs[2][5] = { { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
+volatile LONG64 g_gsOffMain = 0;
+int g_gsLogBudget = 40;
+// UniqueNPCManager::getState 0x5E7D60. EVERY caller but the two raid readers gets the original untouched (the engine's own table
+// stays for its bookkeeping). For those two, on the main thread, after the download: the world's state when the world has a row,
+// else the engine's (no row = ALIVE in both). The original is still called first, as the engine would: on a hit it re-enters
+// find_or_insert 0x3498F0 with a key that exists - a find, not an insert (decomp_5e7d60:27-33) - so neither reader relies on a side
+// effect the world answer could skip; its answer is kept for the `differed` count and the log line.
+int detour_getState(void* map, void* gd)
+{
+    const uintptr_t ret = (uintptr_t)_ReturnAddress();
+    int cls = -1;
+    const LONG nr = g_wsRaidRangeN;
+    for (LONG i = 0; i < nr; ++i) if (ret >= g_wsRaidRanges[i].lo && ret < g_wsRaidRanges[i].hi) { cls = g_wsRaidRanges[i].cls; break; }
+    if (cls < 0) return orig_getState(map, gd);
+    if (!WsOnMainThread()) { ::InterlockedIncrement64(&g_gsOffMain); return orig_getState(map, gd); }
+    long long* c = g_gs[cls];
+    ++c[0];
+    const int own = orig_getState(map, gd);
+    int st = 1, pi = 0;
+    const int has = WsWorldSnapGet(gd, &st, &pi);
+    const int ans = cooptv::TvRaidStateAnswer(has >= 0 ? 1 : 0, has == 1 ? 1 : 0, st);
+    if (ans == cooptv::kTvOutEngine) { ++c[has < 0 ? 4 : 3]; return own; }
+    ++c[1];
+    if (ans != own)
+    {
+        ++c[2];
+        if (g_gsLogBudget > 0)
+        {
+            --g_gsLogBudget;
+            char sid[64]; sid[0] = 0;
+            if (WsSidPod(gd, sid, 64) == 0) sid[0] = 0;
+            sid[63] = 0;
+            DebugLog(std::string("[UNIQ] world-value answer (getState): caller=") + cooptv::TvCallName(cls) + " sid=" + (sid[0] ? sid : "?") + " own=" + N(own) + " world=" + N(ans)
+                     + (g_gsLogBudget == 0 ? " (line cap reached - wsRaidState differed counts the rest)" : ""));
+        }
+    }
+    return ans;
+}
+
+}   // namespace (reopened below: the any-thread entries are coop:: functions)
+
+int WsWorldSnapIn()
+{
+    if (::InterlockedCompareExchange(&g_wsSetCsReady, 0, 0) == 0) return 0;
+    ::EnterCriticalSection(&g_wsSetCs);
+    const int in = g_wsSnapIn != 0 ? 1 : 0;
+    ::LeaveCriticalSection(&g_wsSetCs);
+    return in;
+}
+int WsWorldSnapGet(void* gd, int* state, int* playerInvolved)
+{
+    *state = 1; *playerInvolved = 0;
+    if (::InterlockedCompareExchange(&g_wsSetCsReady, 0, 0) == 0) return -1;
+    int r = -1;
+    ::EnterCriticalSection(&g_wsSetCs);
+    if (g_wsSnapIn != 0) r = swuniq::WorldSnapFind(g_wsSnap.empty() ? 0 : &g_wsSnap[0], (unsigned long long)g_wsSnap.size(), gd, state, playerInvolved);
+    ::LeaveCriticalSection(&g_wsSetCs);
+    return r;
+}
+int WsRaidCaller(const void* retAddr)
+{
+    const uintptr_t ret = (uintptr_t)retAddr;
+    const LONG nr = g_wsRaidRangeN;
+    for (LONG i = 0; i < nr; ++i) if (ret >= g_wsRaidRanges[i].lo && ret < g_wsRaidRanges[i].hi) return g_wsRaidRanges[i].cls;
+    return cooptv::kTvCallOther;
+}
+std::string WsWorldSnapReport()
+{
+    std::string o = " wsSnap[in,rows,unresolved,rebuilds,clears,raidRanges,getStateHook]=" + N(WsWorldSnapIn()) + "," + N(g_wsSnapRows) + "," + N(g_wsSnapUnresolved) + "," + N(g_wsSnapRebuilds)
+                  + "," + N(g_wsSnapClears) + "," + N((long long)g_wsRaidRangeN) + "," + N((long long)g_getStateHook);
+    for (int c = 0; c < 2; ++c)
+        o += std::string(" wsRaidState.") + cooptv::TvCallName(c) + "[asked,answered,differed,noRow,beforeDownload]=" + N(g_gs[c][0]) + "," + N(g_gs[c][1]) + "," + N(g_gs[c][2]) + "," + N(g_gs[c][3]) + "," + N(g_gs[c][4]);
+    return o + " wsRaidStateOffMain=" + N((long long)::InterlockedCompareExchange64(&g_gsOffMain, 0, 0));
+}
+
+namespace {
 
 // ---- the record-member maker and the "may make" check ----
 // What it reads is under SEH and allocates nothing (C2712: no std::string is made here). The member's saved state is the
@@ -1508,9 +1788,10 @@ void WsDupBodiesOf(void* gd, std::vector< ::Character*>& out)
 std::string WsDupSid(void* gd) { char sid[64]; return WsSidPod(gd, sid, 64) > 0 ? std::string(sid) : std::string("?"); }
 void WsDupSay(void* gd, int n, int result, const swuniq::DupBody* b, int keep, int keepWhy)
 {
-    if (g_dupLogged >= kDupLogMax || !g_wsDupSaid.insert(std::make_pair(gd, result)).second) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlDupLogged, "[UNIQ] duplicate sid", (unsigned long long)(size_t)gd, 0)) == kLogGateDrop) return;   /* T-1546 g: per template, no whole-run set */
     ++g_dupLogged;
-    DebugLog("[UNIQ] duplicate sid=" + WsDupSid(gd) + " bodies=" + N(n) + " keep uid=" + (keep >= 0 ? N((long long)b[keep].uid) : std::string("none"))
+    RateLogOut(sw_qd, "[UNIQ] duplicate sid=" + WsDupSid(gd) + " bodies=" + N(n) + " keep uid=" + (keep >= 0 ? N((long long)b[keep].uid) : std::string("none"))
              + " (" + swuniq::DupKeepWhyText(keepWhy) + ") remove none (" + swuniq::DupResultText(result) + ")");
 }
 // MAIN THREAD, from WorldStateTick right after a walk: each settled template is decided; at most one body is removed.
@@ -1562,10 +1843,10 @@ void WsDupTick()
             if (d != 1) { ++g_dupFault; ErrorLog("[UNIQ] duplicate sid=" + sid + " remove uid=" + N((long long)goneUid) + " FAILED (the engine's destroy " + (d == 0 ? "had no world" : "faulted") + ")"); return; }
             ++g_dupRemoved;
             if (goneTable == 1) g_wsDupTableGone.insert(gd);   /* the no-make set takes it from the next walk */
-            if (g_dupLogged < kDupLogMax)
+            if (const int sw_qd = QuietLogDecide(&s_rlDupLogged, "[UNIQ] duplicate sid", (unsigned long long)(keptUid), SW_UIDKEY))
             {
                 ++g_dupLogged;
-                DebugLog("[UNIQ] duplicate sid=" + sid + " bodies=" + N(n) + " keep uid=" + N((long long)keptUid) + " (" + swuniq::DupKeepWhyText(keepWhy)
+                RateLogOut(sw_qd, "[UNIQ] duplicate sid=" + sid + " bodies=" + N(n) + " keep uid=" + N((long long)keptUid) + " (" + swuniq::DupKeepWhyText(keepWhy)
                          + ") remove uid=" + N((long long)goneUid) + " (this game's own, not protected, in an area this game runs (slot " + N(goneRunner) + ")"
                          + (goneTable == 1 ? "; the engine's table named its squad - this game's makers now refuse him while he lives here" : "") + ")");
             }
@@ -1663,6 +1944,16 @@ void InstallWorldState()
         if (h7 != coop::SUCCESS) { g_mayMakeHook = -1; ErrorLog("[UNIQ] AddHook the may-make check 0x591720 FAILED - this game may make a second copy of a named character alive in another game"); }
         else { g_mayMakeHook = 1; DebugLog("[UNIQ] hook installed: the may-make check at +" + Hex(kMayMakeRva)); }
     }
+    // T-1498 class fix (F2223 A): getState answers the raid start check and the raid finder from the world's values. No range found
+    // (a row unbound, or the function table unread) = no hook: every caller keeps the engine's own table.
+    WsRaidRangesFind();
+    if (kGetStateRva == 0 || g_wsRaidRangeN == 0) { g_getStateHook = -1; ErrorLog("[UNIQ] no raid reader range or no getState address - the raid start check and the raid finder ask this game's own table (wsSnap getStateHook=-1)"); }
+    else
+    {
+        coop::HookStatus h8 = coop::AddHook((void*)(g_base + kGetStateRva), (void*)&detour_getState, (void**)&orig_getState);
+        if (h8 != coop::SUCCESS) { g_getStateHook = -1; ErrorLog("[UNIQ] AddHook UniqueNPCManager::getState 0x5E7D60 FAILED - the raid start check and the raid finder ask this game's own table"); }
+        else { g_getStateHook = 1; DebugLog("[UNIQ] hook installed: getState at +" + Hex(kGetStateRva) + " (the raid start check and the raid finder answer from the world's values)"); }
+    }
 }
 
 // MAIN THREAD: take every published slot, oldest ticket first. A dropped ticket leaves a hole in the ring, so the
@@ -1680,6 +1971,18 @@ void WorldStateTick()
     if (WsSetsRebuild() == 1) WsDupTick();   // cheap unless the shadow changed or a second has passed; a walk is followed by the duplicate check
     WsLogQueueDrain(g_wsSkipQueue, g_wsSkipLogged, 0);
     WsLogQueueDrain(g_wsRefuseQueue, g_wsRefuseLogged, 1);
+    {   /* T-1498 (F2215 D): the records whose send the link refused are rung again, at most once a second, only while the link is up and
+           (review fold 1 MED-1) only once this world's record download is applied - the apply / re-assert has then settled each row, and
+           the drain's unchanged test stops a resend the world has overtaken */
+        WsWorldDownloadEdge();   /* review fold 1: the creator's provisional upload rows the download did not confirm are dropped */
+        const DWORD rnow = ::GetTickCount();
+        if (swuniq::ResendDue(g_wsResend.size(), StoreTownVerLinkUp() ? 1 : 0, StoreSnapshotApplied() != 0 ? 1 : 0, (unsigned int)rnow, (unsigned int)g_wsResendAt) != 0)
+        {
+            g_wsResendAt = rnow;
+            for (std::set<void*>::const_iterator r = g_wsResend.begin(); r != g_wsResend.end(); ++r) { WsQueue(*r); ++g_wsSendRetried; }
+        }
+    }
+    WsWorldSnapRebuild();   // T-1498 class fix (F2223 A): the world's values for any thread - cheap unless they changed or the download flag turned; after WsWorldDownloadEdge (review LOW-1: never a frame with the unconfirmed provisional rows)
     int idx[kRing]; int n = 0;
     for (int i = 0; i < kRing; ++i) if (g_ring[i].ready != 0) idx[n++] = i;
     if (n == 0) return;
@@ -1701,7 +2004,9 @@ void WorldStateTick()
         // reads it again. Releasing late would lose that writer's change outright, because its push would be deduped
         // against an entry already being consumed. The cheap error and the expensive one are not symmetric.
         if (WsPlaus(gd)) WsPendRelease(gd);
-        if (!WsPlaus(gd)) { ++g_drainBadGd; continue; }
+        /* T-1498 review fold 1 MED-2: a record leaves the resend list only at a final outcome (WsResendOutcome / swuniq::ResendLeaves);
+           a defer (no download yet, the first-sight budget, FirstSightAlive's defer, an unread id or state) keeps it waiting */
+        if (!WsPlaus(gd)) { ++g_drainBadGd; WsResendOutcome(gd, swuniq::kRsBadRecord); continue; }
         const int state = WsStateOf(gd);      // THE map read
         if (state < 0) continue;              // WsStateOf booked it in stateFault
         /* E24.5a (review-p5o MEDIUM-5a): the receive side has always range-checked and the send side never did, so
@@ -1710,7 +2015,7 @@ void WorldStateTick()
         if (state > 2) { ++g_stateRange; continue; }
         std::map<void*, WsShadow>::iterator it = g_wsShadow.find(gd);
         const bool known = (it != g_wsShadow.end());
-        if (known && it->second.state == state)
+        if (known && it->second.state == state && it->second.unsent == 0)   /* T-1498 (F2215 D): an unsent row goes on to the send again */
         {
             // E20: the last-known-owner flag is caught up HERE, on the path that costs nothing else, because the
             // character it needs is only askable while it is still loaded. An alive, free, non-player-faction unique
@@ -1719,6 +2024,7 @@ void WorldStateTick()
             // game must still be able to publish. Budgeted, and the misses are counted rather than silent.
             if (ownBudget > 0) { --ownBudget; it->second.ownedHere = WsOwnedFlag(gd, it->second.ownedHere); }
             else ++g_ownRefreshSkipped;
+            WsResendOutcome(gd, swuniq::kRsSettled);
             ++g_shadowUnchanged; continue;
         }
         if (!known && state == 1)
@@ -1747,21 +2053,33 @@ void WorldStateTick()
             const int ownKind = own == kOwnMine ? swuniq::kFsOwnMine : (own == kOwnMirror || own == kOwnTwin) ? swuniq::kFsOwnOther
                               : own == kOwnUnknown ? swuniq::kFsOwnUnknown : swuniq::kFsOwnNone;
             const int fs = swuniq::FirstSightAlive(snap, inFeed, ownKind, carrierAlive);
-            if (fs == swuniq::kFirstSightDefer) { ++g_firstSightAliveDeferred; continue; }
+            if (fs == swuniq::kFirstSightDefer)
+            {
+                ++g_firstSightAliveDeferred;
+                /* review fold 2: a resend waiting on a character nothing here carries any more (unloaded / handed over and gone) leaves the
+                   list; a body whose uid is not read yet (kOwnUnknown) may still turn out this game's own and keeps waiting */
+                if (snap != 0 && own == kOwnNone && !g_wsResend.empty() && g_wsResend.find(gd) != g_wsResend.end()) { WsResendOutcome(gd, swuniq::kRsNotOwned); ++g_wsResendNotOwned; }
+                continue;
+            }
             const int fpi = (fs == swuniq::kFirstSightPublish) ? WsEntryPlayerInvolvedPod(gd) : 0;   /* what the engine's entry holds */
             WsShadow base; base.state = 1; base.playerInvolved = fpi; base.ownedHere = WsOwnedFlagOf(own, 0); base.remote = 0;
             std::memset(base.sid, 0, 64); std::memcpy(base.sid, fsid, 63);
             g_wsShadow.insert(std::make_pair(gd, base));
-            if (fs != swuniq::kFirstSightPublish) { ++g_firstSightAliveLearned; ++g_shadowUnchanged; continue; }
+            if (fs != swuniq::kFirstSightPublish) { ++g_firstSightAliveLearned; ++g_shadowUnchanged; WsResendOutcome(gd, swuniq::kRsSettled); continue; }
             if (StoreSendUniqueState(std::string(fsid), 1, fpi))
             {
-                ++g_firstSightAliveSent; WsNoteSent(std::string(fsid), 1, false);
-                if (g_firstSightAliveLogged < kUniqLogMax) { ++g_firstSightAliveLogged; DebugLog("[UNIQ] published alive at first sight sid=" + std::string(fsid) + " (this game's own; the world server's feed holds nothing for it)"); }
+                ++g_firstSightAliveSent; WsNoteSent(std::string(fsid), 1, false); WsWorldNoteSend(std::string(fsid), 1, fpi); WsResendOutcome(gd, swuniq::kRsSent);
+                if (const int sw_qd = QuietLogDecide(&s_rlFirstSightAliveLogged, "[UNIQ] published alive at", LogKeyOf(fsid), LogKeyText(fsid))) { ++g_firstSightAliveLogged; RateLogOut(sw_qd, "[UNIQ] published alive at first sight sid=" + std::string(fsid) + " (this game's own; the world server's feed holds nothing for it)"); }
             }
-            else ++g_firstSightAliveSendFailed;
+            else
+            {   /* T-1498 (F2215 D): not sent - the row goes back out, so the record is a first sight again when it is rung (the resend list) */
+                ++g_firstSightAliveSendFailed;
+                g_wsShadow.erase(gd); WsResendOutcome(gd, swuniq::kRsSendFailed);
+            }
             continue;
         }
-        if (known) ++g_wsStateGen;   /* a known record whose state changed (a first sight is this save's own history, not news) */
+        const int retry = (known && it->second.unsent != 0 && it->second.state == state) ? 1 : 0;   /* T-1498 (F2215 D): a resend of a change already counted */
+        if (known && !retry) ++g_wsStateGen;   /* a known record whose state changed (a first sight is this save's own history, not news) */
         const int pi = WsPlayerInvolvedOf(gd);
         char sid[64];
         if (known && it->second.sid[0] != 0) { std::memcpy(sid, it->second.sid, 64); sid[63] = 0; }
@@ -1805,6 +2123,7 @@ void WorldStateTick()
                 g_wsSetsDirty = true;        /* the two sets are copied from the shadow */
                 WsNoteReported(gd, state);   /* observed non-ALIVE, whether or not it was published - a respawn's clear is diffed against this */
                 ++g_firstSightSuppressed;
+                WsResendOutcome(gd, swuniq::kRsSettled);
                 continue;
             }
         }
@@ -1855,6 +2174,7 @@ void WorldStateTick()
         WsShadow ne; ne.state = state; ne.playerInvolved = pi; ne.ownedHere = ownedNow; ne.remote = 0;
         std::memcpy(ne.sid, sid, 64); ne.sid[63] = 0;
         if (known) it->second = ne; else g_wsShadow.insert(std::make_pair(gd, ne));
+        WsResendOutcome(gd, swuniq::kRsSettled);   /* the gate decides below; a refused send puts it back (kRsSendFailed) */
         g_wsSetsDirty = true;   // the two sets are copied from the shadow
         // E27 / review-p5q MEDIUM-2 - THE DRAIN'S RECONCILIATION IDENTITY, and it is true from here on because
         // the apply's re-assert now has its OWN counters (`reassertSent` / `reassertSendFailed`) instead of adding
@@ -1885,8 +2205,16 @@ void WorldStateTick()
             DebugLog("[WS] '" + std::string(sid) + "' reads DEAD here while a living character of this game carries it - not published (deadLivingCarrier=" + N(g_deadLivingCarrier) + ")");
         }
         if (maySend == 0) continue;
-        if (StoreSendUniqueState(std::string(sid), state, pi)) { ++g_sent; WsNoteSent(std::string(sid), state, false); }
-        else ++g_sendFailed;
+        if (StoreSendUniqueState(std::string(sid), state, pi)) { ++g_sent; WsNoteSent(std::string(sid), state, false); WsWorldNoteSend(std::string(sid), state, pi); }
+        else
+        {   /* T-1498 (F2215 D): the row keeps this game's state (the two sets are copied from it) but is marked unsent, and the record
+               waits in the resend list; a resend is drained like any change, so it books one more shadowChanged and one more sent or
+               sendFailed - the identity above holds per drained entry, and `sendRetried` counts the rings */
+            ++g_sendFailed;
+            std::map<void*, WsShadow>::iterator us = g_wsShadow.find(gd);
+            if (us != g_wsShadow.end()) us->second.unsent = 1;
+            WsResendOutcome(gd, swuniq::kRsSendFailed);
+        }
     }
 }
 
@@ -1897,7 +2225,7 @@ void WorldStateTick()
 void WorldStateWorldTeardown()
 {
     ++g_teardowns;
-    g_wsDupPend.clear(); g_wsDupNow.clear(); g_wsDupSaid.clear(); g_wsDupTableGone.clear();   /* the bodies and templates of the world being destroyed */
+    g_wsDupPend.clear(); g_wsDupNow.clear(); g_wsDupTableGone.clear();   /* the bodies and templates of the world being destroyed */
     if (::InterlockedCompareExchange(&g_wsSetCsReady, 0, 0) != 0) { ::EnterCriticalSection(&g_wsSetCs); g_wsDupNoMake.clear(); ::LeaveCriticalSection(&g_wsSetCs); }
     for (int i = 0; i < kRing; ++i)
     {
@@ -1945,6 +2273,10 @@ void WorldStateWorldTeardown()
     g_wsUidGd.clear();   /* E32: the uid -> record links name this world's characters, exactly as the shadow's keys do */
     g_wsBackPending.clear();   /* T-556: the bring-backs waiting for the server's word were made in this world */
     g_wsBackGd.clear();        /* the next world's feed names its brought-back characters again */
+    g_wsResend.clear();        /* T-1498 (F2215 D): records of the world being destroyed */
+    g_wsSnapSeen = 0;          /* review fold 2: the next world's download-finished edge is seen again */
+    g_wsWorld.clear();         /* T-1498 (F2215 A): the world's values belong to the world being left; the next world's download refills them */
+    WsWorldSnapClear();        /* T-1498 class fix: the snapshot names this world's records - gone before the next world's load runs */
     DebugLog("[WS] world teardown: forgot " + N((long long)had) + " shadow rows, the non-ALIVE register and the ring");
 }
 
@@ -1964,6 +2296,9 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
        state. This is the set the drain's first-sight rule asks. It is recorded BEFORE the id is resolved against
        this game's data, because "the notebook knows it" is true even for an id this save has never heard of. */
     g_wsNotebookSids.insert(sid);
+    /* T-1498 (F2215 A): the world's value for this id, BEFORE anything below may refuse, defer or fail the engine write - it is what
+       the world server holds whatever this game's table ends up saying (and for an id this save does not know too). */
+    WsWorldNote(sid, state, playerInvolved, swuniq::kWvFromRemote);
     /* T-556: the world server's bring-back mark confirms a bring-back made here - a DEAD for this id may kill again from now on */
     if (state != 0 && back > 0 && g_wsBackPending.erase(sid) != 0)
     {
@@ -1994,7 +2329,7 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
     {   /* a replayed row whose last-known owner is this game (its own publish handed back by the world server) stays this game's own word */
         ++g_unchanged;
         const int own = WsOwnedFlag(gd, -1);
-        WsShadowNote(gd, state, playerInvolved, sid, own, own == 1 ? 0 : 1);
+        WsShadowNote(gd, state, playerInvolved, sid, own, own == 1 ? 0 : 1, state);
         return;
     }
 
@@ -2024,7 +2359,7 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
         if (g_wsBackPending.find(sid) != g_wsBackPending.end())
         {
             ++g_deadKillHeldBack;
-            WsShadowNote(gd, before, playerInvolved, sid, ownFlag, 0);
+            WsShadowNote(gd, before, playerInvolved, sid, ownFlag, 0, state);
             DebugLog("[WS] '" + sid + "' is DEAD in the notebook but was brought back here and the world server has not confirmed it - NOT killed (deadKillHeld=" + N(g_deadKillHeldBack) + ")");
             return;
         }
@@ -2040,13 +2375,13 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
                map changed with the shadow unaware - and the next rung entry would then publish the notebook's own
                message straight back out as a local discovery. Re-read and record whatever the map says now. */
             ++g_applyFault;
-            { const int nowState = WsStateOf(gd); WsShadowNote(gd, nowState, playerInvolved, sid, ownFlag, nowState == state ? 1 : 0); }
+            { const int nowState = WsStateOf(gd); WsShadowNote(gd, nowState, playerInvolved, sid, ownFlag, nowState == state ? 1 : 0, state); }
             ErrorLog("[WS] killing loaded unique '" + sid + "' through the engine's declareDead faulted");
             return;
         }
         // A corrective measures the change it produced (project lesson 14).
         const int afterKill = WsStateOf(gd);
-        WsShadowNote(gd, afterKill, playerInvolved, sid, ownFlag, afterKill == state ? 1 : 0);   // E19: what we just made the map say is not news
+        WsShadowNote(gd, afterKill, playerInvolved, sid, ownFlag, afterKill == state ? 1 : 0, state);   // E19: what we just made the map say is not news
         if (afterKill == 0)
         {
             if (isTwin) ++g_appliedDeadKillTwin; else ++g_appliedDeadKill;
@@ -2071,11 +2406,11 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
         if (localNow < 0)
         {
             ++g_applyFault;
-            WsShadowNote(gd, WsStateOf(gd), playerInvolved, sid, ownFlag, 0);   /* E24.5b */
+            WsShadowNote(gd, WsStateOf(gd), playerInvolved, sid, ownFlag, 0, state);   /* E24.5b */
             ErrorLog("[WS] re-asserting '" + sid + "' failed: this game's own state read faulted");
             return;
         }
-        if (localNow == state) { ++g_unchanged; WsShadowNote(gd, localNow, playerInvolved, sid, ownFlag, 0); return; }
+        if (localNow == state) { ++g_unchanged; WsShadowNote(gd, localNow, playerInvolved, sid, ownFlag, 0, state); return; }
         // T-556: the world server says this character was brought back and the living character carrying it here is ours - the
         // map's DEAD is the old body's, so the server's state is written (an own DEAD body keeps the re-assert below).
         if (swfallen::BringBackWrite(localNow, state, back, (live != 0 && WsCharDeadPod(live) == 0) ? 0 : 1))
@@ -2086,14 +2421,14 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
             if (okb != 0 && wsBeforeB != state) ++g_wsStateGen;
             ::InterlockedExchange(&g_wsApplyingThread, 0);
             const int afterB = WsStateOf(gd);
-            WsShadowNote(gd, afterB, playerInvolved, sid, ownFlag, 1);
+            WsShadowNote(gd, afterB, playerInvolved, sid, ownFlag, 1, state);
             if (okb == 0) { ++g_applyFault; ErrorLog("[WS] writing brought-back '" + sid + "' -> " + N(state) + " faulted"); return; }
             ++g_appliedBroughtBack; ++g_applied;
             DebugLog("[WS] '" + sid + "' brought back (" + N((long long)back) + " time(s)) - written " + N(state) + " over this game's DEAD, carried here by a living character of ours (map now " + N(afterB) + ")");
             return;
         }
         const int localPi = WsPlayerInvolvedOf(gd);
-        WsShadowNote(gd, localNow, localPi, sid, ownFlag, 0);   // what this game holds is not news for the drain to re-send
+        WsShadowNote(gd, localNow, localPi, sid, ownFlag, 0, state);   // what this game holds is not news for the drain to re-send
         // E27 / review-p5q HIGH-2 - THE DAMPER. During a hand-off both games own this uid for one round trip, and
         // two immediate re-assert reflexes answer each other at link speed with a rewrite of the relay's file per
         // lap. Refusing to re-send the state this game last sent for this id breaks that after ONE lap; the 5-s
@@ -2107,7 +2442,14 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
             return;
         }
         ++g_reassertedLocal;
-        if (StoreSendUniqueState(sid, localNow, localPi)) { ++g_reassertSent; WsNoteSent(sid, localNow, true); }
+        /* T-1498 (F2215 D): a refused re-assert is not retried here - the relay replays every UNIQUE_STATE row at the next HELLO
+           (store.cpp's link-down note), which lands in this apply again and re-asserts; WsNoteSent marks only a send the link took. */
+        if (StoreSendUniqueState(sid, localNow, localPi))
+        {
+            ++g_reassertSent; WsNoteSent(sid, localNow, true); WsWorldNoteSend(sid, localNow, localPi);
+            std::map<void*, WsShadow>::iterator rs = g_wsShadow.find(gd);   /* review fold 2: the world now has this game's value */
+            if (rs != g_wsShadow.end() && rs->second.unsent != 0) { rs->second.unsent = 0; WsResendOutcome(gd, swuniq::kRsSent); }
+        }
         else ++g_reassertSendFailed;
         if (g_reassertLogged.size() < 64 && g_reassertLogged.insert(sid).second)
             DebugLog("[WS] re-asserted " + sid + " -> " + N(localNow) + " (owned here; the notebook said " + N(state) + ")");
@@ -2138,14 +2480,14 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
     {
         /* E24.5b: the setter can fault after it has written, so the same rule as the kill path above. */
         ++g_applyFault;
-        { const int nowState = WsStateOf(gd); WsShadowNote(gd, nowState, playerInvolved, sid, ownFlag, nowState == state ? 1 : 0); }
+        { const int nowState = WsStateOf(gd); WsShadowNote(gd, nowState, playerInvolved, sid, ownFlag, nowState == state ? 1 : 0, state); }
         ErrorLog("[WS] applying '" + sid + "' -> " + N(state) + " faulted");
         return;
     }
     // A corrective measures the change it produced (project lesson 14): the map is re-read, and an apply the engine
     // refused (its setter never revives a DEAD entry) is booked as noEffect rather than as applied.
     const int after = WsStateOf(gd);
-    WsShadowNote(gd, after, playerInvolved, sid, ownFlag, after == state ? 1 : 0);   // E19: what we just made the map say is not news
+    WsShadowNote(gd, after, playerInvolved, sid, ownFlag, after == state ? 1 : 0, state);   // E19: what we just made the map say is not news
     if (after == state)
     {
         ++g_applied; if (backWrite) ++g_appliedBroughtBack;
@@ -2228,6 +2570,9 @@ void WorldStateNotebookReset()
 {
     const size_t had = g_wsNotebookSids.size();
     g_wsNotebookSids.clear();
+    g_wsSnapSeen = 0;    /* review fold 2: the download-finished edge of the next link is seen again */
+    g_wsWorld.clear();   /* T-1498 (F2215 A): the world's values come from the notebook too; its replay (and download) refills them, and the chooser decides nothing until the download is applied */
+    WsWorldSnapClear();  /* T-1498 class fix: no world answer anywhere until the next download is applied and the snapshot rebuilt */
     if (had != 0) DebugLog("[WS] notebook id list cleared (" + N((long long)had) + " ids) - the next WELCOME's push says what THIS notebook knows");
 }
 
@@ -2253,7 +2598,7 @@ std::string WorldStateForceLocal(const std::string& sid, const std::string& what
         if (what == "deadsend")
         {
             if (!StoreSendUniqueState(sid, 0, 0)) return "error uniqueforce: '" + sid + "' written dead here but the send failed";
-            WsNoteSent(sid, 0, false);
+            WsNoteSent(sid, 0, false); WsWorldNoteSend(sid, 0, 0);
             sent = true;
         }
         g_wsSetsDirty = true;
@@ -2269,6 +2614,29 @@ std::string WorldStateForceLocal(const std::string& sid, const std::string& what
     return "ok uniqueforce " + sid + " " + what + ": map=" + N(WsStateOf(gd)) + " slot=" + N(WsUniqueSlotPod(gd)) + " unique=" + N(WsTemplateIsUnique(gd))
            + " deadSet=" + N(WsDeadSetHas(gd)) + " elsewhere=" + N(WsElsewhereHas(gd)) + " shadow=" + (it != g_wsShadow.end() ? N(it->second.state) : std::string("none"))
            + WsDupShow(gd) + (sent ? " (DEAD sent to the world server)" : " (this game only, nothing sent)");
+}
+
+// T-1498 (F2215 A) - THE WORLD'S VALUES, for the town chooser (townver.cpp detour_tvIsTrue). MAIN THREAD ONLY: off it nothing is
+// read (counted offMain) - the callers are the chooser's own detours, which run on the main thread or answer as the engine alone.
+bool WsWorldValue(const char* sid, int* state, int* playerInvolved)
+{
+    *state = 1; *playerInvolved = 0;   /* no row: ALIVE, not player-involved - the world server's reading of a missing row */
+    if (!WsOnMainThread()) { ++g_wsWorldOffMain; return false; }
+    if (sid == 0 || sid[0] == 0) return false;
+    const std::map<std::string, swuniq::WorldVal>::const_iterator it = g_wsWorld.find(std::string(sid));
+    if (it == g_wsWorld.end()) return false;
+    swuniq::WorldValueRead(true, it->second, state, playerInvolved);
+    return true;
+}
+bool WsWorldValuesIn() { return WsOnMainThread() && StoreSnapshotApplied() != 0; }   /* this world's record download is applied: the flag turns true at its LAST page's marker (recordfeed.h kMarkEnd*), after the first page that carries every stored state */
+void WsWorldNoteWorldStart(const std::string& sid, int playerInvolved) { WsWorldNote(sid, 0, playerInvolved, swuniq::kWvFromWorldStart); }
+int WsRecordSid(void* gd, char* out, int cap) { return WsSidPod(gd, out, cap); }
+int WsOwnStateOf(void* gd)
+{
+    if (!WsOnMainThread() || !WsPlaus(gd)) return -1;
+    void* map = WsMapPod();
+    if (map == 0) return 1;
+    return WsGetStateCall(map, gd);   /* the drain's own read, without its stateFault count (this is a log value, not the drain) */
 }
 
 std::string WorldStateReport() { return N(g_sent) + "," + N(g_recv) + "," + N(g_applied) + "," + N(g_unknownSid) + "," + N(g_unchanged); }
@@ -2292,7 +2660,11 @@ std::string WorldStateDetail()
          + " uniqueSets[rebuilds,walkRefused]=" + N(g_setRebuilds) + "," + N(g_setWalkRefused)
          + " uniqueDup[found,removed,protectedKept,crossGame,waiting,handover,fault]=" + N(g_dupFound) + "," + N(g_dupRemoved) + "," + N(g_dupProtectedKept) + "," + N(g_dupCrossGame) + "," + N(g_dupWaiting) + "," + N(g_dupHandover) + "," + N(g_dupFault)
          + " uniqueDupMore[noHookYet,tooMany,noMakeSize,noMakeRefused]=" + N(g_dupNoHook) + "," + N(g_dupTooMany) + "," + N(WsSetCount(&g_wsDupNoMake, 0)) + "," + N(g_dupNoMakeRefused)
-         + " uniqueStateBack[broughtBackHere,appliedBroughtBack,confirmed,deadKillHeld,deadLivingCarrier,pending]=" + N(g_broughtBackHere) + "," + N(g_appliedBroughtBack) + "," + N(g_backConfirmed) + "," + N(g_deadKillHeldBack) + "," + N(g_deadLivingCarrier) + "," + N((long long)g_wsBackPending.size());
+         + " uniqueStateBack[broughtBackHere,appliedBroughtBack,confirmed,deadKillHeld,deadLivingCarrier,pending]=" + N(g_broughtBackHere) + "," + N(g_appliedBroughtBack) + "," + N(g_backConfirmed) + "," + N(g_deadKillHeldBack) + "," + N(g_deadLivingCarrier) + "," + N((long long)g_wsBackPending.size())
+         /* sendRetried counts RINGS of the resend list (one per waiting record per due second), not sends; the sends are in sent / sendFailed */
+         + " wsWorld[rows,fromRemote,fromDownload,fromSend,deadKept,sendRetried,fromWorldStart,offMain,resendWaiting,uploadDropped,unsentCarried,resendNotOwned]=" + N((long long)g_wsWorld.size()) + "," + N(g_wsWorldFromRemote) + "," + N(g_wsWorldFromDownload)
+         + "," + N(g_wsWorldFromSend) + "," + N(g_wsWorldDeadKept) + "," + N(g_wsSendRetried) + "," + N(g_wsWorldFromStart) + "," + N(g_wsWorldOffMain) + "," + N((long long)g_wsResend.size()) + "," + N(g_wsWorldUploadDropped) + "," + N(g_wsUnsentCarried) + "," + N(g_wsResendNotOwned)
+         + WsWorldSnapReport();   /* T-1498 class fix: the any-thread snapshot and the raid readers' getState */
 }
 
 } // namespace coop

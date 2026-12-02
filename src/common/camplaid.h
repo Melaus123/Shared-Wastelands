@@ -66,7 +66,7 @@
 
 namespace camplaid {
 
-const unsigned int kProtocol = 177;            /* the world-server protocol that carries camplaid records (T-1429; the camp note design keeps 174 - unreleased; 176: record format 3, the inside byte - F1753, unreleased) */
+const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries camplaid records (T-1429; the camp note design keeps 174 - unreleased; 176: record format 3, the inside byte - F1753, unreleased) */
 const unsigned int kClMarker = 0x31444C43u;    /* 'C','L','D','1' little-endian */
 const unsigned int kClFormat = 3u;             /* 3 (T-1429 F1753 design a): each piece carries its inside byte; 2: the camp pieces record without it (still read: inside 2); format 1, design (b)'s key -> seq mark, is refused */
 const unsigned int kClFormatNoInside = 2u;     /* the last format without the inside byte (DecodeCampLaidRec takes it: every piece reads kClInsideUnknown) */

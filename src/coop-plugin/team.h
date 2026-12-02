@@ -1,4 +1,8 @@
 // team.h - T-546: this game's copy of the world server's player-faction membership table (src/common/teamwire.h).
+// TO PLAYERS A TEAM MEMBER IS IN THE TEAM'S FACTION. Each member keeps their own game faction underneath only because every
+// game needs its own player faction; that difference must never be visible. Anything a player sees or runs into that shows a
+// member as a separate faction - a name, a label, a refusal at a teammate's door, box or house - is a defect to fix, not the
+// design. Code that names or tests a member's faction asks the team table first (TeamTagFor for names).
 // The world server is the only writer; this game keeps the last table it was sent, its own waiting invitation, and answers each
 // RESTORE row it receives once its world is loaded.
 // What membership does here (step 4, src/common/teameffect.h): this game's own side towards every teammate is held at ally (the
@@ -17,6 +21,7 @@
 #pragma once
 #include <string>
 #include <vector>
+class Faction;   /* the engine's faction (game/Faction.h), global namespace */
 namespace coop {
 // MAIN THREAD (store.cpp's drain): one TEAM message from the world server - a table write, log lines, and RESTORE_DONE sent back.
 void TeamArrive(const std::vector<char>& payload);
@@ -77,4 +82,47 @@ bool TeamMateQuietAnyThread(int me, int slot);
 // MAIN THREAD: player `slot`'s name tag - *line2 = its faction line (the team's name - the founder's faction name as this game
 // shows it - for a player in a team, else `own`), *teammate = that player shares this game's player's team (team blue).
 void TeamTagFor(int slot, const std::string& own, std::string* line2, bool* teammate);
+// THE SHOWN FACTION NAME (swteam::ShownFactionName): the faction name players see for player `slot`'s faction - the team's name
+// (the founder's faction name as this game shows it now) while `slot` is in a team on this game's copy of the table, else `own`.
+// Every mod display that names a player's faction asks this, at each use (no text is kept), so a team rename and a leave show at
+// the next read. MAIN THREAD.
+std::string TeamShownFactionName(int slot, const std::string& own);
+// MAIN THREAD: the same for a faction: this game's own player faction or a player's stand-in (by its slot, or the per-slot record a save carries);
+// any other faction gives `own`.
+std::string TeamShownNameOfFaction(::Faction* f, const std::string& own);
+// MAIN THREAD: the player slot whose faction `f` is (this game's own, a stand-in, a save's per-slot record), -1 for any other.
+int TeamSlotOfFaction(::Faction* f);
+// THE FACTION TAB'S NAME BOX (swteam::TabNameHeld): true while this game's player is a member whose shown name is not its own -
+// the box shows the team's name (TeamTick keeps it there; *shown = that name) and the engine's rename handler is not run for an
+// edit (playerfaction.cpp). Dirty: the box is looked at again at the next tick (marked by the FACTION screen's builder, the table
+// from the world server, a cleared table, the world's rename and a player faction's rename here). HeldEdit counts one edit not handed on.
+// EditAction (swteam::TabEditAction, not held): read = the box's read answer (1 read), box = its text - kTeamTabUnread: not read while a
+// team name this game wrote may be in it (not handed on; looked at again); kTeamTabTeamNameLeft: the box shows that team name and this
+// game's player is not held any more (a leave, a lost link, a cleared table) - *own = the own name to put back, the engine's rename is
+// not run; kTeamTabHandOn: the player's own rename. MAIN THREAD.
+bool TeamTabNameHeld(std::string* shown);
+void TeamTabNameDirty();
+long long TeamTabHeldEdit();
+enum { kTeamTabHandOn = 0, kTeamTabHeld = 1, kTeamTabUnread = 2, kTeamTabTeamNameLeft = 3 };   /* swteam::kTabEdit* */
+int TeamTabEditAction(int read, const std::string& box, std::string* own);
+// TeamTabBoxWrote (swteam::TabWroteAfter): this game put `text` into the box (put = it took; kept = the FACTION screen's own box,
+// not one the search found) - kept as the team name written while held, else none is left there. TeamTabBoxBuilt: the FACTION
+// screen's builder filled the box with the own name (no team name of this game's is in it; looked at again). MAIN THREAD.
+void TeamTabBoxWrote(const std::string& text, bool put, bool kept);
+void TeamTabBoxBuilt();
+// THE RAID LINES (swteam::ShownRaidArg): *out = one argument the engine hands a raid-ended / raid-defeated sentence, with a player
+// faction's name (this game's own, every stand-in's) as its shown name; true = it differs. count: the format hook's ask. MAIN THREAD.
+bool TeamShownRaidArg(const std::string& arg, std::string* out, bool count);
+// THE ENGINE'S OWN DISPLAYS (playerfaction.cpp's hooks: the character panel, the town hover, the dialogue's faction words, the bail
+// window): TeamShownRaidArg's (own, shown) names whose shown name differs, copied at every TeamTick for any thread.
+// TeamShownNameAnyThread: *out = `name` with a player faction's whole name as its shown name; true = it differs.
+// TeamShownAnyDisplay: some name differs now (one read, no lock). ANY THREAD.
+bool TeamShownNameAnyThread(const std::string& name, std::string* out);
+bool TeamShownAnyDisplay();
+// TEST-ONLY `teamshown [me | <slot> | <faction name>]` (DEV build), read only: that player's faction name as each display shows it -
+// the shown name, the name tag and PLAYERS row, the recruit refusal, the standing-change line, the outpost label's name, and for
+// this game's own the FACTION tab's box as it is and as wanted, a raid-ended line naming that faction as this game would show it, and
+// that faction's name in the engine's own displays (panel, town hover, dialogue words, bail window) with their built / changed counts.
+// One [TEAM] line; MAIN THREAD.
+std::string TeamShownCommand(const std::string& args);
 }

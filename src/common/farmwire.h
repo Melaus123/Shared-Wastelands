@@ -728,6 +728,60 @@ inline int SpotAnswerFor(int runsHere, int took)
     return (took != 0) ? kSpotYes : kSpotFull;
 }
 
+/* ---- T-1500 (F2229) LOG ONLY: an ask nobody answers, said on both games (release lines; they change nothing in the game) ----
+   THE RUNNER SIDE: a SPOT_ASK this game does not answer (SpotAnswerFor -1) failed one of the runner's three checks - the building
+   does not resolve here (resolved 0: not loaded in this game's world), it has no work spot (hasSpot 0), or this game's runner read
+   (writer, kProdWriter*) names another game or nobody. In a game of three most such asks were meant for the third game. */
+const int kSpotDropNotLoaded = 0, kSpotDropNoSpot = 1, kSpotDropOtherWriter = 2, kSpotDropNoWriter = 3, kSpotDropKinds = 4;
+inline int SpotDropWhy(int resolved, int hasSpot, int writer)
+{
+    if (resolved == 0) return kSpotDropNotLoaded;
+    if (hasSpot == 0) return kSpotDropNoSpot;
+    return (writer == kProdWriterOther) ? kSpotDropOtherWriter : kSpotDropNoWriter;
+}
+inline const char* SpotDropWord(int why)
+{
+    switch (why)
+    {
+    case kSpotDropNotLoaded:   return "notLoaded";
+    case kSpotDropNoSpot:      return "noSpot";
+    case kSpotDropOtherWriter: return "otherWriter";
+    case kSpotDropNoWriter:    return "noWriter";
+    default: break;
+    }
+    return "?";
+}
+/* THE ASKER SIDE: a row still waiting on its ask (kSpotAsked) more than kSpotAskGiveUpMs after the ask went out (askSent: one went
+   out; saidThisAsk: this ask was said already) - said once per ask sent. */
+inline int SpotUnansweredDue(int state, int askSent, unsigned int msSinceAsk, int saidThisAsk)
+{
+    return (state == kSpotAsked && askSent != 0 && saidThisAsk == 0 && msSinceAsk > kSpotAskGiveUpMs) ? 1 : 0;
+}
+/* both lines' cap: the first kSpotDiagPerBuilding of each per building key a launch (n = that building's count with this one; 0 = the
+   building table is full - not said, counted) */
+const int kSpotDiagPerBuilding = 3;
+inline int SpotDiagSayDue(int n) { return (n >= 1 && n <= kSpotDiagPerBuilding) ? 1 : 0; }
+/* a slot's bit on the area map as the line's word: 1 has the area, 0 a fresh map without it, -1 no fresh map / no slot named */
+inline const char* SpotMapWord(int bit) { return (bit == 1) ? "1" : (bit == 0) ? "0" : "?"; }
+/* the owner rung's reason (src/common/boxowner.h coopown::kWhy* 0..7; -1 a single-player game or unread) in the words of
+   build.cpp's [POWER] verdict line */
+inline const char* SpotRuleWord(int why)
+{
+    switch (why)
+    {
+    case 0: return "owner-is-this-game";
+    case 1: return "owner-game-has-area";
+    case 2: return "owner-game-lacks-area>area-rule";
+    case 3: return "no-owner>area-rule";
+    case 4: return "owner-unread>area-rule";
+    case 5: return "shared-faction>area-rule";
+    case 6: return "owner-slot-unknown>nobody";
+    case 7: return "no-fresh-map>nobody";
+    default: break;
+    }
+    return "unread";
+}
+
 /* T-853 #4. ROOM ON THE RUNNER with the spots it counts for workers it has no copy of: count = the worker set's count +0x3E0,
    counted = those spots for the building, limit = +0x3AC. 1 = one more worker fits (the engine's own test is count < limit,
    0xF7FF0 / 0xF7BB0). */

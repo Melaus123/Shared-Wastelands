@@ -233,4 +233,76 @@ inline const char* DupResultText(int r)
     }
 }
 
+/* T-1498 (H-T1498-townrulers, F2215 A): THE WORLD'S VALUE of one named character - what the world server holds for its id, kept by
+   the plugin beside the engine's own table (worldstate.cpp g_wsWorld), so the town chooser can ask the world rather than this game.
+     a received UNIQUE_STATE (live or in the record download) is the world server's row: it replaces whatever is held;
+     this game's own ACCEPTED send is stored by the world server under its own rule (src/common/fallenwire.h UniqueOnGameState,
+       store_main.cpp OnUniqueState): DEAD is terminal - a non-dead state sent for an id held DEAD is dropped (kWvDeadKept);
+       the world server never echoes a game's own send, so this is the only way this game learns that its send was stored;
+     the world's creator's WORLD_START dead list (store_main.cpp OnWorldStart): an id the world server already holds is left as it is;
+       such a row is PROVISIONAL (review fold 1) - the world server may refuse the whole upload and never tells the creator - until a
+       received row confirms it; one still provisional when this world's record download turns applied is dropped
+       (WorldValueDropAtDownload).
+   No row = ALIVE, not player-involved (the world server's and the engine's own reading of a missing row). */
+struct WorldVal { int state; int playerInvolved; int provisional; WorldVal() : state(1), playerInvolved(0), provisional(0) {} };
+enum { kWvFromRemote = 0, kWvFromSend = 1, kWvFromWorldStart = 2 };
+enum { kWvStored = 0, kWvDeadKept = 1, kWvHeldAlready = 2 };
+inline int WorldValueNote(bool have, WorldVal* row, int state, int playerInvolved, int source)
+{
+    if (source == kWvFromWorldStart && have) return kWvHeldAlready;
+    if (source == kWvFromSend && have && row->state == 0 && state != 0) return kWvDeadKept;
+    row->state = state; row->playerInvolved = playerInvolved ? 1 : 0;
+    row->provisional = (source == kWvFromWorldStart) ? 1 : 0;
+    return kWvStored;
+}
+inline int WorldValueDropAtDownload(const WorldVal& row) { return row.provisional ? 1 : 0; }
+inline void WorldValueRead(bool have, const WorldVal& row, int* state, int* playerInvolved)
+{
+    *state = have ? row.state : 1;
+    *playerInvolved = have ? row.playerInvolved : 0;
+}
+/* T-1498 CLASS FIX (F2223 design A): the world's values as the any-thread snapshot holds them (worldstate.cpp WsWorldSnapGet) - one row
+   per named character's engine record pointer, sorted by that pointer (WorldSnapLess); WorldSnapFind is a binary search that allocates
+   nothing: 1 = a row (*state 0 dead / 1 alive / 2 imprisoned, *playerInvolved), 0 = no row (*state 1, *playerInvolved 0). */
+struct WorldSnapRow { const void* gd; int state; int pi; };
+inline bool WorldSnapLess(const WorldSnapRow& a, const WorldSnapRow& b) { return (unsigned long long)a.gd < (unsigned long long)b.gd; }
+inline int WorldSnapFind(const WorldSnapRow* rows, unsigned long long n, const void* gd, int* state, int* playerInvolved)
+{
+    *state = 1; *playerInvolved = 0;
+    unsigned long long lo = 0, hi = n;
+    const unsigned long long key = (unsigned long long)gd;
+    while (lo < hi)
+    {
+        const unsigned long long mid = lo + (hi - lo) / 2;
+        const unsigned long long at = (unsigned long long)rows[mid].gd;
+        if (at == key) { *state = rows[mid].state; *playerInvolved = rows[mid].pi; return 1; }
+        if (at < key) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+/* T-1498 (F2215 D): a unique-state send the link refused marks the drain's shadow row unsent, and the record waits in a resend list;
+   the list is rung back into the drain at most once a second, only while the link is up (a down link would refuse every ring again)
+   and (review fold 1 MED-1) only once this world's record download is applied - before it, a resend could overwrite a value another
+   game set while this one was away, or be overwritten in the world table by the download's older row. 1 = ring the waiting records now. */
+inline int ResendDue(unsigned long long waiting, int linkUp, int downloadIn, unsigned int nowMs, unsigned int lastMs)
+{
+    return (waiting != 0 && linkUp && downloadIn && (unsigned int)(nowMs - lastMs) >= 1000u) ? 1 : 0;
+}
+/* review fold 1 MED-2: what one drained record's pass did to its place on the resend list. A record leaves the list only at a final
+   outcome - sent, settled (unchanged, learned silently, suppressed, or past the ownership gate, which then sends or refuses for good),
+   or a record that cannot be read at all; a refused send puts it (back) on; a defer (no download yet, the first-sight budget,
+   FirstSightAlive's defer, an unread id or state) keeps it waiting. 1 = it leaves the list.
+   Review fold 2: a first-sight resend whose character this game no longer owns (unloaded / handed over) also leaves (kRsNotOwned) -
+   FirstSightAlive would defer it for ever, each ring spending one of the drain's first-sight checks. */
+enum { kRsSent = 0, kRsSettled = 1, kRsBadRecord = 2, kRsSendFailed = 3, kRsDefer = 4, kRsNotOwned = 5 };
+inline int ResendLeaves(int outcome) { return (outcome == kRsSent || outcome == kRsSettled || outcome == kRsBadRecord || outcome == kRsNotOwned) ? 1 : 0; }
+/* Review fold 2: the shadow row an APPLY writes keeps the old row's unsent mark when the apply leaves this game's own value standing
+   against the arrived one (the engine's setter never lifts a stored DEAD): this game's own death, whose send failed while the link was
+   down, must still be sent after the download carries ALIVE. An apply whose value now matches clears it (the world has it); a writer
+   that is not an apply passes arrived = -1 and clears it. 1 = the new row stays unsent. */
+inline int ShadowUnsentCarry(int prevUnsent, int ownNow, int arrived)
+{
+    return (prevUnsent != 0 && arrived >= 0 && ownNow != arrived) ? 1 : 0;
+}
+
 }   /* namespace swuniq */

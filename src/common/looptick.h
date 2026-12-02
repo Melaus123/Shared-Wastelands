@@ -96,6 +96,14 @@ private:
     long long m_budget, m_end, m_events, m_max;
 };
 
+/* T-1547 (F2339): AFTER THE LOOP'S OWN STALL, THE WAITING MESSAGES FIRST. A pass of the jobs a whole period or more late means one
+   piece of work held the loop; the games' reports from that time wait unread at the socket, and the area check (AreaTick) would
+   judge every game silent. So the loop first reads what is waiting (StallDrainFirst), until nothing more waits or the drain has run
+   kStallDrainMaxUs or kStallDrainMaxEvents (StallDrainGoesOn - a flood cannot hold the jobs off for ever), then runs the jobs. */
+const long long kStallDrainMaxUs = 1000000, kStallDrainMaxEvents = 100000;
+inline int StallDrainFirst(long long nowUs, long long dueUs, long long periodUs) { return (periodUs > 0 && nowUs - dueUs >= periodUs) ? 1 : 0; }
+inline int StallDrainGoesOn(long long events, long long spentUs) { return (events < kStallDrainMaxEvents && spentUs < kStallDrainMaxUs) ? 1 : 0; }
+
 }   /* namespace cooptick */
 
 #endif

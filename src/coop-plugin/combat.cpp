@@ -34,6 +34,7 @@
 #include "appearance.h"  // T240: AppearanceBodyAttached - is this victim a body the engine can orient?
 #include "net/session.h"
 #include "relations.h"   /* par24: WorldRelSafePointDrain */
+#include "dlglock.h"   /* T-1429 s14: DlgLockSafePoint */
 #include "peace.h"   /* T-546 (owner 512): the team pair and its counters, for the ffshow line */
 #include "store.h"   // K2: EngineWritesBlocked - no knock is applied while a world loads or tears down
 #include "speech.h"  // crimetest: CrimeTestDrain runs at this same safe point
@@ -54,6 +55,28 @@
 #include "effect.h"   /* T-327: InstallEffectHook, EffectSafePointDrain */
 #include "../common/windowbound.h"   /* T-986 fold 1: which close leaves combat mode (winbound::CloseKind) */
 #include "../common/physqueued.h"   /* T-1046 fix 1: is a physics piece already queued for delete (its first-ready setup skipped) */
+#include "../common/fightdetail.h"  /* T-1481: the fight detail phase's melee counters (the [DETAIL] REPORT line) */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlCfLogged;   /* [SHOTGATE] COPY-FIRE DROPPED shooter */
+static swlogbudget::Gate s_rlEmitLogged;   /* [P012] emit */
+static swlogbudget::Gate s_rlFcSentLogged;   /* [FIGHTCHOICE] */
+static swlogbudget::Gate s_rlFrCopyLines;   /* [FIGHT] ready copy uid */
+static swlogbudget::Gate s_rlMeleeIgnLines;   /* [MELEE] own result ignored */
+static swlogbudget::Gate s_rlP210CopyLines;   /* [PROBE] P210 COPYDESTROY uid */
+static swlogbudget::Gate s_rlP323BlowLines;   /* [PROBE] P323 blow attacker */
+static swlogbudget::Gate s_rlPsqLines;   /* [T-1046] physics piece already */
+static swlogbudget::Gate s_rlRmLoggedCopy;   /* [SHOTGATE] RANGED-MODE copy uid */
+static swlogbudget::Gate s_rlRmLoggedOwn;   /* [SHOTGATE] RANGED-MODE own uid */
+static swlogbudget::Gate s_rlRmLoggedStop;   /* [SHOTGATE] RANGED-MODE copy uid */
+static swlogbudget::Gate s_rlShotFiredLogged;   /* [SHOTGATE] FIRED-NOT-SENT shooter uid */
+static swlogbudget::Gate s_rlShotInLogged;   /* [P104] SHOT-IN REFUSED victim */
+static swlogbudget::Gate s_rlShotOutLogged;   /* [P104] SHOT-SENT */
+static swlogbudget::Gate s_rlShotReactLogged;   /* [P104] SHOT-IN REACT NOT */
+static swlogbudget::Gate s_rlShotStandInLogged;   /* [P104] SHOT-IN STAND-IN ATTACKER */
+static swlogbudget::Gate s_rlSwSetReported;   /* [P046] setTarget uid */
 namespace coop { void RestockNowDrain(); }   /* par2: items.cpp - the `restocknow` lever runs at this same safe point */
 namespace coop { void TraderSpawnDrain(); }   /* traderspawn: items.cpp - the `traderspawn` lever runs at this same safe point */
 namespace coop { void SquadLeaderSafePointDrain(); }   /* T-1 B1: handoff.cpp - the copy squad's leader set to the owner's at this safe point */
@@ -65,7 +88,7 @@ namespace coop { void AdminSafePointDrain(); }   /* T-1205: admin.cpp - the admi
 namespace coop { unsigned long CrimeReplayHitEnter(); void CrimeReplayHitLeave(unsigned long prev); }   /* T-1293: crime.cpp - this thread is inside ApplyRemoteHit's played hit */
 
 #include "coop_log.h"
-namespace { swlogbudget::Gate g_qM6State, g_qNcOpen, g_qNcClose, g_qM6Sent, g_qM6Unknown, g_qM6NoTarget; }   /* T-910: g_qM6Sent, g_qM6Unknown; T-879: g_qM6NoTarget */   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
+namespace { swlogbudget::Gate g_qM6State, g_qNcOpen, g_qNcClose, g_qM6Sent, g_qM6Unknown, g_qM6NoTarget, g_qM6TargetPick; }   /* T-1488: g_qM6TargetPick */   /* T-910: g_qM6Sent, g_qM6Unknown; T-879: g_qM6NoTarget */   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
 #include "game/Character.h"
 #include "game/hand.h"   // P-15: the target handle is taken locally, never sent
 #include "game/CombatClass.h"      // T-186 (mig5): these three replace this file's old stand-in declarations;
@@ -206,8 +229,6 @@ const char* const kHitBodyReasonWord[kHitBodySkipCount] =
       "attackerNotOrientable" };
 // Bounded: a skip is expected to be rare, and if it is not, the counters say so without the
 // log becoming the whole file.
-const long long kHitSkipLogLimit = 20;
-long long g_hitSkipLogged = 0;
 bool g_hitPlayProbeLogged = false;
 
 // Re-entrancy guard: when we apply a remote hit we call the ORIGINAL function, which must
@@ -1036,6 +1057,40 @@ static void FightHitAfter(FightHitNote* h, const FpDecide* d, int result)
     FightPush(h->ev);
 }
 
+// T-1481 (owner decision 1916 a; common/fightdetail.h): THE FIGHT DETAIL PHASE'S MELEE COUNTERS, for the [DETAIL] REPORT line.
+// g_fdDec*: the blows this game decides, written by the hit detour (the AI worker) - interlocked; g_fdRecv*: the blows received,
+// written by ApplyRemoteHit (the main thread). Read and cleared on the main thread at a mode switch or a report
+// (FightDetailMeleeRead / FightDetailMeleeReset, beside ApplyRemoteHit) - a blow counted while the phase changes may land in either.
+static volatile LONG64 g_fdDecHits = 0, g_fdDecLanded = 0, g_fdDecBlocked = 0, g_fdDecMissed = 0, g_fdDecOther = 0, g_fdDecStagger = 0, g_fdDecDmgUnread = 0;
+static volatile LONG64 g_fdDecFleshMilli = 0, g_fdDecStunMilli = 0;   /* damage in thousandths of a point (interlocked adds) */
+static long long g_fdRecvArrived = 0, g_fdRecvEcho = 0, g_fdRecvPlayed = 0, g_fdRecvApplied = 0, g_fdRecvChanged = 0, g_fdRecvStagger = 0, g_fdRecvStaggerUnknown = 0;
+
+// The stumble recorded around one engine hit (FpDecide): 1 one was picked (and played), 0 none, -1 not known (FpDecideStumble's '?').
+static int FpDecideShown(const FpDecide* d)
+{
+    if (d == 0 || !d->armed || g_fpHookStumble != 1) return -1;
+    return (d->asked && d->pick != 0) ? 1 : 0;
+}
+
+// ANY THREAD (the hit detour, the AI worker), right after one decided engine hit: its answer (meleewire kMeleeHit*), the stumble;
+// for a victim this game runs (own) the health it lost inside the call - flesh lost and stun gained over its body parts, read before
+// (readBefore, fb, sb) and now (spawn.cpp FleshStunSumPod, guarded). A copy's damage is applied on its owner's game, not here.
+static void FdDecidedCount(int result, const FpDecide* d, bool own, int readBefore, float fb, float sb, const void* victim)
+{
+    InterlockedIncrement64(&g_fdDecHits);
+    if (result == meleewire::kMeleeHitLanded) InterlockedIncrement64(&g_fdDecLanded);
+    else if (result == meleewire::kMeleeHitBlocked) InterlockedIncrement64(&g_fdDecBlocked);
+    else if (result == meleewire::kMeleeHitNone) InterlockedIncrement64(&g_fdDecMissed);
+    else InterlockedIncrement64(&g_fdDecOther);   /* review fold 5: landed + blocked + missed + other = hits */
+    if (FpDecideShown(d) == 1) InterlockedIncrement64(&g_fdDecStagger);
+    if (!own) return;
+    float fa = 0.0f, sa = 0.0f;
+    if (!readBefore || !FleshStunSumPod(victim, &fa, &sa)) { InterlockedIncrement64(&g_fdDecDmgUnread); return; }
+    const float lost = fb - fa, gained = sa - sb;
+    if (lost > 0.0f) InterlockedExchangeAdd64(&g_fdDecFleshMilli, (LONG64)(lost * 1000.0f));
+    if (gained > 0.0f) InterlockedExchangeAdd64(&g_fdDecStunMilli, (LONG64)(gained * 1000.0f));
+}
+
 // The decided blow of a hit on a character this game runs, for its HIT (hitwire.h; FIGHT PARITY above ApplyRemoteHit): the
 // attacker's attack move and the victim's block move before the original call; its answer and the stumble the engine picked
 // in it (FpDecide) after it. Any thread (the AI worker): the same POD reads under __try as the [FIGHT] hit line.
@@ -1189,6 +1244,8 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
                 FightHitBefore(&fight, self, uid, attacker, slot.attackerUid, fightlog::kSideDecide);
             BlowNoteBefore(&slot, self, attacker);   /* the decided blow, for the HIT */
             P323HitRead(self, attacker, &slot.p323Before, 1);   // PROBE P323
+            float fdFleshB = 0.0f, fdStunB = 0.0f;   /* T-1481: the victim's health before the hit, for the [DETAIL] damage */
+            const int fdReadB = FleshStunSumPod(self, &fdFleshB, &fdStunB);
             FpDecide dec;   /* the stumble the engine picks in this hit */
             FpDecideArm(&dec, self);
             const int arm = KnockArmClaim(self);   // K2: applyDamage marks it on this thread
@@ -1196,6 +1253,7 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
             FpDecideDisarm(&dec);
             slot.knock = KnockArmRelease(arm);
             BlowNoteAfter(&slot, &dec, result);
+            FdDecidedCount(result, &dec, true, fdReadB, fdFleshB, fdStunB, self);   /* T-1481: the [DETAIL] decided-blow counters */
             P323HitRead(self, 0, &slot.p323After, 0);   // PROBE P323
             FightHitAfter(&fight, &dec, result);
             ReadyNotePush(attacker, slot.attackerUid, uid, comboId, 0);   /* T-890: our character's real hit on our own character */
@@ -1248,6 +1306,7 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
                 const int result = orig_hitByMelee(self, cutDir, damages, attacker, technique, comboId);
                 FpDecideDisarm(&dec);
                 FpDecideStumble(&dec, md.stumble);
+                FdDecidedCount(result, &dec, false, 0, 0.0f, 0.0f, self);   /* T-1481: decided here, its damage applied on the NPC's game */
                 ReadyNotePush(attacker, auid, uid, comboId, 0);   /* T-890: the hit ran here - its own answer set the timer */
                 if (result == meleewire::kMeleeHitLanded) MeleePush(md);
                 else if (result == meleewire::kMeleeHitBlocked) InterlockedIncrement64(&g_meleeBlocked);
@@ -1302,6 +1361,25 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
 }
 
 } // namespace
+
+// T-1481 (spawn.h; common/fightdetail.h): the fight detail phase's melee counters, read for the [DETAIL] REPORT line and cleared at a
+// mode switch. MAIN THREAD.
+void FightDetailMeleeRead(fightdetail::Melee* m)
+{
+    fightdetail::MeleeClear(m);
+    m->decHits = g_fdDecHits; m->decLanded = g_fdDecLanded; m->decBlocked = g_fdDecBlocked; m->decMissed = g_fdDecMissed; m->decOther = g_fdDecOther;
+    m->decStagger = g_fdDecStagger; m->decDmgUnread = g_fdDecDmgUnread;
+    m->decDmgFlesh = (double)g_fdDecFleshMilli / 1000.0; m->decDmgStun = (double)g_fdDecStunMilli / 1000.0;
+    m->recvArrived = g_fdRecvArrived; m->recvEcho = g_fdRecvEcho; m->recvPlayed = g_fdRecvPlayed; m->recvApplied = g_fdRecvApplied;
+    m->recvHealthChanged = g_fdRecvChanged; m->recvStagger = g_fdRecvStagger; m->recvStaggerUnknown = g_fdRecvStaggerUnknown;
+}
+void FightDetailMeleeReset()
+{
+    InterlockedExchange64(&g_fdDecHits, 0); InterlockedExchange64(&g_fdDecLanded, 0); InterlockedExchange64(&g_fdDecBlocked, 0);
+    InterlockedExchange64(&g_fdDecMissed, 0); InterlockedExchange64(&g_fdDecOther, 0); InterlockedExchange64(&g_fdDecStagger, 0); InterlockedExchange64(&g_fdDecDmgUnread, 0);
+    InterlockedExchange64(&g_fdDecFleshMilli, 0); InterlockedExchange64(&g_fdDecStunMilli, 0);
+    g_fdRecvArrived = g_fdRecvEcho = g_fdRecvPlayed = g_fdRecvApplied = g_fdRecvChanged = g_fdRecvStagger = g_fdRecvStaggerUnknown = 0;
+}
 
 // K2: see combat.h. Any thread (the AI worker in practice); only THIS thread's armed slot for this
 // character is marked, so no other thread's hit can be credited with the knock.
@@ -1454,7 +1532,13 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
                     const float* parts, int partCount, float blood,
                     const ObjId& attackerId, bool knock, bool attackerPlayed, const hitwire::Blow* blow)
 {
+    /* T-1481: the [DETAIL] received-blow counters (main thread). Review fold 4: a blow this game decided coming back (the skipPlay
+       test below: already played here, only the owner's health applied) is an echo, counted apart and in no other received counter */
+    const bool fdEcho = attackerPlayed && attackerUid != 0 && net::IsUidMine(attackerUid);
+    if (fdEcho) ++g_fdRecvEcho; else ++g_fdRecvArrived;
     Character* victim = FindSpawned(victimUid);
+    float fdFleshB = 0.0f, fdStunB = 0.0f;   /* T-1481: the copy's health before this blow's handling */
+    const int fdReadB = (victim != 0 && !fdEcho) ? FleshStunSumPod(victim, &fdFleshB, &fdStunB) : 0;
     if (victim == 0)
     {
         if (knock) ++g_knockSkippedGone;   // K2
@@ -1564,10 +1648,9 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
         {
             notPlayedWhy = kHitBodyReasonWord[hbReason];
             InterlockedIncrement64(&g_hitPlaySkipped[hbReason]);
-            if (g_hitSkipLogged < kHitSkipLogLimit)
             {
-                ++g_hitSkipLogged;
-                DebugLog("[M3] HIT play skipped uid=" + N3(victimUid)
+                static swlogbudget::Gate s_qHitSkip;   /* each victim's skipped-play lines: about 5 a minute */
+                SW_RATELOG(s_qHitSkip, "[M3] HIT play skipped", (unsigned long long)victimUid, SW_UIDKEY, "[M3] HIT play skipped uid=" + N3(victimUid)
                          + " why=" + std::string(notPlayedWhy)
                          + " anim=" + Ptr(hbAnim) + " appearance=" + Ptr(hbApp)
                          + " entity=" + Ptr(hbEnt) + " gate=" + N3(hbGate)
@@ -1625,6 +1708,11 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
         FpDisarm();
         InterlockedExchange(&g_applyingRemote, 0);
         FightHitAfter(&fight, &dec, fightResult);
+        {
+            const int fdShown = FpDecideShown(&dec);   /* T-1481: a stumble picked (and played) in the replayed hit */
+            if (fdShown == 1) ++g_fdRecvStagger; else if (fdShown < 0) ++g_fdRecvStaggerUnknown;
+            ++g_fdRecvPlayed;
+        }
 
         int proneAfter = (int)victim->poseState();
         if (proneBefore != proneAfter && g_proneLogged < kProneLogLimit)
@@ -1665,6 +1753,13 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
     bool corrected = false;
     if (partCount > 0)
         corrected = ApplyHealth(victimUid, parts, partCount, blood);
+    {
+        /* T-1481: the owner's figure written, and whether the copy's health now differs from before this blow's handling */
+        if (corrected && !fdEcho) ++g_fdRecvApplied;
+        float fdFleshA = 0.0f, fdStunA = 0.0f;
+        if (fdReadB && FleshStunSumPod(victim, &fdFleshA, &fdStunA) && fightdetail::HealthMoved(fdFleshB, fdStunB, fdFleshA, fdStunA))
+            ++g_fdRecvChanged;
+    }
 
     // K2 (decision 61 follow-up): this hit knocked the owner down, so the copy's fall starts on it too -
     // from the pose the played hit just put it in. NOT called here: ragdollMode's request queue
@@ -1685,9 +1780,12 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
     /* the release build: a failed health correction or a hit with no visual in full always, the rest the first few in full
        then a count a minute */
     static swlogbudget::Gate s_qRemoteHit;
-    if (!(partCount > 0 && !corrected) && !(!played && !skipPlay) && !QuietLogPass(&s_qRemoteHit, "[M3b] remote hit", 0, 0)) return;
+    const int hitGate = ((partCount > 0 && !corrected) || (!played && !skipPlay)) ? (int)kLogGateWrite : QuietLogDecide(&s_qRemoteHit, "[M3b] remote hit", 0, 0);
+    if (hitGate == kLogGateDrop) return;
+#else
+    const int hitGate = kLogGateWrite;
 #endif
-    DebugLog(std::string("[M3b] remote hit uid=") + N3(victimUid)
+    const std::string hitLine = std::string("[M3b] remote hit uid=") + N3(victimUid)
              + " from attacker uid=" + N3(attackerUid)
              + " dir=" + N3(cutDirection) + " combo=" + N3(comboId)
              + (knock ? std::string(" KNOCK") : std::string())
@@ -1697,7 +1795,8 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
                          + (skipPlay ? std::string() : std::string(", so this hit lands with NO VISUAL on this screen")))
              + (corrected ? ", health CORRECTED to authority"
                           : (partCount > 0 ? ", health correction FAILED"
-                                           : ", no health block in message")));
+                                           : ", no health block in message"));
+    if (hitGate == kLogGateWrite) DebugLog(hitLine); else HeldLineKeep(hitLine);
 }
 
 // =====================================================================================================================
@@ -1814,8 +1913,6 @@ long long g_aimRefState1 = 0, g_aimRefFlag1A9 = 0, g_aimRefNoGun = 0, g_aimRefTu
    call, its put-back, or the closing lowering) */
 long long g_aimReloadCalls = 0, g_aimReloadStarted = 0, g_aimReloadEnded = 0, g_aimReloadFault = 0;
 long long g_aimReloadOwnOn = 0, g_aimReloadOwnOff = 0;   /* own edges of the reload word */
-long long g_aimLoggedOwn = 0, g_aimLoggedCopy = 0;   /* separate line caps: own edges, copy raises / lowerings */
-const long long kAimLogLimit = 40;
 /* MAIN THREAD: the owner's hand item on its copy (HandSample, ApplyRemoteHand, HandApplyDrain). notFound counts each lookup that
    missed, waiting each owner word that had to wait for its item or for its copy at least once; notSent each send that found no
    road (once until one goes through) or an item it could not name; resent each catch-up / announce resend sent; rearmed each time
@@ -1823,10 +1920,8 @@ const long long kAimLogLimit = 40;
    dropped at its copy's despawn. */
 long long g_hdSent = 0, g_hdRecv = 0, g_hdDrew = 0, g_hdPutAway = 0, g_hdNotFound = 0, g_hdWaiting = 0, g_hdReverts = 0;
 long long g_hdCapped = 0, g_hdSkippedAnimal = 0, g_hdNotSent = 0, g_hdRefused = 0, g_hdNoRender = 0, g_hdEngineRefused = 0;
-long long g_hdFault = 0, g_hdLoggedSend = 0, g_hdLoggedApply = 0;
+long long g_hdFault = 0;
 long long g_hdResent = 0, g_hdRearmed = 0, g_hdTableFull = 0, g_hdForgotten = 0;
-const long long kHdLogLimit = 2000;   /* each: send lines, apply lines, all characters together */
-const int kHdLogPerUid = 12;   /* each: send lines, apply lines, per character - one game's many NPCs cannot use up a player's lines */
 struct ShotFire { shotgate::Fired f; unsigned int at; };
 std::vector<ShotFire> g_shotFireQ;      /* net pump -> K2 safe point, both MAIN THREAD */
 const size_t kShotFireMax = 64;
@@ -2757,10 +2852,10 @@ static void ShotSendOne(unsigned int victim, unsigned int shooter, const float* 
     if (!ok) ++g_shotSendBad;
     else if (sent) ++g_shotSent;
     else ++g_shotSendFail;
-    if (g_shotOutLogged < kRsLogLimit)
+    if (const int sw_qd = QuietLogDecide(&s_rlShotOutLogged, "[P104] SHOT-SENT", 0, 0))
     {
         ++g_shotOutLogged;
-        DebugLog(std::string(sent ? "[P104] SHOT-SENT #" + N3(g_shotSent) : "[P104] SHOT-SEND FAILED")
+        RateLogOut(sw_qd, std::string(sent ? "[P104] SHOT-SENT #" + N3(g_shotSent) : "[P104] SHOT-SEND FAILED")
                  + " victim uid=" + N3(victim) + " (copy) shooter uid=" + N3(shooter) + " (mine) dmg=" + F1(rec[3])
                  + " rec=" + F1(rec[0]) + "," + F1(rec[1]) + "," + F1(rec[2]) + " onPurpose=" + N3(onPurpose ? 1 : 0)
                  + (sent ? " -> MSG_SHOT to the victim's owner"
@@ -2776,10 +2871,10 @@ static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const fl
     if (pos6 == 0)
     {
         ++g_shotFiredNoAim;
-        if (g_shotFiredLogged < kRsLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlShotFiredLogged, "[SHOTGATE] FIRED-NOT-SENT shooter uid", 0, 0))
         {
             ++g_shotFiredLogged;
-            DebugLog("[SHOTGATE] FIRED-NOT-SENT shooter uid=" + N3(shooter) + " (mine) target uid=" + N3(target)
+            RateLogOut(sw_qd, "[SHOTGATE] FIRED-NOT-SENT shooter uid=" + N3(shooter) + " (mine) target uid=" + N3(target)
                      + " - the aim point or the target's position was unreadable: no copy fires this bolt");
         }
         return;
@@ -2788,10 +2883,10 @@ static void ShotFiredSendOne(unsigned int shooter, unsigned int target, const fl
     const bool sent = net::SendShotFired(shooter, target, pos6, (target != 0) ? pos6 + 3 : zero);
     if (sent) ++g_shotFiredSent;
     else ++g_shotFiredNotSent;
-    if (g_shotFiredLogged < kRsLogLimit)
+    if (const int sw_qd = QuietLogDecide(&s_rlShotFiredLogged, "[SHOTGATE] FIRED-SENT", 0, 0))
     {
         ++g_shotFiredLogged;
-        DebugLog(std::string(sent ? "[SHOTGATE] FIRED-SENT #" + N3(g_shotFiredSent) : "[SHOTGATE] FIRED-NOT-SENT")
+        RateLogOut(sw_qd, std::string(sent ? "[SHOTGATE] FIRED-SENT #" + N3(g_shotFiredSent) : "[SHOTGATE] FIRED-NOT-SENT")
                  + " shooter uid=" + N3(shooter) + " (mine) target uid=" + N3(target)
                  + " aim=(" + F1(pos6[0]) + "," + F1(pos6[1]) + "," + F1(pos6[2]) + ")"
                  + (sent ? " -> MSG_SHOT_FIRED to the shooter's area: its copies there fire this bolt at that target"
@@ -3104,20 +3199,20 @@ void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec
         else if (refusal == 2) ++g_shotRefusedShooter;
         else if (refusal == 4) ++g_shotRefusedRule;
         else ++g_shotMalformed;
-        if (g_shotInLogged < kRsLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN REFUSED victim", 0, 0))
         {
             ++g_shotInLogged;
-            DebugLog("[P104] SHOT-IN REFUSED victim uid=" + N3(victimUid) + " shooter uid=" + N3(shooterUid) + " - " + why);
+            RateLogOut(sw_qd, "[P104] SHOT-IN REFUSED victim uid=" + N3(victimUid) + " shooter uid=" + N3(shooterUid) + " - " + why);
         }
         return;
     }
     if (g_shotInQ.size() >= kShotInMax)
     {
         ++g_shotQDrop;
-        if (g_shotInLogged < kRsLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN DROPPED victim", 0, 0))
         {
             ++g_shotInLogged;
-            ErrorLog("[P104] SHOT-IN DROPPED victim uid=" + N3(victimUid) + " - " + N3((long long)kShotInMax)
+            RateLogErr(sw_qd, "[P104] SHOT-IN DROPPED victim uid=" + N3(victimUid) + " - " + N3((long long)kShotInMax)
                      + " already wait for the K2 safe point (is it installed?)");
         }
         return;
@@ -3139,10 +3234,10 @@ static void ShotReactOne(::Character* v, ::Character* a, const ShotIn& s, float*
     if (kP311Remember == 0 || kP311UnderRanged == 0 || kP311HitReaction == 0)
     {
         ++g_shotReactNoRow;
-        if (g_shotReactLogged < kRsLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlShotReactLogged, "[P104] SHOT-IN REACT NOT", 0, 0))
         {
             ++g_shotReactLogged;
-            ErrorLog("[P104] SHOT-IN REACT NOT PLAYED victim uid=" + N3(s.victim) + " - a row is unbound (rememberCharacter="
+            RateLogErr(sw_qd, "[P104] SHOT-IN REACT NOT PLAYED victim uid=" + N3(s.victim) + " - a row is unbound (rememberCharacter="
                      + N3(kP311Remember != 0 ? 1 : 0) + " underRangedAttack=" + N3(kP311UnderRanged != 0 ? 1 : 0)
                      + " hitReaction=" + N3(kP311HitReaction != 0 ? 1 : 0) + ")");
         }
@@ -3534,9 +3629,10 @@ static void FightReadySafePoint()
 // (otherWriter) - such a timer may be a fresh pause of the engine's own.
 static void CopyReadyLine(unsigned int uid, const char* touched, const std::string& tail)
 {
-    if (g_frCopyLines >= 400) return;   /* the copy lines' cap a launch; the counters go on */
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlFrCopyLines, "[FIGHT] ready copy uid", 0, 0)) == kLogGateDrop) return;   /* the copy lines' cap a launch; the counters go on */
     ++g_frCopyLines;
-    DebugLog("[FIGHT] ready copy uid=" + N3((long long)uid) + " swing ended (" + touched + "): " + tail);
+    RateLogOut(sw_qd, "[FIGHT] ready copy uid=" + N3((long long)uid) + " swing ended (" + touched + "): " + tail);
 }
 static void CopyReadySafePoint()
 {
@@ -3764,7 +3860,7 @@ void MeleeDecidedDrain()
     if (ign > g_meleeIgnSeen)
     {
         g_meleeIgnSeen = ign;
-        if (g_meleeIgnLines < kMeleeLogFirst || ign - g_meleeIgnLoggedAt >= kMeleeLogEvery)
+        if (QuietLogPass(&s_rlMeleeIgnLines, "[MELEE] own result ignored", 0, 0) || ign - g_meleeIgnLoggedAt >= kMeleeLogEvery)
         {
             ++g_meleeIgnLines;
             g_meleeIgnLoggedAt = ign;
@@ -4187,10 +4283,8 @@ static int ReloadTimePod(unsigned long long skillFn, unsigned long long timeFn, 
 
 static void AimCopyLine(unsigned int uid, const std::string& what)
 {
-    if (g_aimLoggedCopy >= kAimLogLimit) return;
-    ++g_aimLoggedCopy;
-    DebugLog("[AIM] copy uid=" + N3(uid) + " " + what
-             + (g_aimLoggedCopy == kAimLogLimit ? std::string(" - the copy lines are used up") : std::string()));
+    static swlogbudget::Gate s_qAimCopy;   /* each copy's aim lines: about 5 a minute */
+    SW_RATELOG(s_qAimCopy, "[AIM] copy", (unsigned long long)uid, SW_UIDKEY, "[AIM] copy uid=" + N3(uid) + " " + what);
 }
 
 // See spawn.h. Called for every character after its update: anything not a copy with a kept word leaves at the first lookups.
@@ -4325,10 +4419,10 @@ static void RangedModeApplyDrain()
             {
                 const int rc = RsWriteMode(c, 0);
                 if (rc == 1) ++g_rmGoneOff;
-                if (g_rmLoggedCopy < kRmLogLimit)
+                if (const int sw_qd = QuietLogDecide(&s_rlRmLoggedCopy, "[SHOTGATE] RANGED-MODE copy uid", 0, 0))
                 {
                     ++g_rmLoggedCopy;
-                    DebugLog("[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " set OFF (its owner left) write=" + N3(rc)
+                    RateLogOut(sw_qd, "[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " set OFF (its owner left) write=" + N3(rc)
                              + (rc == 1 ? std::string(" ok") : std::string(rc == 0 ? " NOT TAKEN" : " FAULTED")));
                 }
             }
@@ -4349,20 +4443,20 @@ static void RangedModeApplyDrain()
         }
         else if (rc == 0) { ++g_rmNotTaken; w.wrote = -1; }
         else { ++g_rmFault; w.wrote = -1; }
-        if (g_rmLoggedCopy < kRmLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlRmLoggedCopy, "[SHOTGATE] RANGED-MODE copy uid", 0, 0))
         {
             ++g_rmLoggedCopy;
-            DebugLog("[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " set " + std::string(v ? "ON" : "OFF") + " (its owner's ranged mode)"
+            RateLogOut(sw_qd, "[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " set " + std::string(v ? "ON" : "OFF") + " (its owner's ranged mode)"
                      + " write=" + N3(rc) + (rc == 1 ? std::string(" ok") : std::string(rc == 0 ? " NOT TAKEN" : " FAULTED"))
                      + (again ? std::string(" - again: the copy's byte had changed back since the last write") : std::string()));
         }
         if (rc == 1 && again && !coopstate::RangedModeRevertsLeft(w.reverts))
         {
             ++g_rmRevertStopped;
-            if (g_rmLoggedStop < kRmLogLimit)
+            if (const int sw_qd = QuietLogDecide(&s_rlRmLoggedStop, "[SHOTGATE] RANGED-MODE copy uid", 0, 0))
             {
                 ++g_rmLoggedStop;
-                DebugLog("[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " changed back " + N3((long long)w.reverts) + " times under its owner's "
+                RateLogOut(sw_qd, "[SHOTGATE] RANGED-MODE copy uid=" + N3(uid) + " changed back " + N3((long long)w.reverts) + " times under its owner's "
                          + std::string(v ? "ON" : "OFF") + " - not written again until its owner's word changes (rangedMode revertStopped "
                          + N3(g_rmRevertStopped) + ")");
             }
@@ -4460,10 +4554,10 @@ static void ShotFireDrain()
                 if (ready == 0 && why == 2) ++g_cfLapsedModeOff;
                 else if (ready == 0 && why == 3) ++g_cfLapsedNoGun;
             }
-            if (g_cfLogged < kRsLogLimit)
+            if (const int sw_qd = QuietLogDecide(&s_rlCfLogged, "[SHOTGATE] COPY-FIRE DROPPED shooter", 0, 0))
             {
                 ++g_cfLogged;
-                DebugLog("[SHOTGATE] COPY-FIRE DROPPED shooter uid=" + N3(s.f.shooterUid) + " target uid=" + N3(s.f.targetUid) + " - "
+                RateLogOut(sw_qd, "[SHOTGATE] COPY-FIRE DROPPED shooter uid=" + N3(s.f.shooterUid) + " target uid=" + N3(s.f.targetUid) + " - "
                          + RsNotReadyWhy(c != 0, ready, why, RangedModeWantOf(s.f.shooterUid))
                          + " for " + N3((long long)shotgate::kFireWaitMs) + " ms: this bolt is not fired here");
             }
@@ -4506,10 +4600,10 @@ static void ShotFireDrain()
             shotgate::FiredHere(&g_shg, s.f.shooterUid, s.f.targetUid, now);
             ShgUnlock();
         }
-        if (g_cfLogged < kRsLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlCfLogged, "[SHOTGATE] COPY-FIRED", 0, 0))
         {
             ++g_cfLogged;
-            DebugLog("[SHOTGATE] COPY-FIRED #" + N3(g_cfFired) + " shooter uid=" + N3(s.f.shooterUid) + " (copy) target uid="
+            RateLogOut(sw_qd, "[SHOTGATE] COPY-FIRED #" + N3(g_cfFired) + " shooter uid=" + N3(s.f.shooterUid) + " (copy) target uid="
                      + N3(s.f.targetUid) + (s.f.targetUid == 0 ? " (none: the look only)" : (t != 0 ? " (here)" : " (not here, or no AI)"))
                      + " aim=(" + F1(aim[0]) + "," + F1(aim[1]) + "," + F1(aim[2]) + ") moved=" + N3((long long)moved)
                      + " primed=" + N3((long long)prime) + " waited=" + N3((long long)(unsigned int)(now - s.at)) + "ms"
@@ -4574,10 +4668,10 @@ void ShotSafePointDrain()
         }
         if (why != 0)
         {
-            if (g_shotInLogged < kRsLogLimit)
+            if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN NOT APPLIED", 0, 0))
             {
                 ++g_shotInLogged;
-                DebugLog("[P104] SHOT-IN NOT APPLIED victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
+                RateLogOut(sw_qd, "[P104] SHOT-IN NOT APPLIED victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
                          + " dmg=" + F1(s.rec[3]) + " - " + why);
             }
             continue;
@@ -4622,10 +4716,10 @@ void ShotSafePointDrain()
         {
             ++g_shotStandInApplied;
             if (standIn == coopshot::kStandInNoCopy) ++g_shotStandInNoCopy; else ++g_shotStandInNotPositionable;   /* after the wound: applied = the sum */
-            if (g_shotStandInLogged < kRsLogLimit)
+            if (const int sw_qd = QuietLogDecide(&s_rlShotStandInLogged, "[P104] SHOT-IN STAND-IN ATTACKER", 0, 0))
             {
                 ++g_shotStandInLogged;
-                DebugLog("[P104] SHOT-IN STAND-IN ATTACKER victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
+                RateLogOut(sw_qd, "[P104] SHOT-IN STAND-IN ATTACKER victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
                          + " dmg=" + F1(s.rec[3]) + " - "
                          + (standIn == 1 ? "no copy of the shooter here" : "the shooter's copy cannot be positioned (attackerNotOrientable)")
                          + ": applied through addWound with the victim standing in as the attacker; "
@@ -5793,7 +5887,7 @@ void CombatTick()
         // P012 (F113): log the first few emissions in full so `emitted` can be ATTRIBUTED
         // rather than believed. Bounded, because an ambient world produces these steadily
         // and an unbounded log would drown the run it is meant to explain. Main thread.
-        if (g_emitLogged < kEmitLogLimit)
+        if (const int sw_qd = QuietLogDecide(&s_rlEmitLogged, "[P012] emit", 0, 0))
         {
             ++g_emitLogged;
             const float* d = (const float*)h.damages;
@@ -5807,7 +5901,7 @@ void CombatTick()
             // this uid now, on a different thread, some frames later? A recycled address
             // would not survive this.
             ss << " recheckUid=" << N3((long long)FindSpawnedUid(h.victimObj));
-            DebugLog(ss.str());
+            RateLogOut(sw_qd, ss.str());
         }
 
         // F119: snapshot the victim's per-limb health HERE, on the main thread, after the
@@ -6840,7 +6934,7 @@ static void FightChoiceDrain()
             FcLock();
             if (ok) ++g_fc.c.sent; else ++g_fc.c.unsent;
             FcUnlock();
-            if (g_fcSentLogged < fightchoice::kLogFirst)
+            if (const int sw_qd = QuietLogDecide(&s_rlFcSentLogged, "[FIGHTCHOICE]", 0, 0))
             {
                 ++g_fcSentLogged;
                 char line[256];
@@ -6848,7 +6942,7 @@ static void FightChoiceDrain()
                             " queued=%u ms (our character's decide step chose; the copies follow it at their own decide step)",
                             ok ? "sent" : "NOT sent (no road)", g_fcSentLogged, c.uid, c.seq, c.state, c.next, fightchoice::NextName(c.next),
                             c.targetUid, (double)c.readyTimer, out[i].t, fightchoice::AgeMs(now, out[i].decidedMs));
-                DebugLog(line);
+                RateLogOut(sw_qd, line);
             }
         }
     }
@@ -9619,7 +9713,7 @@ bool TrySwing(unsigned int uid, ::Character* c, CombatClass* cc, unsigned int ta
                    " that the setter works.)");
 #endif   /* SW_DEV_BUILD - T-879 G */
     }
-    else if (outcome != 0 && g_swSetReported < 12)
+    else if (outcome != 0 && QuietLogPass(&s_rlSwSetReported, "[P046] setTarget uid", 0, 0))
     {
         ++g_swSetReported;
         ErrorLog("[P046] setTarget uid=" + N3(uid) + " target=" + N3(targetUid)
@@ -9776,7 +9870,8 @@ void P323Blow(unsigned int victimUid, unsigned int attackerUid, int result)
         slot = g_p323BvCount++;
         g_p323BvUid[slot] = victimUid; g_p323BvN[slot] = 0;
     }
-    if (g_p323BvN[slot] >= kP323BlowPerVictim || g_p323BlowLines >= kP323BlowCap) { ++g_p323BlowSkipped; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if (g_p323BvN[slot] >= kP323BlowPerVictim || (sw_qd = QuietLogDecide(&s_rlP323BlowLines, "[PROBE] P323 blow attacker", 0, 0)) == kLogGateDrop) { ++g_p323BlowSkipped; return; }
     ++g_p323BvN[slot];
     ++g_p323BlowLines;
     std::ostringstream ls;
@@ -9785,7 +9880,7 @@ void P323Blow(unsigned int victimUid, unsigned int attackerUid, int result)
        << P323BlowState(victimUid, attackerUid) << P323HitText(result, hb, ha) << " skipped=" << g_p323BlowSkipped
        << (g_p323BvN[slot] == kP323BlowPerVictim ? " (P323 blow cap for this victim reached)" : "")
        << (g_p323BlowLines == kP323BlowCap ? " (P323 blow line cap reached)" : "");
-    DebugLog(ls.str());
+    RateLogOut(sw_qd, ls.str());
     for (int w = 0; w < 2 && g_p323FollowCount < kP323FollowSlots; ++w)   /* T2669: +0.5 s and +2 s */
     {
         P323BlowFollow& f = g_p323Follow[g_p323FollowCount++];
@@ -9982,10 +10077,10 @@ static void RangedModeSample(int i, unsigned int uid, const void* c)
     StanceDirtyUnlock();
     if (added < 0) ++g_rmPushFull; else if (added > 0) ++g_rmPushQueued;
     if (n > g_fpStanceDirtyMax) InterlockedExchange64(&g_fpStanceDirtyMax, n);
-    if (g_rmLoggedOwn < kRmLogLimit)
+    if (const int sw_qd = QuietLogDecide(&s_rlRmLoggedOwn, "[SHOTGATE] RANGED-MODE own uid", 0, 0))
     {
         ++g_rmLoggedOwn;
-        DebugLog("[SHOTGATE] RANGED-MODE own uid=" + N3(uid) + " " + std::string(now ? "ON" : "OFF")
+        RateLogOut(sw_qd, "[SHOTGATE] RANGED-MODE own uid=" + N3(uid) + " " + std::string(now ? "ON" : "OFF")
                  + (added < 0 ? std::string(" - the push set is full: the periodic STATE carries it") : std::string(" - one STATE carries it at once")));
     }
 }
@@ -10012,10 +10107,9 @@ static void AimOwnSample(int i, unsigned int uid, const void* c)
     const int n = g_fpStanceDirtyN;
     StanceDirtyUnlock();
     if (n > g_fpStanceDirtyMax) InterlockedExchange64(&g_fpStanceDirtyMax, n);
-    if (g_aimLoggedOwn < kAimLogLimit)
     {
-        ++g_aimLoggedOwn;
-        DebugLog("[AIM] own uid=" + N3(uid) + " " + std::string(now ? "on" : "off")
+        static swlogbudget::Gate s_qAimOwn;   /* each own character's aim lines: about 5 a minute */
+        SW_RATELOG(s_qAimOwn, "[AIM] own", (unsigned long long)uid, SW_UIDKEY, "[AIM] own uid=" + N3(uid) + " " + std::string(now ? "on" : "off")
                  + (added < 0 ? std::string(" - the push set is full: the periodic STATE carries it") : std::string(" - one STATE carries it at once")));
     }
 }
@@ -10049,10 +10143,9 @@ static void ReloadOwnSample(int i, unsigned int uid, const void* c)
     const int n = g_fpStanceDirtyN;
     StanceDirtyUnlock();
     if (n > g_fpStanceDirtyMax) InterlockedExchange64(&g_fpStanceDirtyMax, n);
-    if (g_aimLoggedOwn < kAimLogLimit)
     {
-        ++g_aimLoggedOwn;
-        DebugLog("[AIM] own uid=" + N3(uid) + " reload " + std::string(now ? "on" : "off")
+        static swlogbudget::Gate s_qAimOwnReload;   /* each own character's reload lines: about 5 a minute */
+        SW_RATELOG(s_qAimOwnReload, "[AIM] own reload", (unsigned long long)uid, SW_UIDKEY, "[AIM] own uid=" + N3(uid) + " reload " + std::string(now ? "on" : "off")
                  + (added < 0 ? std::string(" - the push set is full: the periodic STATE carries it") : std::string(" - one STATE carries it at once")));
     }
 }
@@ -10226,14 +10319,11 @@ static std::string HdWordText(const handwire::Hand& h)
     return "item=" + std::string(h.sid) + " sec=" + std::string(h.section) + " slot=" + N3((long long)h.x) + "," + N3((long long)h.y);
 }
 
-/* MAIN THREAD: one capped [HAND] apply line */
+/* MAIN THREAD: one [HAND] apply line, about 5 a minute per character */
 static void HdApplyLine(unsigned int uid, const char* what, const std::string& rest)
 {
-    static std::map<unsigned int, int> perUid;
-    if (g_hdLoggedApply >= kHdLogLimit || perUid[uid] >= kHdLogPerUid) return;
-    ++perUid[uid];
-    ++g_hdLoggedApply;
-    DebugLog("[HAND] apply uid=" + N3(uid) + " " + std::string(what) + " " + rest);
+    static swlogbudget::Gate s_qHandApply;
+    SW_RATELOG(s_qHandApply, "[HAND] apply", (unsigned long long)uid, SW_UIDKEY, "[HAND] apply uid=" + N3(uid) + " " + std::string(what) + " " + rest);
 }
 
 // MAIN THREAD. See combat.h. A word the same as the kept one changes nothing (a copy rebuilt since is noticed by its body at the
@@ -10432,14 +10522,11 @@ static int HdOwnerWordNow(unsigned int uid, const void* c, const void** hand, ha
     return handwire::OwnerWord(1, 0, p != 0 ? 1 : 0, named);
 }
 
-/* MAIN THREAD: one capped [HAND] send line */
+/* MAIN THREAD: one [HAND] send line, about 5 a minute per character */
 static void HdSendLine(unsigned int uid, const handwire::Hand& h, const char* tail)
 {
-    static std::map<unsigned int, int> perUid;
-    if (g_hdLoggedSend >= kHdLogLimit || perUid[uid] >= kHdLogPerUid) return;
-    ++perUid[uid];
-    ++g_hdLoggedSend;
-    DebugLog("[HAND] send uid=" + N3(uid) + " " + HdWordText(h) + std::string(tail));
+    static swlogbudget::Gate s_qHandSend;
+    SW_RATELOG(s_qHandSend, "[HAND] send", (unsigned long long)uid, SW_UIDKEY, "[HAND] send uid=" + N3(uid) + " " + HdWordText(h) + std::string(tail));
 }
 
 // MAIN THREAD (CombatModeTick): one of this game's own characters' hand item, sampled every frame by mirror slot i; a change of the
@@ -10472,11 +10559,8 @@ static void HandSample(int i, unsigned int uid, const void* c)
         g_hdSeen[i] = hand;
         g_hdSendFailed[i] = 0;
         ++g_hdNotSent;
-        if (g_hdLoggedSend < kHdLogLimit)
-        {
-            ++g_hdLoggedSend;
-            DebugLog("[HAND] send uid=" + N3(uid) + " item=? - its section, slot or sid could not be read (or is too long): NOT SENT");
-        }
+        static swlogbudget::Gate s_qHandUnnamed;   /* each character's unread-hand lines: about 5 a minute */
+        SW_RATELOG(s_qHandUnnamed, "[HAND] send NOT SENT", (unsigned long long)uid, SW_UIDKEY, "[HAND] send uid=" + N3(uid) + " item=? - its section, slot or sid could not be read (or is too long): NOT SENT");
         return;
     }
     if (word != handwire::kWordBare && word != handwire::kWordItem) return;
@@ -10514,6 +10598,25 @@ bool HandResendOwned(unsigned int uid)
     return true;
 }
 
+/* T-1488 (log only): the nearest copy of another player's character to c (a mirror row not this game's, a player character by
+   IsUidPlayerCharAnyThread) as " nearPlayerCopy=<uid> dist=<m>" - 0 and -1 when none, or c's position unread. Position reads only;
+   built only for a [M6] target pick line that is written. MAIN THREAD (CombatModeTick). */
+static std::string M6NearPlayerCopyText(::Character* c)
+{
+    Ogre::Vector3 p;
+    if (!SafeReadPosition(c, &p)) return " nearPlayerCopy=0 dist=-1";
+    unsigned int best = 0; float bestD2 = -1.0f;
+    for (int i = 0; i < MirrorCapacity(); ++i)
+    {
+        unsigned int u = 0; ::Character* o = 0;
+        if (!MirrorSlot(i, &u, &o) || o == c || net::IsUidMine(u) || IsUidPlayerCharAnyThread(u) != 1) continue;
+        Ogre::Vector3 q;
+        if (!SafeReadPosition(o, &q)) continue;
+        const float dx = q.x - p.x, dz = q.z - p.z, d2 = dx * dx + dz * dz;
+        if (bestD2 < 0.0f || d2 < bestD2) { bestD2 = d2; best = u; }
+    }
+    return " nearPlayerCopy=" + N3((long long)best) + " dist=" + (best != 0 ? F1(std::sqrt(bestD2)) : std::string("-1"));
+}
 void CombatModeTick()
 {
     ++g_cmPulseTick;
@@ -11156,6 +11259,13 @@ void CombatModeTick()
         bool edge = (w->lastOn != on) || (on != 0 && targetUid != w->lastTarget);
         if (!edge) continue;
         P323CombatEdge(uid, on, w->lastOn, targetUid);   // PROBE P323
+        if (on != 0 && targetUid != w->lastTarget && IsUidPlayerCharAnyThread(uid) == 0)
+        {   /* T-1488 (log only): this game's own NPC picked a new target - which, and the nearest copy of another player's character; the
+               engine's own enemy test is a DEV probe's (P323TreatsAsEnemy, a PROBE block), so enemyOfIt is -1 (not asked). Keyed per NPC,
+               the first lines of each in full, then a count a minute (coop_log.h SW_QUIETLOG); the scan runs only for a line written. */
+            SW_QUIETLOG(g_qM6TargetPick, "[M6] target pick", (unsigned long long)uid, SW_UIDKEY,
+                        "[M6] target pick uid=" + N3((long long)uid) + " target=" + N3((long long)targetUid) + M6NearPlayerCopyText(c) + " enemyOfIt=-1");
+        }
 
         if (on == 0 && w->lastOn == 1)
         {
@@ -13735,7 +13845,6 @@ const int kP210RingN = 256;   /* a power of two */
 const int kP210SubFlagN = 16;   /* a power of two */
 const int kP210MadeN = 512;
 const long long kP210SubLineCap = 40;
-const long long kP210CopyLineCap = 400;
 const size_t kP210CharMovementOff = 0x640;   /* Character -> CharMovement* (appearance.cpp kCharMovementOff) */
 const size_t kP210HullOff = 0x3B0;           /* CharMovement -> the click hull CharMovementJunkHull queues (decomp_65f3b0) */
 unsigned long long kP210SubDtorARva = 0; static coop::AddrReg kP210SubDtorARva_reg("SimplePhysXEntityDtor", &kP210SubDtorARva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC240 */   /* SimplePhysXEntity destructor void(this) - hooked (PROBE P210) */
@@ -14204,9 +14313,10 @@ void P210CopyDestroyEnd(unsigned int uid, const char* what, int destroyed)
         if (pre.charBuilt == 0) ++g_p210CopyNotBuilt;
         if (body == 0) ++g_p210CopyNoBody;
     }
-    if (g_p210CopyLines >= kP210CopyLineCap) { ++g_p210CopyCapped; return; }
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlP210CopyLines, "[PROBE] P210 COPYDESTROY uid", 0, 0)) == kLogGateDrop) { ++g_p210CopyCapped; return; }
     ++g_p210CopyLines;
-    DebugLog("[PROBE] P210 COPYDESTROY uid=" + N3((long long)uid) + " msSinceMade=" + N3(ms) + " bodyBuilt=" + N3((long long)body)
+    RateLogOut(sw_qd, "[PROBE] P210 COPYDESTROY uid=" + N3((long long)uid) + " msSinceMade=" + N3(ms) + " bodyBuilt=" + N3((long long)body)
              + " charBuilt=" + N3((long long)pre.charBuilt) + " hull=" + P169Hex(pre.hull) + " hullVt=" + P169Where(pre.hullVt)
              + " made=" + (kind == 1 ? "spawn" : (kind == 2 ? "twin" : "none")) + " destroyed=" + N3((long long)destroyed)
              + " what='" + (what != 0 ? what : "?") + "' frame=" + N3(MainLoopFrames()) + " (PROBE P210)");
@@ -14273,8 +14383,6 @@ typedef void (*TsRagdollUpdatesFn)(void* gameWorld);
 typedef void (*RagdollModeFn)(::Character* c, bool on, int part);
 TsRagdollUpdatesFn g_origTsRagdollUpdates = 0;
 RagdollModeFn      g_ragdollMode = 0;
-const long long    kKnockLogLimit = 16;
-long long          g_knockLogged = 0;
 
 // 1 = ragdoll, 0 = not, -1 = unreadable. inRagdoll 0x7D08A0 double-dereferences the AnimationClass
 // (F357), so the pointer is checked first and the call SEH-wrapped. No C++ object with a destructor
@@ -14321,10 +14429,9 @@ void KnockDrain()
 #ifdef SW_DEV_BUILD
         P169NoteKnock(uid);   /* PROBE P169 */
 #endif
-        if (g_knockLogged < kKnockLogLimit)
         {
-            ++g_knockLogged;
-            DebugLog("[K2] knock applied #" + N3(g_knockApplied) + " uid=" + N3((long long)uid)
+            static swlogbudget::Gate s_qKnock;   /* each character's knock lines: about 5 a minute */
+            SW_RATELOG(s_qKnock, "[K2] knock applied", (unsigned long long)uid, SW_UIDKEY, "[K2] knock applied #" + N3(g_knockApplied) + " uid=" + N3((long long)uid)
                      + " - unconscious(+0x161)=1 and ragdollMode(copy,1,1) at the safe point 0x7D17E0,"
                        " on the hit that knocked its owner down");
         }
@@ -14352,6 +14459,7 @@ void detour_tsRagdollUpdates(void* gameWorld)
     coop::HireSafePointDrain();     /* recruit1: owner check / take + recruit / setFaction + release, with the worker paused */
     coop::SplitSquadDrain();        /* splitsquad (test-only lever): a new player squad (spawnEmptySquad) and setFaction moves into it, with the worker paused */
     coop::WorldRelSafePointDrain(); /* par24: the notebook's world-vs-world rows written (and the once-a-world seed walk), with the worker paused */
+    coop::DlgLockSafePoint();       /* T-1429 s14 (owner 1846): the world's dialogue lock rows written into the NPCs, the off-main lines compared, the after-load seed */
     coop::RestockNowDrain();        /* par2 (test-only lever): the engine's own shop restock for one sector, holder squads only */
     coop::TraderSpawnDrain();       /* traderspawn (test-only lever): one wandering trader caravan through the engine's own createRandomSquad */
     coop::SquadLeaderSafePointDrain();   /* T-1 B1: ActivePlatoon::setSquadLeader on a copy squad, with the worker paused (1 Hz inside) */
@@ -14531,7 +14639,6 @@ int g_psqHook = 0;                        /* 1 hooked; 0 no address row; -1 the 
 const size_t kPsqMainCount = 0x200, kPsqMainData = 0x208;   /* the holder's main list (the push appends here) */
 const size_t kPsqDelCount = 0x218, kPsqDelData = 0x220;     /* the holder's delete list (the flush appends the main list here) */
 const unsigned int kPsqScanMax = 65536;   /* a longer list is taken as unreadable (the original runs) */
-const long long kPsqLineCap = 20;          /* log lines a game; the REPORT counts the rest */
 volatile LONG64 g_psqChecked = 0;    /* first-ready setups looked at on the main thread */
 volatile LONG64 g_psqSkipped = 0;    /* skipped: the object was already queued for delete */
 volatile LONG64 g_psqReadFail = 0;   /* the lists could not be read - the original ran */
@@ -14563,12 +14670,13 @@ int PsqReadLists(unsigned long long obj, int* onMain, int* onDel)
 /* MAIN THREAD: the capped line for one skipped setup. */
 void PsqLine(unsigned long long obj, int onMain, int onDel)
 {
-    if (g_psqLines >= kPsqLineCap) return;
+    int sw_qd = kLogGateDrop;   /* T-1546 d */
+    if ((sw_qd = QuietLogDecide(&s_rlPsqLines, "[T-1046] physics piece already", 0, 0)) == kLogGateDrop) return;
     ++g_psqLines;
     char b[256];
     _snprintf_s(b, sizeof b, _TRUNCATE, "[T-1046] physics piece already queued for delete - its first-ready setup skipped (obj=0x%llX onMain=%d onDel=%d)%s",
-                obj, onMain, onDel, g_psqLines == kPsqLineCap ? " - line 20 of 20 this game; the REPORT's physSelfQueue counts the rest" : "");
-    DebugLog(b);
+                obj, onMain, onDel, "");
+    RateLogOut(sw_qd, b);
 }
 
 /* ScythePhysicsT slot 15. Called by the engine with the object; runs the original unless the object is already queued. */

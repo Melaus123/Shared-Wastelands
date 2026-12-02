@@ -30,6 +30,12 @@
 #include <string>
 #include <vector>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlMalformed;   /* [MONEY] a malformed MONEY_SENT_OK */
+static swlogbudget::Gate s_rlWriteFails;   /* [MONEY] the owed pp */
+
 namespace {
 
 const unsigned long kRetryMs = 30000;   /* a transfer the world server could not write is sent again this long after */
@@ -93,7 +99,7 @@ void PayOwed()
 {
     if (!g_owed) return;
     unsigned long long seq = 0;
-    if (!coop::StoreMoneyWriteNow(&seq)) { if (++g_writeFails <= 5) DebugLog("[MONEY] the owed pp.money write could not be made - tried again next frame"); return; }
+    if (!coop::StoreMoneyWriteNow(&seq)) { if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY] the owed pp", 0, 0))) RateLogOut(sw_qd, "[MONEY] the owed pp.money write could not be made - tried again next frame"); return; }
     for (std::set<unsigned long long>::const_iterator it = g_owedOut.begin(); it != g_owedOut.end(); ++it) g_outSeq[*it] = seq;
     if (g_owedApplied) g_appliedSeq = seq;
     DebugLog("[MONEY] the owed pp.money write made (seq " + U(seq) + ": " + N((long long)g_owedOut.size()) + " outbox row(s)"
@@ -126,7 +132,7 @@ void Refunds(moneyw::Ledger* l)
         const moneyw::Ledger before = *l;
         moneyw::OutRow r;
         if (!moneyw::LedgerDropOut(l, t, &r)) { g_refused.erase(g_refused.begin()); continue; }   /* not in the outbox: already given back or recorded */
-        if (coop::StoreMoneyAdjust(r.amount) != 1) { *l = before; if (++g_writeFails <= 5) DebugLog("[MONEY] transfer " + U(t) + ": its money could not be put back in the purse yet - tried again next frame"); return; }
+        if (coop::StoreMoneyAdjust(r.amount) != 1) { *l = before; if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY] transfer", 0, 0))) RateLogOut(sw_qd, "[MONEY] transfer " + U(t) + ": its money could not be put back in the purse yet - tried again next frame"); return; }
         unsigned long long seq = 0;
         const bool wrote = coop::StoreMoneyWriteNow(&seq);
         if (!wrote)
@@ -134,11 +140,11 @@ void Refunds(moneyw::Ledger* l)
             if (coop::StoreMoneyAdjust(-r.amount) == 1)
             {
                 *l = before;
-                if (++g_writeFails <= 5) DebugLog("[MONEY] transfer " + U(t) + ": the give-back could not be written to pp.money - nothing changed, tried again next frame");
+                if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY] transfer", 0, 0))) RateLogOut(sw_qd, "[MONEY] transfer " + U(t) + ": the give-back could not be written to pp.money - nothing changed, tried again next frame");
                 return;
             }
             g_owed = true;   /* the money could not be taken out again: the give-back stands with the row's removal, written by the next tick */
-            if (++g_writeFails <= 5) DebugLog("[MONEY] transfer " + U(t) + ": the give-back could not be written to pp.money nor taken back out of the purse - it stands with the row's removal, the write owed");
+            if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY] transfer", 0, 0))) RateLogOut(sw_qd, "[MONEY] transfer " + U(t) + ": the give-back could not be written to pp.money nor taken back out of the purse - it stands with the row's removal, the write owed");
         }
         g_refused.erase(g_refused.begin()); g_outSeq.erase(t); g_outSentOn.erase(t); g_retryAt.erase(t);
         ++g_refunds;
@@ -181,11 +187,11 @@ void Apply(moneyw::Ledger* l)
         if (coop::StoreMoneyAdjust(-(int)sum) == 1)
         {
             *l = before;
-            if (++g_writeFails <= 5) DebugLog("[MONEY] " + N((long long)taken) + " delivery(ies) could not be written to pp.money - nothing added, tried again next frame");
+            if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY]", 0, 0))) RateLogOut(sw_qd, "[MONEY] " + N((long long)taken) + " delivery(ies) could not be written to pp.money - nothing added, tried again next frame");
             return;
         }
         g_owed = true; g_owedApplied = true;   /* the money could not be taken out again: it stands with the applied number, written by the next tick */
-        if (++g_writeFails <= 5) DebugLog("[MONEY] " + N((long long)taken) + " delivery(ies) could not be written to pp.money nor taken back out of the purse - they stand with the applied number, the write owed");
+        if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY]", 0, 0))) RateLogOut(sw_qd, "[MONEY] " + N((long long)taken) + " delivery(ies) could not be written to pp.money nor taken back out of the purse - they stand with the applied number, the write owed");
     }
     else g_appliedSeq = seq;
     for (size_t i = 0; i < w.size(); ++i)
@@ -288,14 +294,14 @@ void MoneyArrive(unsigned type, const std::vector<char>& payload)
     if (type == moneyw::kMsgSentOk)
     {
         unsigned long long t = 0;
-        if (!moneyw::DecodeU64(p, payload.size(), &t)) { if (++g_malformed <= 5) DebugLog("[MONEY] a malformed MONEY_SENT_OK (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
+        if (!moneyw::DecodeU64(p, payload.size(), &t)) { if (const int sw_qd = (++g_malformed, QuietLogDecide(&s_rlMalformed, "[MONEY] a malformed MONEY_SENT_OK", 0, 0))) RateLogOut(sw_qd, "[MONEY] a malformed MONEY_SENT_OK (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
         g_acked.insert(t);
         return;
     }
     if (type == moneyw::kMsgRefuse)
     {
         moneyw::RefuseMsg r;
-        if (!moneyw::DecodeRefuse(p, payload.size(), &r)) { if (++g_malformed <= 5) DebugLog("[MONEY] a malformed MONEY_REFUSE (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
+        if (!moneyw::DecodeRefuse(p, payload.size(), &r)) { if (const int sw_qd = (++g_malformed, QuietLogDecide(&s_rlMalformed, "[MONEY] a malformed MONEY_REFUSE", 0, 0))) RateLogOut(sw_qd, "[MONEY] a malformed MONEY_REFUSE (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
         if (!moneyw::RefuseFinal(r.why))
         {
             ++g_notSaved;
@@ -310,7 +316,7 @@ void MoneyArrive(unsigned type, const std::vector<char>& payload)
     if (type == moneyw::kMsgDeliver)
     {
         moneyw::Deliver d;
-        if (!moneyw::DecodeDeliver(p, payload.size(), &d)) { if (++g_malformed <= 5) DebugLog("[MONEY] a malformed MONEY_DELIVER (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
+        if (!moneyw::DecodeDeliver(p, payload.size(), &d)) { if (const int sw_qd = (++g_malformed, QuietLogDecide(&s_rlMalformed, "[MONEY] a malformed MONEY_DELIVER", 0, 0))) RateLogOut(sw_qd, "[MONEY] a malformed MONEY_DELIVER (" + N((long long)payload.size()) + " bytes) - ignored"); return; }
         ++g_delivers;
         if (g_waiting.count(d.inbox) != 0) return;
         g_waiting[d.inbox] = d;
@@ -411,7 +417,7 @@ int MoneyTradeSettle(unsigned long long tradeId, unsigned long long inbox, int c
     const bool wrote = coop::StoreMoneyWriteNow(seq);
     if (!wrote)
     {
-        if (sum == 0 || coop::StoreMoneyAdjust(-(int)sum) == 1) { *l = before; if (++g_writeFails <= 5) DebugLog("[MONEY] trade " + U(tradeId) + ": its money could not be written to pp.money - nothing changed, tried again"); return 0; }
+        if (sum == 0 || coop::StoreMoneyAdjust(-(int)sum) == 1) { *l = before; if (const int sw_qd = (++g_writeFails, QuietLogDecide(&s_rlWriteFails, "[MONEY] trade", 0, 0))) RateLogOut(sw_qd, "[MONEY] trade " + U(tradeId) + ": its money could not be written to pp.money - nothing changed, tried again"); return 0; }
         g_owed = true; if (!w.empty()) g_owedApplied = true;   /* the money could not be taken out again: it stands, the write owed (PayOwed) */
         *seq = 0;
     }

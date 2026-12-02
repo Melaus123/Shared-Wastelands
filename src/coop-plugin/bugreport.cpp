@@ -62,6 +62,12 @@
 #include "../common/modversion.h"           /* the mod's version: the report's info line and the title screen's version line */
 #include "soak.h"                          /* GameplayRunning */
 #include "doors.h"                         /* ReportDoors - the door totals go into the log a report packs */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlSrvLogLines;   /* [BUG] world server log */
+namespace coop { void ReportBuild(); }   /* T-1485: build.cpp (declared in build.h) - the building REPORT set ([TOWNLINK], [POWER], [FARM]) into the log a nearby answer sends */
 namespace coop { std::string ItemsKeeperRepairToken(); }   /* T-910: items.cpp (declared in items.h) - the empty-shop repairs on the report's header */
 #include "command_channel.h"               /* T-1401: ReportEverythingForReport - every REPORT counter set into the log a report packs */
 #include "farm.h"                          /* ReportFarm - the [FARM] / [MINE] totals go into the log a report packs */
@@ -395,7 +401,7 @@ struct PostOut
     std::string reply;
     PostOut() : winErr(0), status(0), retryAfterSec(0), relayErr(0) {}
 };
-/* 1 answered 2xx; 0 failed (*o says why); -1 stopped by `stop`. *trace = the step it ended in, its times and the bytes uploaded
+/* 1 answered 2xx; 0 failed (*o says why); -1 stopped by `stop`. *trace = the step it ended in, its times and the bytes handed to Windows
    (coopbug::SendTraceText), for the log line. progressGen != 0: a player's report, whose "Sending your report... n%" follows the
    upload; 0: a friend's thread upload (T-1401 2c), which writes nothing the screen reads. */
 int PostTo(const std::string& url, long progressGen, volatile long* stop, const std::string& boundary, const std::vector<unsigned char>& body,
@@ -891,6 +897,7 @@ void RunJob(Job& j)
     else
     {
         QuietLogFlush(false);   /* the quiet gates' held counts into this launch's log before it is read */
+        LogHeldLinesSection();   /* the recent held-back lines (last 5 min) as one section at this launch's log end, once per report, before it is read */
         volatile long* stop = j.testPack ? &g_testStop : StopOf(j.gen);
         coopbug::LogPack cur, prev, older;
         std::string raw;
@@ -1210,10 +1217,11 @@ void RunJob(Job& j)
         g_sent.gen = j.gen; g_sent.ready = 1; g_sent.thread = thread;
     }
     Finish(j.gen, r == 1 ? 1 : 0, kind, code);
-    DebugLog(r == 1 ? std::string("[BUG] report sent (") + Num(body.size()) + " bytes; " + trace + ") to the " + coopbug::RelayModeName(j.relayMode)
+    DebugLog(r == 1 ? std::string("[BUG] report sent (") + Num(body.size()) + " bytes; " + trace + ") to the " + coopbug::RelayServiceName(j.relayMode, j.relayPort)
                       + " report service; its answer '" + coopbug::ReplyForLog(reply) + "' - "
                       + (thread != 0 ? "report thread " + coopbug::ThreadText(thread) : std::string("no thread named (a report service from before step 2c)"))
-                    : "[BUG] report NOT sent: " + coopbug::FailText(kind, code) + " (kind " + NumI(kind) + ", code " + NumI(code) + "); " + trace
+                    : "[BUG] report NOT sent to the " + std::string(coopbug::RelayServiceName(j.relayMode, j.relayPort)) + " report service: " + coopbug::FailText(kind, code)
+                      + " (kind " + NumI(kind) + ", code " + NumI(code) + "); " + trace
                       + (reply.empty() ? std::string() : "; its answer '" + coopbug::ReplyForLog(reply) + "'"));
 }
 unsigned __stdcall JobMain(void* arg)
@@ -1359,7 +1367,8 @@ void AnswerDecide(const coopbug::AskWaiting& w, bool fromQueue)
     g_ans.askId = askId; g_ans.slot = slot; g_ans.next = 0; g_ans.parts = 0; g_ans.askAtMs = w.arrivedMs;   /* the asker's 20 s count from its ask */
     g_ans.state = 1;
     coop::ReportDoors();   /* the door totals and reload[...] line go into the log this answer sends */
-    coop::ReportFarm();    /* the [FARM] / [MINE] totals too */
+    coop::ReportBuild();   /* T-1485 (owner 1912): the building set - [BUILD], [TOWNLINK] and [POWER] REPORT lines and the [FARM] / [MINE]
+                              totals (ReportBuild calls ReportFarm) - so a nearby owner's end-of-session counters reach the report */
     const uintptr_t t = _beginthreadex(NULL, 0, &AnswerMain, a, 0, NULL);
     if (t == 0)
     {   /* 'sending' has gone out: say 'log unreadable' (4) so the asker stops waiting for this game (review LOW) */
@@ -1597,6 +1606,24 @@ void FillJob(Job* j)
     j->log0 = LogFilePath(0); j->log1 = LogFilePath(1); j->log2 = LogFilePath(2); j->crashFolders = swcrashkeep::CrashFolders(GameFolder(), FolderOfPath(j->log0), coop::KenshiSaveRoot());   /* T-1374: and Kenshi's save root, where its crash zip goes */
     for (int L = 0; L < 3; ++L) { j->logStart[L] = LogPartPath(L, cooplogrot::kPartStart); j->logMiddle[L] = LogPartPath(L, cooplogrot::kPartPrev); }
     j->serverLog = Runs(coopreport::kStepServerLog) ? Widen(UiServerLogPath()) : std::wstring();   /* T-1457: not on a switched-off game */
+    {   /* T-1488 (log only): whether this report carries a world server log - there is one only when this launch started the world
+           server (ui.cpp, g_nbLogPath) - and the day that file was last written (no path); one line a report, the first 20 a launch */
+        static unsigned int s_srvLogLines = 0;
+        std::string state = !Runs(coopreport::kStepServerLog) ? "not taken on a switched-off game" : j->serverLog.empty() ? "not this launch's server" : "attached";
+        std::string day = "-";
+        WIN32_FILE_ATTRIBUTE_DATA sfa;
+        if (!j->serverLog.empty())
+        {
+            FILETIME lt; SYSTEMTIME st;
+            if (!::GetFileAttributesExW(j->serverLog.c_str(), GetFileExInfoStandard, &sfa)) state = "this launch's server, its file not found";
+            else if (::FileTimeToLocalFileTime(&sfa.ftLastWriteTime, &lt) && ::FileTimeToSystemTime(&lt, &st))
+            {
+                char b[16]; _snprintf(b, 15, "%04u-%02u-%02u", (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay); b[15] = 0;
+                day = b;
+            }
+        }
+        SW_RATELOG(s_rlSrvLogLines, "[BUG] world server log", 0, 0, "[BUG] world server log: " + state + " last written " + day);
+    }
     const std::wstring modFolder = FolderOfPath(j->log0);
     j->crashFolder = modFolder.empty() ? std::wstring() : modFolder + swcrashkeep::kFolderW + L"\\";
     /* T-1402: the stored copy of the reporter's map square - its names here, its files read on the worker */
@@ -1723,10 +1750,12 @@ void ThreadTick()
 /* ---- FRIEND ROAD BEGIN (T-1401 2c, owner 1784): a friend's game writes its log only - nothing in this part reaches the screen ---- */
 const unsigned long long kThreadCurLogCap = 5000000ull;   /* the current log's share of the upload (compressed); the previous log takes the rest */
 const unsigned long long kThreadSlack = 200000ull;        /* room for report.txt, the zip's own bytes and the form's lines */
+const unsigned long long kThreadStartLogCap = 1500000ull; /* T-1485: this launch's opening part's share (compressed), after the current log's */
 struct ThreadJob
 {
     std::string name, info, url, labelHex;
     std::wstring log0, log1;
+    std::wstring logStart0;   /* T-1485: this launch's opening part (.start, the first 2 MB), when its log grew past that */
     unsigned long long thread;
     unsigned int askId, fromSlot;
     int relayMode;
@@ -1774,17 +1803,26 @@ struct ThreadPostIo : public coopbug::ThreadUploadIo
     }
     unsigned int Jitter() { return ThreadJitter(); }
 };
-/* WORKER THREAD: pack this game's current and previous logs (scrubbed as every report is), upload them with thread_id, retry on
+/* WORKER THREAD: pack this game's current log, its opening part (.start, T-1485) and its previous log (scrubbed as every report is), upload them with thread_id, retry on
    503 / 429 (coopbug::ThreadUploadNext, RetryWaitMs), never on 404 (the thread is gone: no new post either). */
 void ThreadUploadRun(const ThreadJob& t)
 {
     const std::string head = "[BUG] thread upload (report thread " + coopbug::ThreadText(t.thread) + ", asked by slot " + Num(t.fromSlot) + ", ask " + Num(t.askId) + ")";
-    coopbug::LogPack cur, prev;
+    coopbug::LogPack cur, prev, start;
     std::string raw;
     const bool haveCur = !t.log0.empty() && ReadTail(t.log0, coopbug::kRawLogWindow, &raw, &cur.rawTotal, &cur.rawDropped, 0);
     if (haveCur) coopbug::PackLogNewest(raw, &cur, kThreadCurLogCap);
     const unsigned long long curBytes = coopbug::PackBytes(cur, 0) + sizeof(coopbug::kFinalBlock);
-    const unsigned long long room = coopbug::kPackLimit - kThreadSlack - (curBytes < coopbug::kPackLimit - kThreadSlack ? curBytes : coopbug::kPackLimit - kThreadSlack);
+    unsigned long long room = coopbug::kPackLimit - kThreadSlack - (curBytes < coopbug::kPackLimit - kThreadSlack ? curBytes : coopbug::kPackLimit - kThreadSlack);
+    /* T-1485 (owner 1912): this launch's opening part next (the load, the first [TOWNLINK] lines - F2104), before the previous launch's
+       log, which takes what is left; at most kThreadStartLogCap compressed (the part is 2 MB of text at most) */
+    const bool haveStart = !t.logStart0.empty() && ReadTail(t.logStart0, coopbug::kRawLogWindow, &raw, &start.rawTotal, &start.rawDropped, 0);
+    if (haveStart)
+    {
+        coopbug::PackLogNewest(raw, &start, room < kThreadStartLogCap ? room : kThreadStartLogCap);
+        const unsigned long long startBytes = coopbug::PackBytes(start, 0) + sizeof(coopbug::kFinalBlock);
+        room = startBytes < room ? room - startBytes : 0;
+    }
     const bool havePrev = !t.log1.empty() && ReadTail(t.log1, coopbug::kRawLogWindow, &raw, &prev.rawTotal, &prev.rawDropped, 0);
     if (havePrev) coopbug::PackLogNewest(raw, &prev, room);
     raw.clear();
@@ -1792,13 +1830,18 @@ void ThreadUploadRun(const ThreadJob& t)
                     + t.info + "\r\n\r\n";
     std::vector<coopbug::ZipEntry> es;
     es.push_back(coopbug::ZipEntry());   /* report.txt, filled in below */
-    const coopbug::LogPack* packs[2] = { &cur, &prev };
-    const bool have[2] = { haveCur, havePrev };
-    const char* names[2] = { swnames::kLog, swnames::kLogPrev };
-    const char* whats[2] = { "this launch's mod log", "the previous launch's mod log" };
-    for (int k = 0; k < 2; ++k)
+    const std::string startName = cooplogrot::PartName(std::string(swnames::kLog), 0, cooplogrot::kPartStart);
+    const coopbug::LogPack* packs[3] = { &cur, &start, &prev };
+    const bool have[3] = { haveCur, haveStart, havePrev };
+    const char* names[3] = { swnames::kLog, startName.c_str(), swnames::kLogPrev };
+    const char* whats[3] = { "this launch's mod log", "this launch's mod log, its opening part (the first 2 MB of that launch)", "the previous launch's mod log" };
+    for (int k = 0; k < 3; ++k)
     {
-        if (!have[k]) { m += std::string(names[k]) + ": " + whats[k] + " could not be read\r\n"; continue; }
+        if (!have[k])
+        {   /* T-1485: no opening part = this launch's log is still under 2 MB (all of it is in the current log) */
+            m += std::string(names[k]) + ": " + (k == 1 ? std::string(whats[k]) + " could not be read (there is none while this launch's log is under 2 MB)" :std::string(whats[k]) + " could not be read") + "\r\n";
+            continue;
+        }
         coopbug::ZipEntry e;
         e.name = names[k];
         unsigned long long rawLen = 0;
@@ -1851,8 +1894,9 @@ void ThreadUploadLaunch(const coopbug::LogThread& lt, unsigned int fromSlot, con
     t->url = coopbug::RelayAddress(t->relayMode, ConfigBugRelayPort());
     t->labelHex = coopbug::LabelHex(lt.label);
     t->log0 = LogFilePath(0); t->log1 = LogFilePath(1);
+    t->logStart0 = LogPartPath(0, cooplogrot::kPartStart);   /* T-1485: absent (not read) while this launch's log is under 2 MB */
     t->thread = lt.thread; t->askId = lt.askId; t->fromSlot = fromSlot;
-    coop::ReportDoors(); coop::ReportFarm();   /* as an answer does: the door and farm totals go into the log it uploads */
+    coop::ReportDoors(); coop::ReportBuild();   /* as an answer does: the door totals and the building set ([TOWNLINK] / [POWER] REPORT, the farm totals; T-1485) go into the log it uploads */
     const uintptr_t h = _beginthreadex(NULL, 0, &ThreadUploadMain, t, 0, NULL);
     if (h == 0)
     {
@@ -1862,7 +1906,7 @@ void ThreadUploadLaunch(const coopbug::LogThread& lt, unsigned int fromSlot, con
         return;
     }
     ::CloseHandle((HANDLE)h);
-    DebugLog(head + " - accepted: this game's current and previous logs are being uploaded into it; the player is not told");
+    DebugLog(head + " - accepted: this game's current log (and its opening part), and its previous log, are being uploaded into it; the player is not told");
 }
 /* MAIN THREAD (BugReportLiveIn): a reporter's LOG_THREAD - taken only for a report this game was asked about (coopbug::AskedList),
    decided when it arrives; while another upload runs it waits its turn (coopbug::ThreadQueueDecide). */

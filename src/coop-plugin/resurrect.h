@@ -80,6 +80,15 @@ int ResurrectCameraRoadOffered();
 // looking at and the rings round it, in a new squad of the player's faction; the camera is never moved. The same checks and
 // result as ResurrectBringBackFor (mate stays empty). MAIN THREAD.
 BringBackOut ResurrectBringBackHere(unsigned int deadUid, long long expectPrice);
+// T-1492 (decision 1920): the FALLEN tab's REMOVE. The row of deadUid leaves this game's copy at once and a REMOVE (fallenwire.h
+// kUpRemove) goes to the world server, which deletes it from this player's list; the row stays hidden until a TABLE drops it, and
+// an unanswered REMOVE is sent again (kAddTries sends, then given up: the row shows again) and kept across a world load.
+// 1 = sent (the answer later: ResurrectRemoveAnswer), 0 = no such row on this game's copy, -1 = not sent (no world-server link):
+// nothing hidden. MAIN THREAD.
+int ResurrectRemoveRow(unsigned int deadUid);
+// The answer to that REMOVE, once: 1 removed (a TABLE no longer lists the row), 2 given up (the world server never dropped it -
+// refused or never handled; the row is back on this game's copy), 0 not yet / unknown. MAIN THREAD.
+int ResurrectRemoveAnswer(unsigned int deadUid);
 
 // MAIN THREAD (store.cpp's OPTIONS drain): the host's resurrection options (src/common/resurrectfee.h). Begin before a map,
 // ResurrectOption for each row (true = the key is one of resurrect / resurrectfee / resurrectgrowth, taken here), End after a

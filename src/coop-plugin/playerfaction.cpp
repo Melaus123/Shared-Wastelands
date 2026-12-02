@@ -16,11 +16,14 @@
 #include "../common/slotwire.h"   /* stand1: coop-p<n>, @slot:<n> */
 #include "../common/loadraidstandin.h"   /* T-1477 A1: the saved raid's stand-in made at its load */
 #include "../common/factionkey.h"   /* an NPC faction travels by its stringID */
+#include "../common/liveowner.h"   /* T-1008 fold: KeepCheckStandIn / WireStandInDecide - WireFactionStandIn's pure answer */
 #include "../common/profiles.h"   /* T-368: FactionApplyDecide, kEngineFactionDefault */
 #include "../common/panelstatus.h"   /* T-368: the Faction Name boxes' approved words */
 #include "../common/playerstab.h"    /* T-717: EscapeHash - the message line's '#' doubled */
 #include "hooks.h"        /* T-368: coop::AddHook */
 #include "ui.h"           /* T-368: UiFactionTabCaption */
+#include "team.h"         /* TeamTabNameHeld / TeamShownFactionName: a member's FACTION tab shows the team's name */
+#include "../common/teameffect.h"   /* ShownWordTag / PairListSane: the dialogue's faction words, the bail window's rows */
 #include "worldsync.h"    /* stand1 fold (1d): WorldSyncReannounceAll */
 #include "tags.h"         // tags1: a peer-faction rename re-captions the name labels
 #include "coop_log.h"
@@ -35,6 +38,21 @@
 #include <Windows.h>
 #include <sstream>
 #include <cstring>   /* T-1477 A1: memcpy in the save-record reads */
+
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlLrFaults;   /* [PF] saved raids at */
+static swlogbudget::Gate s_rlPlayerfactionL1288;   /* [PF] a faction line */
+static swlogbudget::Gate s_rlPlayerfactionL1305;   /* [PF] a dialogue word */
+static swlogbudget::Gate s_rlPlayerfactionL1376;   /* [PF] a bail window */
+static swlogbudget::Gate s_rlPlayerfactionL897;   /* [PF] FACTION tab */
+static swlogbudget::Gate s_rlRaidLinesSwapped;   /* [PF] raid line names */
+static swlogbudget::Gate s_rlTabTeamNameLeft;   /* [PF] FACTION tab */
+static swlogbudget::Gate s_rlTabUnread;   /* [PF] FACTION tab */
+static swlogbudget::Gate s_rlWireLegacy;   /* [PF] protocol-67 wire name */
+static swlogbudget::Gate s_rlWireNoSlot;   /* [PF] wire */
+static swlogbudget::Gate s_rlWireSelfSlot;   /* [PF] wire */
 
 namespace {
 const char* const kLegacyWirePrefix = "@player:";   /* stand1: the protocol-67 form - never sent now; a 67 game is refused at HELLO (68) */
@@ -212,6 +230,7 @@ std::string ClashFreeName(const std::string& want, int slot, ::Faction* except)
         const int idx = RegisterStandIn(slot, existing, gd, existing->getName());
         if (idx < 0) return 0;
         coop::TagsCaptionsDirty();   /* tags1 */
+        coop::TeamTabNameDirty();    /* the founder's name as this game shows it may be this faction's now */
         coop::PolicyNotePeerFaction((void*)existing);   /* E36 / decision 40: the REUSE branch reaches a live stand-in too (P028 probe) */
         const int rs = RelationsSetupPod(existing);   // review-p3o M1: the reuse branch needs the relations setup too (idempotent: phase1 re-sets the same fields)
         DebugLog(std::string("[PF] relations setup on the reused peer faction: ") + (rs == 1 ? "phase1 ok" : rs == 0 ? "skipped" : "FAULTED"));
@@ -231,6 +250,7 @@ std::string ClashFreeName(const std::string& want, int slot, ::Faction* except)
     const int rs = RelationsSetupPod(f);
     RegisterStandIn(slot, f, gd, name); ++g_created;
     coop::TagsCaptionsDirty();   /* tags1 */
+    coop::TeamTabNameDirty();    /* the founder's name as this game shows it may be this faction's now */
     coop::PolicyNotePeerFaction((void*)f);   /* E36 / decision 40: PROBE P028 - is the stand-in a player faction? `locked` mode rests on the answer being no */
     ::Faction* mine = LocalPlayerFactionImpl();
     float rel = 0.0f; g_relationRead = (mine != 0) ? ReadRelationPod(mine, f, &rel) : 0; g_relationAtCreate = rel;
@@ -293,6 +313,7 @@ bool RenamePeerOnce(int idx, const std::string& want)
     if (PlausibleObject(s.gd)) coop::GameWorldPtr()->gamedata.renameRecord(s.gd, name);
     s.name = name; ++g_renamed; if (name != want) ++g_clashRenamed;
     coop::TagsCaptionsDirty();   /* the name tags show this faction name */
+    coop::TeamTabNameDirty();    /* a founder's name is a team's shown name: the FACTION tab's box is looked at again */
     DebugLog("[PF] peer faction renamed (slot " + S(s.slot) + ") '" + before + "' -> '" + name + "'"
              + (name != want ? " ('" + want + "' is another faction's name here)" : std::string()) + " (getName now '" + s.f->getName() + "')");
     return true;
@@ -536,7 +557,7 @@ static void LoadRaidStandIns(void* save)
     if (save == 0) return;
     char keys[loadraid::kMaxNames][16]; int faults = 0;
     const int nk = LrEnemyKeysPod(save, keys, loadraid::kMaxNames, &faults);
-    if (faults != 0) { if (++g_lrFaults <= 4) ErrorLog("[PF] saved raids at load: the war manager's save record was unreadable - no stand-in made (as before)"); return; }
+    if (faults != 0) { if (const int sw_qd = (++g_lrFaults, QuietLogDecide(&s_rlLrFaults, "[PF] saved raids at", 0, 0))) RateLogErr(sw_qd, "[PF] saved raids at load: the war manager's save record was unreadable - no stand-in made (as before)"); return; }
     if (nk == 0 || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) return;
     const int me = MySlotForWire();
     const unsigned long mt = coop::StoreMainThreadId();
@@ -660,7 +681,10 @@ std::string FactionKey(::Faction* f, bool* isCode)
     return factionkey::KeyOf(npc, sidS, name);
 }
 
-::Faction* FindFactionByKey(const std::string& key)
+/* quiet (T-1008 fold, LOW-2): the same lookup with no counter raised and no line written - a read-only question
+   (WireFactionStandIn) does not spend the keyById / keyByName / keyByRecord / keyMissed counts or their 20 lines */
+static std::map<std::string, std::string> g_pfKeyLastLine;   /* T-1546 g: faction key -> its last [PF] faction key line (a line only when it changed). MAIN THREAD */
+static ::Faction* FindFactionByKeyImpl(const std::string& key, bool quiet)
 {
     if (key.empty() || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) return 0;
     if (factionkey::TryAsSid(key))
@@ -669,12 +693,17 @@ std::string FactionKey(::Faction* f, bool* isCode)
         const bool found = PlausibleObject(f);
         if (factionkey::TakeIdMatch(found, found && AnyPlayersFaction(f)))
         {
-            if (++g_keyById <= 20) DebugLog("[PF] faction key '" + key + "' found by its stringID: '" + f->getName() + "' on this game (logged 20x)");
+            if (quiet) return f;
+            ++g_keyById;
+            static swlogbudget::Gate s_qKeyById;   /* each faction key's lines: about 5 a minute */
+            const std::string t = "[PF] faction key '" + key + "' found by its stringID: '" + f->getName() + "' on this game";
+            if (swlogbudget::TextChanged(&g_pfKeyLastLine, key, t))
+                SW_RATELOG(s_qKeyById, "[PF] faction key found by its stringID", swlogbudget::KeyOf(key.c_str()), key.c_str(), t);
             return f;
         }
     }
     ::Faction* f = coop::GameWorldPtr()->factionDirectory->findFactionByName(key);
-    if (PlausibleObject(f)) { ++g_keyByName; return f; }
+    if (PlausibleObject(f)) { if (!quiet) ++g_keyByName; return f; }
     ::GameData* gd = coop::GameWorldPtr()->gamedata.findRecordByName(key, FACTION);
     if (PlausibleObject(gd) && factionkey::SidUsable(gd->stringID))
     {
@@ -682,13 +711,26 @@ std::string FactionKey(::Faction* f, bool* isCode)
         const bool found = PlausibleObject(r);
         if (factionkey::TakeIdMatch(found, found && AnyPlayersFaction(r)))
         {
-            if (++g_keyByRecord <= 20) DebugLog("[PF] faction key '" + key + "' found by its record's name: '" + gd->stringID + "' '" + r->getName() + "' on this game (logged 20x)");
+            if (quiet) return r;
+            ++g_keyByRecord;
+            static swlogbudget::Gate s_qKeyByRecord;   /* each faction key's lines: about 5 a minute */
+            const std::string t = "[PF] faction key '" + key + "' found by its record's name: '" + gd->stringID + "' '" + r->getName() + "' on this game";
+            if (swlogbudget::TextChanged(&g_pfKeyLastLine, key, t))
+                SW_RATELOG(s_qKeyByRecord, "[PF] faction key found by its record's name", swlogbudget::KeyOf(key.c_str()), key.c_str(), t);
             return r;
         }
     }
-    if (++g_keyMissed <= 20) DebugLog("[PF] faction key '" + key + "' names no faction on this game, by stringID, by name or by record name (logged 20x)");
+    if (!quiet)
+    {
+        ++g_keyMissed;
+        static swlogbudget::Gate s_qKeyMissed;   /* each faction key's lines: about 5 a minute */
+        const std::string t = "[PF] faction key '" + key + "' names no faction on this game, by stringID, by name or by record name";
+        if (swlogbudget::TextChanged(&g_pfKeyLastLine, key, t))
+            SW_RATELOG(s_qKeyMissed, "[PF] faction key names no faction", swlogbudget::KeyOf(key.c_str()), key.c_str(), t);
+    }
     return 0;
 }
+::Faction* FindFactionByKey(const std::string& key) { return FindFactionByKeyImpl(key, false); }
 
 std::string RekeyFactionKey(const std::string& key)
 {
@@ -696,7 +738,12 @@ std::string RekeyFactionKey(const std::string& key)
     bool code = false;
     const std::string sid = (PlausibleObject(f) && !AnyPlayersFaction(f)) ? FactionKey(f, &code) : std::string();
     if (!factionkey::Rekey(code, key, sid)) return key;
-    if (++g_keyRekeyed <= 20) DebugLog("[PF] world-store faction '" + key + "' re-keyed to its game-data code '" + sid + "' (logged 20x)");
+    ++g_keyRekeyed;
+    static swlogbudget::Gate s_qKeyRekeyed;   /* each faction key's lines: about 5 a minute */
+    static std::map<std::string, std::string> s_rekeyLastLine;   /* T-1546 g: faction key -> its last re-keyed line (a line only when it changed) */
+    const std::string t = "[PF] world-store faction '" + key + "' re-keyed to its game-data code '" + sid + "'";
+    if (swlogbudget::TextChanged(&s_rekeyLastLine, key, t))
+        SW_RATELOG(s_qKeyRekeyed, "[PF] world-store faction re-keyed", swlogbudget::KeyOf(key.c_str()), key.c_str(), t);
     return sid;
 }
 
@@ -705,15 +752,20 @@ std::string WireFactionName(::Faction* f, bool sending)
     if (!Plaus(f)) return std::string();
     if (IsPlayerPod(f) == 1) { ++g_wireSent; return coopslot::SlotWire(MySlotForWire(), f->getName()); }   /* stand1: "@slot:<my slot>:<name>" ("@slot:?:<name>" before I have one) */
     const std::string key = FactionKey(f);
-    if (sending && factionkey::TryAsSid(key) && !AnyPlayersFaction(f) && key != f->getName() && ++g_keySidSent <= 20)
-        DebugLog("[PF] SPAWN faction '" + f->getName() + "' travels as its stringID '" + key + "' (logged 20x)");
+    if (sending && factionkey::TryAsSid(key) && !AnyPlayersFaction(f) && key != f->getName())
+    {
+        ++g_keySidSent;
+        static swlogbudget::Gate s_qKeySidSent;   /* each faction key's lines: about 5 a minute */
+        SW_RATELOG(s_qKeySidSent, "[PF] SPAWN faction travels as its stringID", swlogbudget::KeyOf(key.c_str()), key.c_str(),
+                   "[PF] SPAWN faction '" + f->getName() + "' travels as its stringID '" + key + "'");
+    }
     return key;
 }
 
 ::Faction* ResolveWireFaction(const std::string& wire)
 {
     if (wire.empty() || !Plaus(coop::GameWorldPtr()) || !Plaus(coop::GameWorldPtr()->factionDirectory)) { if (!wire.empty()) ++g_mgrMissing; return 0; }
-    if (wire.compare(0, 8, kLegacyWirePrefix) == 0) { if (++g_wireLegacy <= 3) ErrorLog("[PF] protocol-67 wire name '" + wire + "' - not resolved (a 67 game is refused at HELLO; logged 3x)"); return 0; }
+    if (wire.compare(0, 8, kLegacyWirePrefix) == 0) { if (const int sw_qd = (++g_wireLegacy, QuietLogDecide(&s_rlWireLegacy, "[PF] protocol-67 wire name", 0, 0))) RateLogErr(sw_qd, "[PF] protocol-67 wire name '" + wire + "' - not resolved (a 67 game is refused at HELLO; logged 3x)"); return 0; }
     int slot = -1; std::string name;
     if (!coopslot::ParseSlotWire(wire, &slot, &name, 0))
     {
@@ -725,12 +777,36 @@ std::string WireFactionName(::Faction* f, bool sending)
     if (slot < 0)   /* the sender had no slot yet: the only game it can be is the one on this link */
     {
         ++g_wireNoSlot; slot = (g_wireRelayedSlot >= 0) ? g_wireRelayedSlot : g_linkPeerSlot;   /* M5a fold 1: a relayed sender is the notebook's stamp, not the session peer */
-        if (slot < 0) { if (g_wireNoSlot <= 3) ErrorLog("[PF] wire '" + wire + "' carries no slot and the link peer's slot is not known yet - not resolved (logged 3x)"); return 0; }
+        if (slot < 0) { if (const int sw_qd = QuietLogDecide(&s_rlWireNoSlot, "[PF] wire", 0, 0)) RateLogErr(sw_qd, "[PF] wire '" + wire + "' carries no slot and the link peer's slot is not known yet - not resolved (logged 3x)"); return 0; }
     }
-    if (slot == MySlotForWire()) { if (++g_wireSelfSlot <= 3) ErrorLog("[PF] wire '" + wire + "' names MY OWN slot " + S(slot) + " - refused: two games on one notebook slot? (logged 3x)"); return 0; }
+    if (slot == MySlotForWire()) { if (const int sw_qd = (++g_wireSelfSlot, QuietLogDecide(&s_rlWireSelfSlot, "[PF] wire", 0, 0))) RateLogErr(sw_qd, "[PF] wire '" + wire + "' names MY OWN slot " + S(slot) + " - refused: two games on one notebook slot? (logged 3x)"); return 0; }
     /* M5b (carried leftover): a name no longer moves LinkPeerSlot - a third player's name on the session road (or a relayed one)
        would re-key the session peer's claims; only the peer's own PEER_SLOT sets it (net/session.cpp OnPeerSlot) */   /* M5a fold 1: only the session road names the session peer - a relayed name is another player's */
     return ResolveStandIn(slot, name);
+}
+
+/* T-1008 (owner 1971 road b): is a copy SPAWNed under the wire faction name `wire` made in a stand-in faction - the creation road's own
+   choice (spawn.cpp CreateAt: the named faction is ResolveWireFaction(wire); none named, the reference character's, this game's own),
+   read without creating anything and without counting or logging: a slot wire is that player's stand-in (ResolveStandIn) when
+   ResolveWireFaction would name one - a slot known (the relayed sender's or the link peer's when the wire has none), not mine, and room
+   in the stand-in table; any other name is the faction the quiet key lookup finds, a stand-in when the table or its record id says so
+   (the table is empty just after a world load); no name, no world, a protocol-67 name or an unresolved name: 0 - every road where
+   ResolveWireFaction finds no faction answers 0 (cooplo::WireStandInDecide; T-1008 fold LOW-1 / LOW-2). MAIN THREAD. */
+int WireFactionStandIn(const std::string& wire)
+{
+    const int worldUp = (Plaus(coop::GameWorldPtr()) && Plaus(coop::GameWorldPtr()->factionDirectory)) ? 1 : 0;
+    const int legacy = wire.compare(0, 8, kLegacyWirePrefix) == 0 ? 1 : 0;
+    int slot = -1; std::string name;
+    const int slotWire = (worldUp && !legacy && !wire.empty() && coopslot::ParseSlotWire(wire, &slot, &name, 0)) ? 1 : 0;
+    if (slotWire && slot < 0) slot = (g_wireRelayedSlot >= 0) ? g_wireRelayedSlot : g_linkPeerSlot;   /* ResolveWireFaction's no-slot fill */
+    const int room = (slotWire && slot >= 0 && (FindStandIn(slot) >= 0 || FreeStandIn() >= 0)) ? 1 : 0;
+    int keyStandIn = 0;
+    if (worldUp && !legacy && !wire.empty() && !slotWire)
+    {
+        ::Faction* f = FindFactionByKeyImpl(wire, true);
+        if (PlausibleObject(f)) keyStandIn = cooplo::KeepCheckStandIn(IsStandInFaction(f) ? 1 : 0, StandInRecordSlot(f));
+    }
+    return cooplo::WireStandInDecide(wire.empty() ? 0 : 1, worldUp, legacy, slotWire, slot, MySlotForWire(), room, keyStandIn);
 }
 
 /* the 'peerfaction <name>' verb (T159): a stand-in without a peer - the link peer's slot, else the first slot that is not mine */
@@ -794,7 +870,7 @@ typedef void* (*GuiMessageBoxFn)(void* gui, const std::string* title, const std:
 FactionNameEditedFn orig_factionNameEdited = 0;
 FindFactionByNameFn orig_findFactionByName = 0;
 DWORD g_tabThread = 0;   /* the thread inside the FACTION tab's handler; 0 = none */
-long long g_tabCalls = 0, g_tabRefused = 0;
+long long g_tabCalls = 0, g_tabRefused = 0, g_tabTeamNameLeft = 0, g_tabUnread = 0;
 std::string g_tabRefusedName;
 ::Faction* detour_findFactionByName(void* directory, const std::string* name)
 {
@@ -814,9 +890,57 @@ struct TabThreadScope
     TabThreadScope() : outer(g_tabThread) { g_tabThread = ::GetCurrentThreadId(); }
     ~TabThreadScope() { g_tabThread = outer; }
 };
+/* the FACTION screen's name box as the screen holds it: screen+0x48, where the builder fills it and the tab's handler reads its text
+   (decomp_493550, decomp_491940) */
+static void* FactionScreenBoxPod(void* screen)
+{
+    __try { return *(void* const*)((const char*)screen + 0x48); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 void detour_factionNameEdited(void* screen, void* edit)
 {
     ++g_tabCalls;
+    /* the box the engine's handler reads its text from: this call proves its screen alive, so the box is read and written here
+       directly (and kept again for the FACTION tab's keeper) - the decision needs no kept box and no search */
+    void* box = Plaus(screen) ? FactionScreenBoxPod(screen) : 0;
+    if (!Plaus(box)) box = 0;
+    if (box != 0 && coop::UiFactionTabBoxMade(box)) coop::TeamTabNameDirty();   /* a box not kept before: the keeper looks again */
+    std::string teamShown;
+    if (coop::TeamTabNameHeld(&teamShown))
+    {   /* a member: the box shows the team's name, which the engine's handler would take for a rename and refuse as another faction's
+           name (or rename this game's own faction, which no player would see). The team's name is the founder's to change: the edit is
+           not handed on and the box shows the team's name again, as the engine itself puts a refused name back. */
+        const long long held = coop::TeamTabHeldEdit();
+        bool kept = box != 0;
+        const bool put = box != 0 ? coop::UiEditBoxSetText(box, teamShown) : coop::UiFactionTabCaption(teamShown, &kept);
+        coop::TeamTabBoxWrote(teamShown, put, kept);   /* the team name this game wrote: a later leave puts the own name back over it */
+        coop::TeamTabNameDirty();
+        if (const int sw_qd = QuietLogDecide(&s_rlPlayerfactionL897, "[PF] FACTION tab", 0, 0)) RateLogOut(sw_qd, "[PF] FACTION tab: an edit while a team member - not handed to the engine's rename; the box shows the team's name '" + teamShown
+                                 + "' again" + (put ? std::string() : std::string(" at the next look")) + " (heldEdits=" + S(held) + ")");
+        return;
+    }
+    std::string boxNow, ownBack;
+    const int read = box != 0 ? coop::UiEditBoxText(box, &boxNow) : coop::UiFactionTabCaptionNow(&boxNow);
+    const int act = coop::TeamTabEditAction(read, boxNow, &ownBack);
+    if (act == coop::kTeamTabUnread)
+    {   /* the box cannot be read and may still show the team name this game wrote: not handed to the engine's rename (the keeper looks again) */
+        ++g_tabUnread;
+        coop::TeamTabNameDirty();
+        if (const int sw_qd = QuietLogDecide(&s_rlTabUnread, "[PF] FACTION tab", 0, 0)) RateLogOut(sw_qd, "[PF] FACTION tab: the box could not be read and may still show the team's name - not handed to the engine's rename (tabUnread=" + S(g_tabUnread) + ")");
+        return;
+    }
+    if (act == coop::kTeamTabTeamNameLeft)
+    {   /* no longer a member (a leave, a lost link, a cleared table) and the box still shows the team name this game wrote there: the
+           engine's rename would refuse it as another faction's name or write the founder's name into this faction's real name fields.
+           The own name is put back and the engine's rename is not run. */
+        ++g_tabTeamNameLeft;
+        bool kept = box != 0;
+        const bool put = !ownBack.empty() && (box != 0 ? coop::UiEditBoxSetText(box, ownBack) : coop::UiFactionTabCaption(ownBack, &kept));
+        coop::TeamTabBoxWrote(ownBack, put, kept);   /* only now is no team name of this game's in the box (written into the screen's own box) */
+        if (const int sw_qd = QuietLogDecide(&s_rlTabTeamNameLeft, "[PF] FACTION tab", 0, 0)) RateLogOut(sw_qd, "[PF] FACTION tab: the box still showed the team name '" + boxNow + "' this game wrote and the player is not a member now - not handed to the engine's rename; the own name '"
+                                             + ownBack + "' is back" + (put ? std::string() : std::string(" at the next look")) + " (teamNameLeft=" + S(g_tabTeamNameLeft) + ")");
+        return;
+    }
     const long long refusedBefore = g_tabRefused;
     {
         TabThreadScope inHandler;
@@ -865,6 +989,7 @@ bool MoveStandInAside(const std::string& name)
     if (idx >= 0) g_si[idx].name = aside;
     ++g_worldFacStandInMoved;
     coop::TagsCaptionsDirty();
+    coop::TeamTabNameDirty();   /* a stand-in renamed: a team's shown name may follow */
     DebugLog("[PF] stand-in record '" + sid + "' carried '" + name + "', the name the world gave my faction - it is '" + aside + "' now"
              + (PlausibleObject(f) ? " (its faction " + S((const void*)f) + " too)" : std::string(" (no live faction for it)")));
     return !NameTaken(name, 0);
@@ -907,7 +1032,14 @@ void ApplyWorldFactionName(::Faction* mine)
     g_lastSeenName = mine->getName();
     if (g_facLoadPending) g_facLoadName = g_lastSeenName;   /* the world's row has this name now: a load report still owed names it */
     g_facRenamePending = false;
-    coop::UiFactionTabCaption(a.name);   /* the FACTION tab's name box shows the name the faction has now */
+    /* the FACTION tab's name box shows the name the faction has now - the team's while a member, kept as the team name written */
+    {
+        const std::string shownNow = coop::TeamShownFactionName(coop::StoreMySlot(), a.name);
+        bool kept = false;
+        const bool put = coop::UiFactionTabCaption(shownNow, &kept);
+        coop::TeamTabBoxWrote(shownNow, put, kept);
+    }
+    coop::TeamTabNameDirty();
     ++g_worldFacApplied;
     coop::StoreProfileFactionSeen(a.num, a.name);   /* applied: the world stops sending this answer again */
     DebugLog("[PF] my player faction renamed by the world '" + before + "' -> '" + a.name + "' (" + coopprof::FactionVerdictName(a.verdict) + "; getName now '" + mine->getName() + "')");
@@ -1009,6 +1141,7 @@ void PlayerFactionTick()
     AskClashNamesAgain();   /* the name my faction left may be the one a stand-in is waiting for */
     RelationsSendSnapshot();
     coop::TagsCaptionsDirty();   /* T-546: line 2 of a team this player founded is this faction's name */
+    coop::TeamTabNameDirty();    /* the own name changed: the FACTION tab's box is looked at again */
     g_facRenamePending = true;   /* names2a: the lobby's faction column follows the rename; T-368: the world judges it (kind 5), after a load report still owed */
     FactionNameReportsFlush(now);
 }
@@ -1021,9 +1154,336 @@ void PlayerFactionWorldAnswer(int verdict, unsigned num, const std::string& aske
 /* T-368: a new pick or a leave - an answer not applied yet belongs to the profile left (the world sends it again at that profile's next
    admission). A world teardown keeps it: the pick's next world applies it when its faction still carries the name judged. */
 void PlayerFactionWorldAnswerForget() { g_worldFac = WorldFacAnswer(); }
-/* T-368: the FACTION tab's handler and the lookup it asks, hooked once at start (coop.cpp). */
+/* THE SHOWN FACTION NAME's engine hooks (optional rows, feature teamshown; a missing row turns off only its part):
+   - the FACTION screen's builder (1.0.65 0x493550): it fills the name box (screen+0x48) once from the faction's name
+     (decomp_493550:186-194); after it the box is kept for the FACTION tab's keeper (ui.cpp) and looked at again (team.cpp).
+   - the raid-ended / raid-defeated routines (0x9CAD50 / 0x9CB050): they format "{1} against {2} has ended" (and "has been defeated",
+     "was defeated on their way to {2}", "to {2} has failed") with {2} the target faction's name - this game's own faction by default.
+     Each argument is added to the text format by its add-argument routine (1.0.65 0xB0550: (format, const std::string* arg), returns
+     the format); it stores only the POINTER in the format's slot (format+0xC8 + 16*n, count at +0x148, more in the vector at +0x150),
+     and the string is read when the line is rendered in the game's language (0xA9730) and posted. While one of the routines runs on
+     the main thread, an argument that is a player faction's name is handed on as its shown name (team.cpp's TeamShownRaidArg), from
+     a file-level string that lives until the next raid routine starts - after the format that points at it is rendered and freed.
+     The game's own string is never written. Every other use of the add-argument routine passes straight through. */
+static unsigned long long kPfFactionScreenSetupRva = 0; static coop::AddrReg kPfFactionScreenSetupRva_reg("FactionScreen_setup", &kPfFactionScreenSetupRva);   /* Steam_1.0.65 0x493550, Steam_1.0.68 0x493FE0; optional:teamshown */
+static unsigned long long kPfRaidEndedRva = 0; static coop::AddrReg kPfRaidEndedRva_reg("RaidEndedNotice", &kPfRaidEndedRva);   /* Steam_1.0.65 0x9CAD50, Steam_1.0.68 0x9CBC20; optional:teamshown */
+static unsigned long long kPfRaidDefeatedRva = 0; static coop::AddrReg kPfRaidDefeatedRva_reg("RaidDefeatedNotice", &kPfRaidDefeatedRva);   /* Steam_1.0.65 0x9CB050, Steam_1.0.68 0x9CBF20; optional:teamshown */
+static unsigned long long kPfFormatArgRva = 0; static coop::AddrReg kPfFormatArgRva_reg("LocaleFormat_addArg", &kPfFormatArgRva);   /* Steam_1.0.65 0x0B0550, Steam_1.0.68 0x0B0590; optional:teamshown */
+typedef long long (*FactionScreenSetupFn)(void* screen, void* layout);
+typedef void (*RaidNoticeFn)(void* campaign);
+typedef void* (*FormatArgFn)(void* format, const std::string* arg);
+static FactionScreenSetupFn orig_factionScreenSetup = 0;
+static RaidNoticeFn orig_raidEnded = 0, orig_raidDefeated = 0;
+static FormatArgFn orig_formatArg = 0;
+static DWORD g_raidLineThread = 0;   /* the thread inside a raid-ended / raid-defeated routine; 0 = none */
+static const int kRaidArgKeep = 8;   /* shown names one raid routine can hand on; past it an argument passes through */
+static std::string g_raidArgShown[kRaidArgKeep];   /* a format keeps a pointer to its argument until it is rendered: these outlive it */
+static int g_raidArgUsed = 0;   /* g_raidArgShown entries in use by the raid routine running; 0 again when an outermost one starts */
+static long long g_facScreenBuilt = 0, g_raidLinesSwapped = 0;
+static long long detour_factionScreenSetup(void* screen, void* layout)
+{
+    const long long r = orig_factionScreenSetup(screen, layout);
+    ++g_facScreenBuilt;
+    coop::UiFactionTabBoxMade(Plaus(screen) ? FactionScreenBoxPod(screen) : 0);
+    coop::TeamTabBoxBuilt();   /* the box holds the faction's own name again: no team name of this game's is in it */
+    return r;
+}
+/* g_raidLineThread names this thread for exactly the routine's span: the __finally puts the outer value back however the routine
+   ends, a hardware fault or a C++ exception passing through included (no C++ object in this function: C2712) */
+static void RaidLineCall(RaidNoticeFn fn, void* campaign)
+{
+    const DWORD outer = g_raidLineThread;
+    if (outer == 0) g_raidArgUsed = 0;   /* no raid format is alive between routines: the kept names can be used again */
+    g_raidLineThread = ::GetCurrentThreadId();
+    __try { fn(campaign); }
+    __finally { g_raidLineThread = outer; }
+}
+static void detour_raidEnded(void* campaign) { RaidLineCall(orig_raidEnded, campaign); }
+static void detour_raidDefeated(void* campaign) { RaidLineCall(orig_raidDefeated, campaign); }
+static void* detour_formatArg(void* format, const std::string* arg)
+{
+    const DWORD me = ::GetCurrentThreadId();
+    if (g_raidLineThread == 0 || g_raidLineThread != me || me != coop::StoreMainThreadId() || arg == 0 || g_raidArgUsed >= kRaidArgKeep) return orig_formatArg(format, arg);
+    std::string shown;
+    if (!coop::TeamShownRaidArg(*arg, &shown, true)) return orig_formatArg(format, arg);
+    std::string& kept = g_raidArgShown[g_raidArgUsed++];
+    kept = shown;
+    ++g_raidLinesSwapped;
+    if (const int sw_qd = QuietLogDecide(&s_rlRaidLinesSwapped, "[PF] raid line names", 0, 0)) RateLogOut(sw_qd, "[PF] raid line names the team's faction name: '" + *arg + "' -> '" + kept + "' (raidLinesSwapped=" + S(g_raidLinesSwapped) + ")");
+    return orig_formatArg(format, &kept);
+}
+/* THE SHOWN FACTION NAME in the engine's own displays (optional rows, feature teamshown; a missing row turns off only its display).
+   Each of these displays reads a faction's name (Faction+0x1A8) itself, so a member's faction - this game's own, or the stand-in of
+   another player's - would show the member's own name. It is shown as the team's: team.cpp's TeamShownNameAnyThread, the raid
+   lines' (own, shown) names copied at every TeamTick. The game's faction name is never written.
+   - the character panel's builder (1.0.65 0x5D37D0: the character, the panel, a mode - three register arguments): for a character
+     outside this game's player faction it adds a line = a colour prefix + [character+0x10]+0x1A8, joined by the string join below
+     (0x5D3FD2-0x5D400E).
+   - the town hover (0x921F90) and its tooltip variant (0x922B00), two arguments each: the 'Faction:' line's text = a colour prefix +
+     town->getFaction()+0x1A8, the same join.
+   - the string join (0xF4A60: out = a + b; both operands are COPIED into out, which the caller owns; 135 callers): while one of the
+     three builders runs on the main thread, a second operand that is a player faction's whole name is handed on as its shown name,
+     a string of the detour's own that lives through the call. Outside a builder: one global read, then the engine's call.
+   - the dialogue's word swap (0x679AA0: this, out, the tag, the listener, two more; it makes out and returns it): /TARGETFACTION/ =
+     a copy of the listener's faction's name, /PLAYERFACTION/ = a copy of this game's own. After it returns, for those two tags only,
+     out (the caller's new string) is given the shown name. The dialogue may run off the main thread: only the copied names are asked.
+   - the prisoner-bailout window's constructor (0x6AC080): one row per prisoner (rows at +0x20, count at +0x28, 0x68 apart), each with
+     a list of label / value pairs at row+0x28 (begin, end, capacity; pairs 0x60 apart, the label's text at +0x08, the value's at +0x30).
+     The constructor adds six pairs to that list in each of five passes (decomp_6ac080:210-805), 'Faction:' first in each pass, its
+     value a copy of the prisoner's faction's name. The label is the game's text for "Faction:" in the game's language, so a 'Faction:'
+     pair is one whose label equals the list's FIRST pair's label. The constructor fills the rows last, so after it returns such a
+     value equal to a player faction's whole name is given the shown name (the window's own string). */
+static unsigned long long kPfCharPanelRva = 0; static coop::AddrReg kPfCharPanelRva_reg("CharacterPanel_build", &kPfCharPanelRva);   /* Steam_1.0.65 0x5D37D0, Steam_1.0.68 0x5D4260; optional:teamshown */
+static unsigned long long kPfTownHoverRva = 0; static coop::AddrReg kPfTownHoverRva_reg("TownHover_build", &kPfTownHoverRva);   /* Steam_1.0.65 0x921F90, Steam_1.0.68 0x922E60; optional:teamshown */
+static unsigned long long kPfTownTipRva = 0; static coop::AddrReg kPfTownTipRva_reg("TownHover_tooltip", &kPfTownTipRva);   /* Steam_1.0.65 0x922B00, Steam_1.0.68 0x9239D0; optional:teamshown */
+static unsigned long long kPfStrConcatRva = 0; static coop::AddrReg kPfStrConcatRva_reg("String_concat", &kPfStrConcatRva);   /* Steam_1.0.65 0x0F4A60, Steam_1.0.68 0x0F4AA0; optional:teamshown */
+static unsigned long long kPfWordSwapRva = 0; static coop::AddrReg kPfWordSwapRva_reg("Dialogue_wordSwap", &kPfWordSwapRva);   /* Steam_1.0.65 0x679AA0, Steam_1.0.68 0x67A530; optional:teamshown */
+static unsigned long long kPfBailCtorRva = 0; static coop::AddrReg kPfBailCtorRva_reg("PrisonerBailout_ctor", &kPfBailCtorRva);   /* Steam_1.0.65 0x6AC080, Steam_1.0.68 0x6AB890; optional:teamshown */
+typedef long long (*ShownBuilderFn)(void* a, void* b, void* c, void* d);
+typedef void* (*StrConcatFn)(void* out, const std::string* a, const std::string* b, void* d);
+typedef void* (*WordSwapFn)(void* dlg, std::string* out, const std::string* tag, void* target, void* e, void* f);
+typedef void* (*BailCtorFn)(void* self, void* a, void* b, void* prisoners);
+static ShownBuilderFn orig_charPanel = 0, orig_townHover = 0, orig_townTip = 0;
+static StrConcatFn orig_strConcat = 0;
+static WordSwapFn orig_wordSwap = 0;
+static BailCtorFn orig_bailCtor = 0;
+static DWORD g_shownBuilderThread = 0;   /* the main thread while a builder of a shown display runs; 0 = none */
+static volatile LONGLONG g_shownBuilds[3] = { 0, 0, 0 };   /* builder runs on the main thread: the character panel, the town hover, its tooltip */
+static volatile LONGLONG g_shownBuildOffMain = 0, g_shownJoins = 0, g_shownWords = 0, g_shownWordsOffMain = 0, g_shownBailValues = 0, g_shownBailUnread = 0;
+static const int kBailValuesCap = 64;   /* 'Faction:' values looked at in one bail window; past it a row keeps the engine's text */
+static const int kBailPairsMax = 64;    /* pairs one row's list may hold to be read (the constructor adds 30) */
+static const int kBailTextMax = 128;    /* a longer value text is no faction name here: it keeps the engine's text */
+struct BailValue { std::string* at; unsigned long long len; char text[kBailTextMax]; };   /* a value's place and a copy of its text */
+/* g_shownBuilderThread names the main thread for exactly the builder's span: the __finally puts the outer value back however the
+   builder ends. Off the main thread the builder runs as the engine's (counted). No C++ object in this function (C2712). */
+static long long ShownBuilderCall(ShownBuilderFn fn, int which, void* a, void* b, void* c, void* d)
+{
+    const DWORD me = ::GetCurrentThreadId();
+    if (me != coop::StoreMainThreadId()) { ::InterlockedIncrement64(&g_shownBuildOffMain); return fn(a, b, c, d); }
+    ::InterlockedIncrement64(&g_shownBuilds[which]);
+    const DWORD outer = g_shownBuilderThread;
+    long long r = 0;
+    g_shownBuilderThread = me;
+    __try { r = fn(a, b, c, d); }
+    __finally { g_shownBuilderThread = outer; }
+    return r;
+}
+/* T-1501 part 2 TEST-ONLY panelshow (command_channel.cpp, DEV build; src/common/panelcap.h): the character whose panel builds are
+   watched (0 = none), the build running for it now (0 = none), its faction's own name read at the arm, the faction line seen, its
+   builds counted. Main thread only: armed and ended there, and the join's capture runs only inside a builder's scope there. */
+static void* g_panelCapChar = 0;
+static void* g_panelCapIn = 0;
+static std::string g_panelCapFaction;
+static panelcap::Seen g_panelCapSeen;
+static long long g_panelCapBuilds = 0;
+/* a join inside a build for the watched character, as the engine made it: the faction line kept (panelcap::NoteJoin) with the text
+   the join hands on - the same lookup StrConcatShown makes right after */
+static void PanelCapNote(const std::string& operand)
+{
+    std::string shown;
+    const bool handed = coop::TeamShownNameAnyThread(operand, &shown);
+    panelcap::NoteJoin(&g_panelCapSeen, operand, g_panelCapFaction, handed, shown);
+}
+/* a panel build while a character is watched: a build for THAT character on the main thread is marked as its for exactly its span;
+   every build runs inside the scope above as before. No C++ object (C2712). */
+static long long PanelCapBuild(void* a, void* b, void* c, void* d)
+{
+    if (a != g_panelCapChar || ::GetCurrentThreadId() != coop::StoreMainThreadId()) return ShownBuilderCall(orig_charPanel, 0, a, b, c, d);
+    ++g_panelCapBuilds;
+    void* const outer = g_panelCapIn;
+    long long r = 0;
+    g_panelCapIn = a;
+    __try { r = ShownBuilderCall(orig_charPanel, 0, a, b, c, d); }
+    __finally { g_panelCapIn = outer; }
+    return r;
+}
+static long long detour_charPanel(void* a, void* b, void* c, void* d) { return g_panelCapChar == 0 ? ShownBuilderCall(orig_charPanel, 0, a, b, c, d) : PanelCapBuild(a, b, c, d); }
+static long long detour_townHover(void* a, void* b, void* c, void* d) { return ShownBuilderCall(orig_townHover, 1, a, b, c, d); }
+static long long detour_townTip(void* a, void* b, void* c, void* d) { return ShownBuilderCall(orig_townTip, 2, a, b, c, d); }
+static __declspec(noinline) void* StrConcatShown(void* out, const std::string* a, const std::string* b, void* d)
+{
+    std::string shown;
+    if (g_panelCapIn != 0 && b != 0) PanelCapNote(*b);   /* TEST-ONLY panelshow: a join of the watched character's panel build, as the engine made it */
+    if (b == 0 || !coop::TeamShownNameAnyThread(*b, &shown)) return orig_strConcat(out, a, b, d);
+    const long long n = ::InterlockedIncrement64(&g_shownJoins);
+    if (const int sw_qd = QuietLogDecide(&s_rlPlayerfactionL1288, "[PF] a faction line", 0, 0)) RateLogOut(sw_qd, "[PF] a faction line names the team's faction name: '" + *b + "' -> '" + shown + "' (joins=" + S(n) + ")");
+    return orig_strConcat(out, a, &shown, d);
+}
+static void* detour_strConcat(void* out, const std::string* a, const std::string* b, void* d)
+{
+    if (g_shownBuilderThread == 0 || g_shownBuilderThread != ::GetCurrentThreadId()) return orig_strConcat(out, a, b, d);
+    return StrConcatShown(out, a, b, d);
+}
+static void WordSwapShown(std::string* out, const std::string* tag)
+{
+    if (out == 0 || tag == 0 || !swteam::ShownWordTag(*tag)) return;
+    std::string shown;
+    if (!coop::TeamShownNameAnyThread(*out, &shown)) return;
+    const std::string was = *out;
+    *out = shown;   /* the caller's own new string; the plugin and the game share one C runtime heap (v100 /MD) */
+    const long long n = ::InterlockedIncrement64(&g_shownWords);
+    if (::GetCurrentThreadId() != coop::StoreMainThreadId()) ::InterlockedIncrement64(&g_shownWordsOffMain);
+    else if (const int sw_qd = QuietLogDecide(&s_rlPlayerfactionL1305, "[PF] a dialogue word", 0, 0)) RateLogOut(sw_qd, "[PF] a dialogue word names the team's faction name: /" + *tag + "/ '" + was + "' -> '" + shown + "' (words=" + S(n) + ")");
+}
+static void* detour_wordSwap(void* dlg, std::string* out, const std::string* tag, void* target, void* e, void* f)
+{
+    void* r = orig_wordSwap(dlg, out, tag, target, e, f);
+    if (coop::TeamShownAnyDisplay()) WordSwapShown(out, tag);
+    return r;
+}
+/* one engine string's text (the game's std::string: a 16-byte inline buffer or a pointer to the text, length +0x10, capacity
+   +0x18); false = not readable as one. Called only inside BailValuesPod's guard. */
+static bool BailTextPod(const char* str, const char** text, unsigned long long* len)
+{
+    const unsigned long long size = *(const unsigned long long*)(str + 0x10), room = *(const unsigned long long*)(str + 0x18);
+    if (room < 15 || size > room) return false;
+    *text = room >= 16 ? *(const char* const*)str : str;
+    *len = size;
+    return true;
+}
+/* the 'Faction:' values of the bail window's rows (layout above), each text copied inside the guard; -1 = not readable as that
+   layout. No C++ object (C2712). */
+static int BailValuesPod(void* self, BailValue* vals, int cap)
+{
+    __try
+    {
+        const char* rows = *(const char* const*)((const char*)self + 0x20);
+        const unsigned long long n = *(const unsigned long long*)((const char*)self + 0x28);
+        if (n == 0) return 0;
+        if (rows == 0 || n > 32) return -1;
+        int k = 0;
+        for (unsigned long long i = 0; i < n; ++i)
+        {
+            const char* row = rows + i * 0x68;
+            const unsigned long long first = *(const unsigned long long*)(row + 0x28), last = *(const unsigned long long*)(row + 0x30);
+            if (!swteam::PairListSane(first, last, 0x60, kBailPairsMax)) return -1;
+            if (first == last) continue;
+            const char* label0 = 0; unsigned long long len0 = 0;
+            if (!BailTextPod((const char*)(first + 0x08), &label0, &len0)) return -1;
+            for (unsigned long long q = first; q < last && k < cap; q += 0x60)
+            {
+                const char* label = 0; const char* text = 0; unsigned long long llen = 0, vlen = 0;
+                if (!BailTextPod((const char*)(q + 0x08), &label, &llen) || !BailTextPod((const char*)(q + 0x30), &text, &vlen)) return -1;
+                if (llen != len0 || std::memcmp(label, label0, (size_t)len0) != 0) continue;   /* not a 'Faction:' pair */
+                if (vlen == 0 || vlen > (unsigned long long)kBailTextMax) continue;
+                vals[k].at = (std::string*)(q + 0x30);
+                vals[k].len = vlen;
+                std::memcpy(vals[k].text, text, (size_t)vlen);
+                ++k;
+            }
+        }
+        return k;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static void BailRowsShown(void* self)
+{
+    BailValue vals[kBailValuesCap];
+    const int k = self != 0 ? BailValuesPod(self, vals, kBailValuesCap) : -1;
+    const bool onMain = ::GetCurrentThreadId() == coop::StoreMainThreadId();
+    if (k < 0)
+    {
+        if (::InterlockedIncrement64(&g_shownBailUnread) == 1 && onMain)
+            ErrorLog("[PF] the bail window's rows do not read as rows +0x20 / count +0x28 / pairs at row+0x28 - its 'Faction:' lines name the faction's own name");
+        return;
+    }
+    std::string shown;
+    for (int i = 0; i < k; ++i)
+    {
+        const std::string was(vals[i].text, (size_t)vals[i].len);
+        if (!coop::TeamShownNameAnyThread(was, &shown)) continue;
+        *vals[i].at = shown;   /* the window's own string (same C runtime heap) */
+        const long long n = ::InterlockedIncrement64(&g_shownBailValues);
+        if (onMain && QuietLogPass(&s_rlPlayerfactionL1376, "[PF] a bail window", 0, 0)) DebugLog("[PF] a bail window row names the team's faction name: '" + was + "' -> '" + shown + "' (bailValues=" + S(n) + ")");
+    }
+}
+static void* detour_bailCtor(void* self, void* a, void* b, void* prisoners)
+{
+    void* r = orig_bailCtor(self, a, b, prisoners);
+    if (coop::TeamShownAnyDisplay()) BailRowsShown(self);
+    return r;
+}
+/* T-1501 part 2 TEST-ONLY panelshow: the character's faction's own name as the panel builder reads it ([character+0x10]+0x1A8, an
+   engine string), copied inside the guard into buf; its length, -1 unread. No C++ object (C2712). */
+static int PanelFactionNamePod(const void* character, char* buf, int cap)
+{
+    __try
+    {
+        const char* f = *(const char* const*)((const char*)character + 0x10);
+        const char* text = 0; unsigned long long len = 0;
+        if (f == 0 || !BailTextPod(f + 0x1A8, &text, &len) || len > (unsigned long long)cap) return -1;
+        std::memcpy(buf, text, (size_t)len);
+        return (int)len;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+void PlayerFactionPanelCaptureArm(void* character)
+{
+    char buf[kBailTextMax];
+    const int n = character != 0 ? PanelFactionNamePod(character, buf, kBailTextMax) : -1;
+    g_panelCapFaction = n > 0 ? std::string(buf, (size_t)n) : std::string();
+    g_panelCapSeen = panelcap::Seen();
+    g_panelCapBuilds = 0;
+    g_panelCapChar = character;
+}
+int PlayerFactionPanelCaptureEnd(panelcap::Seen* seen, long long* builds)
+{
+    g_panelCapChar = 0;
+    *seen = g_panelCapSeen;
+    *builds = g_panelCapBuilds;
+    return g_panelCapFaction.empty() ? 0 : 1;
+}
+std::string PlayerFactionShownDisplaysText()
+{
+    return "built[panel,town,tip,offMain]=" + S((long long)g_shownBuilds[0]) + "," + S((long long)g_shownBuilds[1]) + "," + S((long long)g_shownBuilds[2]) + "," + S((long long)g_shownBuildOffMain)
+         + " joinsShown=" + S((long long)g_shownJoins) + " words[shown,offMain]=" + S((long long)g_shownWords) + "," + S((long long)g_shownWordsOffMain)
+         + " bail[shown,unread]=" + S((long long)g_shownBailValues) + "," + S((long long)g_shownBailUnread);
+}
+static void InstallShownDisplayHooks()
+{
+    const unsigned long long concat = coop::AddrAbs(kPfStrConcatRva);
+    if (concat == 0) ErrorLog("[PF] the character panel's and the town hover's faction lines NOT team-aware (no String_concat row) - they name the faction's own name");
+    else if (coop::AddHook((void*)concat, (void*)&detour_strConcat, (void**)&orig_strConcat) != coop::SUCCESS)
+        ErrorLog("[PF] AddHook string join FAILED - the character panel's and the town hover's faction lines name the faction's own name");
+    else
+    {
+        const unsigned long long at[3] = { coop::AddrAbs(kPfCharPanelRva), coop::AddrAbs(kPfTownHoverRva), coop::AddrAbs(kPfTownTipRva) };
+        void* det[3] = { (void*)&detour_charPanel, (void*)&detour_townHover, (void*)&detour_townTip };
+        ShownBuilderFn* orig[3] = { &orig_charPanel, &orig_townHover, &orig_townTip };
+        const char* what[3] = { "character panel (CharacterPanel_build)", "town hover (TownHover_build)", "town hover tooltip (TownHover_tooltip)" };
+        for (int i = 0; i < 3; ++i)
+        {
+            if (at[i] == 0) ErrorLog(std::string("[PF] no ") + what[i] + " row - its faction line names the faction's own name");
+            else if (coop::AddHook((void*)at[i], det[i], (void**)orig[i]) != coop::SUCCESS) ErrorLog(std::string("[PF] AddHook ") + what[i] + " FAILED - its faction line names the faction's own name");
+        }
+    }
+    const unsigned long long words = coop::AddrAbs(kPfWordSwapRva), bail = coop::AddrAbs(kPfBailCtorRva);
+    if (words == 0) ErrorLog("[PF] dialogue faction words NOT team-aware (no Dialogue_wordSwap row) - /TARGETFACTION/ and /PLAYERFACTION/ name the faction's own name");
+    else if (coop::AddHook((void*)words, (void*)&detour_wordSwap, (void**)&orig_wordSwap) != coop::SUCCESS) ErrorLog("[PF] AddHook dialogue word swap FAILED - /TARGETFACTION/ and /PLAYERFACTION/ name the faction's own name");
+    if (bail == 0) ErrorLog("[PF] the bail window NOT team-aware (no PrisonerBailout_ctor row) - its 'Faction:' lines name the faction's own name");
+    else if (coop::AddHook((void*)bail, (void*)&detour_bailCtor, (void**)&orig_bailCtor) != coop::SUCCESS) ErrorLog("[PF] AddHook bail window FAILED - its 'Faction:' lines name the faction's own name");
+    DebugLog("[PF] shown faction name display hooks installed where their rows are: the character panel, the town hover, the dialogue's faction words, the bail window");
+}
+static void InstallShownNameHooks()
+{
+    const unsigned long long setup = coop::AddrAbs(kPfFactionScreenSetupRva);
+    if (setup == 0) ErrorLog("[PF] FACTION screen builder NOT hooked (no FactionScreen_setup row) - the FACTION tab's box is found by the widget search");
+    else if (coop::AddHook((void*)setup, (void*)&detour_factionScreenSetup, (void**)&orig_factionScreenSetup) != coop::SUCCESS)
+        ErrorLog("[PF] AddHook FACTION screen builder FAILED - the FACTION tab's box is found by the widget search");
+    else coop::UiFactionTabBoxHooked();   /* no FACTION screen until this builder runs: the box is not searched for before it */
+    const unsigned long long ended = coop::AddrAbs(kPfRaidEndedRva), defeated = coop::AddrAbs(kPfRaidDefeatedRva), arg = coop::AddrAbs(kPfFormatArgRva);
+    if (ended == 0 || defeated == 0 || arg == 0) { ErrorLog("[PF] raid lines NOT team-aware (no RaidEndedNotice / RaidDefeatedNotice / LocaleFormat_addArg row) - they name the faction's own name"); return; }
+    if (coop::AddHook((void*)arg, (void*)&detour_formatArg, (void**)&orig_formatArg) != coop::SUCCESS)
+    { ErrorLog("[PF] AddHook text format add-argument routine FAILED - the raid lines name the faction's own name"); return; }
+    if (coop::AddHook((void*)ended, (void*)&detour_raidEnded, (void**)&orig_raidEnded) != coop::SUCCESS) ErrorLog("[PF] AddHook raid-ended line FAILED - it names the faction's own name");
+    if (coop::AddHook((void*)defeated, (void*)&detour_raidDefeated, (void**)&orig_raidDefeated) != coop::SUCCESS) ErrorLog("[PF] AddHook raid-defeated line FAILED - it names the faction's own name");
+    DebugLog("[PF] shown faction name hooks installed: the FACTION screen builder, the raid-ended / raid-defeated lines");
+}
+/* T-368: the FACTION tab's handler and the lookup it asks, hooked once at start (coop.cpp); the shown faction name's hooks with them. */
 void InstallFactionNameHooks()
 {
+    InstallShownNameHooks();
+    InstallShownDisplayHooks();
     const unsigned long long tab = coop::AddrAbs(kPfFactionNameEditedRva), find = coop::AddrAbs(kPfFindFactionByNameRva);
     if (tab == 0 || find == 0) { ErrorLog("[PF] FACTION tab check NOT installed - the address table has no FactionScreen_nameEdited / findFactionByName row"); return; }
     if (coop::AddHook((void*)find, (void*)&detour_findFactionByName, (void**)&orig_findFactionByName) != coop::SUCCESS)
@@ -1041,7 +1501,7 @@ void ReportPlayerFaction()
              + " keySidSent=" + S(g_keySidSent) + " keyById=" + S(g_keyById) + " keyByName=" + S(g_keyByName) + " keyByRecord=" + S(g_keyByRecord) + " keyMissed=" + S(g_keyMissed) + " keyRekeyed=" + S(g_keyRekeyed)
              + " mgrMissing=" + S(g_mgrMissing) + " renamed=" + S(g_renamed) + " nameChanges=" + S(g_nameChanges) + " renameVerb=" + S(g_renameVerb) + " nameTickBaseline=" + S(g_nameTickBaseline) + " nameTickNoFaction=" + S(g_nameTickNoFaction) + " worldRebasedLinked=" + S(g_worldRebasedLinked) + " createFailed=" + S(g_createFailed) + " mySlot=" + S(MySlotForWire()) + " linkPeerSlot=" + S(g_linkPeerSlot) + " wireSelfSlot=" + S(g_wireSelfSlot) + " wireNoSlot=" + S(g_wireNoSlot) + " wireLegacy=" + S(g_wireLegacy) + " tableFull=" + S(g_tableFull) + " placeholders[made,named,clashRenamed]=" + S(g_placeholderMade) + "," + S(g_placeholderNamed) + "," + S(g_clashRenamed) + " slotHeld=" + S((long)g_slotHeld) + " slotReleases=" + S(g_slotReleases) + " anyMissCached=" + S(g_anyMissCached) + " legacyPeer=" + S((const void*)g_legacyPeer) + " relationAtCreate=" + (g_relationRead == 1 ? S(g_relationAtCreate) : std::string("unread")));
     ::Faction* mine = LocalPlayerFactionImpl();
-    DebugLog("[PF] REPORT names: mine='" + (mine != 0 ? mine->getName() : std::string("-")) + "' tab[calls,refused]=" + S(g_tabCalls) + "," + S(g_tabRefused)
+    DebugLog("[PF] REPORT names: mine='" + (mine != 0 ? mine->getName() : std::string("-")) + "' tab[calls,refused]=" + S(g_tabCalls) + "," + S(g_tabRefused) + " tabTeamNameLeft=" + S(g_tabTeamNameLeft) + " tabUnread=" + S(g_tabUnread) + " facScreenBuilt=" + S(g_facScreenBuilt) + " raidLinesSwapped=" + S(g_raidLinesSwapped) + " displays: " + PlayerFactionShownDisplaysText()
              + " world[applied,dropped,recordTaken]=" + S(g_worldFacApplied) + "," + S(g_worldFacDropped) + "," + S(g_worldFacRecordTaken)
              + " boxes[shown,failed]=" + S(g_facBoxShown) + "," + S(g_facBoxFailed) + " lines[shown,failed]=" + S(g_facLineShown) + "," + S(g_facLineFailed) + " owed[load,rename]=" + S(g_facLoadPending ? 1 : 0) + "," + S(g_facRenamePending ? 1 : 0) + " standInMoved=" + S(g_worldFacStandInMoved)
              + " taken=" + coop::StoreTakenFactionsText());

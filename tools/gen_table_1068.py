@@ -69,6 +69,11 @@ VERSION68 = 'Steam_1.0.68'
 
 # ---- THE HAND-DECIDED ROWS. name -> 1.0.68 rva. Each one is argued in .modding/investigations/table-1068.md. ----
 HAND = {
+    # T-1429 s14: std::map<DialogLineData*, bool>::operator[] (the Dialogue lock table's row insert). Its 148 bytes agree at two places
+    # (a second identical map instantiation); the neighbours pick 0x6A32B0, and Dialogue::_doActions' effect-0x24 branch calls it in
+    # both builds through the same thunk 0x10C8 ('lea rcx,[r15+0x30]; lea rdx,[rsp+0x60]; call; mov byte [rax],1': 1.0.65 0x6818D5 ->
+    # 0x6A3AA0, 1.0.68 0x682365 -> 0x6A32B0).
+    'DialogueLockMapIndex': 0x6A32B0,
     # GameWorld::processKeys: changed in 1.0.68 (new calls in its key handling); the mod only uses it as the start
     # of a return-address window, and its setGameSpeed x3 / userPause x1 calls sit at the same offsets.
     'ProcessKeys': 0x788100,

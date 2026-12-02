@@ -61,6 +61,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
+/* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
+   subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
+#include "../common/logbudget.h"   /* T-1546 d: the gates below */
+static swlogbudget::Gate s_rlMalformed;   /* [TEAMMAP] a MAP_DOTS of */
+
 namespace coop {
 namespace {
 
@@ -676,7 +681,7 @@ void TeamMapLiveIn(int originSlot, const void* p, unsigned n)
     if (!mapdots::Decode(p, (size_t)n, &m))
     {
         ++g_malformed;
-        if (g_malformed <= 5) ErrorLog("[TEAMMAP] a MAP_DOTS of " + N((long long)n) + " bytes from player " + N((long long)originSlot) + " did not decode - dropped");
+        if (const int sw_qd = QuietLogDecide(&s_rlMalformed, "[TEAMMAP] a MAP_DOTS of", 0, 0)) RateLogErr(sw_qd, "[TEAMMAP] a MAP_DOTS of " + N((long long)n) + " bytes from player " + N((long long)originSlot) + " did not decode - dropped");
         return;
     }
     const int me = StoreMySlot();

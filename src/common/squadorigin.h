@@ -34,16 +34,31 @@ namespace sqorigin {
    rule because nothing better was known (no floor for the faction, no runner known) */
 const int kByFloor = 0, kByHandover = 1, kByMembers = 2, kByHolder = 3, kByRecord = 4, kFallback = 5;
 const int kWhyCount = 6;
+/* T-1555 F2392: this game's own raid squad (the same-id roads' origin, StoreIdOriginSlot only - not one of the origin figures' six) */
+const int kByOwnRaid = 6;
 const int kMaxSlots = 16;   /* the number blocks' cap: 16 blocks of 65,536 */
 
 inline const char* WhyWord(int why)
 {
     return why == kByFloor ? "number" : why == kByHandover ? "handed over" : why == kByMembers ? "its members"
-         : why == kByHolder ? "area holder" : why == kByRecord ? "record writer" : "number, nothing better known";
+         : why == kByHolder ? "area holder" : why == kByRecord ? "record writer" : why == kByOwnRaid ? "this game's own raid squad" : "number, nothing better known";
 }
 
 /* a real slot: 0..15 */
 inline int SlotOk(int s) { return (s >= 0 && s < kMaxSlots) ? 1 : 0; }
+/* T-1555 F2392: THE SAME-ID ROADS' ORIGIN OF THIS GAME'S OWN RAID SQUAD. A sleeping platoon this game holds an own raid row for is a
+   squad this game's war campaign made and travels - lent, it is the lend's original, held frozen until the lend ends - so it is this
+   game's whatever its number says: after a reload its number is below the load floor and the runner rule would name whoever runs it
+   now (the borrower, as area holder), and the same-id supersede would then destroy the lend's original. ownRaidRow 1 = the row is
+   held; origin / whyIn = the number-and-runner answer otherwise. */
+inline int OwnRaidOrigin(int ownRaidRow, int mySlot, int origin, int whyIn, int* why)
+{
+    if (ownRaidRow != 0 && SlotOk(mySlot)) { *why = kByOwnRaid; return mySlot; }
+    *why = whyIn; return origin;
+}
+/* T-1555 F2392: 1 = a road that removes another game's sleeping copy found by its id may take this platoon - never this game's own
+   raid squad (its own roads end it: its wake, its lend's close, the engine's destroy) */
+inline int SleepingCopyMayGo(int ownRaidRow) { return ownRaidRow == 0 ? 1 : 0; }
 
 /* the slot that runs a strict majority of the members whose runner is known (counts[s] = members run by slot s);
    -1 = no member known, or no slot holds more than half of them */

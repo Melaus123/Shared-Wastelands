@@ -77,6 +77,15 @@ inline int ParityBagRowWhy(int rowWhy)
 }
 
 struct ParityBoxRow { std::string key; unsigned int digest; unsigned int items; int kind; ParityBoxRow() : digest(0), items(0), kind(0) {} };   /* P109: kind is not on the wire per row - the decoder stamps the ask's */
+/* THE HOLDER'S BOX-CHECK QUEUE (rows asked of it, answered a budget per tick): ONE ENTRY PER BOX AND ASKER. A row for a box the same
+   game already has waiting replaces that row (its newer digest) and adds nothing; only a new box takes a place, and only while the
+   queue has room - so the cap counts distinct boxes, never repeats. found: that box and asker already wait. */
+const int kSqAdd = 0, kSqReplace = 1, kSqFull = 2;
+inline int ServeQueueStep(int found, size_t queued, size_t cap)
+{
+    if (found != 0) return kSqReplace;
+    return (queued >= cap) ? kSqFull : kSqAdd;
+}
 /* one ground item in a sector (a `G|` key): a row of the asker's listing, or one of the holder's own items for ParityGroundPlan.
    q100 = quality in hundredths (coopground::GroundQ100); road 1 = an item the ground road put down there, 0 = the world's own
    loot or anything else the game cannot show came by the road. */

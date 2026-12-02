@@ -14,7 +14,7 @@
                reset world gets a copy of each but world.txt (written new) and the world lock (made by its first start).
      MOVE    - the world's state: every squad record (<id>.platoon and <id>.meta, with their .prev and .refused; the ground, box and
                piece records - ground.<...>, box.<...>, piece.<...> - are files of this form too), the deleted-number
-               bitmaps (deleted.<faction>.bits), uniques.txt, world_relations.txt, town_losses.txt, town_bars.txt, owed_people.txt, owed_done.txt, owed_meta.txt,
+               bitmaps (deleted.<faction>.bits), uniques.txt, world_relations.txt, town_losses.txt, town_bars.txt, owed_people.txt, owed_done.txt, owed_meta.txt, owed_lived.txt,
                research_boxes.txt, research_takes.txt, clock.txt, areas.txt, pendingpos.txt, repair.txt, queue.txt, kept-pieces.txt and
                kept-state.txt (the players' pieces an earlier reset kept and how far each was laid back, zonekeep.h), player-towns.txt and kept-towns.txt (the outposts the players' games said they hold,
                and the ones a reset kept - townkeep.h), and the folders
@@ -120,9 +120,9 @@ inline int ResetClassify(const std::string& name, int isDir)
                                         "mods.txt", "uid_seats.txt", "fallen.txt", "teams.txt", "own_high.txt", "world.gen", "server.lock",
                                         "auth.txt", "admin-auth.txt", "access.txt", "lookalike_list.txt", worldkeep::kRefusedFile, "owner-proven.txt" };   /* worldpw::kOwnerProvenFile (T-247 owner 1706 b), authproof::kAuthFile, adminauth::kAuthFile (T-1255 F), accessrule::kAccessFile, lalist::kListFile */
     static const char* const move[] = { "uniques.txt", "world_relations.txt", "town_losses.txt", "town_bars.txt", "owed_people.txt",
-                                        "owed_done.txt", "owed_meta.txt", "research_boxes.txt", "research_takes.txt", "clock.txt", "areas.txt", "pendingpos.txt", "repair.txt",
+                                        "owed_done.txt", "owed_meta.txt", "owed_lived.txt", "research_boxes.txt", "research_takes.txt", "clock.txt", "areas.txt", "pendingpos.txt", "repair.txt",
                                         "queue.txt", "kept-pieces.txt", "kept-state.txt", "player-towns.txt", "kept-towns.txt",
-                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); world_creator.txt: the
+                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); owed_lived.txt: the old world's 'people lived here' marks (T-1367, owedpop.h LivedSet); world_creator.txt: the
                                         old world's creator claim (T-1383, worldhist.h - a reset world has profiles, so it never has a creator); T-1084 step 3: the area-recorded marks (store_main.cpp RecordedAreasFile) and the holder history (AreaHoldersFile) belong to the old world's records */
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); ++i) if (b == keep[i]) return kResetKeep;
     for (size_t i = 0; i < sizeof(move) / sizeof(move[0]); ++i) if (b == move[i]) return kResetMove;

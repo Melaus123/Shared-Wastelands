@@ -6,7 +6,7 @@ namespace coopwriter {
 
 int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int slotDecided,
                  long long notebookDownMs, long long refuseAfterMs, int forBox,
-                 int* rungOut, int* spansOut)
+                 int* rungOut, int* spansOut, int mapStale)
 {
     int rung  = kRungNone;
     int spans = 0;
@@ -38,7 +38,7 @@ int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int 
     /* R2. The other game reported its set and this sector was not in it, so this game is the only one that
        has the box. NOTE THAT -1 IS NOT 0: "no report" must never be read as "the other game does not have
        it" (design 2.3 - the mistake an `otherLoaded`-based rung would have made silently). */
-    if (peerSectorLoaded == 0)
+    if (peerSectorLoaded == 0 && mapStale == 0)   /* T-1533: a stale map's "not loaded there" is no fact */
     {
         rung = kRungSoleLoaded;
         if (rungOut  != 0) *rungOut  = rung;
@@ -51,7 +51,10 @@ int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int 
     /* B9-b (review-b9 M-3): the span asks WHO DECIDED, not what this game happens to own. `slotDecided`
        is 0 for every path on which the session role produced `mySlotLower`, which is one more path than
        "this game has no slot" - see writerladder.h. */
-    if (slotDecided == 0)
+    /* T-1533 (F2389): A STALE AREA MAP IS AN OUTAGE FOR THE WRITER DECISION. With it the slot ordering is the player-list stand-in
+       (MySlotLowerEx's roster arm), not a fact about the box - so the tie takes decision 52's road below (REFUSE: queued, judged
+       when a fresh map or the relink comes), exactly as with the link already declared down. */
+    if (slotDecided == 0 || mapStale != 0)
     {
         /* M2-b (review-m2 H1, decision 52): INSIDE THE GRACE, NO SLOT COMPARISON IS A REFUSAL, SO THE WRITE IS
            JOURNALED AND NOT LOST. A link-down clears this game's slot, so with the notebook down R3 can never
@@ -59,7 +62,7 @@ int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int 
            nor undone, a door read as "nobody holds it", a zone save skipped). REFUSE is the answer every
            outage-journal path already takes, and the replay at relink asks the writer question again. Same
            rung as R4, so the rung identity is unchanged and r4Refused counts it. */
-        if (downMs > 0)
+        if (downMs > 0 || mapStale != 0)
         {
             rung = kRungRefusedNoNotebook;
             if (rungOut  != 0) *rungOut  = rung;
@@ -100,7 +103,7 @@ int WriterLadder(int loadedHereLive, int peerSectorLoaded, int mySlotLower, int 
 int ZoneWriterDecide(int roleIsSingle, int held, int mine, int loadedHereSector,
                      int peerSectorLoaded, int mySlotLower, int slotDecided,
                      long long notebookDownMs, long long refuseAfterMs,
-                     int* pathOut, int* rungOut, int* spansOut)
+                     int* pathOut, int* rungOut, int* spansOut, int mapStale)
 {
     if (rungOut  != 0) *rungOut  = kRungNone;
     if (spansOut != 0) *spansOut = 0;
@@ -117,7 +120,38 @@ int ZoneWriterDecide(int roleIsSingle, int held, int mine, int loadedHereSector,
     if (notebookDownMs > 0) { if (pathOut != 0) *pathOut = kZonePathLinkDown; return kWrMine; }
     if (pathOut != 0) *pathOut = kZonePathLadder;
     return WriterLadder(loadedHereSector, peerSectorLoaded, mySlotLower, slotDecided,
-                        notebookDownMs, refuseAfterMs, 1, rungOut, spansOut);
+                        notebookDownMs, refuseAfterMs, 1, rungOut, spansOut, mapStale);
+}
+
+/* T-1533 (F2389): see writerladder.h */
+int OwedWaitsForFreshMap(int mapFresh, int answerMine, int answerOutage)
+{
+    if (answerMine != 0) return 0;
+    if (answerOutage != 0) return 1;
+    return (mapFresh != 0) ? 0 : 1;
+}
+
+/* T-1533: the outage journal's send edges (writerladder.h) */
+int OutageEdgeVerdict(OutageSendEdge* e, int pic, int linkUp, int repushPending, int queued)
+{
+    const int fire = (e->picWasStale != 0 && pic == kEdgePicFresh && linkUp != 0 && queued != 0 && repushPending == 0) ? 1 : 0;
+    if (pic == kEdgePicFresh || pic == kEdgePicStale) e->picWasStale = (pic == kEdgePicStale) ? 1 : 0;
+    else if (pic == kEdgePicNoNotebook) { e->picWasStale = 0; e->holderArmed = 0; }   /* the link went down: the relink push replays the journal */
+    else e->holderArmed = 0;   /* loading: the load sends the journal itself; the stale reading is kept */
+    if (fire != 0) e->holderArmed = 0;
+    return fire;
+}
+void OutageEdgeHolderRefused(OutageSendEdge* e, unsigned mapSeqNow, long long replaysNow)
+{
+    e->holderArmed = 1; e->armSeq = mapSeqNow; e->armReplays = replaysNow;
+}
+int OutageEdgeAfterPump(OutageSendEdge* e, unsigned mapSeqNow, long long replaysNow, int pic, int linkUp, int repushPending, int queued)
+{
+    if (e->holderArmed == 0) return 0;
+    if (replaysNow != e->armReplays || linkUp == 0 || repushPending != 0) { e->holderArmed = 0; return 0; }   /* another replay carries it */
+    if (mapSeqNow == e->armSeq) return 0;   /* no new map yet: the refusal still stands */
+    e->holderArmed = 0;
+    return (pic == kEdgePicFresh && queued != 0) ? 1 : 0;   /* a stale picture: edge (1) sends at its first fresh verdict */
 }
 
 /* inv7d: the owner's arrival (writerladder.h) */

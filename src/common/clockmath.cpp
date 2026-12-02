@@ -2,6 +2,7 @@
 #include "clockmath.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace coopclock {
@@ -261,6 +262,7 @@ int TimeModeOfWire(const char* wire)
     if (std::strcmp(wire, "consensus") == 0) return kTimeModeSlowest;
     if (std::strcmp(wire, "vote") == 0) return kTimeModeAgree;
     if (std::strcmp(wire, "locked") == 0) return kTimeModeNormal;
+    if (std::strcmp(wire, "latest") == 0) return kTimeModeLatest;
     return -1;
 }
 
@@ -270,6 +272,7 @@ const char* TimeModeWire(int mode)
     if (mode == kTimeModeSlowest) return "consensus";
     if (mode == kTimeModeAgree) return "vote";
     if (mode == kTimeModeNormal) return "locked";
+    if (mode == kTimeModeLatest) return "latest";
     return "";
 }
 
@@ -282,8 +285,17 @@ static int SpeedListHas(const std::vector<void*>& list, void* p)
 float WorldSpeedFor(int mode, const std::vector<void*>& inWorld, const std::vector<void*>& admins,
                     const std::map<void*, float>& votes, const std::map<void*, long long>& voteSeq, float lastRealSpeed)
 {
+    return WorldSpeedFor(mode, inWorld, admins, votes, voteSeq, lastRealSpeed, 1.0f);
+}
+
+float WorldSpeedFor(int mode, const std::vector<void*>& inWorld, const std::vector<void*>& admins,
+                    const std::map<void*, float>& votes, const std::map<void*, long long>& voteSeq, float lastRealSpeed,
+                    float latestSpeed)
+{
     /* nobody in the world: the clock holds (the caller's own test) and the published speed stays the last real one */
     if (inWorld.empty()) return lastRealSpeed;
+    /* T-1499 Latest choice wins: the world's one stored value; no game's vote is read (owner 1928 a) */
+    if (mode == kTimeModeLatest) return ClockSpeedIsValid(latestSpeed) ? latestSpeed : 1.0f;
     if (mode == kTimeModeSlowest) return EffectiveSpeedFrom(inWorld, votes, 1, lastRealSpeed);
     /* owner 1351 a: PAUSE IS A SPEED. Normal speed only has one speed, so nobody can pause it; under Everyone agrees a pause is
        compared like any other choice, so the world pauses only when every game in it paused. */
@@ -323,10 +335,99 @@ float WorldSpeedFor(int mode, const std::vector<void*>& inWorld, const std::vect
     }
 }
 
+void LatestSpeedSeed(LatestSpeed* s, float worldSpeed)
+{
+    if (s == 0) return;
+    s->speed = ClockSpeedIsValid(worldSpeed) ? worldSpeed : 1.0f;
+    s->beforePause = (s->speed > 0.0f) ? s->speed : 1.0f;
+}
+
+int LatestSpeedPress(LatestSpeed* s, float vote, float* oldOut)
+{
+    if (s == 0) return kSpeedChangeRefused;
+    if (oldOut != 0) *oldOut = s->speed;
+    if (vote == kSpeedVoteResume)
+    {
+        if (s->speed > 0.0f) return kSpeedChangeNone;   /* an unpause while not paused changes nothing */
+        s->speed = (s->beforePause > 0.0f && ClockSpeedIsValid(s->beforePause)) ? s->beforePause : 1.0f;
+        return kSpeedChangeUnpaused;
+    }
+    if (!ClockSpeedIsValid(vote)) return kSpeedChangeRefused;
+    if (vote == s->speed) return kSpeedChangeNone;
+    if (vote == 0.0f)
+    {
+        if (s->speed > 0.0f) s->beforePause = s->speed;
+        s->speed = 0.0f;
+        return kSpeedChangePaused;
+    }
+    s->speed = vote;
+    s->beforePause = vote;
+    return kSpeedChangeSet;
+}
+
+const char* SpeedChangeKindName(int kind)
+{
+    switch (kind)
+    {
+    case kSpeedChangeNone: return "none";
+    case kSpeedChangePaused: return "paused";
+    case kSpeedChangeUnpaused: return "unpaused";
+    case kSpeedChangeSet: return "set";
+    default: return "refused";
+    }
+}
+
+void SpeedChangedEncode(char out9[9], unsigned int slot, int kind, float speed)
+{
+    std::memcpy(&out9[0], &slot, 4);
+    out9[4] = (char)(unsigned char)kind;
+    std::memcpy(&out9[5], &speed, 4);
+}
+
+int SpeedChangedDecode(const char* p, std::size_t n, unsigned int* slot, int* kind, float* speed)
+{
+    if (p == 0 || n < kSpeedChangedBytes) return 0;
+    unsigned int sl = 0; float sp = 0.0f;
+    const int k = (int)(unsigned char)p[4];
+    std::memcpy(&sl, &p[0], 4);
+    std::memcpy(&sp, &p[5], 4);
+    if (k != kSpeedChangePaused && k != kSpeedChangeUnpaused && k != kSpeedChangeSet) return 0;
+    if (!ClockSpeedIsValid(sp)) return 0;
+    *slot = sl; *kind = k; *speed = sp;
+    return 1;
+}
+
+std::string SpeedWords(float speed)
+{
+    char b[32];
+    std::sprintf(b, "%.2f", (double)speed);
+    std::string s(b);
+    if (s.find('.') != std::string::npos)
+    {
+        while (!s.empty() && s[s.size() - 1] == '0') s.erase(s.size() - 1);
+        if (!s.empty() && s[s.size() - 1] == '.') s.erase(s.size() - 1);
+    }
+    return s;
+}
+
+std::string SpeedChangedLine(int kind, const std::string& name, float speed)
+{
+    if (kind == kSpeedChangePaused) return name + " paused the game.";
+    if (kind == kSpeedChangeUnpaused) return name + " unpaused the game.";
+    if (kind == kSpeedChangeSet) return name + " set the game speed to " + SpeedWords(speed) + "x.";
+    return std::string();
+}
+
+int UnpauseSendsResume(int linked, int clockSeenThisLink, int mode) { return (linked && clockSeenThisLink && mode == kTimeModeLatest) ? 1 : 0; }
+int SpeedChangedShown(int mode, int worldOpen) { return (mode == kTimeModeLatest && worldOpen) ? 1 : 0; }
+int MenuRestoreSends(int mode) { return mode == kTimeModeLatest ? 0 : 1; }
+int LatestLeftRepublish(int oldMode, int newMode) { return (oldMode == kTimeModeLatest && newMode != kTimeModeLatest) ? 1 : 0; }
+int ResumeVoteHeld(int resumeOwed, int linkUp, int clockSeenThisLink) { return (resumeOwed && linkUp && !clockSeenThisLink) ? 1 : 0; }
+
 int TimeModePressCounts(int mode, int adminNow, float speed)
 {
     (void)speed;   /* owner 1351 a: a pause is answered like any speed in every mode, so the value no longer decides */
-    if (mode == kTimeModeSlowest || mode == kTimeModeAgree) return 1;
+    if (mode == kTimeModeSlowest || mode == kTimeModeAgree || mode == kTimeModeLatest) return 1;   /* T-1499: under Latest choice wins every press counts */
     if (mode == kTimeModeNormal) return 0;   /* one speed, pause included: no press moves it */
     if (mode == kTimeModeAdmin) return adminNow ? 1 : 0;
     return 0;
@@ -401,7 +502,7 @@ int MenuPauseDecide(int site, int linked, int inWorld, int mode, int menusPause,
         int* const mine = (site == kMenuSiteMenuClose) ? &st->menuSkipped : &st->buildSkipped;
         if (*mine == 0) return kMenuPass;
         *mine = 0;
-        if (site == kMenuSiteBuildLeave && st->voteHeld && st->menuOpen == 0) { st->voteHeld = 0; return kMenuSkipRestore; }
+        if (site == kMenuSiteBuildLeave && st->voteHeld && st->menuOpen == 0 && st->loadHeld == 0) { st->voteHeld = 0; return kMenuSkipRestore; }
         return kMenuSkip;
     }
     return kMenuPass;
@@ -419,16 +520,68 @@ int MenuPauseNoteGameMenu(int open, int linked, int inWorld, int mode, int menus
     {
         const int was = st->menuOpen;
         st->menuOpen = 0;
-        if (was && st->voteHeld && st->buildSkipped == 0) { st->voteHeld = 0; return kMenuSkipRestore; }
+        if (was && st->voteHeld && st->buildSkipped == 0 && st->loadHeld == 0) { st->voteHeld = 0; return kMenuSkipRestore; }
     }
     return kMenuPass;
 }
 
-void MenuPauseNotePress(MenuPauseState* st) { if (st != 0) st->voteHeld = 0; }
+void MenuPauseNotePress(MenuPauseState* st)
+{
+    if (st == 0) return;
+    if (st->loadHeld) st->loadWaived = 1;
+    st->voteHeld = 0; st->loadHeld = 0;
+}
 void MenuPauseNoteWorldClosed(MenuPauseState* st)
 {
     if (st == 0) return;
-    st->menuSkipped = 0; st->buildSkipped = 0; st->voteHeld = 0; st->menuOpen = 0;
+    st->menuSkipped = 0; st->buildSkipped = 0; st->voteHeld = 0; st->menuOpen = 0; st->loadHeld = 0; st->loadWaived = 0; st->loadField = 0;
+}
+
+int LoadPauseOfWire(const char* wire)
+{
+    if (wire == 0) return -1;
+    if (std::strcmp(wire, "run") == 0) return kLoadKeepRunning;
+    if (std::strcmp(wire, "pause") == 0) return kLoadPauseEveryone;
+    return -1;
+}
+const char* LoadPauseWire(int v)
+{
+    if (v == kLoadKeepRunning) return "run";
+    if (v == kLoadPauseEveryone) return "pause";
+    return "";
+}
+int LoadPauseVotes(int mode, int loadPause) { return (mode == kTimeModeSlowest && loadPause == kLoadPauseEveryone) ? 1 : 0; }
+
+int LoadPauseNoteStart(int linked, int inWorld, int mode, int loadPause, MenuPauseState* st)
+{
+    if (st == 0) return kMenuPass;
+    if (!linked || !inWorld || !LoadPauseVotes(mode, loadPause) || st->loadHeld || st->loadWaived) return kMenuPass;
+    st->loadHeld = 1;
+    if (!st->voteHeld) { st->voteHeld = 1; return kMenuSkipVote; }
+    return kMenuPass;
+}
+
+int LoadPauseTick(int field, int linked, int inWorld, int mode, int loadPause, MenuPauseState* st)
+{
+    if (st == 0) return kMenuPass;
+    const int readable = field >= 0 ? 1 : 0, loading = field > 0 ? 1 : 0;
+    /* a load's end ends a waiver: a readable 0, a readable value below the last (a new load began between two frames), the world gone */
+    if (!inWorld || field == 0 || (readable && field < st->loadField)) st->loadWaived = 0;
+    if (!inWorld) st->loadField = 0;
+    else if (readable) st->loadField = field;
+    if (st->loadHeld == 0) return kMenuPass;
+    const int menuHolds = (st->menuOpen != 0 || st->buildSkipped != 0) ? 1 : 0;
+    if (!inWorld)
+    {
+        st->loadHeld = 0;
+        if (!menuHolds) st->voteHeld = 0;
+        return kMenuPass;
+    }
+    if (loading && linked && LoadPauseVotes(mode, loadPause)) return kMenuPass;
+    st->loadHeld = 0;
+    if (!readable) st->loadWaived = 1;   /* review fold MED-1: released once; the loader's next presses cast nothing until a readable 0 */
+    if (st->voteHeld && !menuHolds) { st->voteHeld = 0; return kMenuSkipRestore; }
+    return kMenuPass;
 }
 int TimeSkipDecide(double localAbs, double sharedAbs, int joinJumpOwed, double hours, double maxAheadHours,
                    double* targetAbs, int* day, float* hourOfDay)

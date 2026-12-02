@@ -29,6 +29,7 @@
 #include <map>         /* mmo2 fold: the roster's per-character count, a record's hands by prefix */
 #include "storemeta.h"
 #include "queuejournal.h"   /* mmo6: the ledger line is the outage journal's q1 shape */
+#include "uidkeep.h"        /* T-1429: the members' list a strip keeps in step with the records (GdcStripMember) */
 
 namespace coopown {
 
@@ -329,6 +330,97 @@ inline bool ParseIndexHeader(const std::string& lineIn, std::string* world, std:
     if (tb == std::string::npos || tb == 0 || rest.find('\t', tb + 1) != std::string::npos) return false;
     *world = rest.substr(0, tb); *profile = rest.substr(tb + 1);
     return true;
+}
+/* T-1505: THE STORE'S WORLD ID - own.index's second line, right after the identity line, at every index rewrite:
+   "oh1<TAB><TAB>worldid<TAB><world id>\n" (the id world.txt line 2 holds, as the WELCOME carries it). A world keeps its id when it is
+   renamed (RENAME WORLD) or kept as it was before a reset, but the identity line names the world's CURRENT name, so this line is how a
+   store is found again by its world (StoreByRecordedIdPick). AN OLDER BUILD READING IT: IsIndexHeader is true, so MaxSeqOf skips it
+   without counting it bad; ParseIndexHeader refuses it (its first field is empty), so the readers take the identity line as before and
+   pass this one over as a line that is no record (ParseIndexLine refuses its four fields); its next index write drops it. An index
+   without it (an older build's) reads as before, with no recorded id. */
+inline bool EncodeIndexWorldId(const std::string& worldId, std::string* out)
+{
+    if (worldId.empty() || !IdentityFieldOk(worldId)) return false;
+    *out = "oh1\t\tworldid\t" + worldId + "\n";
+    return true;
+}
+inline bool ParseIndexWorldId(const std::string& lineIn, std::string* worldId)
+{
+    std::string line = lineIn;
+    while (!line.empty() && (line[line.size() - 1] == '\n' || line[line.size() - 1] == '\r')) line.erase(line.size() - 1);
+    const std::string p = "oh1\t\tworldid\t";
+    if (line.compare(0, p.size(), p) != 0) return false;
+    const std::string id = line.substr(p.size());
+    if (id.empty() || id.find('\t') != std::string::npos) return false;
+    *worldId = id;
+    return true;
+}
+/* The head of an own.index (its first lines, as many as were read): the identity line's world and profile and the recorded world id
+   ("" = none: an index written before T-1505). False = no identity line first. */
+inline bool IndexHeadRead(const std::string& head, std::string* world, std::string* profile, std::string* worldId)
+{
+    worldId->clear();
+    const std::string::size_type n1 = head.find('\n');
+    if (!ParseIndexHeader(head.substr(0, n1), world, profile)) return false;
+    if (n1 == std::string::npos) return true;
+    const std::string::size_type n2 = head.find('\n', n1 + 1);
+    if (n2 == std::string::npos) return true;   /* the second line cut short by the read: not taken */
+    std::string id;
+    if (ParseIndexWorldId(head.substr(n1 + 1, n2 - n1 - 1), &id)) *worldId = id;
+    return true;
+}
+/* T-1505: THE WORLD ID WRITTEN WHEN THE STORE IS OPENED, not only at its next record write, so a store an older build last wrote records
+   its world in the first session after an update even when that session writes no record. Only an index that is there with its
+   identity line (haveHead) of this profile, and only with a world and a world id to write (an index rewrite with no world would drop
+   the identity line). No recorded id: written - the store was opened for this world. Another id: replaced ONLY when the store's own
+   name is built from this world's id (namedForThisId: PlayerStoreName of its world, profile and id - the name proves whose it is); a
+   store reached another way (a save's mark, an earlier name of the world, the id search) keeps the id it records, since it may be
+   another world's - the world as it was before a reset keeps the old id under a name of the same family. */
+inline bool IndexIdWriteAtOpen(bool haveHead, const std::string& headProfile, const std::string& recordedId, const std::string& world,
+                               const std::string& profile, const std::string& worldId, bool namedForThisId)
+{
+    if (!haveHead || world.empty() || worldId.empty() || headProfile != profile || recordedId == worldId) return false;
+    return recordedId.empty() || namedForThisId;
+}
+/* T-1505: own.index's head as every index write puts it (ownstore.cpp WriteIndex): the identity line, then the world id line when there
+   is an id. "" = no world (no head at all: the overlay then refuses the store, as before). */
+inline std::string IndexHeadText(const std::string& world, const std::string& profile, const std::string& worldId)
+{
+    std::string head, idLine;
+    if (!EncodeIndexHeader(world, profile, &head)) return std::string();
+    if (EncodeIndexWorldId(worldId, &idLine)) head += idLine;
+    return head;
+}
+/* T-1505: THE OPEN'S DECISION ON THE INDEX AS READ (ownstore.cpp OwnStoreOpen): its head read (IndexHeadRead), then IndexIdWriteAtOpen.
+   True = the open rewrites the index (WriteIndex: IndexHeadText and the record lines); *recorded = the id the index held ("" = none). */
+inline bool IndexIdAtOpen(const std::string& indexText, const std::string& world, const std::string& profile, const std::string& worldId,
+                          bool idReplace, std::string* recorded)
+{
+    std::string hw, hp;
+    recorded->clear();
+    const bool haveHead = !indexText.empty() && IndexHeadRead(indexText, &hw, &hp, recorded);
+    return IndexIdWriteAtOpen(haveHead, hp, *recorded, world, profile, worldId, idReplace);
+}
+/* T-1505: A RECORDS STORE FOUND BY THE WORLD ID ITS own.index RECORDS - the last way the store pick looks, after every store named
+   for a name the world had (a world renamed since the store was made). Taken only when the recorded id is worldId and the identity
+   line's profile is profileId, and only a player's own store ("mp-"); a store with no recorded id is never taken. Of several, the
+   one whose index was written last (a tie: the first). -1 = none, else its index in c. */
+struct StoreIdSeen
+{
+    std::string        store, profile, worldId;
+    unsigned long long when;   /* own.index's last write (compared only) */
+    StoreIdSeen() : when(0ULL) {}
+};
+inline int StoreByRecordedIdPick(const std::vector<StoreIdSeen>& c, const std::string& worldId, const std::string& profileId)
+{
+    if (worldId.empty() || profileId.empty()) return -1;
+    int best = -1;
+    for (size_t i = 0; i < c.size(); ++i)
+    {
+        if (c[i].store.size() < 4 || c[i].store.compare(0, 3, "mp-") != 0 || c[i].worldId != worldId || c[i].profile != profileId) continue;
+        if (best < 0 || c[i].when > c[(size_t)best].when) best = (int)i;
+    }
+    return best;
 }
 /* both identities known and equal (an empty world key is never a match) */
 inline bool IdentityMatches(const std::string& aw, const std::string& ap, const std::string& bw, const std::string& bp)
@@ -859,6 +951,11 @@ const char* const kRecMoneyKey = "money";
    record has neither field - never read as 0,0,0. */
 const char* const kRecAnchorKey = "people anchor";
 const char* const kRecAnchorSpotKey = "people anchor spot";
+/* T-1429 s17 (uidkeep.h): THE MEMBERS' IDENTITY NUMBERS - one string field of the squad record (type 0x1E) listing each
+   member's engine handle, its uid and, when known, its dialogue lock key (uidkeep::Encode's text - the key part is optional, so a list
+   without it reads as before), put in at each write of the record and taken out after it, as the anchor is.
+   The engine writes no string field of this name, so an older record has none. */
+const char* const kRecUidKeepKey = "mp uid keep";
 /* T-1429 s10 (F1433, design A): THE RECORD'S SQUAD SETTINGS - six fields a group's record carries in its squad record (type 0x1E) under
    the ENGINE'S OWN keys and kinds, read LIVE off the group (Platoon) at the record's write and taken out after it as its money is
    (recsettings.h). The state record store.cpp CreateUnknownSquad builds from a record's squad record (StateMake22 copies every field)
@@ -948,7 +1045,10 @@ struct GdcRecSpan
     bool                     hasAnchorSpot;   /* T-1385 fold 1: the record holds the vector field kRecAnchorSpotKey - anchorSpot its value */
     float                    anchorSpot[3];
     RecSettings              set;   /* T-1429 s10: the settings fields among the record's (set.has: which, each at the engine's kind) */
-    GdcRecSpan() : from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
+    bool                     hasUidKeep;   /* T-1429 s17: the record holds the string field kRecUidKeepKey - uidKeep its text */
+    std::string              uidKeep;
+    size_t                   uidKeepAt;   /* the offset of the field's value (its int32 length, then its bytes) */
+    GdcRecSpan() : hasUidKeep(false), uidKeepAt(0), from(0), to(0), instCountAt(0), charCountAt(0), type(0), charCount(0), hasCharCount(false), fields(0), lists(0), hasMoney(false), money(0), dead(-1), hasAnchor(false), hasAnchorSpot(false)
     { anchor[0] = anchor[1] = anchor[2] = 0.0f; anchorSpot[0] = anchorSpot[1] = anchorSpot[2] = 0.0f; }
 };
 /* T-1385: three little-endian floats at p (a vector field's value) */
@@ -1004,6 +1104,7 @@ inline bool GdcSpans(const char* data, size_t n, size_t* recsEnd, std::vector<Gd
                 if (kWidth[m] == 0)
                 {
                     if (m == 5 && k == kRecSetTownKey && !c.bad) { GdcStr(&c, &s.set.town); if (!c.bad) s.set.has |= kRecSetTown; }   /* T-1429 s10: the base town's stringID */
+                    else if (m == 5 && k == kRecUidKeepKey && !c.bad) { s.uidKeepAt = c.at; GdcStr(&c, &s.uidKeep); if (!c.bad) s.hasUidKeep = true; }   /* T-1429 s17: the members' identity numbers (uidKeepAt: its length's offset) */
                     else GdcStr(&c, 0);
                     continue;
                 }
@@ -1159,6 +1260,46 @@ inline int RecordAnchorOf(const char* data, size_t n, float* a, float* spot)
     for (int i = 0; i < 3; ++i) { a[i] = o.anchor[i]; spot[i] = o.anchorSpot[i]; }
     return kRecAnchorCarried;
 }
+/* T-1429 s17: the members' identity numbers a record file carries - kRecUidKeepCarried (*text the field's text, uidkeep::Decode's
+   input), kRecUidKeepNone (no such field: an older record, or one written with nobody numbered; *text empty), kRecUidKeepUnread (the bytes
+   do not parse, or not exactly one squad record) */
+const int kRecUidKeepUnread = -1, kRecUidKeepNone = 0, kRecUidKeepCarried = 1;
+inline int RecordUidKeepOf(const char* data, size_t n, std::string* text)
+{
+    text->clear();
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return kRecUidKeepUnread;
+    size_t at = 0;
+    int squads = 0;
+    for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x1E) { ++squads; at = i; }
+    if (squads != 1) return kRecUidKeepUnread;
+    if (!rs[at].hasUidKeep) return kRecUidKeepNone;
+    *text = rs[at].uidKeep;
+    return kRecUidKeepCarried;
+}
+/* T-1429: the record's bytes with the squad record's list text replaced by `text`: the field stays, its length and bytes are written
+   anew and the bytes after it follow unchanged (a record holds no offsets). kRecUidKeepCarried = *out the new bytes; kRecUidKeepNone =
+   no such field; kRecUidKeepUnread = as RecordUidKeepOf. *out is empty unless carried. */
+inline int RecordUidKeepReplace(const char* data, size_t n, const std::string& text, std::vector<char>* out)
+{
+    out->clear();
+    std::vector<GdcRecSpan> rs;
+    size_t end = 0;
+    if (!data || !GdcSpans(data, n, &end, &rs)) return kRecUidKeepUnread;
+    size_t at = 0;
+    int squads = 0;
+    for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x1E) { ++squads; at = i; }
+    if (squads != 1) return kRecUidKeepUnread;
+    if (!rs[at].hasUidKeep) return kRecUidKeepNone;
+    const size_t from = rs[at].uidKeepAt, past = from + 4 + rs[at].uidKeep.size();
+    if (past > n || text.size() > 0x7FFFFFFFu) return kRecUidKeepUnread;
+    out->assign(data, data + from);
+    GdcPutI32(out, (int)text.size());
+    out->insert(out->end(), text.begin(), text.end());
+    out->insert(out->end(), data + past, data + n);
+    return kRecUidKeepCarried;
+}
 inline const char* RecordAnchorWord(int k) { return k == kRecAnchorCarried ? "carried" : k == kRecAnchorNone ? "missing" : k == kRecAnchorUnread ? "unread" : "?"; }
 /* T-1429 s10 (OFFLINE TESTS and record checks only - the plugin reads the six off the state record it builds, recsettings.h recset::Of):
    the settings a record file carries - kRecSetCarried (*out: the fields there, out->has which), kRecSetAbsent (an older
@@ -1180,7 +1321,7 @@ inline int RecordSettingsOf(const char* data, size_t n, RecSettings* out)
     return kRecSetCarried;
 }
 inline const char* RecordSettingsWord(int k) { return k == kRecSetCarried ? "carried" : k == kRecSetAbsent ? "absent" : k == kRecSetUnread ? "unread" : "?"; }
-inline int GdcStripChar(const char* data, size_t n, const std::string& who, std::vector<char>* out)
+inline int GdcStripChar(const char* data, size_t n, const std::string& who, std::vector<char>* out, bool listStays = false)   /* listStays: the squad record may carry the members' list (kRecUidKeepKey) - the caller has written it without the person (RecordMemberOut, GdcStripMember) */
 {
     std::vector<GdcRecSpan> rs;
     size_t end = 0;
@@ -1215,7 +1356,7 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& who, std:
     const GdcRecSpan& own = rs[ownRec];
     int squads = 0;
     for (size_t i = 0; i < rs.size(); ++i) if (rs[i].type == 0x1E) ++squads;
-    if (squads != 1 || own.fields != 1 + (own.hasMoney ? 1 : 0) + (own.hasAnchor ? 1 : 0) + (own.hasAnchorSpot ? 1 : 0) + RecSetCount(own.set.has) || own.lists != 0) return kStripLayout;   /* per-member data the strip would not adjust (the group's money, T-799 D2, its people anchor and its spot, T-1385, and its settings, T-1429 s10, are not per member and stay) */
+    if (squads != 1 || own.fields != 1 + (own.hasMoney ? 1 : 0) + (own.hasAnchor ? 1 : 0) + (own.hasAnchorSpot ? 1 : 0) + RecSetCount(own.set.has) + ((listStays && own.hasUidKeep) ? 1 : 0) || own.lists != 0) return kStripLayout;   /* per-member data the strip would not adjust (the group's money, T-799 D2, its people anchor and its spot, T-1385, and its settings, T-1429 s10, are not per member and stay) */
     if (!own.hasCharCount || own.charCount != (int)own.inst.size() || own.charCount != chars || own.charCountAt + 4 > own.instCountAt) return kStripCount;
     /* the records to drop: the instance's states, then whatever they name, transitively */
     std::set<size_t> gone;
@@ -1301,6 +1442,66 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& who, std:
     return kStripOk;
 }
 
+/* T-1429: A PERSON WHO LEFT THE SQUAD CUT OUT OF ITS RECORD (store.cpp StoreUidKeepLeft). The squad record's list text is replaced by
+   `text` (RecordUidKeepReplace - the caller's list without the person), then the character `who` (HandId of the handle the list gave the
+   person) is dropped with every record it names and "char count" one lower (GdcStripChar with the list field allowed). kRecLeftOut =
+   *out both; kRecLeftListOnly = *out the list replaced only - the record holds no such character (who empty, or *stripWhy kStripNoChar)
+   or the strip refused it (*stripWhy its code: the character's data stays); kRecUidKeepNone / kRecUidKeepUnread as RecordUidKeepReplace
+   (*out empty). The last person strips too: the squad record then has char count 0 and no instance, the shape the engine writes for a
+   squad with nobody in it (its member loader makes no one from it). */
+const int kRecLeftOut = 10, kRecLeftListOnly = 11;
+inline int RecordMemberOut(const char* data, size_t n, const std::string& text, const std::string& who, std::vector<char>* out, int* stripWhy)
+{
+    *stripWhy = kStripNoChar;
+    std::vector<char> listed;
+    const int r = RecordUidKeepReplace(data, n, text, &listed);
+    out->clear();
+    if (r != kRecUidKeepCarried || listed.empty()) return r == kRecUidKeepCarried ? kRecUidKeepUnread : r;
+    std::vector<char> cut;
+    if (!who.empty()) *stripWhy = GdcStripChar(&listed[0], listed.size(), who, &cut, true);
+    if (*stripWhy == kStripOk && !cut.empty()) { out->swap(cut); return kRecLeftOut; }
+    out->swap(listed);
+    return kRecLeftListOnly;
+}
+
+/* T-1429: ONE CHARACTER OUT OF A SQUAD FILE THAT MAY CARRY THE MEMBERS' LIST (store.cpp: the pending-move strip, the save's file
+   stripped for a move, the died-after-the-record strip). The character `who` (HandId) is dropped as GdcStripChar drops it; when the
+   squad record carries the list (kRecUidKeepKey), the entry whose handle is `who` (HandId of its serial and type) leaves the list in the
+   same rewrite (RecordUidKeepReplace), so the list never names a person the file no longer holds. Returns GdcStripChar's code; *out is
+   empty unless kStripOk. *listWas (when given): kStripListNone - no list (or the bytes are not one squad record: the strip says why);
+   kStripListIn - the person was listed (his entry is out of *out); kStripListNotIn - the list does not name him (left as it is);
+   kStripListBad - the list's text is not a whole list (uidkeep::Decode refuses it, so nothing is adopted from it: left as it is). */
+const int kStripListNone = 0, kStripListIn = 1, kStripListNotIn = 2, kStripListBad = 3;
+inline int GdcStripMember(const char* data, size_t n, const std::string& who, std::vector<char>* out, int* listWas = 0)
+{
+    out->clear();
+    int was = kStripListNone;
+    std::string text;
+    int r = kStripParse;
+    if (RecordUidKeepOf(data, n, &text) != kRecUidKeepCarried) r = GdcStripChar(data, n, who, out);
+    else
+    {
+        std::vector<uidkeep::Entry> e, kept;
+        if (!uidkeep::Decode(text, &e)) was = kStripListBad;
+        else
+        {
+            for (size_t i = 0; i < e.size(); ++i)
+                if (HandId((int)e[i].serial, (int)e[i].type) != who) kept.push_back(e[i]);
+            was = kept.size() == e.size() ? kStripListNotIn : kStripListIn;
+        }
+        if (was != kStripListIn) r = GdcStripChar(data, n, who, out, true);
+        else
+        {
+            std::vector<char> listed;
+            if (RecordUidKeepReplace(data, n, uidkeep::Encode(kept), &listed) == kRecUidKeepCarried && !listed.empty())
+                r = GdcStripChar(&listed[0], listed.size(), who, out, true);
+        }
+    }
+    if (listWas != 0) *listWas = was;
+    if (r != kStripOk) out->clear();
+    return r;
+}
+
 /* ONE CHARACTER BACK INTO A RECORD'S LOAD COPY (T-1062, owner decision 1091 a): the reverse of GdcStripChar. src = the save's file
    of the same squad, holding the person; dst = the record's copy, without him. His instance (from src's squad record) is added
    after dst's own instances, every record that instance names, transitively (GdcStripChar's walk), just before dst's squad
@@ -1311,8 +1512,12 @@ inline int GdcStripChar(const char* data, size_t n, const std::string& who, std:
    the squad record is renamed the same way when dst's squad record already has an entry of its name.
    Refused (out untouched) when anything does not fit: src or dst not the verified layout (GdcSquadLayout), no hand, the person
    not exactly once in src or already in dst (kAddPresent), his records naming another character or the squad record, or no
-   fresh name found (kAddSidClash). Self-check: stripping him from the result (GdcStripChar) gives dst back byte for byte, and the result scans
-   as dst's characters plus him once. */
+   fresh name found (kAddSidClash). Self-check: stripping him from the result (GdcStripMember) gives dst back byte for byte, and the result scans
+   as dst's characters plus him once.
+   T-1429 s17: either squad record may carry the members' list (kRecUidKeepKey). dst's list is copied through unchanged and src's is
+   not read: he gets no entry - the squad's next record write lists him (uidkeep.h ForWrite), and until then a wake gives him a new
+   number. A dst whose list already names him is refused by the self-check (kStripCheck: the strip takes that entry out, so the result
+   less him is not dst). */
 /* A RECORD OR INSTANCE COPIED WITH NAMES REPLACED: the bytes of one record (or one instance) of 0x6BD220's layout, walked as
    GdcSpans walks them, copied to `o` with every name in `ren` replaced where it names a record - the record's own name, its
    reference lists' entries, its instances' targets and states. Every other byte is copied as it is (a replaced name changes its
@@ -1447,7 +1652,7 @@ inline int GdcSquadLayout(const std::vector<GdcRecSpan>& rs, size_t* sqAt)
     }
     if (squads != 1) return kStripLayout;
     const GdcRecSpan& o = rs[at];
-    if (o.fields != 1 + (o.hasMoney ? 1 : 0) + (o.hasAnchor ? 1 : 0) + (o.hasAnchorSpot ? 1 : 0) + RecSetCount(o.set.has) || o.lists != 0) return kStripLayout;   /* T-1385: the people anchor and its spot are the group's, not per member; T-1429 s10: so are its settings */
+    if (o.fields != 1 + (o.hasMoney ? 1 : 0) + (o.hasAnchor ? 1 : 0) + (o.hasAnchorSpot ? 1 : 0) + RecSetCount(o.set.has) + (o.hasUidKeep ? 1 : 0) || o.lists != 0) return kStripLayout;   /* T-1385: the people anchor and its spot are the group's, not per member; T-1429 s10: so are its settings; T-1429 s17: so is the members' list (GdcAddChar copies dst's through unchanged) */
     if (!o.hasCharCount || o.charCount != (int)o.inst.size() || o.charCount != chars || o.charCountAt + 4 > o.instCountAt) return kStripCount;
     *sqAt = at;
     return kStripOk;
@@ -1578,7 +1783,7 @@ inline int GdcAddChar(const char* src, size_t sn, const char* dst, size_t dn, co
     }
     /* the result less him must be dst exactly, and must scan as dst's people plus him */
     std::vector<char> back;
-    if (GdcStripChar(&o[0], o.size(), who, &back) != kStripOk || back != std::vector<char>(dst, dst + dn)) return kStripCheck;
+    if (GdcStripChar(&o[0], o.size(), who, &back, true) != kStripOk || back != std::vector<char>(dst, dst + dn)) return kStripCheck;   /* dst's members' list carried through unchanged (an entry already naming him stays: he belongs to this squad) */
     GdcScanOut before, after;
     if (!GdcScan(dst, dn, "add", &before) || !GdcScan(&o[0], o.size(), "add", &after) || after.chars.size() != before.chars.size() + 1) return kStripCheck;
     if (std::count(after.chars.begin(), after.chars.end(), who) != 1) return kStripCheck;
@@ -3647,6 +3852,8 @@ inline std::string CarryIndexText(const std::string& text, std::vector<std::stri
         const std::string seg = text.substr(from, nl == std::string::npos ? std::string::npos : nl - from + 1);
         from = (nl == std::string::npos) ? text.size() : nl + 1;
         IndexLine l;
+        std::string carriedId;
+        if (ParseIndexWorldId(seg, &carriedId)) continue;   /* T-1505: the old world's id stays with it - the copy's first index write records its own */
         if (!IsIndexHeader(seg) && ParseIndexLine(seg, &l) && CarryKeyDropped(l.key))
         {
             if (dropped != 0 && std::find(dropped->begin(), dropped->end(), l.key) == dropped->end()) dropped->push_back(l.key);

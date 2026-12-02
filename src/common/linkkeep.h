@@ -38,7 +38,8 @@ struct Pass
     long long sentBytes;      /* bytes ENet put on the wire during them */
     long long ackedPackets;   /* packets ENet let go during them: guaranteed ones acknowledged, unguaranteed ones sent */
     long long lockWaitMaxUs;  /* the longest the main thread waited for the link's lock (the helper's waits are not timed) */
-    Pass() : services(0), sentBytes(0), ackedPackets(0), lockWaitMaxUs(0) {}
+    long long noFrameEndMs;   /* T-1547 review fold 1: > 0 = the helper ended the keep after the main thread made no frame for this long */
+    Pass() : services(0), sentBytes(0), ackedPackets(0), lockWaitMaxUs(0), noFrameEndMs(0) {}
 };
 
 /* The open window: how deep the save calls are nested and what the outermost entry decided. */
@@ -81,6 +82,33 @@ inline int Decide(int linkUp, int held)
 /* The kind a kKept window takes when the transport refused to keep itself serviced: hasHelper = its backend has a helper
    (then it could not be started: kNoHelper), else it has none (kNoKeeper). */
 inline int Refused(int hasHelper) { return hasHelper ? kNoHelper : kNoKeeper; }
+
+/* T-1547 review fold 1: A HUNG GAME'S KEEP ENDS. Only the main thread closes a window (LinkKeepExit), so a game whose engine hangs
+   inside a save or a load had its link answered by the helper for ever and its player was never judged gone. The helper watches the
+   main thread's frame count (spawn.cpp g_liveFrame, raised at the first statement of every frame): when it has not moved for
+   kKeepNoFrameEndMs the helper stops servicing for the rest of the window, so the link times out as any silent link does and the
+   world server judges the player gone on its existing roads. The bound is longer than the world server's loading limit
+   (coopstore::kLoadingHoldLimitSec, 90 s): a load that ends in time never meets it. A clock alone cannot tell a hang from a long
+   load whose frames still run; the frame count can. */
+const unsigned int kKeepNoFrameEndMs = 120000;
+struct FrameWatch
+{
+    long frames;            /* the main thread's frame count when it last moved */
+    unsigned int sinceMs;   /* GetTickCount when it last moved (or the window opened) */
+    int ended;              /* 1 = this window's keep was ended by the watch */
+    FrameWatch() : frames(0), sinceMs(0), ended(0) {}
+};
+inline void FrameWatchStart(FrameWatch* w, long frames, unsigned int nowMs) { w->frames = frames; w->sinceMs = nowMs; w->ended = 0; }
+/* one helper pass: 1 = the keep ends NOW (answered once per window); 0 = go on (or already ended). Wrap-safe millisecond arithmetic. */
+inline int FrameWatchStep(FrameWatch* w, long frames, unsigned int nowMs, unsigned int boundMs)
+{
+    if (w->ended != 0) return 0;
+    if (frames != w->frames) { w->frames = frames; w->sinceMs = nowMs; return 0; }
+    if ((unsigned int)(nowMs - w->sinceMs) < boundMs) return 0;
+    w->ended = 1;
+    return 1;
+}
+inline unsigned int FrameWatchStillMs(const FrameWatch& w, unsigned int nowMs) { return (unsigned int)(nowMs - w.sinceMs); }
 
 /* The REPORT's linkKeep[...] numbers, since the plugin loaded. */
 struct Totals
