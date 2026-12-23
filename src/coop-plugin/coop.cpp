@@ -493,6 +493,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
     coop::ConfigTitleTick();
     coop::PingTitleTick();   /* T-1437: once - the Ping action in Kenshi's key list, its key from controls.cfg (none -> G) */
     coop::StoreUnfinishedDeletesFinish();   /* once, with the title screen up: deletes a stop left unfinished are finished (log lines only) */
+    coop::StoreJoinedCleanTick();   /* once, in small steps: the downloaded copies of joined worlds not played for 30 days go (log lines only) */
 
     // Command channel rides this pump: it is the only main-thread function known to
     // run at the menu (F040), and Kenshi ignores injected input (F010).

@@ -123,6 +123,28 @@ class Lines(object):
         return bisect.bisect_left(self.at, pos) + 1
 
 
+HEAD_OPEN = re.compile(r'(?:\bnamespace(?:\s+[A-Za-z_]\w*)?|\bextern\s*"[^"\n]*")\s*$')
+
+
+def bodies(code):
+    """(start, end) of every outermost brace block that is not a namespace or an extern "C" block: a function's body, a struct, a
+    table. A plain name means one thing inside one of them and may mean another in the next."""
+    out, stack, start = [], [], 0
+    for m in re.finditer(r'[{}]', code):
+        i = m.start()
+        if m.group() == '{':
+            outer = all(stack)
+            wide = outer and HEAD_OPEN.search(code[max(0, i - 120):i]) is not None
+            if outer and not wide:
+                start = i
+            stack.append(wide)
+        elif stack and not stack.pop() and all(stack):
+            out.append((start, i + 1))
+    if not all(stack):                                    # braces that do not pair (an #if with two heads): the rest is one body
+        out.append((start, len(code)))
+    return out
+
+
 def read_tables():
     """-> (image end, set of every row RVA in every table, lowest row RVA)."""
     ends, rvas = [], set()
@@ -215,34 +237,64 @@ def scan(sample=None):
             if pow2(v) or pow2(v + 1):
                 continue                                  # X1, X2
             hit(p, ln, text, 'H1 in the image range')
-        # image-base variables of this file (plus every g_-prefixed global any file assigns one), to a fixed point
-        bases = set(global_bases)
+        # image-base variables, to a fixed point: a name assigned one inside a body counts in that body only; a g_ name, or one
+        # assigned at file level, counts in the whole file (a g_ name assigned an image base directly: in every file)
+        spans = bodies(code)
+        outside, at = [], 0
+        for a, b in spans:
+            outside.append(code[at:a])
+            at = b
+        outside.append(code[at:])
+        level = '\n'.join(outside)
+        wide = set(global_bases)
+
+        def grow(text, known):
+            while True:
+                alt = BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(known)) + ')\\b' if known else '')
+                new = set(m.group(1) for m in re.finditer(r'\b(' + IDENT + r')\s*=\s*' + CAST + r'(?:' + alt + r')\s*[;,)]', text))
+                if new <= known:
+                    return known
+                known = known | new
+
         while True:
-            alt = BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '')
-            new = set(m.group(1) for m in re.finditer(r'\b(' + IDENT + r')\s*=\s*' + CAST + r'(?:' + alt + r')\s*[;,)]', code))
-            if new <= bases:
+            before = len(wide)
+            wide = grow(level, wide)
+            named = re.compile(BASE_CALL + ('|\\b(?:' + '|'.join(sorted(wide)) + ')\\b' if wide else ''))
+            local = {}
+            for a, b in spans:
+                if named.search(code, a, b):              # a body that names no base holds no base variable
+                    local[(a, b)] = grow(code[a:b], wide)
+                    wide = wide | set(n for n in local[(a, b)] if n.startswith('g_'))
+            if len(wide) == before:
                 break
-            bases |= new
-        base = r'(?:' + BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '') + r')'
-        operand = r'(0[xX][0-9A-Fa-f]+|[1-9][0-9]*|(?:' + IDENT + r'\s*::\s*)*' + IDENT + r')'   # ns::name counts as name
-        pats = [base + r'\s*\)*\s*\+\s*\(*\s*' + CAST + operand,
-                operand + r'[uUlL]*\s*\)*\s*\+\s*' + CAST + base,
-                r'-\s*' + base + r'\s*\)*\s*(?:[!=]=|<=?|>=?)\s*' + CAST + operand]
-        if not re.search(r'\+\s*' + CAST + base, code):    # the second form ends in this: a file without it holds none (the slowest search by far)
-            del pats[1]
-        for pat in pats:
-            for m in re.finditer(pat, code):
-                tok = m.group(1).split('::')[-1].strip()
-                ln = lines[p].of(m.start(1))
-                if tok[0].isdigit():
-                    v = int(tok, 0) if tok[:2] in ('0x', '0X') else int(tok)
-                    if v in table_rvas:
-                        hit(p, ln, tok, 'H4 a table row\'s RVA')
-                    elif v >= CONTEXT_FLOOR and not (pow2(v) or pow2(v + 1)):   # X1/X2: base + 2^n is a window size
-                        hit(p, ln, tok, 'H2 image base + literal')
-                elif tok in defs and tok not in bound:
-                    for (dp, dln, dlit, dv) in defs[tok]:
-                        hit(dp, dln, dlit, 'H3 image base + %s (defined here)' % tok)
+        # a default argument or a constructor's list stands before its body: those texts are read with the file-level names
+        parts = [(a, code[a:b], local[(a, b)]) for a, b in spans if (a, b) in local]
+        at = 0
+        for a, b in spans:
+            parts.append((at, code[at:a], wide))
+            at = b
+        parts.append((at, code[at:], wide))
+        for start, text, bases in parts:
+            base = r'(?:' + BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '') + r')'
+            operand = r'(0[xX][0-9A-Fa-f]+|[1-9][0-9]*|(?:' + IDENT + r'\s*::\s*)*' + IDENT + r')'   # ns::name counts as name
+            pats = [base + r'\s*\)*\s*\+\s*\(*\s*' + CAST + operand,
+                    operand + r'[uUlL]*\s*\)*\s*\+\s*' + CAST + base,
+                    r'-\s*' + base + r'\s*\)*\s*(?:[!=]=|<=?|>=?)\s*' + CAST + operand]
+            if not re.search(r'\+\s*' + CAST + base, text):   # the second form ends in this: a text without it holds none (the slowest search by far)
+                del pats[1]
+            for pat in pats:
+                for m in re.finditer(pat, text):
+                    tok = m.group(1).split('::')[-1].strip()
+                    ln = lines[p].of(start + m.start(1))
+                    if tok[0].isdigit():
+                        v = int(tok, 0) if tok[:2] in ('0x', '0X') else int(tok)
+                        if v in table_rvas:
+                            hit(p, ln, tok, 'H4 a table row\'s RVA')
+                        elif v >= CONTEXT_FLOOR and not (pow2(v) or pow2(v + 1)):   # X1/X2: base + 2^n is a window size
+                            hit(p, ln, tok, 'H2 image base + literal')
+                    elif tok in defs and tok not in bound:
+                        for (dp, dln, dlit, dv) in defs[tok]:
+                            hit(dp, dln, dlit, 'H3 image base + %s (defined here)' % tok)
     return src, hits
 
 
@@ -271,9 +323,12 @@ SELFTEST = {   # one of each hit form: every literal in SELFTEST_WANT must be re
         '  void* r = (void*)(g_xb + 0x3000); if ((unsigned long long)p - g_xb != 0x5000) {}\n'   # H2, H2
         '  /* 0x5C9BF1 */ const char* t = "0x5C9BF1"; unsigned w = 0x4000000; }\n'             # none: comment, string, 2^n
         'struct Hv { unsigned g_xb; unsigned n; }; static unsigned hFnv = 2166136261u;\n'                 # none: a member named like a base
-        'void g(Hv h, Hv* q) { unsigned a = h.g_xb + hFnv; unsigned b = q->g_xb + hFnv; }\n'),          # is that member, not the base
+        'void g(Hv h, Hv* q) { unsigned a = h.g_xb + hFnv; unsigned b = q->g_xb + hFnv; }\n'            # is that member, not the base
+        'namespace m { void k() { const char* n = (const char*)Base(); const char* c = n; if (c) { use(c + 0x6000 + 1); } }\n'   # H2 through two locals
+        'void l(int n) { int last = n; if (last >= 0) use(n + 60001); g_far = n; }\n'                    # none: another body's n
+        'char* s_all = (char*)Base(); void o() { use(s_all + 0x7000); } }\n'),                           # H2 through a file-level name
 }
-SELFTEST_WANT = set(['0x2345', '0x1234', '0x16AB000', '0x3000', '0x5000'])
+SELFTEST_WANT = set(['0x2345', '0x1234', '0x16AB000', '0x3000', '0x5000', '0x6000', '0x7000'])
 
 
 def main():

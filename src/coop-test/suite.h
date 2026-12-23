@@ -68,6 +68,7 @@
 #include "peergone.h"         /* M8 (T-197 piece 8): PLAYER_GONE and the per-player removal rule */
 #include "../common/p113reuse.h"   /* PROBE P113 (reuse): same object or a new one at the address */
 #include "../common/livechar.h"    /* may the mod call into a stored Character pointer */
+#include "../common/watchpick.h"   /* which player character a game watches and when it lets him go */
 #include "../common/loadedzones.h"   /* the loaded set from the engine's active-zone list */
 #include "../common/recordpos.h"   /* T-694: which known position a record this game writes takes */
 #include "../common/modversion.h"   /* the mod's version */
@@ -1530,6 +1531,11 @@ void t_pausemenu_kenshi_layout_outside_multiplayer();
 void t_pausemenu_closed_up_in_multiplayer();
 void t_pausemenu_order_and_reopen_never_move_twice();
 void t_pausemenu_refuses_rows_out_of_order();
+void t_pausemenu_open_step();
+void t_pausemenu_single_player_untouched();
+void t_pausemenu_worlds_in_one_launch();
+void t_pausemenu_put_back_leaves_moved_rows();
+void t_pausemenu_single_player_wiring();
 void t_pausemenu_hosting_row();
 void t_pausemenu_multiplayer_row();
 void t_tagcfg_read_write();
@@ -1939,6 +1945,8 @@ void t_t772_shop_gate();
 void t_t1098_shop_park();
 void t_t772_shop_after_run();
 void t_t772_shop_money();
+void t_t1475_held_money();
+void t_t1475_home_money();
 void t_t772c_holder_cancel();
 void t_t772c_goods_undo();
 void t_t772c_durable_undo();
@@ -2214,6 +2222,9 @@ void t_t1429_wholegone_decide();   /* suite_part8.cpp: T-1429 (F2616) a squad wr
 void t_t1429_wholegone_wiring();   /* suite_part8.cpp: T-1429 (F2616) the whole road's wiring in store.cpp */
 void t_t1659_first_wake_decide();   /* suite_part8.cpp: T-1659 - a squad this save never activated gets the record's people as saved: the read's answer, the mark cleared and put back (squadswap.h) */
 void t_t1659_first_wake_wiring();   /* suite_part8.cpp: T-1659 - the member loader's hook and the one shared answer in store.cpp */
+void t_t1669_watchpick_decide();   /* suite_part8.cpp: T-1669 - the watched character: a living one before a dead one, never one being destroyed; the held one let go once he is gone (watchpick.h) */
+void t_t1669_watchpick_wiring();   /* suite_part8.cpp: T-1669 - its wiring in the destroy hook, the pick and the zone tick */
+void t_t1669_dead_squad_ends();   /* suite_part8.cpp: T-1669 - the emptied dead-body squad's destroy ends its record: the mark reaches the decision */
 void t_t1660_id_taken_again();   /* suite_part8.cpp: T-1660 - a copy squad refused its id takes it once the holder is removed */
 void t_t1429_restock_keeps_fresh();   /* suite_part8.cpp: T-1429 (owner decision 2128) a squad the game restocks keeps its fresh men: no record swap inside its own fill, the saved men on its gone list (squadrestock.h) */
 void t_t1552_f2451_build_decide();   /* suite_part8.cpp: a build from a squad's record and its people living here (recordbuild.h) */
@@ -2392,11 +2403,31 @@ void t_t1632_way_out_again();   /* suite_part8.cpp: a map that changes starts th
 void t_t1632_way_out_changes();   /* suite_part8.cpp: a map that becomes another at each question in turn, one that never rests, the three reads of a map at rest in order */
 void t_t1632_unstuck_lines();   /* suite_part8.cpp: /unstuck: the approved lines word for word, which wins when two fit, what a finished search says, the last look before the move */
 void t_t1632_waytest_wiring();   /* suite_part8.cpp: TEST-ONLY waytest: dispatched in the test build only; the search stepped every frame; go moves after the block, only when ready; the four map calls' rows in both tables and bound */
+void t_t1628_owed_ends_by_the_owners_answer();   /* suite_part8.cpp: hits owed to an absent wall owner: summed from the writer's own copy, never from the owner's reported health; ended by its answer; a carried or repaired part not taken again */
+void t_t1628_refused_at_the_return();   /* suite_part8.cpp: a hit on the owner's wall runs during its hand-back; a refused result stays owed and is asked again */
+void t_t1628_answer_lost();   /* suite_part8.cpp: a resend is answered, not applied; a hit joined after a lost answer counts once */
+void t_t1628_wall_ends_while_owed();   /* suite_part8.cpp: the attack brings the wall down; a wall gone, built again or unfinished ends the debt */
+void t_t1628_two_writers_in_turn();   /* suite_part8.cpp: two writers' debts add up in any order over any loaded area copy; joined walls owe as one */
+void t_t1628_wiring();   /* suite_part8.cpp: build.cpp asks the tested decisions; no STATE settles a debt */
+void t_t1628_ruined_section_stays_down();   /* suite_part8.cpp: a hit on a joined section leaves its ruined neighbour's record alone */
+void t_t1628_record_carries_the_hits();   /* suite_part8.cpp: the writer quit first: the lower record is taken; an owed hit after it is gated; no older, own or 0.00 record is taken */
+void t_t1628_not_found_or_gone();   /* suite_part8.cpp: an ask not found yet waits; a debt on a wall its owner does not have ends */
+void t_t1628_repair_reaches_the_lead_copy();   /* suite_part8.cpp: hits, the owner's whole or partial repair, a second absence with one hit: only that hit remains */
+void t_t1628_kept_hit_writer_left();   /* suite_part8.cpp: a kept hit whose writer's game left is parked again */
+void t_t1628_kept_hit_repaired();   /* suite_part8.cpp: a kept hit ends when its wall was repaired meanwhile */
+void t_t1628_kept_hit_placed_anew();   /* suite_part8.cpp: a kept hit ends when its wall was placed anew */
 
 void t_t1495_house_rules();   /* suite_part8.cpp: T-1495 - the engine's answer about a piece's house, the row's rule, the heal, the choice before a copy is made */
 void t_t1495_house_loose_body();   /* suite_part8.cpp: T-1495 - a loose body never takes a house out of a record: the rule and the whole sequence */
 void t_t1495_house_place();   /* suite_part8.cpp: T-1495 - world place -> place in a turned house -> world place */
 void t_t1495_house_wiring();   /* suite_part8.cpp: T-1495 - the wiring in build.cpp and items.cpp */
+void t_joinedclean_mark();   /* suite_part8.cpp: the play mark's file, what is on its way, what the next session carries on */
+void t_joinedclean_names();   /* suite_part8.cpp: the copies' folder names, the file kinds, the files beside a copy */
+void t_joinedclean_verdict();   /* suite_part8.cpp: age, future, no mark, unsent, open, run here, unknown file, link */
+void t_joinedclean_half_states();   /* suite_part8.cpp: the empty table, what a join reads, which of two folders it picks; the order in store.cpp */
+void t_joinedclean_seen();   /* suite_part8.cpp: the first-seen mark, and that it never stands in for a play mark */
+void t_joinedclean_disk();   /* suite_part8.cpp: the file steps on a real folder of its own: rename, empty table, stop halfway, the rest */
+void t_joinedclean_call();   /* suite_part8.cpp: the title screen's pump calls the clean-up */
 }   /* namespace suite */
 
 #endif

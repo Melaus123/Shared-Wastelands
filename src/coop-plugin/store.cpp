@@ -94,7 +94,7 @@ namespace coop { int OwnUkStoredList(const std::string& key, std::string* text, 
 namespace coop { std::string UidKeepAdoptToken(); }   /* T-1429 s17: spawn.cpp - the adoption's counts (listed uid taken, waits, mints by why) on the REPORT */
 namespace coop { void TalkFreezeWorldTeardown(); }   /* speech.cpp (speech.h): T-978 A - the frozen NPC slot is forgotten at the world teardown */
 namespace coop { bool AdminLogoutHolds(); }   /* admin.cpp (admin.h): owner 1412 b - this player typed /logout in this world; the door answer carries no login proof until it leaves the world */
-namespace coop { void KeeperMoneyKnownMark(void* own, int ev); int KeeperMoneyKnown(void* own); void KeeperRecordMoneyNote(int carried); void KeeperMoneyListNote(int kind); int ShopPlatoonRecorded(void* platoon); void ShopPlatoonForget(void* platoon); }
+namespace coop { void KeeperMoneyKnownMark(void* own, int ev); int KeeperMoneyKnown(void* own); void KeeperRecordMoneyNote(int carried); void KeeperMoneyListNote(int kind); int ShopPlatoonRecorded(void* platoon); void ShopPlatoonForget(void* platoon); void ShopPotLoaded(void* platoon); void ShopTradeCallNote(const void* pot, int taken); }
 namespace coop { void BoxOwedCopyFollow(); }   /* below, with the box changes a save holds: each waiting save's copy follows its noted rows */
 namespace coop { void KeeperRepairForget(void* own); }   /* items.cpp: a freed squad's pot leaves the keeper repair's rows */   /* handoff.cpp: T-799 the money-known mark of a squad pot (D1) and the records' money counts (D2) */
 namespace { long long g_sleepSkippedStandInRecord = 0; }   /* area2 fold: sleeps skipped because the squad's faction RECORD is a stand-in */
@@ -291,6 +291,9 @@ inline void StSayErr(int d, const std::string& t) { if (d == kLogGateWrite) Erro
 #include "../common/mirrorkeep.h"   /* T-985 C1: the kept mirror folder's name and the kept record table (pure) */
 #include "../common/areastate.h"   /* T-1391 design B (F1706): one state file per area, <mirror>.area - its format, commit, load and migration */
 #include "../common/areafile.h"   /* T-985: this game's area file - where its people are, kept beside the record table (pure) */
+#include "../common/joinedclean.h"   /* the downloaded copy of a joined world goes after 30 days without playing it: the play mark, the file kinds, the verdicts (pure) */
+#include "../common/joinedcleanfiles.h"   /* its file steps: the listing, the rename, the empty table, one delete at a time */
+namespace coop { void SbOwnUnstored(int linkUp, unsigned int silentMs, long long now, std::map<std::string, long long>* out); int SbOwnEchoed(const std::string& wid, long long stamp); }   /* below, beside SbCopyStored - the play mark's list */
 #include "../common/aoi.h"        /* AreaOfPos: a record's area, the same formula the world server's area-of-interest ledger uses */
 #include "../common/owedpop.h"   /* T-581: OWED (63) - the owed town populations; the SAME header the world server and the offline suite compile */
 #include "../common/townrefill.h"   /* TOWN_LOSS (64) and RECORD_GONE's town - the SAME header the world server and the offline suite compile */
@@ -5417,11 +5420,12 @@ extern std::vector<std::string> g_profIdWorldNames;   /* T-36: below, beside the
 static void JoinedKeptTableId(const std::string& dir, const std::string& worldId, std::string* id, unsigned long long* when)
 {
     id->clear(); *when = 0ULL;
-    U8FindData fd; HANDLE h = U8FindFirstFile((dir + "\\mirror-k*").c_str(), &fd);
+    U8FindData fd; HANDLE h = U8FindFirstFile((dir + "\\mirror?k*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do
     {
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || !worldreset::ResetIsKeptMirror(worldkeep::Lower(fd.cFileName))) continue;
+        const int ck = joinedclean::CopyKindOf(fd.cFileName);   /* mirror-k<16 hex>, or mirror_k<16 hex>: the clean-up renamed it and its empty table may not be there yet */
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (ck != joinedclean::kCopyKept && ck != joinedclean::kCopyGone)) continue;
         const std::string tp = dir + "\\" + fd.cFileName + "\\" + mirrorkeep::kTableFile;
         U8FindData tf; HANDLE th = U8FindFirstFile(tp.c_str(), &tf);
         if (th == INVALID_HANDLE_VALUE) continue;
@@ -6132,6 +6136,80 @@ void AreaFileWrite(int why, int always)
                  + (saveRowCount == 0 ? std::string("none") : N((long long)(g_arfSave.player.size() / 2)) + " player area(s) (" + AreaFileAreasText(g_arfSave.player, 8) + "), "
                     + N((long long)(g_arfSave.loaded.size() / 2)) + " other loaded area(s)") + "; written " + N(all) + " time(s)");
 }
+/* THE PLAY MARK (src/common/joinedclean.h): last-played.txt in a joined world's mirror folder - when this game last played the world,
+   and which of its own squad records the world server has not confirmed. The title screen's clean-up (StoreJoinedCleanTick) judges the
+   copy's age and its unsent changes by it. Written when the index is read, at each finished save, when the link goes down or comes back
+   in the world, at the world teardown and at quit. Only for a joined world, only in the folder this game holds. MAIN THREAD. */
+extern volatile long g_quitting;   /* defined below, same (anonymous) namespace */
+int QuitFlagSet();                 /* defined below, same namespace */
+int g_pmState = 0;                 /* the state last written (joinedclean::kMark*; 0 = none yet) */
+int g_pmBackDays = 0;              /* TEST-ONLY `joinedclean old <days>`: the mark's time is written this many days early (0 in a player's build: only that verb sets it) */
+std::map<std::string, long long> g_pmCarry;   /* kept squad records an earlier session left unsent, each until it is written again, replaced or dropped */
+long long g_pmWritten = 0, g_pmFailed = 0;
+/* whose mark: the kept folder's identity, or this process's number for a second game's own folder */
+std::string PlayMarkWho() { return g_mkClaimed ? g_mkIdHash : N((long long)::GetCurrentProcessId()); }
+bool PlayMarkOn() { return g_indexLoaded && g_dirJoined && !g_indexWorldId.empty() && g_mkClaimed == !g_mkIdHash.empty() && OnMainThread(); }
+std::string PlayMarkPath() { return g_dirMirror + "\\" + joinedclean::kMarkFile; }
+void PlayMarkWrite(int state, const char* why)
+{
+    if (!PlayMarkOn()) return;
+    joinedclean::Mark m;
+    m.worldId = g_indexWorldId; m.idHash = PlayMarkWho(); m.state = state; m.clock = StoreStampClock();
+    m.stamp = AreaFileStamp() - (unsigned long long)g_pmBackDays * joinedclean::kDayTicks;
+    const int linkUp = LinkUp() ? 1 : 0;
+    coop::SbOwnUnstored(linkUp, g_link != 0 ? g_link->HostSilenceMs() : 0u, m.clock, &m.unsent);
+    for (std::map<std::string, long long>::iterator c = g_pmCarry.begin(); c != g_pmCarry.end(); )
+    {
+        const std::map<std::string, Record>::const_iterator r = g_records.find(c->first);
+        if (r == g_records.end() || r->second.writtenAt != c->second || coop::SbOwnEchoed(c->first, c->second) != 0) { g_pmCarry.erase(c++); continue; }
+        m.unsent[c->first] = c->second;
+        ++c;
+    }
+    std::string text;
+    const std::string path = PlayMarkPath();
+    if (!joinedclean::MarkFormat(m, &text) || !WriteFileBytes(path, std::vector<char>(text.begin(), text.end())))
+    {   /* the older mark may promise more than is true now: it is emptied - a copy whose mark does not read is kept, and gets no first-seen mark */
+        const HANDLE h = U8CreateFile(path.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h); else U8DeleteFile(path.c_str());
+        if (const int sw_d = (++g_pmFailed, ST_RATE("[STORE] play mark not written", path))) StSayErr(sw_d, "[STORE] play mark " + path + " could NOT be written (" + std::string(why) + ") - the copy of this world is kept until one is");
+        return;
+    }
+    if (g_pmState == 0) U8DeleteFile((g_dirMirror + "\\" + joinedclean::kSeenFile).c_str());   /* the first play mark takes the first-seen mark's place */
+    ++g_pmWritten;
+    if (g_pmState != state || state == joinedclean::kMarkClosed)
+        DebugLog("[STORE] play mark written (" + std::string(why) + "): state " + N((long long)state) + " (1 = in the world, 2 = in the world with the link down, 3 = left), "
+                 + N((long long)m.unsent.size()) + " own squad record(s) not confirmed by the world server" + (g_pmBackDays != 0 ? ", dated " + N((long long)g_pmBackDays) + " day(s) back (TEST-ONLY)" : std::string())
+                 + "; written " + N(g_pmWritten) + " time(s)");
+    g_pmState = state;
+}
+/* in the world: the mark follows the link's state; nothing is written while it stands. After a quit began the closed mark stays. */
+void PlayMarkFollow(const char* why)
+{
+    if (!PlayMarkOn() || (g_quitting != 0 && QuitFlagSet() != 0)) return;
+    const int want = LinkUp() ? (int)joinedclean::kMarkPlay : (int)joinedclean::kMarkDown;
+    if (g_pmState != want) PlayMarkWrite(want, why);
+}
+/* the world server's index names a record at this very stamp: it has it, so it is no longer carried as unsent (no echo comes for it) */
+void PlayMarkIndexNamed(const std::string& key, long long stamp)
+{
+    const std::map<std::string, long long>::iterator c = g_pmCarry.find(key);
+    if (c != g_pmCarry.end() && c->second == stamp) g_pmCarry.erase(c);
+}
+/* StoreArmWorldIndex, after the kept table and the area file: what the last session left unsent is carried on, then this session's mark */
+void PlayMarkLoad()
+{
+    g_pmCarry.clear(); g_pmState = 0;
+    if (!PlayMarkOn()) return;
+    std::vector<char> b; joinedclean::Mark last;
+    if (ReadFileBytes(PlayMarkPath(), &b) && joinedclean::MarkParse(std::string(b.begin(), b.end()), g_indexWorldId, PlayMarkWho(), &last))
+    {
+        for (std::map<std::string, long long>::const_iterator k = g_mkKept.begin(); k != g_mkKept.end(); ++k)
+            if (!IsZoneId(k->first) && joinedclean::CarriesUnsent(last, k->first, k->second) != 0) g_pmCarry[k->first] = k->second;
+        DebugLog("[STORE] play mark read back: state " + N((long long)last.state) + ", " + N((long long)last.unsent.size()) + " squad record(s) listed as not confirmed, "
+                 + N((long long)g_pmCarry.size()) + " of the kept records still are");
+    }
+    PlayMarkWrite(joinedclean::kMarkPlay, "the world's records were read");
+}
 /* T-1429 s2 fold 6 (review F1380 BLOCKER b, c): THE COPY'S VERSION REACHES DISK AT THE EVENT THAT SETS IT - the echo of this game's upload and
    a received copy mark the table; it is written at the end of that batch (right after PumpLink, and at the next StoreTick for a copy
    that landed outside it), at quit and at world teardown. FOLD 7 (review F1381): ONCE PER BATCH - the batch ends at a preload's end
@@ -6237,6 +6315,7 @@ void AreaFileNote(const int* loadedXY, int loadedCount, const int* playerXY, int
     }
     if (g_arfMeasurePending) AreaFileMeasure(g_arfHeld);
     AreaFileWrite(areafile::kWriteChange, 0);
+    PlayMarkFollow("in the world");
 }
 /* ProfileSavedTell, before the save's write of the file: own = the save that finished is this world's profile save and wrote its
    folder's quick.save. Then the held lists become the last save's list (kept through later writes until the next such save);
@@ -6325,6 +6404,7 @@ void StoreArmWorldIndex(const char* why)
     LoadIndex();
     MirrorKeepLoad();   /* T-985 C1: the kept record table back, each row checked against its file */
     AreaFileLoad();     /* this game's area file back from the same kept folder (measured; the load's fetch list at the first join - PreloadAoiBegin) */
+    PlayMarkLoad();     /* what the last session left unsent, and this session's play mark */
     PickWorldKeyPublish();   /* T-906 review F1: LoadIndex sets g_indexLoaded, which switches HeldWorldId to the index's id */
     const int k = (w == "install") ? 0 : (w == "roleLeftSingle") ? 1 : 2;
     ++g_indexReadAt[k];
@@ -7672,6 +7752,7 @@ int NoteQuitting(const char* where)
            may service it again before the exit detour (detour_gameWorldDtor), so this is what gets them onto the wire. */
         if (g_link != 0) g_link->Flush();
         AreaFileWrite(areafile::kWriteQuit, 1);   /* the last lists that named a player area, before the process goes */
+        PlayMarkWrite(joinedclean::kMarkClosed, "quit");
     }
     else ++g_outboxFlushRefusedOffThread;   /* E33 (verify-p5v LOW-3): "not flushed" is not "flushed 0" */
     /* E26/E30 (review-p5w MEDIUM-3) - THE VERDICT IS ON THIS LINE, because no [STORE] REPORT ever runs after it.
@@ -9191,6 +9272,7 @@ void MoneyLoadRecord(void* platoon, const std::string& file, const char* road)
         void* st = 0;
         if (PlatoonStatePod(platoon, &st) == 1 && Plaus(st)) ((::GameData*)st)->intFields[std::string(coopown::kRecMoneyKey)] = m;
         applied = PotMoneyWritePod(platoon, m);
+        coop::ShopPotLoaded(platoon);   /* the pot is this load's now: a money remembered of it before is not compared with it */
     }
     MoneyLoadMark(platoon, coopsquad::LoadMoneyEvent(coopsquad::kLoadRoadRecord, got == coopown::kRecMoneyCarried ? 1 : 0, applied, 1, 0, 0), road,
                   got == coopown::kRecMoneyCarried ? "the record's money did not go in" : got == coopown::kRecMoneyNone ? "the record carries no money" : "the record's file did not read");
@@ -24985,6 +25067,7 @@ void TeardownBroadcastLateLog(const char* why)
     const long marks = ::InterlockedCompareExchange(&g_teardownLateMarks, 0, 0);
     ::InterlockedExchange(&g_teardownLatePending, 0);
     AreaFileWrite(areafile::kWriteTeardown, 1);   /* the last lists that named a player area - not the empty report sent next */
+    PlayMarkWrite(joinedclean::kMarkClosed, "the world was left");
     coop::ZonesAreasLeave(why);   /* M6 fold 1 (MED 2): ONE empty AREAS - the world server stops sending this game AREA traffic now; the normal path only (an unwind skips it, and the flag ZonesForgetHeldGrid raised makes the next tick send it) */
     const std::string gridWord = keptGrid
         ? ("the relay's area map KEPT (a map at most 5 s since the last AREAMAP beats no map while a world loads, and it expires on that same 5 s cap by itself; gridKeptAtTeardown=" + N(g_gridKeptAtTeardown) + ")")
@@ -26469,6 +26552,7 @@ void ProfileSavedTell(const std::string& saveName, const std::string& saveDir, l
     MirrorKeepWrite("a save finished");   /* T-985 C1: the kept record table, at each finished save */
     AreaFileSaveCapture(ProfileSaveIsOwnWritten(saveDir, reqFt), saveName);   /* the lists where this save put the characters */
     AreaFileWrite(areafile::kWriteSave, 1);   /* and this game's area file beside it */
+    PlayMarkWrite(g_pmState == joinedclean::kMarkClosed ? (int)joinedclean::kMarkClosed : LinkUp() ? (int)joinedclean::kMarkPlay : (int)joinedclean::kMarkDown, "a save finished");   /* a leave save can finish after the world was left */
     if (g_profPickedNum == 0) return;
     const DWORD q = U8GetFileAttributes(JoinPathA(saveDir, "quick.save").c_str());
     const bool quick = q != INVALID_FILE_ATTRIBUTES && (q & FILE_ATTRIBUTE_DIRECTORY) == 0;
@@ -28894,7 +28978,7 @@ int g_takeMoneyHookOn = 0;
 bool detour_takeMoney(void* pot, int amount)
 {
     const bool took = orig_takeMoney(pot, amount);
-    if (sqevent::MoneyMarks(took ? 1 : 0, amount) != 0) coop::SqEventNote(pot, sqevent::kKindPotMoney);
+    if (sqevent::MoneyMarks(took ? 1 : 0, amount) != 0) { coop::SqEventNote(pot, sqevent::kKindPotMoney); coop::ShopTradeCallNote(pot, amount); }   /* a held shop squad's change by a trade (items.cpp ShopOtherLook) */
     return took;
 }
 int TitleScreenUpPod();   /* defined below, beside the pump gate */
@@ -31351,6 +31435,7 @@ struct PreWantHere
         const int gated = g_mkGate.count(e.key) != 0 ? 1 : 0, beside = g_mkBeside.count(e.key) != 0 ? 1 : 0;
         const int bp = boxOrPiece ? 1 : 0;
         if (own) ++g_preAoiRowsOwn;
+        PlayMarkIndexNamed(e.key, (long long)e.fileStamp);
         if (cooppre::PreRowChoose(cls, localCls, own, bp, gated, beside, 0).confirmFirst != 0) MirrorKeepConfirmed(e.key, 0);   /* T-985 C1 fold 1: the world server's index names it - a kept key it lists is no longer held back (confirmFirst does not depend on newer) */
         int newer = 0;
         if (!boxOrPiece)
@@ -33810,6 +33895,7 @@ void NotebookLinkDown(const std::string& why)
     DebugLog("[STORE] link DOWN - " + why);
     if (!g_zrSent.empty()) { g_zrLinkLost += (long long)g_zrSent.size(); g_zrSent.clear(); } g_queueDoorWaitArmed = 0;   /* fold 2 (S5): a door kept for its area is asked again only by a map on a link whose replay has run (B12 order) */   /* T-1391: no answer comes on this link - the queued area saves stay in the journal and are sent again at the next link */
     if (!g_zoneEchoWait.empty()) { g_zoneEchoWait.clear(); MirrorKeepFlush("the link went down before a save's last echo"); }   /* T-1429 s2 fold 7b: no echo comes on this link - the save's batch ends here */
+    if (g_pmState == joinedclean::kMarkPlay) PlayMarkFollow("the link went down");
     coop::TeamForget("the world-server link went down", true);   /* T-546: the membership table belongs to this link */
     coop::ResurrectLinkLost();   /* T-556: the fallen list is the world server's - with no link this game has none */
     coop::ActOwedLinkLost();   /* T-860: acts owed to other players' games belong to this link */
@@ -37032,6 +37118,16 @@ static int OwnStoredDeadSquadPod(void** out)
     __except (EXCEPTION_EXECUTE_HANDLER) { *out = 0; return 0; }
 }
 bool OwnDeadSquadRows() { return kOwnDsPiRva != 0 && kOwnDsHandSquadRva != 0 && kOwnDsPlatoonDeadRva != 0 && kSetPersistentRva != 0 && kActivateRva != 0; }
+/* THE SQUADS WHOSE STORED HEAD CARRIES THE DEAD-SQUAD MARK, by squad key: filled from the heads a load reads (OwnSqNameRsArm), kept with
+   each head this game writes, dropped with a gone head and with the world. A squad's destroy asks it, so no file is read there. The
+   engine's one hand is asked as well: it names a dead-body squad whose head was never written. MAIN THREAD. */
+std::set<std::string> g_ownDsKeys;
+static int OwnDeadSquadMark(void* platoon, const std::string& key)   /* 2 its stored head says so, 1 the engine's hand names it now, 0 neither */
+{
+    if (g_ownDsKeys.count(key) != 0) return 2;
+    void* ds = 0;
+    return (OwnStoredDeadSquadPod(&ds) == 1 && ds != 0 && ds == platoon) ? 1 : 0;
+}
 
 /* T-1580 piece 3 (F2468 / F2470): THE SQUAD'S "SEPARATED" LINK BY SHARED ID, read off the live squad at its head's write and put into
    the head COPY (coopown::HeadSetSeparated; never the engine's state record; laid nowhere in this build). Platoon+0xB8: the "separated"
@@ -37262,6 +37358,7 @@ void OwnWriteSquadHead(void* platoon, const std::string& sid)
         else if (++g_ownHeadDeadUnread == 1)
             ErrorLog("[OWNSAVE] the player's dead-squad hand (PlayerInterface+0x2C8) could not be read - squad heads are written without the dead-squad mark while it stays unread");
         coopown::HeadSetDeadSquad(&h, deadSquad);
+        if (deadSquad) g_ownDsKeys.insert(coopown::SquadKey(sid)); else g_ownDsKeys.erase(coopown::SquadKey(sid));   /* as the head says */
     }
     /* T-1580 squad rename: the live name (Platoon+0x18), read now - a rename alone changes the head's bytes, so this write turn writes it */
     std::string sqName;
@@ -37363,6 +37460,7 @@ int g_ownGoneLogLines = 0;
 void OwnWriteSquadGone(const std::string& sid)
 {
     g_ownUk.Drop(coopown::SquadKey(sid));   /* T-1575 F2440: a squad that is gone lists no one */
+    g_ownDsKeys.erase(coopown::SquadKey(sid));   /* a gone head carries no dead-squad mark */
     const std::string key = coopown::SquadHeadKey(sid);
     if (key.empty() || g_ownHeadOff) { ++g_ownGoneSkipped; return; }
     std::vector<char> b;
@@ -37387,7 +37485,7 @@ std::vector<std::string> g_ownGonePend;
 DWORD g_ownGoneWaitSince = 0;
 long long g_ownGoneHeld = 0, g_ownGoneDropped = 0, g_ownGoneDestroyed = 0, g_ownGoneLastLeft = 0, g_ownSqDestroyForgot = 0;
 int g_ownGoneDecLines = 0;
-bool OwnSquadGoneAt(void* platoon, const OwnSq& s, int ev, int living, int leaverAccounted, const char* leaverWord)
+bool OwnSquadGoneAt(void* platoon, const OwnSq& s, int ev, int living, int leaverAccounted, const char* leaverWord, bool bodiesWaiting = false)   /* bodiesWaiting: a rebuilt dead-body squad some of whose bodies the engine has not made yet */
 {
     Pod q;
     const bool read = ReadPod(platoon, &q);
@@ -37396,10 +37494,12 @@ bool OwnSquadGoneAt(void* platoon, const OwnSq& s, int ev, int living, int leave
     const bool activePlaus = read && Plaus(q.active);
     const int people = activePlaus ? q.activeChars : 0;
     const bool unloaded = read && Plaus(q.unloaded);
-    const int d = coopown::SquadGoneDecide(ev, sidRead, activePlaus, people, living, unloaded, leaverAccounted != 0, sidRead ? coopown::SquadKey(sidNow) : std::string(), s.key);
+    const int mark = ev == coopown::kGoneEvDestroy ? OwnDeadSquadMark(platoon, s.key) : 0;   /* asked before the engine's step: the squad still stands */
+    const int d = coopown::SquadGoneDecide(ev, sidRead, activePlaus, people, living, unloaded || bodiesWaiting, leaverAccounted != 0, sidRead ? coopown::SquadKey(sidNow) : std::string(), s.key, mark != 0);
     if (const int sw_d = (++g_ownGoneDecLines, ST_RATE("[OWNSQ] gone decision", s.key)))
         StSay(sw_d, "[OWNSQ] gone decision key=" + s.key + " event=" + (ev == coopown::kGoneEvDestroy ? "destroy" : "lastLeft") + " verdict=" + coopown::GoneVerdictName(d)
                  + " active=" + N((long long)people) + " living=" + N((long long)living) + " unloaded=" + (unloaded ? "1" : "0") + " leaver=" + leaverWord
+                 + (ev == coopown::kGoneEvDestroy ? (mark == 2 ? " deadSquad=head" : mark == 1 ? " deadSquad=hand" : " deadSquad=no") : "") + (bodiesWaiting ? " bodiesWaiting=1" : "")
                  + " (line " + N((long long)g_ownGoneDecLines) + ")");
     if (d != coopown::kGoneYes) { ++g_ownGoneSkipped; return false; }
     if (ev == coopown::kGoneEvDestroy) ++g_ownGoneDestroyed; else ++g_ownGoneLastLeft;
@@ -37409,12 +37509,14 @@ bool OwnSquadGoneAt(void* platoon, const OwnSq& s, int ev, int living, int leave
 /* the engine's destroy of a squad (store.cpp detour_destroyPlatoon, MAIN THREAD, before the engine's step): an own squad's gone
    decision when the destroy is the engine's own (counted), and the squad leaves the tracking either way - it is never read again */
 void OwnDsPendForget(void* p);   /* T-1429 s12 fold 6: defined beside OwnDeadSquadAdopt - the same namespace (coop) */
+bool OwnDsPendWaiting(void* p);  /* defined beside OwnDsPendForget */
 void OwnSquadDestroyed(void* platoon, int counted, int living)
 {
+    const bool waiting = OwnDsPendWaiting(platoon);   /* asked before the forget: a body not made yet is still only in the record, which must stay */
     OwnDsPendForget(platoon);   /* T-1429 s12 fold 6: a pending rebuilt dead-body squad destroyed is never read again */
     std::map<void*, OwnSq>::iterator it = g_ownSq.find(platoon);
     if (it == g_ownSq.end()) return;
-    if (counted != 0 && OwnWriterOn()) OwnSquadGoneAt(platoon, it->second, coopown::kGoneEvDestroy, living, 1, "n/a");
+    if (counted != 0 && OwnWriterOn()) OwnSquadGoneAt(platoon, it->second, coopown::kGoneEvDestroy, living, 1, "n/a", waiting);
     g_ownSq.erase(it); ++g_ownSqDestroyForgot;
 }
 void OwnGoneFlush(DWORD now)
@@ -40409,6 +40511,7 @@ int g_ownSqNameRsLoad = 0;                          /* 1 = this load armed the n
 std::map<std::string, int> g_ownSqNameUnreadTries; /* this load: squad stringID -> how many times its live name did not read (coopown::SquadNameUnreadSettle) */
 void OwnSqNameRsArm(const std::vector<coopown::IndexLine>& lines, const std::string& sdir)
 {
+    g_ownDsKeys.clear();
     g_ownSqNameRs.clear(); g_ownSqNameRsLoad = 0; g_ownSqNameUnreadTries.clear();
     if (!OwnWriterOn()) return;
     g_ownSqNameRsLoad = 1;
@@ -40421,6 +40524,7 @@ void OwnSqNameRsArm(const std::vector<coopown::IndexLine>& lines, const std::str
         std::string nm;
         if (!OwnReadIndexedRec(sdir, lines[it->second], &b) || !coopown::DecodeSquadHead(b, &h)) { ++g_ownSqNameArmUnread; continue; }
         if (coopown::SquadKey(h.sid) != coopown::SquadKeyOfHead(it->first)) { ++g_ownSqNameArmOther; continue; }   /* a head whose settings entry names another squad: its name is not this squad's (RestoreVerdict's head-names-another-squad) */
+        if (coopown::HeadDeadSquad(h)) g_ownDsKeys.insert(coopown::SquadKey(h.sid));   /* the player's dead-body squad: its destroy ends its record */
         if (!coopown::HeadName(h, &nm)) continue;
         g_ownSqNameRs[h.sid] = nm; ++g_ownSqNameArmed;
     }
@@ -40815,6 +40919,7 @@ void OwnRestoreArmReset()
     g_ownRsGen = ::InterlockedCompareExchange(&g_worldGen, 0, 0);   /* mmo3 fold 3: the world this load replaces */
     for (int c = 0; c < coopown::kCatCount; ++c) { g_ownRsBytes[c].clear(); g_ownRsGate[c] = coopown::kRsAbsent; g_ownRsSeq[c] = 0; }
     g_ownSetRsArm = 0; g_ownSetRsBytes.clear(); g_ownSetRsSeq = 0; g_ownSetRsWhy.clear();   /* T-1580 piece 9: this load decides pp.settings again */
+    g_ownDsKeys.clear();                            /* which squads' heads carry the dead-squad mark */
     g_ownSqNameRs.clear(); g_ownSqNameRsLoad = 0;   /* T-1580 squad rename: this load decides the squad names again */
     g_ownSqNameUnreadTries.clear();                 /* and their unread tries */
     g_ownSqJobRs.clear(); g_ownSqJobRsLoad = 0; g_ownSqJobUnreadTries.clear();   /* T-1580 job group: this load decides the squads' towns again */
@@ -41149,6 +41254,7 @@ void OwnRestoreTick()
             g_ownBuildRs.clear(); g_ownBuildRsState = "disarmed";   /* mmo8a: no building either */
             if (g_ownSetRsArm != 0) OwnSetRsArmWhy("the load did not replace the world (disarmed)", setrec::kLayUnreadable);
             OwnSetLayAtEdge();   /* T-1580 piece 9: says why the settings were not laid */
+            g_ownDsKeys.clear();   /* the refused load's heads say nothing about the old world's squads: each one's next head write does */
             g_ownSqNameRs.clear(); g_ownSqNameRsLoad = 0;   /* T-1580 squad rename: no name is laid over the old world either */
             g_ownSqNameUnreadTries.clear();
             g_ownSqJobRs.clear(); g_ownSqJobRsLoad = 0; g_ownSqJobUnreadTries.clear();   /* T-1580 job group: nor a town */
@@ -44799,6 +44905,7 @@ void OwnNewSqWorldTeardown()
     g_ownUk.Reset();   /* T-1575 F2440: the own index is this world's */
     if (g_ownRsPending == 0) { g_ownSqNameRs.clear(); g_ownSqNameRsLoad = 0; g_ownSqNameUnreadTries.clear(); }   /* T-1580 squad rename (T3424): names armed for one world are never laid in another - but an import arms its names before its old world's teardown, so a waiting restore's own world check and disarm decide them */
     if (g_ownRsPending == 0) { g_ownSqJobRs.clear(); g_ownSqJobRsLoad = 0; g_ownSqJobUnreadTries.clear(); }   /* T-1580 job group: as the names */
+    if (g_ownRsPending == 0) g_ownDsKeys.clear();   /* the dead-squad marks are this world's: as the names */
     g_ownLoadLaidKnown = 0; g_ownLoadCopies.clear();   /* T-1578 review fold 5: a world not loaded from a save (a new game, an import) never reads the previous load's list */
     if (g_ownNewSqArmed != 0 || !g_ownRebuildOwed.empty())
         DebugLog("[OWNSAVE] rebuild: world teardown - " + N((long long)g_ownNewSq.size()) + " squad(s) armed and " + N((long long)g_ownRebuildOwed.size())
@@ -49853,6 +49960,7 @@ void AreaGroupForget()
     ::ReleaseSRWLockExclusive(&g_agLock);
 }
 void StoreNoteSquadRestock(void* squadOrActive) { SqEventNote(squadOrActive, sqevent::kKindRestock); }
+int StoreTradeCallHookOn() { return g_takeMoneyHookOn; }
 /* The item road names an OWNER UID. uid 0 is a storage box (zone state, not a group) - a correct non-answer, no miss.
    FindSpawnedUid is the resolver MembersOwnership uses. */
 void StoreMarkSquadDirtyByUid(unsigned int uid, int cause)
@@ -51245,6 +51353,18 @@ static int SbCopyStored(const std::string& wid)
     return recbuild::CopyStored(o != g_sbOwnAt.end() ? 1 : 0, o != g_sbOwnAt.end() ? o->second : 0, r->second.writtenAt, ec != g_sbEchoAt.end() ? ec->second : 0);
 }
 int SbCopyStoredHere(const std::string& wid) { return SbCopyStored(wid); }   /* T-1575 D-orphan third fold LOW: for DropEntryHere (declared at the top) */
+/* the play mark's list (PlayMarkWrite): every squad record held here that is this game's own write and not confirmed by the world server,
+   with its stamp - one just handed to a link on which the world server is still heard is on its way and left out (joinedclean::OnTheWay) */
+void SbOwnUnstored(int linkUp, unsigned int silentMs, long long now, std::map<std::string, long long>* out)
+{
+    for (std::map<std::string, long long>::const_iterator o = g_sbOwnAt.begin(); o != g_sbOwnAt.end(); ++o)
+        if (g_records.find(o->first) != g_records.end() && SbCopyStored(o->first) == 0 && joinedclean::OnTheWay(linkUp, silentMs, o->second, now) == 0) (*out)[o->first] = o->second;
+}
+int SbOwnEchoed(const std::string& wid, long long stamp)
+{
+    const std::map<std::string, long long>::const_iterator e = g_sbEchoAt.find(wid);
+    return (e != g_sbEchoAt.end() && e->second == stamp) ? 1 : 0;
+}
 /* ---- T-1552 F2590 (T3564): A COPY FOLLOWS ITS OWNER'S SPLIT (squadsplit.h CopyMoveDecide) ----
    This game never splits a copy of another game's squad itself (detour_sqSplit / detour_sqMove); the owner's split reaches the copy as
    records: the old squad's (without the moved people) and the new squad's (with them). The arrival of another game's full record of a squad
@@ -52333,6 +52453,7 @@ static int CreateUnknownSquad(const Record& r, const char* road)
         int now = 0;
         const int applied = (recCarried != 0 && PotMoneyPod(p, &now) == 1 && now == recMoney) ? 1 : 0;
         g_moneyDecided.insert(p);
+        coop::ShopPlatoonForget(p);   /* a new squad: nothing remembered of a squad at this address is its */
         MoneyLoadMark(p, coopsquad::MadeMoneyEvent(recCarried, applied), "create", recCarried != 0 ? "the record's money did not go in" : "the record carries no money");
     }
     if (r.owner != g_mySlot && g_p120Loads < 40) { if (g_p120Created.size() > 256) g_p120Created.clear(); g_p120Created[p] = r.owner; }   // PROBE P120 [F6]: logged at its first wake (path=create)
@@ -52697,6 +52818,12 @@ static void OwnDsPendAdd(void* p, const std::string& sid, const std::vector<std:
     g_ownDsPend.push_back(e);
     ::InterlockedExchange(&g_ownMoveFlag, 1);   /* the next frame's drain reads it once (a body already in it is not missed) */
 }
+bool OwnDsPendWaiting(void* p)   /* a rebuilt dead-body squad not all of whose record's people have arrived; inside the drain, which works on its own copy of the list, any squad may be one */
+{
+    if (g_ownDsPendInDrain != 0) return true;
+    for (size_t i = 0; i < g_ownDsPend.size(); ++i) if (g_ownDsPend[i].p == p) return g_ownDsPend[i].handled.size() < g_ownDsPend[i].expect.size();
+    return false;
+}
 void OwnDsPendForget(void* p)
 {
     if (g_ownDsPendInDrain != 0) g_ownDsPendGoneNow.push_back(p);
@@ -52913,6 +53040,7 @@ static std::string OwnNewSquadBuild(const OwnNewSq& e, ::Faction* f, std::string
         int now = 0;
         const int applied = (recCarried != 0 && PotMoneyPod(p, &now) == 1 && now == recMoney) ? 1 : 0;
         g_moneyDecided.insert(p);
+        coop::ShopPlatoonForget(p);   /* a new squad: nothing remembered of a squad at this address is its */
         MoneyLoadMark(p, coopsquad::MadeMoneyEvent(recCarried, applied), "rebuild", recCarried != 0 ? "the record's money did not go in" : "the record carries no money");
         *detail += " money=" + (recCarried != 0 ? N((long long)recMoney) + (applied != 0 ? "" : "(not applied)") : std::string("none"));
     }
@@ -53997,18 +54125,28 @@ bool StoreSendPieceRecord(const std::string& id, float x, float y, float z, cons
     if (stampOut != 0) *stampOut = stamp;
     return SendRecordAny(id, "", "", x, y, z, stamp, (int)StoreOwnerField(), bytes);
 }
+/* the stamp of this game's next door write or removal: each is its own (doorrec::DoorRecNextStamp). g_doorStampLast: the last one used, or
+   the highest on a door record of this player's that the world server sent (ApplyRemoteRecord) - it can be ahead of the clock, and a
+   relaunched game going below it would write a newer record another game takes as one it already holds (coopfeed::FeedHeldCovers).
+   MAIN THREAD */
+static long long g_doorStampLast = 0;
+static long long DoorStampNext()
+{
+    g_doorStampLast = doorrec::DoorRecNextStamp(g_doorStampLast, (long long)StoreStampClock());
+    return g_doorStampLast;
+}
 /* a world door's record (doors.cpp DrSend) as a RECORD at the door's position. MAIN THREAD. false = not sent (no link); nothing is queued */
 bool StoreSendDoorRecord(const std::string& id, float x, float y, float z, const std::vector<char>& bytes, long long* stampOut)
 {
     if (!doorrec::IsDoorRecId(id) || !LinkUp() || bytes.empty()) return false;
-    const long long stamp = (long long)StoreStampClock();
+    const long long stamp = DoorStampNext();
     if (stampOut != 0) *stampOut = stamp;
     return SendRecordAny(id, "", "", x, y, z, stamp, (int)StoreOwnerField(), bytes);
 }
 bool StoreSendDoorGone(const std::string& id)
 {
     if (!doorrec::IsDoorRecId(id) || !LinkUp()) return false;
-    return SendGoneAny(id, (long long)StoreStampClock());
+    return SendGoneAny(id, DoorStampNext());
 }
 /* T-1333: a town building's record (build.cpp TbSend) as a RECORD at its area's centre. MAIN THREAD. false = not sent (no link); each
    write's stamp is its own, so two writes in one second never confirm each other */
@@ -54181,7 +54319,12 @@ void ApplyRemoteRecord(const std::string& worldId, const std::string& squadSid, 
     const std::vector<char>& kindBytes = hoTake == 1 ? hoOwn : bytes;
     /* A DOOR RECORD IS NOT A SQUAD. It is kept in the door table (doors.cpp DoorRecordArrive) and laid on its door when its area's
        records are laid - no file, no squad lookup. */
-    if (doorrec::IsDoorRecId(worldId)) { coop::DoorRecordArrive(worldId, kindBytes); return; }
+    if (doorrec::IsDoorRecId(worldId))
+    {
+        if (owner == (int)StoreOwnerField() && writtenAt > g_doorStampLast) g_doorStampLast = writtenAt;   /* DoorStampNext goes on from it */
+        coop::DoorRecordArrive(worldId, kindBytes);
+        return;
+    }
     /* T-860: A CAGE RECORD IS NOT A SQUAD. It is kept in the cage table (spawn.cpp CageRecordArrive) and laid on the cage when a
        caged character is next read in it - no file, no squad lookup. */
     /* T-1333: A BUILDING RECORD IS NOT A SQUAD. It is kept in the town-building table (build.cpp TownBldgRecordArrive) and laid on its
@@ -56339,6 +56482,391 @@ void StoreUnfinishedDeletesFinish()
                  + N(profs) + " profile delete(s) finished, " + N(profsLeft) + " stopped again (kept for the next start); " + N(unreadable)
                  + " unreadable list line(s) dropped");
 }
+/* THE CLEAN-UP OF JOINED WORLDS' DOWNLOADED COPIES (src/common/joinedclean.h: the marks, the file kinds, the verdicts, the half states;
+   joinedcleanfiles.h: the file steps). At the title screen, once per game start, on the main thread in steps of one file or one folder,
+   about 3 ms a frame. On this thread because the index of a joined world is opened here too (StoreArmWorldIndex): a step is never half
+   done when a join begins, and once an index is read the clean-up stops for this start. A folder that holds an open file cannot be
+   renamed, so a game that opens the copy between the last look and the rename makes the rename fail, and the copy stays. One game at
+   a time cleans one joined folder tree (g_jcOnly). */
+enum { kJcBegin = 0, kJcHosted, kJcNext, kJcStates, kJcJudge, kJcTake, kJcDelete, kJcEnd, kJcOff };
+struct JcRun
+{
+    int phase;
+    std::string top, wtop;
+    std::vector<std::string> hostDirs, worlds;
+    std::set<std::string> hostIds;
+    int hostUnread;
+    size_t at, copyAt, fileAt;
+    std::string dir, worldId;             /* the folder looked at now */
+    joinedclean::Facts f;
+    std::vector<joinedclean::Copy> copies;
+    std::vector<joinedclean::Copy> todo;  /* the copies of it that go, one after another */
+    joinedclean::Copy del;                /* the renamed folder being deleted */
+    long long looked, went, wentProcess, finished, stopped, seen, bytes;
+    JcRun() : phase(kJcBegin), hostUnread(0), at(0), copyAt(0), fileAt(0), looked(0), went(0), wentProcess(0), finished(0), stopped(0), seen(0), bytes(0) {}
+};
+static JcRun g_jc;
+static HANDLE g_jcOnly = 0;   /* the named mutex that says "a game is cleaning this tree"; closed when this game is done */
+/* the real folders directly in `dir`; false = it could not be listed */
+static bool JcSubDirs(const std::string& dir, std::vector<std::string>* out)
+{
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile(JoinPathA(dir, "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do { if (swdel::EntryKindOf(fd.cFileName, (unsigned long)fd.dwFileAttributes) == swdel::kEntryDir) out->push_back(fd.cFileName); } while (U8FindNextFile(h, &fd));
+    const DWORD e = ::GetLastError();
+    ::FindClose(h);
+    return e == ERROR_NO_MORE_FILES;
+}
+/* is the process a second game's copy is named after still there? Any program with that number counts, and one that cannot be asked. */
+static int JcProcessAlive(const std::string& digits)
+{
+    const DWORD pid = (DWORD)std::strtoul(digits.c_str(), 0, 10);
+    if (pid == ::GetCurrentProcessId()) return 1;
+    HANDLE h = ::OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (h == 0) return ::GetLastError() == ERROR_INVALID_PARAMETER ? 0 : 1;
+    const DWORD w = ::WaitForSingleObject(h, 0);
+    ::CloseHandle(h);
+    return w == WAIT_OBJECT_0 ? 0 : 1;
+}
+/* whose marks a copy holds: a kept copy's 16 hex, a second game's process number */
+static std::string JcWho(const joinedclean::Copy& c) { return c.kind == joinedclean::kCopyKept ? c.tail.substr(1) : c.tail; }
+/* ONE JOINED FOLDER LOOKED AT: everything the verdicts ask, but the area state files (read one a step) */
+static void JcLook(const std::string& name, joinedclean::Facts* f, std::vector<joinedclean::Copy>* copies, std::string* worldId)
+{
+    *f = joinedclean::Facts(); copies->clear(); worldId->clear();
+    f->now = AreaFileStamp();
+    const std::string dir = JoinPathA(g_jc.top, name);
+    if (!joinedclean::DirIn(dir, g_jc.top)) { f->link = 1; return; }
+    std::vector<char> b; bool up = false;
+    if (!ReadFileBytes(JoinPathA(dir, "world.txt"), &b) || !coopworld::WorldTxtParseId(std::string(b.begin(), b.end()), worldId, &up)) worldId->clear();
+    f->idOk = coopworld::JoinedFolderIdBase(name, *worldId, 0) ? 1 : 0;
+    f->hosted = g_jc.hostIds.count(*worldId) != 0 ? 1 : g_jc.hostUnread != 0 ? -1 : 0;
+    f->present = swdel::PathNorm(PermDelFullPath(dir)) == swdel::PathNorm(PermDelFullPath(g_dirCanonical)) ? 1 : 0;
+    U8FindData fd;
+    HANDLE h = U8FindFirstFile(JoinPathA(dir, "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) { f->listed = 0; return; }
+    do
+    {
+        const std::string n = fd.cFileName;
+        const int ek = swdel::EntryKindOf(n, (unsigned long)fd.dwFileAttributes);
+        if (ek == swdel::kEntrySkip) continue;
+        joinedclean::Copy c; c.name = n; c.kind = joinedclean::CopyKindOf(n, &c.tail);
+        if (ek != swdel::kEntryFile)
+        {
+            if (c.kind == joinedclean::kCopyOther) continue;   /* recover\ and the like: never touched */
+            if (ek == swdel::kEntryLink) { f->link = 1; continue; }
+            copies->push_back(c);
+            continue;
+        }
+        const int bk = joinedclean::BesideKindOf(n);
+        if (bk == joinedclean::kBesideHost) f->hosted = 1;
+        else if (bk == joinedclean::kBesideWhole) { if (fd.nFileSizeLow != 0 || fd.nFileSizeHigh != 0) ++f->unsent; }
+        else if (bk == joinedclean::kBesideHelp)
+        {
+            std::vector<char> hb;
+            if (!ReadFileBytes(JoinPathA(dir, n), &hb)) f->listed = 0;
+            else f->unsent += joinedclean::HelpOwedLines(std::string(hb.begin(), hb.end()));
+        }
+    } while (U8FindNextFile(h, &fd));
+    if (::GetLastError() != ERROR_NO_MORE_FILES) f->listed = 0;
+    ::FindClose(h);
+    for (size_t i = 0; i < copies->size(); ++i)
+    {
+        joinedclean::Copy& c = (*copies)[i];
+        const std::string cd = JoinPathA(dir, c.name);
+        joinedclean::ListCopy(cd, &c);
+        if (c.kind == joinedclean::kCopyGone) continue;   /* judged by itself */
+        if (c.readable == 0) f->listed = 0;
+        if (joinedclean::There(JoinPathA(cd, mirrorkeep::kLockFile))) f->inUse = 1;   /* there only while a game holds it open: Windows deletes it when that process ends */
+        joinedclean::SignInto(cd, *worldId, JcWho(c), &c);
+        if (c.kind == joinedclean::kCopyProcess)
+        {
+            c.alive = JcProcessAlive(c.tail);
+            if (c.alive != 0) f->inUse = 1;
+            continue;
+        }
+        if (c.stub != 0) continue;
+        ++f->copies;
+        f->unknown += c.own.unknown; f->unsent += c.own.unsent;
+        if (c.own.linkDown != 0) f->linkDown = 1;
+        if (c.own.sign == joinedclean::kSignNone) continue;
+        ++f->marks;
+        if (c.own.stamp > f->newest) f->newest = c.own.stamp;
+    }
+}
+/* one area state file: an own area save the world server has not confirmed is unsent; one that does not read whole is not known */
+static void JcReadState(joinedclean::Copy* c, const std::string& file)
+{
+    std::vector<char> b, save, base; areastate::Head h; int there = 0;
+    if (!areastate::ReadAll(JoinPathA(JoinPathA(g_jc.dir, c->name), file), &b, &there) || areastate::Parse(b, &h, &save, &base) != areastate::kParseOk) { ++c->unread; return; }
+    if (h.pending != 0) ++c->pending;
+}
+/* the area states read into the facts: a kept copy's into the folder's, a second game's into its own */
+static void JcStatesInto(std::vector<joinedclean::Copy>* copies, joinedclean::Facts* f)
+{
+    for (size_t i = 0; i < copies->size(); ++i)
+    {
+        joinedclean::Copy& c = (*copies)[i];
+        if (c.kind == joinedclean::kCopyKept) { f->unsent += c.pending; if (c.unread != 0) f->listed = 0; }
+        else if (c.kind == joinedclean::kCopyProcess) c.own.unsent += c.pending;
+    }
+}
+static int JcCopyVerdict(const joinedclean::Facts& f, const joinedclean::Copy& c)
+{
+    if (c.kind == joinedclean::kCopyGone) return c.readable == 0 ? (int)joinedclean::kKeepUnread : joinedclean::DecideGone(f, c.own.unknown);
+    if (c.kind == joinedclean::kCopyProcess) return c.unread != 0 ? (int)joinedclean::kKeepUnread : joinedclean::DecideProcess(f, c.alive, c.own);
+    return c.stub != 0 ? (int)joinedclean::kKeepNoCopy : joinedclean::Decide(f);
+}
+static std::string JcAgeText(unsigned long long stamp, unsigned long long now, int sign)
+{
+    const long long age = joinedclean::AgeDays(stamp, now);
+    return std::string(sign == joinedclean::kSignSeen ? "first seen " : "last played ") + (age < 0 ? std::string("not known") : N(age) + " day(s) ago") + " (limit " + N((long long)joinedclean::kCleanDays) + ")";
+}
+static void JcSayWorld()
+{
+    const joinedclean::Facts& f = g_jc.f;
+    long long bytes = 0, files = 0; std::string odd; int sign = joinedclean::kSignNone;
+    for (size_t i = 0; i < g_jc.copies.size(); ++i)
+    {
+        const joinedclean::Copy& c = g_jc.copies[i];
+        if (c.kind != joinedclean::kCopyKept) continue;
+        bytes += c.bytes; files += (long long)c.files.size();
+        if (odd.empty()) odd = c.firstUnknown;
+        if (c.own.sign != joinedclean::kSignNone && c.own.stamp == f.newest) sign = c.own.sign;
+    }
+    DebugLog("[CLEAN] joined world '" + g_jc.worlds[g_jc.at] + "': downloaded copy " + N(bytes) + " bytes in " + N(files) + " file(s), " + JcAgeText(f.newest, f.now, sign)
+             + ", not sent " + N(f.unsent) + " - " + joinedclean::VerdictText(joinedclean::Decide(f)) + (odd.empty() ? std::string() : " ('" + odd + "')"));
+    for (size_t i = 0; i < g_jc.copies.size(); ++i)
+    {
+        const joinedclean::Copy& c = g_jc.copies[i];
+        if (c.kind == joinedclean::kCopyKept) continue;
+        const int v = JcCopyVerdict(f, c);
+        DebugLog("[CLEAN] joined world '" + g_jc.worlds[g_jc.at] + "': " + (c.kind == joinedclean::kCopyGone ? "unfinished clean-up " : "a second game's copy ") + c.name + ", "
+                 + N(c.bytes) + " bytes in " + N((long long)c.files.size()) + " file(s)"
+                 + (c.kind == joinedclean::kCopyGone ? std::string() : ", " + JcAgeText(c.own.stamp, f.now, c.own.sign) + ", not sent " + N(f.unsent + c.own.unsent)) + " - "
+                 + (c.kind == joinedclean::kCopyGone && v == joinedclean::kGoes ? "GOES: it was judged before" : joinedclean::VerdictText(v))
+                 + (c.firstUnknown.empty() ? std::string() : " ('" + c.firstUnknown + "')"));
+    }
+}
+/* a copy with no mark file of either kind, and nothing but that to keep it: its 30 days start now (every check runs again when they are over) */
+static void JcFirstSeen()
+{
+    for (size_t i = 0; i < g_jc.copies.size(); ++i)
+    {
+        const joinedclean::Copy& c = g_jc.copies[i];
+        if (c.kind == joinedclean::kCopyGone || c.markThere != 0 || c.seenThere != 0 || JcCopyVerdict(g_jc.f, c) != joinedclean::kKeepNoMark) continue;
+        const bool made = joinedclean::SeenWrite(g_jc.dir, c.name, g_jc.worldId, JcWho(c), g_jc.f.now);
+        if (made) ++g_jc.seen;
+        DebugLog("[CLEAN] '" + JoinPathA(g_jc.dir, c.name) + "' was made by a build that wrote no time of play: " + (made ? "first seen now, its " + N((long long)joinedclean::kCleanDays) + " days start here"
+                 : std::string("its first-seen mark could NOT be written, asked again at the next start")));
+    }
+}
+/* the renamed folder's files may go: its empty table stands */
+static bool JcTable(const std::string& gone)
+{
+    DWORD err = 0;
+    if (joinedclean::TableKeep(g_jc.dir, g_jc.worldId, gone, &err)) return true;
+    ++g_jc.stopped;
+    ErrorLog("[CLEAN] '" + JoinPathA(g_jc.dir, gone) + "': the empty record table in its place could NOT be written (Windows error " + N((long long)err) + ") - nothing of it is deleted; finished at a later start");
+    return false;
+}
+/* ONE COPY TAKEN AWAY: the folder looked at once more, then renamed. false = nothing of it is deleted now. */
+static bool JcTakeOne(const joinedclean::Copy& was)
+{
+    const std::string dir = JoinPathA(g_jc.dir, was.name);
+    joinedclean::Facts f; std::vector<joinedclean::Copy> copies; std::string id;
+    JcLook(g_jc.worlds[g_jc.at], &f, &copies, &id);
+    const joinedclean::Copy* now = 0;
+    for (size_t i = 0; i < copies.size(); ++i) if (copies[i].name == was.name) now = &copies[i];
+    const int v = now == 0 || !joinedclean::DirIn(dir, g_jc.dir) ? (int)joinedclean::kKeepLink : JcCopyVerdict(f, *now);
+    if (v != joinedclean::kGoes || id != g_jc.worldId || now->print != was.print)
+    {   /* the area states were read for this very listing: another listing is judged again at the next start */
+        DebugLog("[CLEAN] '" + dir + "' stays: at the last look " + (v != joinedclean::kGoes ? std::string(joinedclean::VerdictText(v)) : std::string("its files had changed")));
+        return false;
+    }
+    g_jc.del = *now;
+    if (was.kind == joinedclean::kCopyGone) return JcTable(was.name);   /* renamed at an earlier start */
+    std::string gone; DWORD err = 0;
+    if (!joinedclean::RenameAway(g_jc.dir, was.name, &gone, &err))
+    {
+        DebugLog("[CLEAN] '" + dir + "' stays: it could not be renamed (Windows error " + N((long long)err) + ") - a game or another program has it open, or an unfinished clean-up is in the way");
+        return false;
+    }
+    g_jc.del.name = gone;
+    return JcTable(gone);
+}
+/* ONE FILE of the renamed folder deleted; past the last one the folder itself. false = done with this folder. */
+static bool JcDeleteStep()
+{
+    std::string failed; DWORD err = 0;
+    const int d = joinedclean::DeleteStep(g_jc.dir, g_jc.del, &g_jc.fileAt, &g_jc.bytes, &failed, &err);
+    if (d == joinedclean::kDelMore) return true;
+    const joinedclean::Copy& was = g_jc.todo[g_jc.copyAt];
+    if (d == joinedclean::kDelStopped)
+    {
+        ++g_jc.stopped;
+        ErrorLog("[CLEAN] '" + JoinPathA(g_jc.dir, g_jc.del.name) + "' delete STOPPED at '" + failed + "' (Windows error " + N((long long)err) + ") after " + N((long long)g_jc.fileAt)
+                 + " file(s) - no join opens this folder; finished at a later start");
+        return false;
+    }
+    if (was.kind == joinedclean::kCopyKept) ++g_jc.went;
+    else if (was.kind == joinedclean::kCopyProcess) ++g_jc.wentProcess;
+    else ++g_jc.finished;
+    DebugLog("[CLEAN] '" + JoinPathA(g_jc.dir, was.name) + "' deleted: " + N((long long)g_jc.del.files.size()) + " file(s), " + N(g_jc.del.bytes)
+             + " bytes" + (was.kind == joinedclean::kCopyKept ? "; the next join downloads the world again" : ""));
+    return false;
+}
+static void JcSayEnd(const char* how)
+{
+    DebugLog("[CLEAN] joined worlds' downloaded copies, " + std::string(how) + ": " + N(g_jc.looked) + " joined folder(s) looked at, " + N(g_jc.went) + " copy(ies) not played for "
+             + N((long long)joinedclean::kCleanDays) + " days deleted, " + N(g_jc.wentProcess) + " copy(ies) of ended second games deleted, " + N(g_jc.finished)
+             + " unfinished one(s) finished, " + N(g_jc.stopped) + " stopped, " + N(g_jc.seen) + " marked as first seen; freed " + N(g_jc.bytes) + " bytes");
+}
+static void JcStep()
+{
+    if (g_jc.phase == kJcBegin)
+    {
+        g_jc.top = JoinedTopDir(); g_jc.wtop = StoreTopDir();
+        g_jc.phase = kJcEnd;
+        if (g_jc.top.empty() || !joinedclean::RealDir(g_jc.top)) return;   /* never joined a world: the closing line says 0 */
+        const std::string jf = PermDelFullPath(g_jc.top), wf = PermDelFullPath(g_jc.wtop);
+        if (g_jc.wtop.empty() || swdel::PathNorm(jf) == swdel::PathNorm(wf) || swdel::PathInside(jf, wf) || swdel::PathInside(wf, jf))
+        { DebugLog("[CLEAN] the joined worlds' folder '" + g_jc.top + "' is not apart from the folder of the worlds run here - nothing is cleaned up"); return; }
+        const std::wstring only = U8W(("Local\\SharedWastelands-joined-clean-" + mirrorkeep::Hex16(mirrorkeep::Fnv64(swdel::PathNorm(jf)))).c_str());
+        g_jcOnly = ::CreateMutexW(0, FALSE, only.c_str());
+        if (g_jcOnly == 0 || ::GetLastError() == ERROR_ALREADY_EXISTS)
+        { DebugLog("[CLEAN] another running game is cleaning up '" + g_jc.top + "' - left to it"); return; }
+        if (!JcSubDirs(g_jc.top, &g_jc.worlds)) { DebugLog("[CLEAN] the joined worlds' folder '" + g_jc.top + "' could not be listed - nothing is cleaned up"); return; }
+        if (DirExistsA(g_jc.wtop) && !JcSubDirs(g_jc.wtop, &g_jc.hostDirs)) g_jc.hostUnread = 1;
+        g_jc.phase = kJcHosted;
+        return;
+    }
+    if (g_jc.phase == kJcHosted)
+    {   /* the ids of the worlds run here, one folder a step */
+        if (g_jc.at >= g_jc.hostDirs.size()) { g_jc.at = 0; g_jc.phase = kJcNext; return; }
+        const std::string wt = JoinPathA(JoinPathA(g_jc.wtop, g_jc.hostDirs[g_jc.at++]), "world.txt");
+        std::vector<char> b; std::string id; bool up = false; std::vector<std::string> earlier;
+        if (!ReadFileBytes(wt, &b)) { if (StoreFileThere(wt)) g_jc.hostUnread = 1; return; }
+        const std::string t(b.begin(), b.end());
+        if (coopworld::WorldTxtParseId(t, &id, &up)) g_jc.hostIds.insert(id);
+        if (coopworld::WorldTxtParseEarlier(t, &earlier, 0, 0)) g_jc.hostIds.insert(earlier.begin(), earlier.end());
+        return;
+    }
+    if (g_jc.phase == kJcNext)
+    {
+        if (g_jc.at >= g_jc.worlds.size()) { g_jc.phase = kJcEnd; return; }
+        g_jc.dir = JoinPathA(g_jc.top, g_jc.worlds[g_jc.at]);
+        JcLook(g_jc.worlds[g_jc.at], &g_jc.f, &g_jc.copies, &g_jc.worldId);
+        ++g_jc.looked;
+        g_jc.todo.clear(); g_jc.copyAt = 0; g_jc.fileAt = 0;
+        g_jc.phase = kJcStates;
+        return;
+    }
+    if (g_jc.phase == kJcStates)
+    {   /* the area states of the copies that would go, one file a step */
+        if (g_jc.copyAt >= g_jc.copies.size()) { g_jc.phase = kJcJudge; return; }
+        joinedclean::Copy& c = g_jc.copies[g_jc.copyAt];
+        if (c.kind == joinedclean::kCopyGone || JcCopyVerdict(g_jc.f, c) != joinedclean::kGoes || g_jc.fileAt >= c.files.size()) { ++g_jc.copyAt; g_jc.fileAt = 0; return; }
+        const std::string n = c.files[g_jc.fileAt++];
+        if (joinedclean::FileKindOf(n) == joinedclean::kFileAreaState) JcReadState(&c, n);
+        return;
+    }
+    if (g_jc.phase == kJcJudge)
+    {
+        JcStatesInto(&g_jc.copies, &g_jc.f);
+        JcSayWorld();
+        JcFirstSeen();
+        static const int kOrder[3] = { joinedclean::kCopyGone, joinedclean::kCopyProcess, joinedclean::kCopyKept };   /* an unfinished one first: its name must be free */
+        for (int k = 0; k < 3; ++k)
+            for (size_t i = 0; i < g_jc.copies.size(); ++i)
+                if (g_jc.copies[i].kind == kOrder[k] && JcCopyVerdict(g_jc.f, g_jc.copies[i]) == joinedclean::kGoes) g_jc.todo.push_back(g_jc.copies[i]);
+        g_jc.copyAt = 0;
+        g_jc.phase = kJcTake;
+        return;
+    }
+    if (g_jc.phase == kJcTake)
+    {
+        if (g_jc.copyAt >= g_jc.todo.size()) { ++g_jc.at; g_jc.phase = kJcNext; return; }
+        g_jc.fileAt = 0;
+        if (JcTakeOne(g_jc.todo[g_jc.copyAt])) g_jc.phase = kJcDelete; else ++g_jc.copyAt;
+        return;
+    }
+    if (g_jc.phase == kJcDelete)
+    {
+        if (!JcDeleteStep()) { ++g_jc.copyAt; g_jc.phase = kJcTake; }
+        return;
+    }
+    JcSayEnd("done");
+    g_jc.phase = kJcOff;
+}
+void StoreJoinedCleanTick()
+{
+    if (g_jc.phase == kJcOff || TitleScreenUpPod() != 1) return;
+    if (g_indexLoaded)
+    {
+        if (g_jc.phase != kJcBegin) JcSayEnd("stopped because a world is being joined (the rest at the next start)");
+        g_jc.phase = kJcOff;
+    }
+    const double t0 = ZoneNowSec();
+    while (g_jc.phase != kJcOff && ZoneNowSec() - t0 < 0.003) JcStep();
+    if (g_jc.phase == kJcOff && g_jcOnly != 0) { ::CloseHandle(g_jcOnly); g_jcOnly = 0; }
+}
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (DEV build only). `joinedclean old <days>`: from now on this joined world's play mark is dated that many days back, so the
+   next start finds the world unplayed for that long (0 ends it; a restart too). `joinedclean fixtures`: four small joined folders
+   beside this one, made by the same writers and file steps - two the next start must keep (a queue.txt that is not empty; played 5 days
+   ago), one it must delete by its first-seen mark, one whose delete was stopped after two files, which it must finish. */
+enum { kJfPlayed = 0, kJfSeen = 1, kJfHalf = 2 };
+static bool JcFixture(const std::string& top, const std::string& name, const std::string& id, int days, const std::string& queue, int how)
+{
+    const std::string dir = coopworld::JoinedDirIn(top, name, id), hash = mirrorkeep::IdentityHash(id, "fixture"), cn = mirrorkeep::StableDirName(hash);
+    if (dir.empty()) return false;
+    const std::string copy = JoinPathA(dir, cn);
+    joinedclean::Mark m;
+    m.worldId = id; m.idHash = hash; m.state = joinedclean::kMarkClosed; m.clock = (long long)::time(0);
+    m.stamp = AreaFileStamp() - (unsigned long long)days * joinedclean::kDayTicks;
+    std::string mark, table; long long refused = 0;
+    if (!joinedclean::MarkFormat(m, &mark) || !mirrorkeep::TableFormat(id, hash, std::vector<mirrorkeep::KeptRow>(), &table, &refused)) return false;
+    const std::string wt = coopworld::WorldTxtFormatWithId(name, coopworld::WorldIdCreated(id), id, false), ft = swformat::FormatText(swformat::kKindJoined, swformat::kJoinedFolderFormat);
+    bool ok = WriteFileBytes(JoinPathA(dir, "world.txt"), std::vector<char>(wt.begin(), wt.end()));
+    ok = WriteFileBytes(JoinPathA(dir, swnames::kFormatFile), std::vector<char>(ft.begin(), ft.end())) && ok;
+    if (!queue.empty()) ok = WriteFileBytes(JoinPathA(dir, "queue.txt"), std::vector<char>(queue.begin(), queue.end())) && ok;
+    ok = WriteFileBytes(JoinPathA(copy, mirrorkeep::kTableFile), std::vector<char>(table.begin(), table.end())) && ok;
+    for (int i = 1; i <= 4; ++i) ok = WriteFileBytes(JoinPathA(copy, "Fixture_" + N((long long)i) + ".platoon"), std::vector<char>(4096, 'x')) && ok;
+    if (how == kJfSeen) return joinedclean::SeenWrite(dir, cn, id, hash, m.stamp) && ok;
+    ok = WriteFileBytes(JoinPathA(copy, joinedclean::kMarkFile), std::vector<char>(mark.begin(), mark.end())) && ok;
+    if (how != kJfHalf || !ok) return ok;
+    std::string gone, failed; DWORD err = 0; long long bytes = 0; size_t at = 0;
+    if (!joinedclean::RenameAway(dir, cn, &gone, &err) || !joinedclean::TableKeep(dir, id, gone, &err)) return false;
+    joinedclean::Copy c; c.name = gone;
+    joinedclean::ListCopy(JoinPathA(dir, gone), &c);
+    for (int i = 0; i < 2; ++i) if (joinedclean::DeleteStep(dir, c, &at, &bytes, &failed, &err) != joinedclean::kDelMore) return false;
+    return true;
+}
+std::string StoreJoinedCleanLever(const std::string& arg)
+{
+    if (!PlayMarkOn()) return "error joinedclean: this game is not in a joined world";
+    if (arg == "fixtures")
+    {
+        const std::string top = JoinedTopDir(), now = N((long long)::time(0));
+        const bool a = JcFixture(top, "mptest-cleanunsent", now + "-c1ea0001", 40, "TEST-ONLY: a change not sent yet\n", kJfPlayed);
+        const bool b = JcFixture(top, "mptest-cleanrecent", now + "-c1ea0002", 5, std::string(), kJfPlayed);
+        const bool c = JcFixture(top, "mptest-cleanseen", now + "-c1ea0003", 40, std::string(), kJfSeen);
+        const bool d = JcFixture(top, "mptest-cleanhalf", now + "-c1ea0004", 40, std::string(), kJfHalf);
+        DebugLog("[CLEAN] TEST-ONLY fixtures in " + top + ": mptest-cleanunsent~c1ea0001 (40 days, queue.txt not empty) " + (a ? "made" : "FAILED") + ", mptest-cleanrecent~c1ea0002 (5 days) " + (b ? "made" : "FAILED")
+                 + ", mptest-cleanseen~c1ea0003 (first seen 40 days ago) " + (c ? "made" : "FAILED") + ", mptest-cleanhalf~c1ea0004 (its delete stopped after 2 files) " + (d ? "made" : "FAILED"));
+        return (a && b && c && d) ? "ok joinedclean fixtures" : "error joinedclean fixtures: a file step failed";
+    }
+    char* end = 0;
+    const long v = arg.compare(0, 4, "old ") == 0 ? std::strtol(arg.c_str() + 4, &end, 10) : -1;
+    if (end == 0 || end == arg.c_str() + 4 || *end != 0 || v < 0 || v > 400) return "error joinedclean old <days 0-400> | fixtures";
+    g_pmBackDays = (int)v;
+    PlayMarkWrite(g_pmState != 0 ? g_pmState : (int)joinedclean::kMarkPlay, "TEST-ONLY joinedclean old");
+    DebugLog("[CLEAN] TEST-ONLY joinedclean old " + N((long long)v) + ": this world's play mark is dated that many days back until this game ends");
+    return "ok joinedclean old " + N((long long)v);
+}
+#endif
 /* DELETE WORLD's WORLD LOCK (see store.h): the same open as the CHANGE delete's - a world server running that world in any
    process holds it; tried once, never waited for. */
 void* StoreWorldLockTake(const std::string& folder, const std::string& name)
@@ -58929,6 +59457,7 @@ int StoreRecordMoneyPut(void* platoon, int money)
     if (!Plaus(platoon)) return 0;
     void* st = 0;
     if (PlatoonStatePod(platoon, &st) == 1 && Plaus(st)) ((::GameData*)st)->intFields[std::string(coopown::kRecMoneyKey)] = money;
+    ShopPotLoaded(platoon);
     return PotMoneyWritePod(platoon, money);
 }
 } // namespace coop

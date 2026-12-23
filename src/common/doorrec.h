@@ -524,6 +524,63 @@ inline int DoorRecEchoConfirms(int pending, long long sentStamp, int hasStamp, l
 {
     return (pending != 0 && hasStamp != 0 && sentStamp != 0 && echoStamp == sentStamp) ? 1 : 0;
 }
+/* ---- A WRITE LOST WITH ITS LINK ----
+   "Sent" is not "stored": the world server can stop between taking the bytes and storing them, and its answer never comes on a later
+   link. A write still pending when its link is gone (sentLink: the link it was sent on, link: the one now) is LOST until the stored
+   record says otherwise: the kept copy goes back to the confirmed one (what every other game lays), and the lost copy is kept beside
+   it for the door's lay (DoorRecLostLay). 1 = this call put the confirmed copy back. */
+inline int DoorRecLinkSettle(long link, long sentLink, int* pending, long long* sentStamp, DoorRec* r, int* have, const DoorRec& conf, int confHave,
+                             int* lost, DoorRec* lostRec)
+{
+    if (*pending == 0 || sentLink == link) return 0;
+    *pending = 0; *sentStamp = 0;
+    *lostRec = *r; *lost = 1;
+    *r = conf; *have = confHave;
+    return 1;
+}
+/* A record arriving for a door whose write is lost. This game's own: the lost write or a later one means it was stored after all, an
+   earlier one that the lost change is still missing. Another game's: the confirmed copy again (sent anew on this link) changes
+   nothing, any other means that game changed the door since - the world's record wins. 1 = the write is still lost. */
+inline int DoorRecLostStands(const DoorRec& lostRec, int confHave, const DoorRec& conf, const DoorRec& arrived, int mySlot)
+{
+    if (mySlot >= 0 && arrived.writerSlot == mySlot) return (arrived.generation < lostRec.generation) ? 1 : 0;
+    return (confHave != 0 && arrived.generation == conf.generation && arrived.writerSlot == conf.writerSlot) ? 1 : 0;
+}
+/* the holder answer for the lay of a door with a lost write: while nobody holds its area the lay waits for the next area map (this game
+   may be named then) instead of giving the change up. weHold as DoorRecWriteDecide's */
+inline int DoorRecLostHold(int weHold, int nobodyHolds) { return (weHold == 0 && nobodyHolds != 0) ? -1 : weHold; }
+/* What the lay of a door with a lost write does (what: DoorRecLayDecide's answer, asked with the lost write as a held change; carried:
+   the door here was laid since its row was made, so it shows this game's newest state, a change made after the link went down
+   included). The holder of the area sends the change again - from the door when it carries it, else (the area was loaded again since)
+   the lost copy is laid on the door first. Another game holds the area: the world's record is laid and the change is dropped. No
+   record in the world: the holder seeds, and its state goes out live too. A lay that waits, or shows its own, keeps the lost write. */
+const int kDrLostNone = 0, kDrLostSendDoor = 1, kDrLostLayCopy = 2, kDrLostWorldWins = 3, kDrLostSeeded = 4;
+inline int DoorRecLostLay(int lost, int what, int carried)
+{
+    if (lost == 0) return kDrLostNone;
+    if (what == kDrLayWriteHeld) return (carried != 0) ? kDrLostSendDoor : kDrLostLayCopy;
+    if (what == kDrLayRecord) return kDrLostWorldWins;
+    return (what == kDrLaySeed) ? kDrLostSeeded : kDrLostNone;
+}
+/* Whether the lay of a record that arrived after its area's lay keeps the held word (DoorRecLayState's arrival): only a LIVE word is
+   kept. A held word an earlier record's lay put there (heldOfRecord) is that older record's, so the newer record is laid - without
+   this a door whose live word never came (the links were just made) would stay at the older record's state. */
+inline int DoorRecArrivalKeepsLive(int arrived, int heldOfRecord) { return (arrived != 0 && heldOfRecord == 0) ? 1 : 0; }
+/* The stamp of a door write: the clock's second, or one past the last write's (last) - never the same twice. The world server's answer
+   names a write by its stamp, so of two writes in one second the first one's answer would confirm the second too, and the second's loss
+   would never be seen. */
+inline long long DoorRecNextStamp(long long last, long long now) { return (now > last) ? now : last + 1; }
+/* The kept record's state as DoorRecStateOwedFlush asks for it: -1 (written whatever the owed state is) while a write is lost - the kept
+   record is the world's then, and the lost write's other facts are still missing there. */
+inline int DoorRecOwedRecState(int have, int lost, int recState) { return (have != 0 && lost == 0) ? recState : -1; }
+/* A write of a door with a lost write that waits for its pace: the lost write is the door as it is now (live, its lock too), numbered as
+   the lost one was. */
+inline DoorRec DoorRecLostNewest(const DoorRec& lostRec, const DoorRec& live)
+{
+    DoorRec n = live;
+    n.flags = lostRec.flags; n.generation = lostRec.generation; n.writerSlot = lostRec.writerSlot;
+    return n;
+}
 /* A rebuilt town's area: the kept records whose key names no live door here are removed - no row, and a complete walk of the loaded
    buildings finds no door for it (kDrResolveNoDoor); a live door, or a walk that could not tell, keeps the record. ids[i] is judged by
    resolve[i]; returns the ids to remove. */
@@ -599,6 +656,19 @@ inline int DoorRecChangeMaskFor(int player, int haveRec, const DoorRec& rec, con
 inline DoorRec DoorRecPlayerHeldMerge(const DoorRec& rec, const DoorRec& live, int heldMask)
 {
     return DoorRecPlayerFields(DoorRecHeldMerge(DoorRecPlayerFields(rec), DoorRecPlayerFields(live), heldMask & kDrPlayerFacts));
+}
+/* The lost write as a door of this kind takes it (player: 1 a player's piece's door, 0 a town's). A lost player write carries none of a
+   town door's facts (level 0, health -1): when the purchase was lost with it the door is a town's again, and only the state and the lock
+   word come from it - level, broken flags, hardness and health stay the world's record's (known). A player's door takes the player field
+   set only, its mark kept. */
+inline DoorRec DoorRecLostCopyFor(int player, const DoorRec& known, const DoorRec& lostRec)
+{
+    if (player != 0) return DoorRecPlayerFields(lostRec);
+    if (DoorRecIsPlayer(lostRec) == 0) return lostRec;
+    DoorRec o = known;
+    o.state = lostRec.state; o.lockWord = lostRec.lockWord;
+    o.flags |= (lostRec.flags & kDrFlagState);
+    return o;
 }
 /* whether a lay writes the record's lock hardness on the door: both have a lock and the two differ (a door of either kind) */
 inline int DoorRecLayHardness(int recHasLock, int liveHasLock, float recHardness, float liveHardness)

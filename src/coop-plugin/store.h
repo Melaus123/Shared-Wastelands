@@ -142,6 +142,7 @@ void StoreNoteSquadHomeBlank(void* pot, void* caller);
    [AREA] npc groups line (StoreTick writes it 20 s after the area's last group). ANY THREAD. */
 void StoreAreaGroupNote(int sx, int sy, int kind);
 void StoreNoteSquadRestock(void* squadOrActive);
+int  StoreTradeCallHookOn();   /* 1 = every trade call on a squad's money is seen here (detour_takeMoney is in) */
 // P2 item 1: connect to SharedWastelandsServer.exe (empty address = back to the in-game store). `store server <addr> <port>`.
 bool SetStoreServer(const std::string& address, unsigned short port);
 // Harness lever: move the awake platoon named worldId by (dx, dz) - `platoonnudge <id> <dx> <dz>`.
@@ -698,6 +699,13 @@ bool StoreWorldFolderUnfinished(const std::string& dir);
    the being-deleted marker and no world.txt is deleted (one that still holds world.txt is still listed and left for DELETE WORLD),
    and each profile delete in the unfinished-deletes list is run again. Log lines only. */
 void StoreUnfinishedDeletesFinish();
+/* MAIN THREAD, the title pump, every frame, a few milliseconds of work each until it is done (once per game start): the downloaded copy
+   of each joined world not played for 30 days is deleted, when nothing in it is unsent and no running game has the world open; a second
+   game's leftover copy by the same rules. Log lines only (joinedclean.h, joinedcleanfiles.h). */
+void StoreJoinedCleanTick();
+#ifdef SW_DEV_BUILD
+std::string StoreJoinedCleanLever(const std::string& arg);   /* TEST-ONLY (DEV build): `joinedclean old <days> | fixtures` (store.cpp) */
+#endif
 /* MAIN THREAD: DELETE WORLD's world lock - <world store>\<folder>\ coopprof::kWorldLockFile, opened with no sharing and tried once.
    0 = held by a world server in another process, or not takeable (said in the log under name); else the lock, held until
    StoreWorldLockGive. */

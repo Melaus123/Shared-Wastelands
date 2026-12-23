@@ -4,6 +4,7 @@
  * Dust Bandits squads copied from a store (data\Dust_Bandits_65544.platoon: 1 member; data\Dust_Bandits_65539.platoon:
  * 12 members).
  */
+#include "../common/wallgroup.h"   /* the lead copy's stamp rules (t1628) */
 #include <set>
 #include <map>
 #include <algorithm>
@@ -39,6 +40,9 @@
 #include "../common/moneywire.h"    /* T-965: the shop money's booking */
 #include "../common/writequeue.h"   /* T-965: the world server's held messages */
 #include "../common/invnet.h"       /* T-965: who makes an NPC's purchase */
+#include "../common/joinedclean.h"   /* the clean-up of joined worlds' downloaded copies */
+#include "../common/joinedcleanfiles.h"
+#include "../common/worlddir.h"
 #include "../common/worldreset.h"   /* T-965: a reset keeps the money waiting for a player */
 #include "../common/handwire.h"
 #include "../common/capturewire.h"
@@ -11133,6 +11137,236 @@ void t_t1495_house_wiring()
     if (np == std::string::npos || b.find("BdOwnRowMsgs(w.key, r, &m, &st);") < pw) Fail("t1495 wiring: a piece record is composed before its row is settled");
     if (in == std::string::npos || st == std::string::npos || lo == std::string::npos || mk == std::string::npos || !(lo < mk)) Fail("t1495 wiring: a copy is made in a house before the loose piece at its key is looked for");
 }
+/* The clean-up of joined worlds' downloaded copies (joinedclean.h): the play mark's file, the names, the file kinds */
+static joinedclean::Mark JcTestMark()
+{
+    joinedclean::Mark m;
+    m.worldId = "1797940936-3514d0f5"; m.idHash = "b2cebe5ec2a92a73"; m.stamp = 134424175092677835ULL; m.state = joinedclean::kMarkClosed; m.clock = 1797943909;
+    return m;
+}
+void t_joinedclean_mark()
+{
+    joinedclean::Mark m = JcTestMark(), r;
+    std::string t;
+    if (!joinedclean::MarkFormat(m, &t) || !joinedclean::MarkParse(t, m.worldId, m.idHash, &r) || r.stamp != m.stamp || r.state != m.state || r.clock != m.clock || !r.unsent.empty()) Fail("joinedclean mark: an empty list does not come back");
+    m.unsent["Bounty Hunters_1"] = 1797943891; m.unsent["Drifters_0"] = 1797941099;
+    if (!joinedclean::MarkFormat(m, &t) || !joinedclean::MarkParse(t, m.worldId, m.idHash, &r) || r.unsent != m.unsent) Fail("joinedclean mark: the list does not come back");
+    if (joinedclean::MarkParse(t, "1797940936-3514d0f6", m.idHash, &r)) Fail("joinedclean mark: another world's mark is taken");
+    if (joinedclean::MarkParse(t, m.worldId, "b2cebe5ec2a92a74", &r)) Fail("joinedclean mark: another player's mark is taken");
+    if (joinedclean::MarkParse("", m.worldId, m.idHash, &r) || joinedclean::MarkParse("\nend\t0\t0", m.worldId, m.idHash, &r)) Fail("joinedclean mark: an empty or cut file is taken");
+    for (size_t cut = 0; cut < t.size(); ++cut) if (joinedclean::MarkParse(t.substr(0, cut), m.worldId, m.idHash, &r)) { Fail("joinedclean mark: a torn file is taken"); break; }
+    for (size_t i = 0; i < t.size(); ++i) { std::string x = t; x[i] = x[i] == '1' ? '2' : '1'; if (joinedclean::MarkParse(x, m.worldId, m.idHash, &r)) { Fail("joinedclean mark: a changed file is taken"); break; } }
+    m.unsent["a\tb"] = 1; if (joinedclean::MarkFormat(m, &t)) Fail("joinedclean mark: a key with a tab is written");
+    m = JcTestMark(); m.stamp = 0ULL; if (joinedclean::MarkFormat(m, &t)) Fail("joinedclean mark: a mark with no time is written");
+    /* on its way, and what the next session carries on */
+    if (joinedclean::OnTheWay(1, 500u, 995, 1000) != 1 || joinedclean::OnTheWay(1, 500u, 989, 1000) != 0 || joinedclean::OnTheWay(1, 500u, 1011, 1000) != 0 || joinedclean::OnTheWay(0, 0u, 1000, 1000) != 0) Fail("joinedclean: on its way is wrong");
+    /* the link still reads up and the world server is not heard any more: nothing is on its way */
+    if (joinedclean::OnTheWay(1, joinedclean::kHeardMs, 1000, 1000) != 1 || joinedclean::OnTheWay(1, joinedclean::kHeardMs + 1u, 1000, 1000) != 0 || joinedclean::OnTheWay(1, 29000u, 1000, 1000) != 0) Fail("joinedclean: a write to a silent world server counts as on its way");
+    joinedclean::Mark last = JcTestMark(); last.unsent["Drifters_0"] = 50; last.clock = 100;
+    if (joinedclean::CarriesUnsent(last, "Drifters_0", 50) != 1 || joinedclean::CarriesUnsent(last, "Drifters_0", 51) != 0 || joinedclean::CarriesUnsent(last, "Drifters_1", 150) != 0) Fail("joinedclean: a closed mark carries the wrong records");
+    last.state = joinedclean::kMarkDown;
+    if (joinedclean::CarriesUnsent(last, "Drifters_1", 150) != 1 || joinedclean::CarriesUnsent(last, "Drifters_1", 99) != 0) Fail("joinedclean: a link-down mark carries the wrong records");
+}
+void t_joinedclean_names()
+{
+    std::string tail;
+    if (joinedclean::CopyKindOf("mirror-kb2cebe5ec2a92a73", &tail) != joinedclean::kCopyKept || tail != "kb2cebe5ec2a92a73" || joinedclean::CopyKindOf("Mirror-KB2CEBE5EC2A92A73") != joinedclean::kCopyKept) Fail("joinedclean: a kept copy's name");
+    if (joinedclean::CopyKindOf("mirror-23116", &tail) != joinedclean::kCopyProcess || tail != "23116") Fail("joinedclean: a process copy's name");
+    if (joinedclean::GoneNameOf("mirror-kb2cebe5ec2a92a73") != "mirror_kb2cebe5ec2a92a73" || joinedclean::GoneNameOf("mirror-23116") != "mirror_23116" || !joinedclean::GoneNameOf("mirror_23116").empty() || !joinedclean::GoneNameOf("recover").empty()) Fail("joinedclean: the renamed name");
+    if (joinedclean::GoneNameOf("mirror-kb2cebe5ec2a92a73").size() > std::string("mirror-kb2cebe5ec2a92a73").size() || joinedclean::GoneNameOf("mirror-4").size() > 8) Fail("joinedclean: the renamed name is longer");
+    if (joinedclean::CopyKindOf("mirror_kb2cebe5ec2a92a73", &tail) != joinedclean::kCopyGone || tail != "kb2cebe5ec2a92a73" || joinedclean::CopyKindOf("mirror_23116", &tail) != joinedclean::kCopyGone || tail != "23116") Fail("joinedclean: a renamed copy is not seen as one");
+    const char* const other[] = { "mirror-", "mirror-k", "mirror-kb2cebe5ec2a92a7", "mirror-kb2cebe5ec2a92a73x", "mirror-kg2cebe5ec2a92a73", "mirror_", "mirror_k", "mirror_x", "mirror_old", "mirror-12345678901", "mirror-old", "mirrors", "recover", "" };
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); ++i) if (joinedclean::CopyKindOf(other[i]) != joinedclean::kCopyOther) Fail(std::string("joinedclean: taken for a copy: ") + other[i]);
+    /* a join looks for mirror-k<16 hex>: a renamed copy is none */
+    if (worldreset::ResetIsKeptMirror("mirror_kb2cebe5ec2a92a73")) Fail("joinedclean: a renamed copy still reads as a kept one");
+    const char* const known[] = { "records-kept.txt", "areas-kept.txt", "last-played.txt", "first-seen.txt", "in-use.lock", "Bounty_Hunters_1.platoon", "ground.45.11.platoon", "Drifters_3~S.platoon", "zone.44.11.zone",
+                                  "zone.44.11.zone.area", "zone.44.11.zone.area.tmp", "zone.44.11.zone.area.rebuild", "chr.90021.person", "raidlend-out-Outlaw_1-3.dat", "raidlend-back-Outlaw_1-3.dat",
+                                  "hb.4242.ser.tmp", "Outlaw_1.platoon.4242.tmp", "last-played.txt.4242.tmp" };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); ++i) if (joinedclean::FileKindOf(known[i]) == joinedclean::kFileUnknown) Fail(std::string("joinedclean: a file of the copy is not known: ") + known[i]);
+    if (joinedclean::FileKindOf("zone.44.11.zone.area") != joinedclean::kFileAreaState || joinedclean::FileKindOf("zone.44.11.zone.area.tmp") != joinedclean::kFileAreaState) Fail("joinedclean: an area state is not read before it goes");
+    const char* const strange[] = { "zone.44.11.zone.unreadable", "zone.44.11.zone.unreadable-1797943909", "zone.44.11.zone.unsent", "zone.44.11.zone.ownn", "zone.44.11.zone.basev", "moved-old", "notes.txt",
+                                    "queue.txt", "chr.x.person", "chr..person", "notes.txt.4242.tmp", "x.tmp", "hb.x.ser.tmp", "a.platoon.bak", "world.txt" };
+    for (size_t i = 0; i < sizeof(strange) / sizeof(strange[0]); ++i) if (joinedclean::FileKindOf(strange[i]) != joinedclean::kFileUnknown) Fail(std::string("joinedclean: an unknown file is taken for the copy's: ") + strange[i]);
+    if (joinedclean::BesideKindOf("queue.txt") != joinedclean::kBesideWhole || joinedclean::BesideKindOf("placed-held.txt") != joinedclean::kBesideWhole || joinedclean::BesideKindOf("research_takes_pending_ab.txt") != joinedclean::kBesideWhole
+        || joinedclean::BesideKindOf("build_help_owed_ab.txt") != joinedclean::kBesideHelp || joinedclean::BesideKindOf("Outlaw_1.meta") != joinedclean::kBesideHost || joinedclean::BesideKindOf("server.lock") != joinedclean::kBesideHost
+        || joinedclean::BesideKindOf("deleted.Outlaw.bits") != joinedclean::kBesideNo || joinedclean::BesideKindOf("world.txt") != joinedclean::kBesideNo) Fail("joinedclean: a file beside the copy is misread");
+    if (joinedclean::HelpOwedLines("K 00 1\nS 00 0 1\n") != 0 || joinedclean::HelpOwedLines("K 00 1\nW 0102\nO 00 1\nW 03") != 2 || joinedclean::HelpOwedLines("") != 0) Fail("joinedclean: the unconfirmed build-help lines");
+}
+void t_joinedclean_verdict()
+{
+    joinedclean::Facts g; g.idOk = 1; g.copies = 1; g.marks = 1; g.now = 200ULL * joinedclean::kDayTicks; g.newest = g.now - 31ULL * joinedclean::kDayTicks;
+    if (joinedclean::Decide(g) != joinedclean::kGoes || joinedclean::AgeDays(g.newest, g.now) != 31) Fail("joinedclean: an old, clean copy does not go");
+    joinedclean::Facts f = g; f.newest = f.now - 30ULL * joinedclean::kDayTicks; if (joinedclean::Decide(f) != joinedclean::kKeepRecent) Fail("joinedclean: 30 days to the moment is not more than 30 days");
+    f.newest -= 1ULL; if (joinedclean::Decide(f) != joinedclean::kGoes) Fail("joinedclean: just past 30 days stays");
+    f = g; f.newest = f.now; if (joinedclean::Decide(f) != joinedclean::kKeepRecent) Fail("joinedclean: played right now goes");
+    f = g; f.newest = f.now + 1ULL; if (joinedclean::Decide(f) != joinedclean::kKeepFuture || joinedclean::AgeDays(f.newest, f.now) != -1) Fail("joinedclean: a time in the future is judged");
+    f = g; f.marks = 0; f.newest = 0ULL; if (joinedclean::Decide(f) != joinedclean::kKeepNoMark || joinedclean::AgeDays(0ULL, f.now) != -1) Fail("joinedclean: a copy with no mark goes");
+    f = g; f.copies = 2; if (joinedclean::Decide(f) != joinedclean::kKeepNoMark) Fail("joinedclean: one of two copies has no mark and they go");
+    f = g; f.unsent = 1; if (joinedclean::Decide(f) != joinedclean::kKeepUnsent) Fail("joinedclean: unsent changes go");
+    f = g; f.linkDown = 1; if (joinedclean::Decide(f) != joinedclean::kKeepLinkDown) Fail("joinedclean: a last play with the link down goes");
+    f = g; f.inUse = 1; if (joinedclean::Decide(f) != joinedclean::kKeepInUse) Fail("joinedclean: a world open elsewhere goes");
+    f = g; f.hosted = 1; if (joinedclean::Decide(f) != joinedclean::kKeepHosted) Fail("joinedclean: a world run here goes");
+    f = g; f.hosted = -1; if (joinedclean::Decide(f) != joinedclean::kKeepHostUnread) Fail("joinedclean: not knowing the worlds run here is no reason to keep");
+    f = g; f.present = 1; if (joinedclean::Decide(f) != joinedclean::kKeepPresent) Fail("joinedclean: the present world goes");
+    f = g; f.unknown = 1; if (joinedclean::Decide(f) != joinedclean::kKeepUnknown) Fail("joinedclean: an unknown file goes");
+    f = g; f.listed = 0; if (joinedclean::Decide(f) != joinedclean::kKeepUnread) Fail("joinedclean: a folder that does not list goes");
+    f = g; f.link = 1; if (joinedclean::Decide(f) != joinedclean::kKeepLink || joinedclean::DecideGone(f, 0) != joinedclean::kKeepLink) Fail("joinedclean: a link is followed");
+    f = g; f.idOk = 0; if (joinedclean::Decide(f) != joinedclean::kKeepNotOurs || joinedclean::DecideGone(f, 0) != joinedclean::kKeepNotOurs) Fail("joinedclean: a folder of another name goes");
+    f = g; f.copies = 0; f.marks = 0; f.newest = 0ULL; if (joinedclean::Decide(f) != joinedclean::kKeepNoCopy) Fail("joinedclean: a world already without its copy");
+    /* a second game's copy: the same limit and checks by its own mark, and its process gone */
+    f = g; f.copies = 0; f.marks = 0; f.newest = 0ULL;
+    joinedclean::CopyFacts p; p.sign = joinedclean::kSignPlay; p.stamp = g.newest;
+    if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kGoes || joinedclean::DecideProcess(f, 1, p) != joinedclean::kKeepProcessAlive) Fail("joinedclean: an ended second game's old copy");
+    p.unknown = 1; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepUnknown) Fail("joinedclean: a second game's copy with an unknown file goes");
+    p.unknown = 0; p.unsent = 1; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepUnsent) Fail("joinedclean: a second game's unsent squad goes");
+    p.unsent = 0; p.linkDown = 1; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepLinkDown) Fail("joinedclean: a second game's copy last played with the link down goes");
+    p.linkDown = 0; p.stamp = f.now - 5ULL * joinedclean::kDayTicks; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepRecent) Fail("joinedclean: a second game's recent copy goes");
+    p.sign = joinedclean::kSignNone; p.stamp = 0ULL; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepNoMark) Fail("joinedclean: a second game's copy with no mark goes");
+    p.sign = joinedclean::kSignPlay; p.stamp = g.newest; f.unsent = 1; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepUnsent) Fail("joinedclean: a second game's copy goes with a change waiting beside it");
+    f.unsent = 0; f.hosted = 1; if (joinedclean::DecideProcess(f, 0, p) != joinedclean::kKeepHosted) Fail("joinedclean: a process copy of a world run here goes");
+    /* a renamed one was judged before its rename: finished whatever the world's age is now */
+    f = g; f.newest = f.now; if (joinedclean::DecideGone(f, 0) != joinedclean::kGoes || joinedclean::DecideGone(f, 1) != joinedclean::kKeepUnknown) Fail("joinedclean: an unfinished clean-up's verdict");
+}
+/* The half states: the empty table, what a join reads of it, and which of two folders of one world the join picks */
+void t_joinedclean_half_states()
+{
+    const std::string id = "1797940936-3514d0f5", hash = "b2cebe5ec2a92a73";
+    std::string t; long long refused = 0, bad = 0; unsigned long long seq = 7ULL;
+    std::vector<mirrorkeep::KeptRow> rows(1);
+    if (!mirrorkeep::TableFormat(id, hash, std::vector<mirrorkeep::KeptRow>(), &t, &refused) || t.size() > 200) Fail("joinedclean half: the empty table is not written, or not small");
+    if (mirrorkeep::TableParseSeq(t, id, hash, &rows, &bad, &seq) != mirrorkeep::kTableOk || !rows.empty() || bad != 0 || seq != 0ULL) Fail("joinedclean half: the empty table does not read as no records");
+    if (mirrorkeep::SeqJudge(seq, 0, 0ULL) != mirrorkeep::kSeqKeep) Fail("joinedclean half: the empty table is refused at the join");
+    if (mirrorkeep::TableHeaderWorldId(t) != id) Fail("joinedclean half: the empty table does not name its world");
+    /* with the table a world its host renamed is still found by its id */
+    std::vector<coopworld::JoinedEarlier> c(1); size_t at = 9; std::vector<int> why;
+    c[0].name = "oldname"; c[0].there = true; c[0].tableId = mirrorkeep::TableHeaderWorldId(t); c[0].tableTime = 1ULL;
+    if (coopworld::JoinedFolderPick(false, id, c, &at, &why) != coopworld::kJoinedPickEarlier || at != 0) Fail("joinedclean half: the renamed world's folder is not found after the clean-up");
+    c[0].tableId.clear(); why.clear();
+    if (coopworld::JoinedFolderPick(false, id, c, &at, &why) != coopworld::kJoinedPickCurrent) Fail("joinedclean half: a folder with no table is picked");
+    /* two folders of one world, one of them cleaned: its empty table has the old one's time, so the later-played folder is picked as before; a table dated now would win */
+    std::vector<coopworld::JoinedEarlier> two(2);
+    two[0].name = "cleaned"; two[0].there = true; two[0].tableId = id; two[0].tableTime = 100ULL;
+    two[1].name = "unsent"; two[1].there = true; two[1].tableId = id; two[1].tableTime = 200ULL;
+    if (coopworld::JoinedFolderPick(false, id, two, &at, &why) != coopworld::kJoinedPickEarlier || at != 1) Fail("joinedclean half: the folder with the unsent changes is not picked");
+    two[0].tableTime = 300ULL;
+    if (coopworld::JoinedFolderPick(false, id, two, &at, &why) != coopworld::kJoinedPickEarlier || at != 0) Fail("joinedclean half: the pick no longer goes by the table's time - the kept time is not needed");
+    /* the wiring: the last look before the rename, the rename before the table, no delete unless the table stands; the search reads a renamed folder's table */
+    std::string s = T313ReadFile("../coop-plugin/store.cpp");
+    s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
+    const size_t take = s.find("static bool JcTakeOne(const joinedclean::Copy& was)\n{"), look = s.find("JcLook(g_jc.worlds[g_jc.at], &f, &copies, &id);", take), ren = s.find("joinedclean::RenameAway(g_jc.dir, was.name, &gone, &err)", take),
+                 tab = s.find("    return JcTable(gone);\n}", take);
+    if (take == std::string::npos || look == std::string::npos || ren == std::string::npos || tab == std::string::npos || !(look < ren && ren < tab)) Fail("joinedclean wiring: the order of the last look, the rename and the table");
+    if (s.find("if (JcTakeOne(g_jc.todo[g_jc.copyAt])) g_jc.phase = kJcDelete; else ++g_jc.copyAt;") == std::string::npos) Fail("joinedclean wiring: a delete starts without the table");
+    if (s.find("(ck != joinedclean::kCopyKept && ck != joinedclean::kCopyGone)) continue;") == std::string::npos) Fail("joinedclean wiring: the join's search does not read a renamed folder's table");
+    if (s.find("coop::SbOwnUnstored(linkUp, g_link != 0 ? g_link->HostSilenceMs() : 0u, m.clock, &m.unsent);") == std::string::npos) Fail("joinedclean wiring: the play mark does not ask whether the world server is heard");
+    if (s.find("PlayMarkIndexNamed(e.key, (long long)e.fileStamp);") == std::string::npos) Fail("joinedclean wiring: a carried record the world server's index names stays unsent");
+    const char* const need[] = { "    PlayMarkLoad();     /*", "        PlayMarkWrite(joinedclean::kMarkClosed, \"quit\");\n", "    PlayMarkWrite(joinedclean::kMarkClosed, \"the world was left\");\n",
+                                 "    if (g_pmState == joinedclean::kMarkPlay) PlayMarkFollow(\"the link went down\");\n", "    PlayMarkFollow(\"in the world\");\n" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (s.find(need[i]) == std::string::npos) Fail(std::string("joinedclean wiring: store.cpp lacks: ") + need[i]);
+    /* the lever is in the DEV build only */
+    const size_t lv = s.find("std::string StoreJoinedCleanLever(const std::string& arg)\n{"), ifd = lv == std::string::npos ? lv : s.rfind("#ifdef SW_DEV_BUILD\n", lv), endi = lv == std::string::npos ? lv : s.rfind("#endif", lv);
+    if (lv == std::string::npos || ifd == std::string::npos || (endi != std::string::npos && endi > ifd)) Fail("joinedclean wiring: the lever is not in the DEV build only");
+}
+/* The first-seen mark: its file, and that it never stands in for a play mark */
+void t_joinedclean_seen()
+{
+    const std::string id = "1797940936-3514d0f5", hash = "b2cebe5ec2a92a73";
+    std::string t, p; unsigned long long s = 0ULL; joinedclean::Mark m = JcTestMark(), r;
+    if (!joinedclean::SeenFormat(id, hash, 77ULL, &t) || !joinedclean::SeenParse(t, id, hash, &s) || s != 77ULL) Fail("joinedclean seen: it does not come back");
+    if (joinedclean::MarkParse(t, id, hash, &r)) Fail("joinedclean seen: a first-seen mark reads as a play mark");
+    if (!joinedclean::MarkFormat(m, &p) || joinedclean::SeenParse(p, id, hash, &s)) Fail("joinedclean seen: a play mark reads as a first-seen mark");
+    if (joinedclean::SeenParse(t, id, "b2cebe5ec2a92a74", &s) || joinedclean::SeenParse(t, "1797940936-3514d0f6", hash, &s) || joinedclean::SeenParse("", id, hash, &s)) Fail("joinedclean seen: another copy's mark is taken");
+    for (size_t cut = 0; cut < t.size(); ++cut) if (joinedclean::SeenParse(t.substr(0, cut), id, hash, &s)) { Fail("joinedclean seen: a torn file is taken"); break; }
+    if (joinedclean::SignOf(1, 1, 5ULL, 1, 9ULL, &s) != joinedclean::kSignPlay || s != 5ULL) Fail("joinedclean seen: it goes before the play mark");
+    if (joinedclean::SignOf(1, 0, 5ULL, 1, 9ULL, &s) != joinedclean::kSignNone || s != 0ULL) Fail("joinedclean seen: it stands in for a play mark that does not read");
+    if (joinedclean::SignOf(0, 0, 0ULL, 1, 9ULL, &s) != joinedclean::kSignSeen || s != 9ULL || joinedclean::SignOf(0, 0, 0ULL, 0, 0ULL, &s) != joinedclean::kSignNone) Fail("joinedclean seen: a copy with only that mark");
+}
+static bool JcPut(const std::string& path, const std::string& text)
+{
+    DWORD err = 0;
+    return areastate::WriteWhole(path, std::vector<char>(text.begin(), text.end()), 0, &err) == areastate::kStepNone;
+}
+static unsigned long long JcTimeOf(const std::string& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!U8GetFileAttributesEx(path.c_str(), GetFileExInfoStandard, &a)) return 0ULL;
+    return ((unsigned long long)a.ftLastWriteTime.dwHighDateTime << 32) | (unsigned long long)a.ftLastWriteTime.dwLowDateTime;
+}
+/* THE FILE STEPS ON A REAL FOLDER, made here and taken away here: what goes, what stays, a stop halfway and its end at a later start */
+void t_joinedclean_disk()
+{
+    char num[32]; std::sprintf(num, "%lu", (unsigned long)::GetCurrentProcessId());
+    const std::string id = "1797940936-3514d0f5", hash = "b2cebe5ec2a92a73", dir = std::string("joinedclean_test_") + num, cn = "mirror-k" + hash, copy = dir + "\\" + cn, gn = "mirror_k" + hash;
+    const std::string beside[] = { dir + "\\world.txt", dir + "\\queue.txt", dir + "\\deleted.Outlaws.bits" };
+    U8CreateDirectory(dir.c_str(), 0); U8CreateDirectory(copy.c_str(), 0);
+    bool ok = true; std::string mark, failed, gone; DWORD err = 0; long long bytes = 0; size_t at = 0;
+    for (size_t i = 0; i < 3; ++i) ok = JcPut(beside[i], "stays") && ok;
+    joinedclean::Mark m = JcTestMark(); m.unsent["Drifters_0"] = 5;
+    ok = joinedclean::MarkFormat(m, &mark) && ok;
+    const std::string table = copy + "\\records-kept.txt", squad = copy + "\\Bounty_Hunters_1.platoon", area = copy + "\\zone.44.11.zone.area", last = copy + "\\last-played.txt";
+    ok = JcPut(table, std::string(500, 't')) && JcPut(squad, std::string(300, 's')) && JcPut(area, "a") && JcPut(last, mark) && ok;
+    ::SetFileAttributesW(U8W(squad.c_str()).c_str(), FILE_ATTRIBUTE_READONLY);
+    FILETIME old; old.dwHighDateTime = 30000000; old.dwLowDateTime = 0;
+    HANDLE h = U8CreateFile(table.c_str(), FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE || !::SetFileTime(h, 0, 0, &old)) ok = false;
+    if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
+    const unsigned long long oldTime = JcTimeOf(table);
+    if (!ok || oldTime == 0ULL) { Fail("joinedclean disk: its own folder could not be made"); return; }
+    joinedclean::Copy c; c.name = cn; c.kind = joinedclean::kCopyKept;
+    joinedclean::ListCopy(copy, &c); joinedclean::SignInto(copy, id, hash, &c);
+    if (c.readable != 1 || c.stub != 0 || c.own.unknown != 0 || c.files.size() != 4 || c.files.back() != "last-played.txt" || c.own.sign != joinedclean::kSignPlay || c.own.unsent != 1) Fail("joinedclean disk: the listing");
+    if (joinedclean::SeenWrite(dir, cn, id, hash, 77ULL) || joinedclean::There(copy + "\\first-seen.txt")) Fail("joinedclean disk: a first-seen mark is put beside a play mark");
+    /* open in another game: no rename, nothing changed */
+    h = U8CreateFile(area.c_str(), GENERIC_READ, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (joinedclean::RenameAway(dir, cn, &gone, &err) || !joinedclean::RealDir(copy)) Fail("joinedclean disk: a copy with an open file is renamed");
+    if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
+    /* a delete is refused under the copy's own name */
+    if (joinedclean::DeleteStep(dir, c, &at, &bytes, &failed, &err) != joinedclean::kDelStopped || at != 0) Fail("joinedclean disk: a copy that was not renamed is deleted from");
+    if (!joinedclean::RenameAway(dir, cn, &gone, &err) || gone != gn || joinedclean::There(copy)) Fail("joinedclean disk: the rename");
+    /* a game opening the world holds the lock of a new copy: no table over it, so nothing may be deleted */
+    U8CreateDirectory(copy.c_str(), 0); JcPut(copy + "\\in-use.lock", "");
+    if (joinedclean::TableKeep(dir, id, gn, &err) || joinedclean::There(table)) Fail("joinedclean disk: a table is written into a copy a game holds");
+    U8DeleteFile((copy + "\\in-use.lock").c_str());
+    if (!joinedclean::TableKeep(dir, id, gn, &err) || JcTimeOf(table) != oldTime) Fail("joinedclean disk: the empty table, or its time");
+    joinedclean::Copy stub; joinedclean::ListCopy(copy, &stub);
+    if (stub.stub != 1 || stub.files.size() != 1) Fail("joinedclean disk: what the clean-up leaves is taken for a copy");
+    /* two files, then a stop; a later start lists what is left and ends it */
+    c = joinedclean::Copy(); c.name = gn; joinedclean::ListCopy(dir + "\\" + gn, &c);
+    for (int i = 0; i < 2; ++i) if (joinedclean::DeleteStep(dir, c, &at, &bytes, &failed, &err) != joinedclean::kDelMore) Fail("joinedclean disk: a delete step");
+    joinedclean::Copy rest; rest.name = gn; joinedclean::ListCopy(dir + "\\" + gn, &rest);
+    if (rest.files.size() != 2 || !joinedclean::There(dir + "\\" + gn + "\\last-played.txt")) Fail("joinedclean disk: the stop halfway");
+    if (!joinedclean::TableKeep(dir, id, gn, &err) || JcTimeOf(table) != oldTime) Fail("joinedclean disk: the table at the later start");
+    int d = joinedclean::kDelMore; at = 0;
+    for (int i = 0; i < 10 && d == joinedclean::kDelMore; ++i) d = joinedclean::DeleteStep(dir, rest, &at, &bytes, &failed, &err);
+    if (d != joinedclean::kDelDone || joinedclean::There(dir + "\\" + gn) || bytes != 500 + 300 + 1 + (long long)mark.size()) Fail("joinedclean disk: the renamed folder is not gone, or the bytes are wrong");
+    std::string text;
+    for (size_t i = 0; i < 3; ++i) if (!joinedclean::ReadText(beside[i], &text) || text != "stays") Fail("joinedclean disk: a file beside the copy is gone: " + beside[i]);
+    /* a second game's copy with no mark: the first-seen mark once, never while it is open; a file put in after the listing stops the delete */
+    const std::string pd = dir + "\\mirror-4242", pg = dir + "\\mirror_4242";
+    U8CreateDirectory(pd.c_str(), 0); JcPut(pd + "\\in-use.lock", "");
+    if (joinedclean::SeenWrite(dir, "mirror-4242", id, "4242", 77ULL)) Fail("joinedclean disk: an open copy gets a first-seen mark");
+    U8DeleteFile((pd + "\\in-use.lock").c_str());
+    if (!joinedclean::SeenWrite(dir, "mirror-4242", id, "4242", 77ULL) || joinedclean::SeenWrite(dir, "mirror-4242", id, "4242", 99ULL)) Fail("joinedclean disk: the first-seen mark is not written once");
+    joinedclean::Copy p; p.name = "mirror-4242"; joinedclean::ListCopy(pd, &p); joinedclean::SignInto(pd, id, "4242", &p);
+    if (p.own.sign != joinedclean::kSignSeen || p.own.stamp != 77ULL) Fail("joinedclean disk: the first-seen mark is not read");
+    if (!joinedclean::RenameAway(dir, "mirror-4242", &gone, &err) || !joinedclean::TableKeep(dir, id, gone, &err)) Fail("joinedclean disk: a second game's copy is not renamed");
+    p.name = gone; at = 0; d = joinedclean::kDelMore; JcPut(pg + "\\notes.txt", "mine");
+    for (int i = 0; i < 10 && d == joinedclean::kDelMore; ++i) d = joinedclean::DeleteStep(dir, p, &at, &bytes, &failed, &err);
+    if (d != joinedclean::kDelStopped || !joinedclean::There(pg + "\\notes.txt")) Fail("joinedclean disk: a file this clean-up does not know is gone");
+    /* this test's own folder away again */
+    U8DeleteFile((pg + "\\notes.txt").c_str()); U8RemoveDirectory(pg.c_str());
+    U8DeleteFile(table.c_str()); U8RemoveDirectory(copy.c_str());
+    for (size_t i = 0; i < 3; ++i) U8DeleteFile(beside[i].c_str());
+    U8RemoveDirectory(dir.c_str());
+}
+/* the clean-up runs at all: the title screen's pump calls it every frame */
+void t_joinedclean_call()
+{
+    std::string s = T313ReadFile("../coop-plugin/coop.cpp");
+    s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
+    const size_t a = s.find("\n    coop::ConfigTitleTick();\n"), b = a == std::string::npos ? a : s.find("\n    coop::StoreJoinedCleanTick();", a), e = a == std::string::npos ? a : s.find("\n}", a);
+    if (a == std::string::npos || b == std::string::npos || e == std::string::npos || b > e) Fail("joinedclean call: the title screen's pump does not call StoreJoinedCleanTick");
+}
 }   /* namespace suite */
 /* wayout.h: trapped or not, the asked points, the spot, and the waytest lever's wiring */
 namespace suite {
@@ -11695,6 +11929,360 @@ void t_t1632_waytest_wiring()
         }
     }
 }
+/* T-1628: hits another game wrote on a wall while its owner was away. A small model of the owner's game: its wall's live health, the seqs it
+   took and what hits took since the area loaded, driven through the same decisions BdHitResultApply asks */
+namespace {
+struct T1628Owner
+{
+    float live;
+    int ruin;
+    std::map<int, std::vector<unsigned int> > seen;
+    std::vector<coopbuild::BuildHitTakenRow> taken;
+    T1628Owner(float h) : live(h), ruin(0) {}
+    void Local(float d) { live -= d; coopbuild::BuildHitTakenNote(&taken, "w", coopbuild::kBuildHitTakenHere, d, 16); }
+    int Take(const coopbuild::BuildHitOwedRow& o, int from)   /* the answer's verdict */
+    {
+        float others = 0.0f;
+        for (size_t i = 0; i < taken.size(); ++i) if (taken[i].slot != from) others += taken[i].drop;
+        const int dup = coopbuild::BuildHitSeenBy(seen, from, o.seq);
+        const int go = coopbuild::BuildHitOwedApplies(dup, o.destroyed, live, 1.0f, o.expectP, o.needN, others);
+        coopbuild::BuildHitRememberBy(&seen, from, o.seq, 16);
+        if (go == 0 || ruin != 0) return coopbuild::kBuildHitApplied;
+        float to = live;
+        const int act = coopbuild::BuildHitOwedTarget(o.destroyed, 1, live, 1.0f, o.sum, o.expectP, o.needN, others, &to);
+        coopbuild::BuildHitTakenNote(&taken, "w", from, live - to, 16);
+        live = to;
+        if (act == coopbuild::kBuildHitResDestroy) ruin = 1;
+        return coopbuild::kBuildHitApplied;
+    }
+};
+/* n hits of 1/8 on a writer's copy standing at `from` */
+std::vector<coopbuild::BuildHitOwedRow> T1628Hits(float from, int n, unsigned int seq0)
+{
+    std::vector<coopbuild::BuildHitOwedRow> t;
+    for (int i = 1; i <= n; ++i)
+    {
+        const float a = from - 0.125f * i;
+        coopbuild::BuildHitOwedAdd(&t, "w", "", 1, 7, seq0 + i, 0.125f, a > 0.0f ? 0 : 1, a, 1.0f, seq0 + 100 + i, 8, 16);
+    }
+    return t;
+}
+}
+void t_t1628_owed_ends_by_the_owners_answer()
+{
+    /* the owner's last reported health was 0.00, from before the wall was finished: nothing of it enters the debt */
+    std::vector<coopbuild::BuildHitOwedRow> t = T1628Hits(1.0f, 3, 100);
+    if (t.size() != 1 || t[0].sum != 0.375f || t[0].expectP != 0.625f || t[0].needN != 1.0f) { Fail("t1628: three hits are not owed as their sum and the health this game's copy stands at"); return; }
+    if (coopbuild::BuildHitOwedAct(0, 0, 9000000ul, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedKeep) Fail("t1628: the debt did not outlast the owner's absence");
+    if (coopbuild::BuildHitOwedAct(0, 1, 0, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedSend) Fail("t1628: the debt was not handed over at the owner's return");
+    T1628Owner b(1.0f);
+    coopbuild::BuildHitOwedMarkSent(&t[0], 10);
+    const int v = b.Take(t[0], 0);
+    if (b.live != 0.625f) Fail("t1628: the wall came back at full health on its owner's game");
+    if (coopbuild::BuildHitOwedAnswer(&t, t[0].sentSeq, 1, v) != coopbuild::kBuildHitOwedTaken || !t.empty()) Fail("t1628: the owner's answer did not end the debt");
+    /* the area copy the owner loaded already carries the hits, all or some: never taken twice */
+    for (int k = 0; k <= 3; ++k)
+    {
+        t = T1628Hits(1.0f, 3, 200);
+        T1628Owner c(1.0f - 0.125f * k);
+        c.Take(t[0], 0);
+        if (c.live != 0.625f) Fail("t1628: hits the loaded area copy carries were taken again, or the rest was lost");
+    }
+    /* a repair the owner made on top of the untouched wall's share is kept, and the writer's own repair pays the debt */
+    t = T1628Hits(0.75f, 2, 300);
+    T1628Owner d(0.875f);
+    d.Take(t[0], 0);
+    if (d.live != 0.625f) Fail("t1628: a repair the owner made was lost");
+    if (coopbuild::BuildHitOwedRaised(&t[0], 0.125f) != 0 || t[0].sum != 0.125f || t[0].expectP != 0.625f) Fail("t1628: a repair by the writing game did not pay off part of the debt");
+    if (coopbuild::BuildHitOwedRaised(&t[0], 0.5f) != 1) Fail("t1628: a wall repaired whole while owed is still owed hits");
+    /* the owner's older word raised this copy while hits were owed: the next hit keeps the lower expectation */
+    t = T1628Hits(1.0f, 3, 400);
+    coopbuild::BuildHitOwedAdd(&t, "w", "", 1, 7, 404, 0.125f, 0, 0.875f, 1.0f, 504, 8, 16);
+    if (t.size() != 1 || t[0].sum != 0.5f || t[0].expectP != 0.5f) Fail("t1628: a raised copy made the debt forget its older hits");
+}
+void t_t1628_refused_at_the_return()
+{
+    using namespace coopbuild;
+    if (BuildOwnWallHitHere(0, 1, 1, -1) != 1) Fail("t1628: a hit on the owner's wall was refused while its hand-back runs");
+    if (BuildOwnWallHitHere(0, 0, 1, -1) != 0 || BuildOwnWallHitHere(2, 0, 1, -1) != 0) Fail("t1628: a hit ran on a game that does not write the wall");
+    if (BuildOwnWallHitHere(0, 1, 0, -1) != 0) Fail("t1628: a hand-back let a copy take the hit");
+    if (BuildOwnWallHitHere(0, 1, 1, 0) != 0) Fail("t1628: a door's hit ran before its hand-back ended");
+    if (BuildOwnWallHitHere(1, 0, 0, 2) != 1) Fail("t1628: the writer refused a hit");
+    /* a fresh result the returning owner refused stays owed, and the owed form is asked again until it is taken */
+    std::vector<BuildHitOwedRow> t = T1628Hits(1.0f, 1, 100);
+    if (BuildHitOwedAnswer(&t, 101, 1, kBuildHitNotWriter) != kBuildHitOwedKept || t.size() != 1 || t[0].sum != 0.125f) { Fail("t1628: a refusal at the return dropped the hit"); return; }
+    if (BuildHitResultAccept(1, 1, 0, 1, 1) != 1 || BuildHitResultAccept(0, -1, 0, 1, 1) != 1) Fail("t1628: the owner refused an owed hit at its return");
+    BuildHitOwedMarkSent(&t[0], 100);
+    if (BuildHitOwedAnswer(&t, t[0].sentSeq, 1, kBuildHitNotLoaded) != kBuildHitOwedKept || BuildHitOwedAct(0, 1, 5100, t[0].sentAt, t[0].sent, 0, 5000) != kBuildHitOwedSend) Fail("t1628: an owed hit not taken was not asked again");
+}
+void t_t1628_answer_lost()
+{
+    using namespace coopbuild;
+    std::vector<BuildHitOwedRow> t = T1628Hits(1.0f, 2, 100);
+    T1628Owner b(1.0f);
+    BuildHitOwedMarkSent(&t[0], 0);
+    b.Take(t[0], 0);
+    const int again = b.Take(t[0], 0);   /* the answer was lost: the same seq comes again */
+    if (b.live != 0.75f || again != kBuildHitApplied) Fail("t1628: a resend was applied again, or not answered");
+    /* another hit joined the debt before the answer came: only that one is new */
+    BuildHitOwedAdd(&t, "w", "", 1, 7, 103, 0.125f, 0, 0.625f, 1.0f, 203, 8, 16);
+    if (t[0].seq == t[0].sentSeq) Fail("t1628: a joined hit kept the sent number");
+    BuildHitOwedMarkSent(&t[0], 10);
+    const int v = b.Take(t[0], 0);
+    if (b.live != 0.625f) Fail("t1628: hits taken under a lost answer were taken twice");
+    if (BuildHitOwedAnswer(&t, t[0].sentSeq, 1, v) != kBuildHitOwedTaken || !t.empty()) Fail("t1628: the answer to the last send left a debt");
+    if (BuildHitOwedAnswer(&t, 202, 1, v) != kBuildHitOwedNoMatch) Fail("t1628: a late answer matched nothing owed");
+}
+void t_t1628_wall_ends_while_owed()
+{
+    using namespace coopbuild;
+    /* the attack knocks the wall down: each hit starts from the health the last one left */
+    std::vector<BuildHitOwedRow> t = T1628Hits(1.0f, 8, 100);
+    if (t.size() != 1 || t[0].destroyed != 1 || t[0].expectP != 0.0f) { Fail("t1628: hits on an absent owner's wall never bring it down"); return; }
+    T1628Owner b(1.0f);
+    b.Take(t[0], 0);
+    if (b.ruin != 1) Fail("t1628: a wall brought down while its owner was away stands on the owner's game");
+    const int v = b.Take(t[0], 0);
+    if (v != kBuildHitApplied || BuildHitOwedAnswer(&t, t[0].seq, 1, v) != kBuildHitOwedNoMatch) Fail("t1628: an owed form never sent was answered");
+    BuildHitOwedMarkSent(&t[0], 0);
+    if (BuildHitOwedAnswer(&t, t[0].sentSeq, 1, v) != kBuildHitOwedTaken || !t.empty()) Fail("t1628: a ruin the owner has stayed owed");
+    T1628Owner z(0.0f);   /* a section standing on its group's empty health */
+    t = T1628Hits(0.125f, 1, 200);
+    z.Take(t[0], 0);
+    if (z.ruin != 1) Fail("t1628: the last hit on a wall already at 0 did not bring it down");
+    /* the wall is no more */
+    if (BuildHitOwedWallGone(7, 1, 7, 0, 0, 0) != 1) Fail("t1628: a removed row's wall is still owed hits");
+    if (BuildHitOwedWallGone(7, 0, 9, 0, 0, 0) != 1 || BuildHitOwedWallGone(7, 0, 0, 1, 0, 9) != 1) Fail("t1628: a wall built again takes the old wall's hits");
+    if (BuildHitOwedWallGone(7, 0, 7, 1, 1, 7) != 1) Fail("t1628: a wall with a removal mark is still owed hits");
+    if (BuildHitOwedWallGone(9, 0, 9, 1, 1, 7) != 0) Fail("t1628: an older placement's removal ended the debt of the wall that stands");
+    if (BuildHitOwedWallGone(7, 0, 7, 1, 0, 7) != 0 || BuildHitOwedWallGone(7, 0, 0, 0, 0, 0) != 0) Fail("t1628: a standing wall's debt ended");
+    t = T1628Hits(1.0f, 1, 300);
+    if (BuildHitOwedAnswer(&t, 301, 1, kBuildHitGone) != kBuildHitOwedEnded || !t.empty()) Fail("t1628: the owner's 'gone' did not end the debt");
+    /* an unfinished wall (being built again) gives up nothing */
+    float to = -1.0f;
+    if (BuildHitOwedTarget(0, 0, 0.5f, 1.0f, 0.25f, 0.25f, 1.0f, 0.0f, &to) != kBuildHitResNone || to != 0.5f) Fail("t1628: a wall being built again lost health to old hits");
+    /* a new placement's hit does not join the old one's debt */
+    t = T1628Hits(1.0f, 3, 400);
+    BuildHitOwedAdd(&t, "w", "", 1, 9, 404, 0.125f, 0, 0.875f, 1.0f, 504, 8, 16);
+    if (t.size() != 1 || t[0].sum != 0.125f || t[0].nonce != 9u) Fail("t1628: a new wall's hit joined the old wall's debt");
+}
+void t_t1628_two_writers_in_turn()
+{
+    using namespace coopbuild;
+    /* slot 0 hits twice (1 -> 0.75), then slot 2 writes the wall and hits once more (0.75 -> 0.625). Whatever part of it the owner's
+       loaded area copy carries, and whichever debt arrives first, the owner ends at 0.625 */
+    for (int k = 0; k <= 3; ++k)
+        for (int order = 0; order < 2; ++order)
+        {
+            const std::vector<BuildHitOwedRow> a = T1628Hits(1.0f, 2, 100), c = T1628Hits(0.75f, 1, 500);
+            T1628Owner b(1.0f - 0.125f * k);
+            if (order == 0) { b.Take(a[0], 0); b.Take(c[0], 2); } else { b.Take(c[0], 2); b.Take(a[0], 0); }
+            if (b.live != 0.625f) Fail("t1628: two games' hits in turn did not add up on the owner's wall");
+        }
+    /* the owner's own game hits the wall before the debt arrives: both count */
+    const std::vector<BuildHitOwedRow> a = T1628Hits(1.0f, 2, 100);
+    T1628Owner s(1.0f), f(0.75f);
+    s.Local(0.125f); s.Take(a[0], 0);
+    f.Local(0.125f); f.Take(a[0], 0);
+    if (s.live != 0.625f || f.live != 0.625f) Fail("t1628: a hit at the return swallowed the owed ones, or was swallowed");
+    /* two walls of one group share one health: one entry, named by the wall hit last, answered by the hits' numbers */
+    std::vector<BuildHitOwedRow> t;
+    BuildHitOwedAdd(&t, "w1", "", 1, 7, 11, 0.125f, 0, 0.875f, 1.0f, 21, 8, 16);
+    BuildHitOwedAdd(&t, "w2", "w1", 1, 8, 12, 0.125f, 0, 0.75f, 1.0f, 22, 8, 16);
+    if (t.size() != 1 || t[0].key != "w2" || t[0].nonce != 8u || t[0].sum != 0.25f || t[0].expectP != 0.75f) { Fail("t1628: hits on two joined walls are not one debt"); return; }
+    if (BuildHitOwedAnswer(&t, 11, 1, kBuildHitApplied) != kBuildHitOwedTaken || t.size() != 1 || t[0].sum != 0.125f) Fail("t1628: an answer for a hit made under the group's other wall was lost");
+    BuildHitOwedAdd(&t, "w1", "w2", 1, 7, 13, 0.75f, 1, 0.0f, 1.0f, 23, 8, 16);
+    BuildHitOwedAdd(&t, "w2", "", 1, 8, 14, 0.125f, 1, 0.0f, 1.0f, 24, 8, 16);
+    if (t.size() != 2 || t[0].key != "w1" || t[1].key != "w2" || t[0].destroyed != 1 || t[1].destroyed != 1) Fail("t1628: two walls brought down are not two ruins");
+    /* a new load of the area starts the count again */
+    BuildHitTakenForget(&s.taken, "w");
+    if (!s.taken.empty()) Fail("t1628: the count of an older load stayed");
+}
+void t_t1628_wiring()
+{
+    const std::string b = T313ReadFile("../coop-plugin/build.cpp"), it = T313ReadFile("../coop-plugin/items.cpp"), h = T313ReadFile("../common/buildwire.h");
+    static const char* const one[] = {
+        "BdHitOwedTick();   /* the hits owed to the walls' owners' games",
+        "if (coopbuild::BuildOwnWallHitHere(v.verdict, v.handback, (r.own != 0 && r.via != 3) ? 1 : 0, door) != 0)",
+        "const int writer = (b != 0 && coopbuild::BuildOwnWallHitHere(wd, wv.handback, ownRow, m.hitDoor) != 0) ? 1 : 0;",
+        "coopbuild::BuildHitOwedAnswer(&g_hitOwed, m.seq, from, (int)m.reason)",
+        "if (zoneScan != 0 && kn->second.own != 0) coopbuild::BuildHitTakenForget(&g_hitTaken, kn->first);",
+        "BdHitOwedRepaired(b, p - r.progress);",
+        "BdHitOwedRepaired(b, rp1 - p0);" };
+    for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
+    {
+        const size_t p = b.find(one[i]);
+        if (p == std::string::npos || b.find(one[i], p + 1) != std::string::npos) Fail("t1628 wiring: a place in build.cpp is missing or doubled");
+    }
+    /* the hit's lowered health stays on the writer's copy and goes into every record of its group */
+    const size_t r0 = b.find("int BdHitReplayHere("), r1 = r0 == std::string::npos ? r0 : b.find("void BdHitDoorTag(", r0);
+    const std::string r = (r0 == std::string::npos || r1 == std::string::npos) ? std::string() : b.substr(r0, r1 - r0);
+    if (r.find("BdWriterNoteRow(key, r, b, 1);") == std::string::npos || r.find("BdWallRecordProgressPut") != std::string::npos) Fail("t1628 wiring: the writer's copy heals after a hit");
+    if (r.find("ownerLast") != std::string::npos) Fail("t1628 wiring: the debt starts from a health the owner reported");
+    /* no debt is judged against a reported health */
+    if (b.find("BdHitOwedOnState") != std::string::npos || h.find("BuildHitOwedOnState") != std::string::npos) Fail("t1628 wiring: a STATE of the owner settles a debt");
+    if (it.find("fv.handback = (v != kBoxMine) ? 1 : 0;") == std::string::npos) Fail("t1628 wiring: the wall's writer does not say that its hand-back runs");
+}
+void t_t1628_ruined_section_stays_down()
+{
+    using namespace coopbuild;
+    /* three joined sections, the second a ruin: a hit on the first writes the group's health into the records of the standing ones */
+    struct Sec { int live, row, rec; float recP; } g[3] = { { 0, 0, 0, 0.5f }, { 1, 1, 1, 0.0f }, { 0, 0, 0, 0.5f } };
+    for (int i = 0; i < 3; ++i)
+        if (i == 0 || BuildGroupStepTakes(1, g[i].live, g[i].row) != 0) { g[i].rec = 0; g[i].recP = 0.375f; }
+    if (g[1].rec != 1 || g[1].recP != 0.0f) Fail("t1628: a hit on a joined section stood its ruined neighbour up again");
+    if (g[2].rec != 0 || g[2].recP != 0.375f) Fail("t1628: a standing section missed its group's health");
+    if (BuildGroupStepTakes(1, 1, 0) != 0) Fail("t1628: a section ruined here a moment ago (its row not told yet) was stood up");
+    if (BuildGroupStepTakes(1, 0, 1) != 1) Fail("t1628: a section repaired from its ruin missed its group's health");
+    if (BuildGroupStepTakes(0, 0, 1) != 0 || BuildGroupStepTakes(0, 1, 0) != 1) Fail("t1628: a section not read is not judged by its row");
+    const std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    const size_t p0 = b.find("void BdWriterGroupNote("), p1 = b.find("void BdWriterNoteRow(", p0 == std::string::npos ? 0 : p0);
+    const std::string w = (p0 == std::string::npos || p1 == std::string::npos) ? std::string() : b.substr(p0, p1 - p0);
+    const size_t t = w.find("coopbuild::BuildGroupStepTakes(gRead, gx, row->second.destroyed) == 0) continue;"), k = w.find("if (t == keys.size()) keys.push_back(row->first);");
+    if (t == std::string::npos || k == std::string::npos || t > k) Fail("t1628 wiring: the writer's group step takes ruined sections");
+    if (w.find("r.destroyed = L.destroyed") != std::string::npos) Fail("t1628 wiring: the writer's group step copies one section's ruin word to the others");
+}
+void t_t1628_record_carries_the_hits()
+{
+    using namespace coopbuild;
+    float to = -1.0f;
+    /* the writer quit before the owner returned: no owed form comes, the record alone says 0.625 (stamp 6 over this game's 4) */
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, 0.625f, 1.0f, 1.0f, 1.0f, &to) != 1 || to != 0.625f) Fail("t1628: hits were lost with the game that wrote them");
+    if (BuildOwnWallTakeLower(1, 6, 0, 6, 1, 0, 5.0f, 8.0f, 2.0f, 2.0f, &to) != 1 || to != 1.25f) Fail("t1628: the recorded health was not taken as a share of this wall's own");
+    /* the writer stayed: its owed form comes after the record and is gated; before it, the record finds nothing lower */
+    std::vector<BuildHitOwedRow> t = T1628Hits(1.0f, 3, 100);
+    T1628Owner a(1.0f);
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, t[0].expectP, t[0].needN, a.live, 1.0f, &to) != 0) a.live = to;
+    BuildHitOwedMarkSent(&t[0], 0);
+    const int v = a.Take(t[0], 0);
+    if (a.live != 0.625f) Fail("t1628: an owed hit after its record was taken twice");
+    if (BuildHitOwedAnswer(&t, t[0].sentSeq, 1, v) != kBuildHitOwedTaken || !t.empty()) Fail("t1628: an owed hit its record already carried stayed owed");
+    t = T1628Hits(1.0f, 3, 200);
+    T1628Owner b(1.0f);
+    b.Take(t[0], 0);
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, 0.625f, 1.0f, b.live, 1.0f, &to) != 0 || b.live != 0.625f) Fail("t1628: a record after its owed hit lowered the wall again");
+    /* a hit made here before either came counts too */
+    T1628Owner c(1.0f);
+    c.Local(0.125f);
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, 0.625f, 1.0f, c.live, 1.0f, &to) != 0) c.live = to;
+    t = T1628Hits(1.0f, 3, 300);
+    c.Take(t[0], 0);
+    if (c.live != 0.5f) Fail("t1628: a hit at the return was swallowed by the record");
+    /* never: this game's own record, an older or equal stamp, none, a newer record of the group beside it, more health, 0, unfinished, a ruin */
+    if (BuildOwnWallTakeLower(0, 6, 4, 6, 1, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0) Fail("t1628: this game's own older record lowered its wall");
+    if (BuildOwnWallTakeLower(1, 4, 4, 4, 1, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0 || BuildOwnWallTakeLower(1, 3, 4, 3, 1, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0
+        || BuildOwnWallTakeLower(1, 0, 0, 0, 1, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0) Fail("t1628: a record no newer than the wall undid a repair");
+    if (BuildOwnWallTakeLower(1, 6, 4, 7, 1, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0) Fail("t1628: a member's older record undid its group's repair");
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, 1.0f, 1.0f, 0.5f, 1.0f, &to) != 0 || to != 0.5f) Fail("t1628: a record raised the owner's wall");
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, 0.0f, 1.0f, 1.0f, 1.0f, &to) != 0) Fail("t1628: the stale 0.00 emptied a whole wall");
+    if (BuildOwnWallTakeLower(1, 6, 4, 6, 0, 0, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0 || BuildOwnWallTakeLower(1, 6, 4, 6, 1, 1, 0.5f, 1.0f, 1.0f, 1.0f, &to) != 0) Fail("t1628: an unfinished or ruined record's health was taken");
+}
+void t_t1628_not_found_or_gone()
+{
+    using namespace coopbuild;
+    if (BuildHitAskKept(kBuildHitNotLoaded, -1, 0) != 1 || BuildHitAskKept(kBuildHitNotWriter, -1, 0) != 1) Fail("t1628: a hit refused for a reason that passes was dropped");
+    if (BuildHitAskKept(kBuildHitGone, -1, 0) != 0 || BuildHitAskKept(kBuildHitRuin, -1, 0) != 0 || BuildHitAskKept(kBuildHitApplied, -1, 0) != 0) Fail("t1628: a hit answered for good is asked again");
+    if (BuildHitAskKept(kBuildHitNotLoaded, 0, 0) != 0 || BuildHitAskKept(kBuildHitNotLoaded, -1, 1) != 0) Fail("t1628: a door's or a repair's ask took the wall hit's road");
+    if (BuildHitAskWaits(1, -1, 0, 1) != 1) Fail("t1628: a kept hit still ends by a clock");
+    if (BuildHitAskWaits(1, -1, 0, 0) != 0) Fail("t1628: a kept hit outlived its wall");
+    if (BuildHitAskWaits(0, -1, 0, 1) != 0 || BuildHitAskWaits(1, 0, 0, 1) != 0 || BuildHitAskWaits(1, -1, 1, 1) != 0) Fail("t1628: an ask never refused, a door's or a repair's lost its life limit");
+    if (BuildHitAskWake(0, 5, 5) != 0 || BuildHitAskWake(0, 6, 5) != 1 || BuildHitAskWake(1, 5, 5) != 1) Fail("t1628: a kept hit is not decided anew by the wall's word or the next area map alone");
+    if (BuildHitOwedGoneHere(0, 0, 0, 1, 0) != 1 || BuildHitOwedGoneHere(1, 1, 0, 0, 0) != 1) Fail("t1628: a debt on a wall its owner does not have is asked for ever");
+    if (BuildHitOwedGoneHere(0, 0, 0, 0, 0) != 0) Fail("t1628: a wall whose area is still being walked was called gone");
+    if (BuildHitOwedGoneHere(0, 0, 0, 1, 1) != 0 || BuildHitOwedGoneHere(0, 0, 1, 1, 0) != 0 || BuildHitOwedGoneHere(1, 1, 1, 1, 0) != 0) Fail("t1628: a wall still to be placed was called gone");
+    if (BuildHitOwedGoneHere(1, 0, 0, 1, 0) != 0) Fail("t1628: a wall with a standing row was called gone");
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    static const char* const one[] = {
+        "coopbuild::BuildHitAskKept((int)m.reason, o.door, o.repair) != 0",
+        "if (coopbuild::BuildHitAskWake(o.wake, mapSeq, o.parkSeq) == 0 || EngineWritesBlocked()) continue;",
+        "if (waits == 0 && coopbuild::BuildHitExpired(now, o.madeAt, kHitLifeMs) != 0)",
+        "const std::string& key = k.h.key;\n    BdHitAskWake(key);",
+        "if (coopbuild::BuildHitAskPark(waits, o.parked, net::BuildSlotTarget(o.slot) == o.slot ? 1 : 0) != 0)",
+        "if (coopbuild::BuildHitAskOver(o.wNonce, wr->second.nonce, o.wP, o.wN, o.wStamp, pp, pn, BdWallHealthStamp(pb, wr->second)) != 0)",
+        "++g_stateRecv;\n        BdHitAskWake(m.key);",
+        "else if (ok && coopbuild::BuildWallCopyRestore(wa, wgOwn, lc, lp, wp) != 0)",
+        "if (ok && wgOwn != 0 && wallOwn == 0 && wp > 0.0f && (wa == coopbuild::kBuildWallComplete || wa == coopbuild::kBuildWallCompleteDamaged))",
+        "if (coopbuild::BuildHitOwedGoneHere(it != g_reg.end() ? 1 : 0,",
+        "tookLower = BdWallRecordProgressPut(b, lowTo);",
+        "if (lowLead != 0) BdOwnGroupLanded(key, lowLead, m.groupStamp); else BdOwnDirty(1);" };
+    for (size_t i = 0; i < sizeof one / sizeof one[0]; ++i)
+    {
+        const size_t p = b.find(one[i]);
+        if (p == std::string::npos || b.find(one[i], p + 1) != std::string::npos) Fail("t1628 wiring: a place of the kept ask, the gone answer or the lower record is missing or doubled");
+    }
+}
+/* a joined group's lead copy on the game that writes it while its owner is away: its health, the stamp of the value it holds and of the
+   owner's value it last took, driven as BdApplyOne drives it */
+namespace {
+struct T1628Lead
+{
+    float live;
+    unsigned int stamp, leadStamp;
+    int have;
+    T1628Lead() : live(1.0f), stamp(0), leadStamp(0), have(0) {}
+    void Hit(unsigned int st) { live -= 0.125f; stamp = st; }
+    void State(float p, unsigned int st)   /* the owner's finished STATE */
+    {
+        const int newer = (wallgroup::LeadStampNewer(have, leadStamp, st) != 0 && wallgroup::LeadStampNotOlder(stamp, st) != 0) ? 1 : 0;
+        const int own = wallgroup::CopyOwnState(0, 0, 1, 1, newer);
+        float to = 0.0f;
+        const int act = coopbuild::BuildWallCopyAction(own, 1, p, 1.0f, 1.0f, &to);
+        if (st > stamp) stamp = st;
+        if (act == coopbuild::kBuildWallCompleteDamaged || coopbuild::BuildWallCopyRestore(act, own, 1, live, to) != 0) live = to;
+        if (own != 0) { leadStamp = st; have = 1; }
+    }
+};
+}
+void t_t1628_repair_reaches_the_lead_copy()
+{
+    using namespace coopbuild;
+    for (int part = 0; part < 2; ++part)
+    {
+        const float mended = (part != 0) ? 0.875f : 1.0f;
+        T1628Lead a;
+        float b = 1.0f;   /* the owner's wall */
+        a.State(1.0f, 4);
+        a.Hit(5); a.Hit(6);                      /* the first absence */
+        a.State(1.0f, 4);                        /* the owner's arrival word, older than the hits */
+        if (a.live != 0.75f) Fail("t1628: an older whole STATE wiped the hits off the writer's copy");
+        float to = b;
+        if (BuildOwnWallTakeLower(1, 6, 4, 6, 1, 0, a.live, 1.0f, b, 1.0f, &to) != 0) b = to;
+        if (b != 0.75f) Fail("t1628: the first absence's hits did not reach the owner");
+        b = mended;                              /* the owner repairs it, wholly or in part: stamp 7 */
+        a.State(b, 7);
+        if (a.live != mended) Fail("t1628: the owner's repair did not reach the lead copy");
+        a.State(0.75f, 6);
+        if (a.live != mended) Fail("t1628: an older STATE undid the repair on the lead copy");
+        a.Hit(8);                                /* the second absence, one hit */
+        if (BuildOwnWallTakeLower(1, 8, 7, 8, 1, 0, a.live, 1.0f, b, 1.0f, &to) != 0) b = to;
+        if (b != mended - 0.125f) Fail("t1628: repaired damage came back with the next absence's hit");
+    }
+    if (BuildWallCopyRestore(kBuildWallComplete, 0, 1, 0.5f, 1.0f) != 0) Fail("t1628: a member's STATE wrote its group's health");
+    if (BuildWallCopyRestore(kBuildWallComplete, 1, 0, 0.5f, 1.0f) != 0 || BuildWallCopyRestore(kBuildWallComplete, 1, 1, 1.0f, 1.0f) != 0 || BuildWallCopyRestore(kBuildWallComplete, 1, 1, 0.5f, 0.0f) != 0)
+        Fail("t1628: an unfinished or whole copy, or an unusable health, took the restore road");
+}
+void t_t1628_kept_hit_writer_left()
+{
+    using namespace coopbuild;
+    if (BuildHitAskPark(1, 0, 0) != 1) Fail("t1628: a kept hit waits for the return of the one game that left");
+    if (BuildHitAskPark(1, 0, 1) != 0) Fail("t1628: a kept hit asked of a game that is here was parked");
+    if (BuildHitAskPark(1, 1, 0) != 0 || BuildHitAskPark(0, 0, 0) != 0) Fail("t1628: a parked hit, or one with a life limit, was parked again");
+}
+void t_t1628_kept_hit_repaired()
+{
+    using namespace coopbuild;
+    if (BuildHitAskOver(7, 7, 0.75f, 1.0f, 6, 1.0f, 1.0f, 7) != 1 || BuildHitAskOver(7, 7, 0.5f, 1.0f, 6, 0.75f, 1.0f, 7) != 1) Fail("t1628: a kept hit lands on a wall repaired meanwhile");
+    if (BuildHitAskOver(7, 7, 0.75f, 1.0f, 6, 0.75f, 1.0f, 6) != 0 || BuildHitAskOver(7, 7, 0.75f, 1.0f, 6, 0.625f, 1.0f, 8) != 0) Fail("t1628: a kept hit ended though nobody repaired the wall");
+    if (BuildHitAskOver(7, 7, 0.75f, 1.0f, 6, 1.0f, 1.0f, 6) != 0) Fail("t1628: an older word of the owner ended a kept hit");
+    if (BuildHitAskOver(7, 7, 30.0f, 40.0f, 6, 60.0f, 80.0f, 7) != 0) Fail("t1628: the same share under another needed was taken as a repair");
+}
+void t_t1628_kept_hit_placed_anew()
+{
+    using namespace coopbuild;
+    if (BuildHitAskOver(7, 9, 0.75f, 1.0f, 6, 0.75f, 1.0f, 6) != 1) Fail("t1628: a kept hit lands on a wall placed anew");
+    if (BuildHitAskOver(0, 9, 0.75f, 1.0f, 6, 0.75f, 1.0f, 6) != 0 || BuildHitAskOver(7, 0, 0.75f, 1.0f, 6, 0.75f, 1.0f, 6) != 0) Fail("t1628: a placement number not known ended a kept hit");
+}
 
 /* T-1660 (T3858): a context squad made while another copy held the announced id takes the id once that copy is removed here. Without it
    the save listed the squad under its own number beside the announced one, and a town's shop came back with its people twice. */
@@ -11714,5 +12302,106 @@ void t_t1660_id_taken_again()
     if (put == std::string::npos || loop == std::string::npos || again == std::string::npos || make == std::string::npos) Fail("t1660: spawn.cpp lacks a step");
     else if (!(put < loop && loop < again && again < make)) Fail("t1660: the slept copy, the search, the id and the making are out of order");
     if (sp.find("== 1) { ++freed; ++g_ctxSupersededAsleep;") == std::string::npos) Fail("t1660: a removed holder is not counted");
+}
+
+/* T-1669 (F2758, F2760): a joined player saw no other people for the whole session, because the game kept watching a dead body that was
+   gone. The pick and the let-go rules (watchpick.h). */
+void t_t1669_watchpick_decide()
+{
+    using namespace watchpick;
+    /* the pick: one whose destroy was accepted is never taken, by either pick, whoever else lives */
+    for (int pp = 0; pp < 2; ++pp) for (int dead = -1; dead < 2; ++dead) for (int lv = 0; lv < 2; ++lv)
+        if (PickDecide(false, pp != 0, dead, lv != 0) != kPassNotLive) Fail("t1669 pick: a character the engine no longer knows is taken");
+    if (PickDecide(true, true, 0, true) != kTake || PickDecide(true, true, 0, false) != kTake) Fail("t1669 pick: a living (or knocked-out) one is refused");
+    if (PickDecide(true, true, 1, true) != kPassDead) Fail("t1669 pick: a dead one is taken although a living one is there");
+    if (PickDecide(true, true, 1, false) != kTake) Fail("t1669 pick: with nobody living the dead one is not taken - no area report");
+    if (PickDecide(true, true, -1, true) != kTake) Fail("t1669 pick: a faulted dead read refuses him");
+    if (PickDecide(true, false, 1, true) != kTake) Fail("t1669 pick: the any-character verb refuses a dead one");
+    /* the kill list, through the verdict the pick asks: an accepted destroy is not usable */
+    if (livechar::Usable(livechar::Judge(true, false, true, true, true, true, true, true, false, true))) Fail("t1669 pick: a destroy accepted this frame reads usable");
+    /* the net: every verdict, and no other */
+    const bool want[livechar::kVerdicts] = { false, false, true, false, false, true, true, true, true, false };
+    for (int v = 0; v < livechar::kVerdicts; ++v)
+    {
+        if (NetLetsGo(v) != want[v]) Fail(std::string("t1669 net: the wrong answer for ") + livechar::VerdictName(v));
+        if (livechar::Usable(v) && NetLetsGo(v)) Fail("t1669 net: a usable character is let go");
+    }
+    if (NetLetsGo(-1) || NetLetsGo(livechar::kVerdicts)) Fail("t1669 net: a verdict that is none lets go");
+    for (int v = 0; v < livechar::kVerdicts; ++v) for (int dead = -1; dead < 2; ++dead)
+    {
+        const bool yes = v == livechar::kRetired || v == livechar::kNotStored || (livechar::Usable(v) && dead == 1);
+        if (MoveToLiving(v, dead, true) != yes || MoveToLiving(v, dead, false)) Fail(std::string("t1669 move: the wrong answer for ") + livechar::VerdictName(v));
+        if (NetLetsGo(v) && Unsettled(v)) Fail("t1669 move: one verdict lets go and waits");
+    }
+    /* the living question: at once the first time, then once a second, over the tick count's wrap */
+    if (!LivingAskDue(false, 5000, 5000) || LivingAskDue(true, 5000, 5999) || !LivingAskDue(true, 5000, 6000)) Fail("t1669 ask: not once a second");
+    if (LivingAskDue(true, 0xFFFFFF00ul, 0x00000010ul) || !LivingAskDue(true, 0xFFFFFF00ul, 0x00000400ul)) Fail("t1669 ask: the tick count's wrap");
+}
+/* the body of the function whose definition line is `head`, to its closing brace at column 0 */
+static std::string T1669Body(const std::string& src, const char* head)
+{
+    const size_t a = src.find(head), b = a == std::string::npos ? a : src.find("\n}", a);
+    return b == std::string::npos ? std::string() : src.substr(a, b - a);
+}
+void t_t1669_watchpick_wiring()
+{
+    const std::string ai = T313ReadFile("../coop-plugin/ai_spike.cpp"), w = T313ReadFile("../coop-plugin/worldgen.cpp"), z = T313ReadFile("../coop-plugin/zones.cpp");
+    /* the destroy hook: after the engine's answer and after the kill-list note, only when accepted, with no uid asked */
+    const std::string d = T1669Body(w, "bool detour_destroy(GameWorld* self, RootObject* obj, bool justUnloaded, const char* debugInfo)");
+    const size_t od = d.find("const bool destroyed = orig_destroy("), dn = d.find("if (destroyed && doomCaptured) coop::DoomNote(doom);"), lg = d.find("if (destroyed) coop::TargetDestroyAccepted(obj);");
+    if (od == std::string::npos || dn == std::string::npos || lg == std::string::npos || !(od < dn && dn < lg)) Fail("t1669 wiring: the destroy hook does not let the watch go after the accepted destroy");
+    /* its function and the clearing it uses run on any thread: no log, no text, no lock */
+    const std::string h = T1669Body(ai, "void TargetDestroyAccepted(const void* obj)"), c = T1669Body(ai, "static bool ClearWatchOf(const void* obj)");
+    static const char* const bad[5] = { "Log(", "std::", "RATELOG", "EnterCriticalSection", "LiveCharacter" };
+    if (h.empty() || c.empty()) Fail("t1669 wiring: the hook's function is missing");
+    for (int i = 0; i < 5; ++i) if (h.find(bad[i]) != std::string::npos || c.find(bad[i]) != std::string::npos) Fail(std::string("t1669 wiring: the hook's function uses ") + bad[i]);
+    if (h.find("if (!ClearWatchOf(obj)) return;") == std::string::npos || c.find("InterlockedCompareExchangePointer((PVOID volatile*)&g_target, 0, (PVOID)obj)") == std::string::npos) Fail("t1669 wiring: the watch is not compare-exchanged");
+    if (T1669Body(ai, "void ForgetTarget(const void* obj)").find("if (!ClearWatchOf(obj)) return;") == std::string::npos) Fail("t1669 wiring: one destroy can be counted twice");
+    /* the pick asks before it takes; the walk is reached through the once-a-second answer only */
+    const std::string u = T1669Body(ai, "void detour_update(Character* self)");
+    const size_t may = u.find("if (acceptable && !PickMayTake(self, autoWatch != 0 || g_wantPlayer != 0)) acceptable = false;"), take = u.find("InterlockedCompareExchange(&g_captureBusy, 1, 0)");
+    if (may == std::string::npos || take == std::string::npos || !(may < take)) Fail("t1669 wiring: the pick takes before it asks");
+    size_t walks = 0;
+    for (size_t p = ai.find("LivingPlayerFind()"); p != std::string::npos; p = ai.find("LivingPlayerFind()", p + 1)) ++walks;
+    if (walks != 2 || T1669Body(ai, "static Character* LivingPlayerNow()").find("g_livingSeen = LivingPlayerFind();") == std::string::npos) Fail("t1669 wiring: the walk has another caller");
+    /* the net: every frame, before the tick asks for the watched character; not during a load */
+    const std::string t = T1669Body(z, "void ZonesTick()"), n = T1669Body(ai, "void WatchTick()");
+    const size_t wt = t.find("WatchTick();"), gate = t.find("if (nowR - lastReport < 1.0)"), gt = t.find("GetTarget();");
+    if (wt == std::string::npos || gate == std::string::npos || gt == std::string::npos || !(wt < gate && gate < gt)) Fail("t1669 wiring: the net is not run every frame before the report");
+    const size_t bl = n.find("EngineWritesBlocked()"), ask = n.find("LiveCharacterVerdict(held)"), net = n.find("watchpick::NetLetsGo(v)");
+    if (bl == std::string::npos || ask == std::string::npos || net == std::string::npos || !(bl < ask && ask < net)) Fail("t1669 wiring: the net runs during a load, or does not ask the verdict");
+    /* the move: not in single player, only to a living one, and he is asked again before he is held */
+    const size_t sg = n.find("if (ConfigRole() == kRoleSingle) return;"), nx = n.find("Character* const next = LivingPlayerNow();"), mv = n.find("if (!watchpick::MoveToLiving(v, unsettled ? 0 : 1, next != 0) || next == held) return;"),
+                 re = n.find("if (LiveCharacter(next) == 0 || !SafeIsPlayerCharacter(next) || StoreIsDeadPod((void*)next) != 0) return;"), st = n.find("(PVOID volatile*)&g_target, next)");
+    if (sg == std::string::npos || nx == std::string::npos || mv == std::string::npos || re == std::string::npos || st == std::string::npos || !(net < sg && sg < nx && nx < mv && mv < re && re < st)) Fail("t1669 wiring: the watch moves without its checks");
+    /* the last known centre is only ever dropped by the world's teardown */
+    if (n.find("Orphan") != std::string::npos || t.find("if (g_orphanCentreValid == 0) { ++g_noPlayer;") == std::string::npos) Fail("t1669 wiring: the last known centre is touched");
+    if (ai.find("pick[held,target,autoCaptured,byVerb,forgotten,letGoDestroy,deadPassed,notLivePassed,letGoNet,movedToLiving]=") == std::string::npos) Fail("t1669 wiring: the report's counts");
+}
+/* The emptied dead-body squad's destroy ends its record: the mark is known without reading a file there, follows the stored head, and
+   reaches the decision; a destroy this mod or a teardown makes decides nothing. */
+void t_t1669_dead_squad_ends()
+{
+    const std::string s = T313ReadFile("../coop-plugin/store.cpp");
+    const std::string mark = T1669Body(s, "static int OwnDeadSquadMark("), at = T1669Body(s, "bool OwnSquadGoneAt("), des = T1669Body(s, "void OwnSquadDestroyed(void* platoon, int counted, int living)"),
+                      head = T1669Body(s, "void OwnWriteSquadHead(void* platoon, const std::string& sid)"), gone = T1669Body(s, "void OwnWriteSquadGone(const std::string& sid)"),
+                      arm = T1669Body(s, "void OwnSqNameRsArm(const std::vector<coopown::IndexLine>& lines, const std::string& sdir)");
+    const size_t dp = s.rfind("void detour_destroyPlatoon(void* faction, void* platoon)");   /* the last match is the definition: a declaration stands above it */
+    const std::string hook = dp == std::string::npos ? std::string() : T1669Body(s.substr(dp), "void detour_destroyPlatoon(");
+    if (mark.find("if (g_ownDsKeys.count(key) != 0) return 2;") == std::string::npos || mark.find("(OwnStoredDeadSquadPod(&ds) == 1 && ds != 0 && ds == platoon) ? 1 : 0") == std::string::npos) Fail("t1669 dead squad: the mark is not asked of the stored head and the engine's hand");
+    if (mark.find("ReadFile") != std::string::npos || mark.find("OwnReadIndexedRec") != std::string::npos) Fail("t1669 dead squad: a file is read at a squad's destroy");
+    if (at.find("const int mark = ev == coopown::kGoneEvDestroy ? OwnDeadSquadMark(platoon, s.key) : 0;") == std::string::npos || at.find("s.key, mark != 0);") == std::string::npos) Fail("t1669 dead squad: the mark does not reach the decision");
+    if (des.find("if (counted != 0 && OwnWriterOn()) OwnSquadGoneAt(platoon, it->second, coopown::kGoneEvDestroy, living, 1, \"n/a\", waiting);") == std::string::npos) Fail("t1669 dead squad: a destroy that is not the engine's own is decided");
+    const size_t wa = des.find("const bool waiting = OwnDsPendWaiting(platoon);"), fo = des.find("OwnDsPendForget(platoon);");
+    if (wa == std::string::npos || fo == std::string::npos || fo < wa || at.find("living, unloaded || bodiesWaiting,") == std::string::npos) Fail("t1669 dead squad: a squad still waiting for a body ends its record");
+    const size_t q = hook.find("coop::OwnSquadDestroyed(platoon, (g_adminDestroy || g_tearingDown || g_quitDraining) ? 0 : 1, LivingMembersPod(platoon));");
+    if (q == std::string::npos || hook.find("orig_destroyPlatoon(faction, platoon);", q) == std::string::npos) Fail("t1669 dead squad: the decision is not made before the engine's step, or counts the mod's own destroys");
+    const size_t hs = head.find("coopown::HeadSetDeadSquad(&h, deadSquad);"), hk = head.find("if (deadSquad) g_ownDsKeys.insert(coopown::SquadKey(sid)); else g_ownDsKeys.erase(coopown::SquadKey(sid));");
+    if (hs == std::string::npos || hk == std::string::npos || hk < hs) Fail("t1669 dead squad: a head write leaves the mark behind");
+    if (gone.find("g_ownDsKeys.erase(coopown::SquadKey(sid));") == std::string::npos) Fail("t1669 dead squad: a gone head keeps the mark");
+    const size_t ac = arm.find("g_ownDsKeys.clear();"), ai = arm.find("if (coopown::HeadDeadSquad(h)) g_ownDsKeys.insert(coopown::SquadKey(h.sid));"), an = arm.find("if (!coopown::HeadName(h, &nm)) continue;");
+    if (ac == std::string::npos || ai == std::string::npos || an == std::string::npos || !(ac < ai && ai < an)) Fail("t1669 dead squad: a load does not take the marks from the stored heads, or only from the named ones");
+    const size_t td = s.find("OwnDsPendClear(\"the world teardown\", false);"), te = td == std::string::npos ? td : s.find("\n}", td), tc = td == std::string::npos ? td : s.find("if (g_ownRsPending == 0) g_ownDsKeys.clear();", td);
+    if (tc == std::string::npos || te == std::string::npos || tc > te) Fail("t1669 dead squad: one world's marks reach the next");
 }
 }   /* namespace suite */

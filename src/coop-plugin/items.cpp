@@ -288,6 +288,7 @@ static swlogbudget::Gate s_rlShopAfterAskLanded;   /* [SHOP] after-sale check ke
 static swlogbudget::Gate s_rlShopDrainRefused;   /* [SHOP] drain refused a */
 static swlogbudget::Gate s_rlShopLapseShownLines;   /* [SHOP] settle */
 static swlogbudget::Gate s_rlShopOutLines;   /* [SHOP] seq outside in */
+static swlogbudget::Gate s_rlShopOtherWriter;   /* [SHOP] money moved by no trade */
 static swlogbudget::Gate s_rlShopCarFollow;   /* [SHOP] caravan window */
 static swlogbudget::Gate s_rlShopRecAnswerNamed;   /* [SHOP] holder answer id */
 static swlogbudget::Gate s_rlShopRepeatHeld;   /* [SHOP] holder repeat id */
@@ -10566,8 +10567,10 @@ int KeeperPot(void* character, void** ownOut, int* catsOut);
 long long ShopInFlightOnPot(void* own, const shoprec::ShopSquad& sq);   /* below, beside KeeperPotAnnounced: this game's in-flight moves the shop record does not carry */
 void KeeperMoneyKnownMark(void* own, int ev);
 int KeeperMoneyKnown(void* own);
+int KeeperMoneyFromSave(void* own);   /* 1 = only a save told that money (coopsquad::MoneyFromSaveAfter) */
 void KeeperMoneyKnownClear();
 int SquadCatsAdoptDue(void* ap, unsigned int leader);
+int KeeperRestockDue(unsigned int leader);    /* handoff.cpp: a refill that arrived for that leader's squad is not in its pot yet */
 void KeeperRestockToRunner(unsigned int leaderUid, int cats);   /* T-799 D4: handoff.cpp */
 void KeeperPotMismatchNote();                 /* handoff.cpp: counted on the keeperMoney report */
 int StoreMoneyDecided(void* platoon);         /* store.cpp: 1 = this group's money was decided this world (made here, or its load seen) */
@@ -10657,7 +10660,9 @@ static void ItTraderHomeTick()
         float x = 0, z = 0;
         const int homeOk = ItTraderHomePos(sv.ap, sv.platoon, (void*)sv.leader, &x, &z);
         ShopSilentSweep(sv.ap, (void*)sv.platoon, ItThWhyOf(sv.ap));   /* T-1292: a known keeper of a held, due shop that is not a shop now */
-        if (homeOk == 1)
+        const int pass = shoprec::ShopPassOf(homeOk == 1 ? 1 : 0, ItThWhyOf(sv.ap) == kThWhyTraderOff ? 1 : 0);
+        if (pass == shoprec::kPassMoney) ShopMoneyTick(sv.ap, (void*)sv.leader);
+        else if (pass == shoprec::kPassWhole)
         {
             ItKeeperRepairCheck(sv.ap, (void*)sv.leader);   /* T-799 D3 */
             ShopTraderTick(sv.ap, (void*)sv.leader);        /* the shop record: the runner takes its money, the holder starts a due refill */
@@ -11905,10 +11910,15 @@ std::map<std::string, Kept> g_rec;                  /* id -> the newest record t
 const size_t kOwnKeep = 4;
 struct NameUse { void* ap; DWORD at; NameUse() : ap(0), at(0) {} };
 std::map<std::string, NameUse> g_nameUse;           /* "<id>|<squad>" -> the squad (ActivePlatoon) whose entry it is, last read at */
+std::map<std::string, NameUse> g_nameUseMoney;      /* the same for the once-a-second money of squads that are no traders (ShopMoneyTick) alone */
 std::set<void*> g_dupSaid;                          /* second squads of one name already said */
 const DWORD kNameHoldMs = 10000;
 std::map<std::string, unsigned int> g_floor;        /* id -> the generation a refusal named as stored */
-std::map<std::string, int> g_holdPot;               /* "<id>|<squad>" -> the pot this game, as the holder, last matched with the record */
+shoprec::SquadMoneyMap g_holdPot;                     /* "<id>|<squad>" -> the living squads whose pot this game, as the holder, matched with the
+                                                       record, and their money then (ended when the squad is freed or a load sets its money) */
+volatile LONG g_tradeCallSpin = 0;                  /* g_tradeCalls' lock (held for one find) */
+std::map<const void*, long long> g_tradeCalls;      /* pot of a matched squad -> what trade calls added to it since the last look; ANY THREAD */
+long long g_heldEnded = 0, g_heldFresh = 0, g_heldAgain = 0, g_heldBeforeTrade = 0, g_heldOther = 0;
 std::map<void*, std::string> g_recPlatoon;          /* squads (Platoon) whose money the shop record carries -> their record name (a
                                                        different squad at a reused address does not match it) - the squad record carries none */
 std::set<void*> g_parked;                           /* squads whose forced refill waits for the shop's record to be known */
@@ -12026,7 +12036,9 @@ static const char* ShopCtxFailName(int at)
     default: return "?";
     }
 }
-static int ShopCtxRead(void* ap, ShopCtx* c)
+/* moneyOnly 1 = ShopMoneyTick: it asks every second, so it holds the name in a list of its own - in the common one it would hold it for good,
+   and a second live squad of the name could never be refilled. */
+static int ShopCtxRead(void* ap, ShopCtx* c, int moneyOnly = 0)
 {
     c->leader = 0; c->home = 0; c->platoon = 0; c->pos[0] = 0.0f; c->pos[1] = 0.0f; c->pos[2] = 0.0f; c->sx = 0; c->sy = 0; c->now = 0.0;
     c->leaderRead = 0;   /* 1 = the squad's leader was read here (its home, read next, says whether the squad keeps a shop) */
@@ -12062,9 +12074,10 @@ static int ShopCtxRead(void* ap, ShopCtx* c)
     {   /* the record names a squad by its template: a second live squad of the same template in the same building would share the
            first's entry (money, refill), so it is refused while the first is read (a squad unread for kNameHoldMs gives the name up) */
         const DWORD t = ::GetTickCount();
-        shopst::NameUse& u = shopst::g_nameUse[c->id + "|" + c->squad];
+        shopst::NameUse& u = (moneyOnly != 0 ? shopst::g_nameUseMoney : shopst::g_nameUse)[c->id + "|" + c->squad];
         if (u.ap != 0 && u.ap != ap && (DWORD)(t - u.at) < shopst::kNameHoldMs)
         {
+            if (moneyOnly != 0) return 0;   /* every second: neither counted nor said; its runner's announcement carries its money */
             ++shopst::g_dupSquad;
             if (shopst::g_dupSaid.insert(ap).second)
                 DebugLog("[SHOP] squad " + c->squad + " of shop " + c->id + " REFUSED: another live squad of the same template has that shop's"
@@ -12257,7 +12270,7 @@ static int ShopRebaseOnto(const std::string& id, const shoprec::ShopRec& onto, c
     if (slot < 0) return 0;
     std::vector<std::string> held;
     const std::string pre = id + "|";
-    for (std::map<std::string, int>::const_iterator hp = shopst::g_holdPot.lower_bound(pre); hp != shopst::g_holdPot.end() && hp->first.compare(0, pre.size(), pre) == 0; ++hp)
+    for (shoprec::SquadMoneyMap::const_iterator hp = shopst::g_holdPot.lower_bound(pre); hp != shopst::g_holdPot.end() && hp->first.compare(0, pre.size(), pre) == 0; ++hp)
         held.push_back(hp->first.substr(pre.size()));
     if (held.empty()) return 0;
     int capHeld = 0;
@@ -12693,6 +12706,76 @@ static std::string ShopSilentReport()
     return s + " shopSilent[skipLines,skipCapped,silenceLines,silenceCapped,squads,shops]=" + N(g_silSkipLines) + "," + N(g_silSkipCapped)
          + "," + N(g_silSilenceLines) + "," + N(g_silSilenceCapped) + "," + N((long long)g_silSq.size()) + "," + N((long long)g_silShop.size());
 }
+/* THE TRADE CALLS ON A MATCHED SQUAD'S POT, so a change no trade made can be told apart (log only: every change still goes into the
+   record). The note runs on any thread and compares the address only; a pot is listed while its squad is matched. */
+static void TradeCallLock() { while (::InterlockedCompareExchange(&shopst::g_tradeCallSpin, 1, 0) != 0) ::SwitchToThread(); }
+static void TradeCallUnlock() { ::InterlockedExchange(&shopst::g_tradeCallSpin, 0); }
+void ShopTradeCallNote(const void* pot, int taken)
+{
+    TradeCallLock();
+    std::map<const void*, long long>::iterator it = shopst::g_tradeCalls.find(pot);
+    if (it != shopst::g_tradeCalls.end()) it->second -= (long long)taken;
+    TradeCallUnlock();
+}
+/* what the trade calls added to the pot since the last take; the pot is listed from now on */
+static long long ShopTradeCallsTake(const void* pot)
+{
+    TradeCallLock();
+    long long& v = shopst::g_tradeCalls[pot];
+    const long long was = v;
+    v = 0;
+    TradeCallUnlock();
+    return was;
+}
+static void ShopTradeCallsDrop(const void* pot)   /* pot 0: every one */
+{
+    TradeCallLock();
+    if (pot != 0) shopst::g_tradeCalls.erase(pot); else shopst::g_tradeCalls.clear();
+    TradeCallUnlock();
+}
+/* the squad's pot holds `pot`, matched with the record */
+static void ShopHold(const ShopCtx& c, const void* own, int pot)
+{
+    shoprec::SquadMoneySet(&shopst::g_holdPot, c.id + "|" + c.squad, c.platoon, pot);
+    ShopTradeCallsTake(own);
+}
+/* a matched squad's pot looked at: a change no trade call made (the engine's wages, another writer) is counted and said */
+static void ShopOtherLook(const ShopCtx& c, const void* own, int cur, shoprec::SquadMoney* h)
+{
+    int was = 0; long long by = 0;
+    if (StoreTradeCallHookOn() == 0) return;   /* no trade call is seen: nothing can be told apart */
+    if (shoprec::SquadMoneyOther(h, cur, ShopTradeCallsTake(own), &was, &by) == 0) return;
+    ++shopst::g_heldOther;
+    const std::string key = c.id + "|" + c.squad;
+    if (const int sw_qd = QuietLogDecide(&s_rlShopOtherWriter, "[SHOP] money moved by no trade", LogKeyOf(key), LogKeyText(key)))
+        RateLogOut(sw_qd, "[SHOP] money moved by no trade " + c.id + " squad=" + c.squad + " money " + N((long long)was) + "->"
+                   + N((long long)cur) + " (by " + N(by) + " beyond the game's own trade calls; it goes into the record like a trade; counted shopSquadMoney otherWriter)");
+}
+/* A SQUAD NOT MATCHED YET (this game became the holder, or the squad was made again): its pot takes the record's money, never the
+   other way round. 1 = the pot holds it and is remembered; 0 = the write did not go in (asked again at the next pass). */
+static int ShopPotFromRecord(const ShopCtx& c, void* own, int cur, int recMoney)
+{
+    const int pot = shoprec::SquadMoneyPassPot(0, recMoney, cur);
+    if (cur != pot && KeeperPotWritePod(own, pot) == 0) { ++shopst::g_moneyFailed; return 0; }
+    const int again = (shopst::g_holdPot.find(c.id + "|" + c.squad) != shopst::g_holdPot.end()) ? 1 : 0;
+    ShopHold(c, own, pot);
+    ++shopst::g_heldFresh; shopst::g_heldAgain += again;
+    KeeperMoneyKnownMark(own, coopsquad::kMoneyEvRecordApplied);
+    if (cur != pot)
+    {
+        ++shopst::g_moneyApplied;
+        DebugLog("[SHOP] money applied " + c.id + " squad=" + c.squad + " money " + N((long long)cur) + "->" + N((long long)pot)
+                 + (again != 0 ? " (the squad was made again: the record's money is the truth)" : " (this game became the holder: the record's money is the truth)"));
+    }
+    return 1;
+}
+/* 1 = the squad is no trader: the game that runs it writes its money and the shop record follows (shoprec::HomeMoneyStep); 0 = a trader
+   squad, whose money the record carries, or its kind did not read */
+static int ShopRunnerKeepsMoney(void* platoon)
+{
+    int trader = 0;
+    return (ItSquadIsTraderPod(platoon, &trader) != 0 && trader == 0) ? 1 : 0;
+}
 int ShopRestockGate(void* ap, char force)
 {
     ShopCtx c;
@@ -12764,7 +12847,8 @@ int ShopRestockGate(void* ap, char force)
     if (shoprec::ShopParkDecide(v, road, 1, timerChanged) == shoprec::kParkUnpark) shopst::g_parked.erase(ap);
     void* own = 0; int money = 0;
     const int moneyRead = (KeeperPot(c.leader, &own, &money) == 1) ? 1 : 0;
-    ItKeeperRestockRanHere(ap, 0);   /* the pot's money is known here; a repair asked for it is logged; no MSG_KEEPER_RESTOCK (the record carries the money) */
+    const int runnerKeeps = ShopRunnerKeepsMoney(c.platoon);
+    ItKeeperRestockRanHere(ap, runnerKeeps);   /* the pot's money is known here; a repair asked for it is logged; a trader's money goes by the record, any other squad's to its runner (MSG_KEEPER_RESTOCK) */
     shoprec::ShopRec r = (k != 0) ? k->r : shoprec::ShopRec();
     if (k == 0) r.key = c.homeKey;
     r.generation = shoprec::ShopNextGen(haveRecord, haveRecord != 0 ? r.generation : 0u, ShopFloorOf(c.id)) - 1u;   /* ShopAfterRun raises it */
@@ -12781,33 +12865,19 @@ int ShopRestockGate(void* ap, char force)
         return 1;
     }
     const int at = shoprec::ShopSquadAt(r, c.squad);
-    if (at >= 0 && moneyRead != 0) shopst::g_holdPot[c.id + "|" + c.squad] = r.squads[at].money;   /* the holder's pot already holds it */
+    if (at >= 0 && moneyRead != 0 && runnerKeeps == 0) ShopHold(c, own, r.squads[at].money);   /* the holder's pot already holds it */
     shopst::g_repairPending.erase(c.id);
     ShopDecisionLine(ap, c, road, v, k, " ran - deadline " + ShopD(before) + "->" + ShopD(after));
     ShopSend(c.id, r, c.pos, shoprec::ShopRoadName(road));
     return 1;
 }
 
-void ShopTraderTick(void* ap, void* leader)
+/* A TRADER'S MONEY THROUGH THE RECORD (shoprec::ShopMoneyRoute). The holder takes every change on its pot - its own engine's
+   trades, the trade requests it applied, its refunds - into the record; its first sight of the squad sets the pot from the record
+   (the record is the truth). Every other game shows the record's money plus its own trade moves in flight that the record does not
+   carry yet (ShopInFlightOnPot). A squad the record does not carry keeps today's roads. */
+static void ShopMoneyPass(const ShopCtx& c, shopst::Kept* k, int at, void* leader, int holderNow)
 {
-    if (RoleIsSingle()) return;
-    ShopCtx c;
-    if (ShopCtxRead(ap, &c) == 0)
-    {
-        ShopSilentUnread(kSilRoadReask, ap, c, 0);   /* T-1292: a skip of a held, due shop is logged */
-        return;
-    }
-    std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
-    shopst::Kept* k = (it != shopst::g_rec.end()) ? &it->second : 0;
-    ShopClockLine(c, k);   /* T-1130: the shop squad's restock deadline against the clock, once per holder state per world */
-    const DWORD tick = ::GetTickCount();
-    /* THE KEEPER'S MONEY THROUGH THE RECORD (shoprec::ShopMoneyRoute). The holder takes every change on its pot - its own engine's
-       trades, the trade requests it applied, its refunds - into the record; its first sight of the squad sets the pot from the record
-       (the record is the truth). Every other game shows the record's money plus its own trade moves in flight that the record does not
-       carry yet (ShopInFlightOnPot). A squad the record does not carry keeps today's roads. */
-    const int holderNow = ShopHolderExact(c.pos);
-    const int at = (k != 0) ? shoprec::ShopSquadAt(k->r, c.squad) : -1;
-    if (at >= 0) shopst::g_recPlatoon[c.platoon] = c.squad; else shopst::g_recPlatoon.erase(c.platoon);
     const std::string sk = c.id + "|" + c.squad;
     if (holderNow == 0) shopst::g_holdPot.erase(sk);   /* not the holder: on becoming it again the pot is first set from the record */
     if (at >= 0 && k->stale == 0)
@@ -12819,30 +12889,16 @@ void ShopTraderTick(void* ap, void* leader)
             const int route = shoprec::ShopMoneyRoute(1, holderNow);
             if (route == shoprec::kMoneyHolderCapture && ShopKnownFor(c, k) != 0)
             {
-                std::map<std::string, int>::iterator hp = shopst::g_holdPot.find(sk);
-                if (hp == shopst::g_holdPot.end())
-                {
-                    if (cur == recMoney || KeeperPotWritePod(own, recMoney) != 0)
-                    {
-                        shopst::g_holdPot[sk] = recMoney;
-                        KeeperMoneyKnownMark(own, coopsquad::kMoneyEvRecordApplied);
-                        if (cur != recMoney)
-                        {
-                            ++shopst::g_moneyApplied;
-                            DebugLog("[SHOP] money applied " + c.id + " squad=" + c.squad + " money " + N((long long)cur) + "->" + N((long long)recMoney)
-                                     + " (this game became the holder: the record's money is the truth)");
-                        }
-                    }
-                    else ++shopst::g_moneyFailed;
-                }
-                else if ((cur != hp->second || recMoney != hp->second) && shoprec::ShopPotByChange(recMoney, cur, hp->second) != cur
-                         && KeeperPotWritePod(own, shoprec::ShopPotByChange(recMoney, cur, hp->second)) == 0)
+                shoprec::SquadMoney* const hp = shoprec::SquadMoneyOf(&shopst::g_holdPot, sk, c.platoon);   /* 0: this squad was never matched */
+                if (hp != 0) ShopOtherLook(c, own, cur, hp);
+                const int pot = shoprec::SquadMoneyPassPot(hp, recMoney, cur);
+                if (hp == 0) ShopPotFromRecord(c, own, cur, recMoney);
+                else if (pot != cur && KeeperPotWritePod(own, pot) == 0)
                     ++shopst::g_moneyFailed;   /* the pot did not take the record's money: tried again next pass, nothing written */
-                else if (cur != hp->second || recMoney != hp->second)
+                else if (cur != hp->pot || recMoney != hp->pot)
                 {   /* by change: the record's money (another writer's record may have moved it) plus this game's own trades since the
                        pot last matched it; the pot is set to that, and a money the record does not carry is written as a change */
-                    const int pot = shoprec::ShopPotByChange(recMoney, cur, hp->second);
-                    hp->second = pot;
+                    hp->pot = pot; hp->seen = pot;
                     if (pot != cur && ++shopst::g_moneyApplied > 0)
                         DebugLog("[SHOP] money applied " + c.id + " squad=" + c.squad + " money " + N((long long)cur) + "->" + N((long long)pot)
                                  + " (the holder's pot follows the record " + N((long long)recMoney) + " by change)");
@@ -12874,6 +12930,65 @@ void ShopTraderTick(void* ap, void* leader)
             }
         }
     }
+}
+/* A recorded squad that is no trader: the game that runs it writes its money, the record follows (shoprec::HomeMoneyStep). The runner's
+   announcement and the take-over carry that money between the games (handoff.cpp SquadCatsSafePointDrain), and its squad record carries
+   it too, so a game that builds the squad has it. Its refill stays on the engine's own calls (the gate). */
+void ShopMoneyTick(void* ap, void* leader)
+{
+    ShopCtx c;
+    if (RoleIsSingle() || shopst::g_rec.empty() || ShopCtxRead(ap, &c, 1) == 0) return;
+    std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
+    if (it == shopst::g_rec.end() || it->second.stale != 0) return;
+    const shopst::Kept& k = it->second;
+    const int at = shoprec::ShopSquadAt(k.r, c.squad);
+    if (at < 0) return;
+    const int holder = ShopHolderExact(c.pos);
+    if (holder != 0 && ShopKnownFor(c, &k) == 0) return;
+    void* own = 0; int cur = 0;
+    const int potRead = (KeeperPotAnnounced(leader, &own, &cur) == 1) ? 1 : 0;   /* less this game's trades in flight */
+    const unsigned int lu = FindSpawnedUid((::Character*)leader);
+    const int runs = (potRead != 0 && lu != 0 && net::IsUidMine(lu)) ? 1 : 0;
+    const int known = (potRead != 0 && KeeperMoneyKnown(own) != 0 && KeeperMoneyFromSave(own) == 0) ? 1 : 0;
+    const int recMoney = k.r.squads[(size_t)at].money;
+    const int step = shoprec::HomeMoneyStep(runs, (runs != 0 && (SquadCatsAdoptDue(ap, lu) != 0 || KeeperRestockDue(lu) != 0)) ? 1 : 0, known, holder, cur, recMoney, k.dirty);
+    if (step == shoprec::kHomePotFromRecord)
+    {
+        if (cur != recMoney && KeeperPotWritePod(own, recMoney) == 0) { ++shopst::g_moneyFailed; return; }   /* asked again next second */
+        KeeperMoneyKnownMark(own, coopsquad::kMoneyEvRecordApplied);
+        if (cur == recMoney) return;
+        ++shopst::g_moneyApplied;
+        DebugLog("[SHOP] money applied " + c.id + " squad=" + c.squad + " money " + N((long long)cur) + "->" + N((long long)recMoney)
+                 + " (no trader: this game runs the squad and did not know its money; from now on the record follows the squad)");
+    }
+    else if (step == shoprec::kHomeRecordFromPot)
+    {
+        shoprec::ShopRec r = k.r;
+        r.generation = shoprec::ShopNextGen(1, r.generation, ShopFloorOf(c.id)) - 1u;   /* ShopMoneyFromPot raises it */
+        r.writerSlot = StoreMySlot();
+        if (r.writerSlot < 0 || shoprec::ShopMoneyFromPot(&r, c.squad, cur) == 0) return;
+        ++shopst::g_captured;
+        ShopSend(c.id, r, c.pos, runs != 0 ? "a squad that is no trader: its money here changed" : "a squad that is no trader: the game that runs it announced its money");
+    }
+    else if (step == shoprec::kHomeSendOwed) { const shoprec::ShopRec r = k.r; ShopSend(c.id, r, c.pos, "resend"); }
+}
+void ShopTraderTick(void* ap, void* leader)
+{
+    if (RoleIsSingle()) return;
+    ShopCtx c;
+    if (ShopCtxRead(ap, &c) == 0)
+    {
+        ShopSilentUnread(kSilRoadReask, ap, c, 0);   /* T-1292: a skip of a held, due shop is logged */
+        return;
+    }
+    std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
+    shopst::Kept* k = (it != shopst::g_rec.end()) ? &it->second : 0;
+    ShopClockLine(c, k);   /* T-1130: the shop squad's restock deadline against the clock, once per holder state per world */
+    const DWORD tick = ::GetTickCount();
+    const int holderNow = ShopHolderExact(c.pos);
+    const int at = (k != 0) ? shoprec::ShopSquadAt(k->r, c.squad) : -1;
+    if (at >= 0) shopst::g_recPlatoon[c.platoon] = c.squad; else shopst::g_recPlatoon.erase(c.platoon);
+    ShopMoneyPass(c, k, at, leader, holderNow);
     ShopSilentTraderTick(ap, c, k, holderNow);   /* T-1292: the silent return below a held, due shop takes is logged */
     if (holderNow == 0) return;
     if (k != 0 && k->dirty != 0) { ShopSend(c.id, k->r, c.pos, "resend"); return; }
@@ -12970,7 +13085,8 @@ std::string ShopKeeperMoneyCommand(const std::string& homeKey, const std::string
         const int sent = ShopSend(c.id, r, c.pos, "keepermoney lever");
         {   /* the holder's own pot follows at once, so the next capture does not read it as a trade */
             void* own = 0; int cur = 0;
-            if (KeeperPot(c.leader, &own, &cur) == 1 && KeeperPotWritePod(own, amount) != 0) shopst::g_holdPot[c.id + "|" + c.squad] = amount;
+            if (KeeperPot(c.leader, &own, &cur) == 1 && KeeperPotWritePod(own, amount) != 0) ShopHold(c, own, amount);
+            if (ShopRunnerKeepsMoney(c.platoon) != 0) KeeperRestockToRunner(FindSpawnedUid((::Character*)c.leader), amount);   /* no trader: its runner writes its money */
         }
         return "ok keepermoney: shop " + c.id + " squad=" + c.squad + " money=" + N((long long)amount) + " gen=" + N((long long)r.generation)
              + (sent != 0 ? " written - the game running the keeper takes it" : " kept here, owed to the world server (no link)");
@@ -12993,6 +13109,8 @@ std::string ShopReport()
          + N(shopst::g_notExact) + "," + N(shopst::g_oldRoadRefused) + "," + N(shopst::g_recPlatoonOffMain)
          + " shopFold2[rebased,reqBelowFloor,leaderUnread]=" + N(shopst::g_rebased)
          + "," + N(shopst::g_reqBelowFloor) + "," + N(shopst::g_leaderUnread)
+         + " shopSquadMoney[ended,fromRecord,madeAgain,beforeTrade,otherWriter]=" + N(shopst::g_heldEnded) + "," + N(shopst::g_heldFresh)
+         + "," + N(shopst::g_heldAgain) + "," + N(shopst::g_heldBeforeTrade) + "," + N(shopst::g_heldOther)
          + " shopCancel[recv,undone,notApplied,notHolder,unknown,refused,writeRefused,waitStored,waitFull,waitLost,answerUnsent,echo,echoNoFlight,marked,markers,markNone,repeatUndone]="
          + N(shopst::g_caRecv) + "," + N(shopst::g_caAnswered[coopshop::kCaUndone]) + "," + N(shopst::g_caAnswered[coopshop::kCaNotApplied])
          + "," + N(shopst::g_caAnswered[coopshop::kCaNotHolder]) + "," + N(shopst::g_caAnswered[coopshop::kCaUnknown]) + "," + N(shopst::g_caAnswered[coopshop::kCaRefused])
@@ -13026,12 +13144,14 @@ void ShopRecWorldTeardown()
     g_silSq.clear();     /* T-1292: the squads and watches are this world's (the line caps are the launch's) */
     g_silShop.clear();
     shopst::g_holdPot.clear();
+    ShopTradeCallsDrop(0);
     shopst::g_recPlatoon.clear();
     shopst::g_parked.clear();
     shopst::g_repairPending.clear();
     shopst::g_startAt.clear();
     shopst::g_lastSaid.clear();
     shopst::g_nameUse.clear();
+    shopst::g_nameUseMoney.clear();
     shopst::g_dupSaid.clear();
     shopst::g_lines = 0;
     shopst::g_clockSaid.clear();      /* T-1130: the clock and unread lines are per world */
@@ -13045,10 +13165,14 @@ void ShopRecWorldTeardown()
     shopst::g_undoRan.clear();   /* this world's undos; after a load the counters' own records say which undos their goods hold */
     shopst::g_claimWatch.clear();
 }
-/* 1 = the shop record carries squad `ap`'s money (its shop's record is kept here, usable, and names the squad) */
+/* 1 = the shop record carries squad `ap`'s money (a trader squad; its shop's record is kept here, usable, and names the squad). A squad
+   that is no trader answers 0: its runner's announcement carries its money. */
 int ShopApRecorded(void* ap)
 {
     ShopCtx c;
+    void* platoon = 0;
+    if (!ItPlaus(ap)) return 0;
+    if (ItPtrPod(ap, kApPlatoon, &platoon) != 0 && ItPlaus(platoon) && ShopRunnerKeepsMoney(platoon) != 0) return 0;
     if (ShopCtxRead(ap, &c) == 0) return 0;
     std::map<std::string, shopst::Kept>::const_iterator it = shopst::g_rec.find(c.id);
     return (it != shopst::g_rec.end() && it->second.stale == 0 && shoprec::ShopSquadAt(it->second.r, c.squad) >= 0) ? 1 : 0;
@@ -13076,9 +13200,18 @@ int ShopPlatoonRecorded(void* platoon)
     if (f->second != sq) { shopst::g_recPlatoon.erase(f); return 0; }   /* another squad at the address */
     return 1;
 }
+/* A squad freed, or made at an address (MAIN THREAD; a free off it is drained in order with the loads, before the shop pass of the
+   frame): what was remembered of the squad there ends with it. */
 void ShopPlatoonForget(void* platoon)
 {
     shopst::g_recPlatoon.erase(platoon);
+    ShopPotLoaded(platoon);
+}
+void ShopPotLoaded(void* platoon)
+{
+    if (platoon == 0) return;
+    shopst::g_heldEnded += shoprec::SquadMoneyEnd(&shopst::g_holdPot, platoon);
+    ShopTradeCallsDrop((const char*)platoon + 0x148);   /* the squad's embedded pot */
 }
 /* 0 = no kept shop record names keeper's squad; 1 = one does and this game is the exact holder with a usable copy (a trade may move the
    keeper's money and be recorded); 2 = one does but this game may not record a trade now (not the exact holder, or a refused copy) */
@@ -13101,6 +13234,19 @@ static int ShopKeeperEntry(void* keeper, ShopCtx* c, shopst::Kept** k, int* at)
     *k = &it->second;
     *at = shoprec::ShopSquadAt(it->second.r, c->squad);
     return (*at >= 0) ? 1 : 0;
+}
+/* Before a trade or its undo moves a recorded keeper's money on the holder: a squad not matched yet (made a moment ago, before the first
+   once-a-second pass) holds 0, not the shop's money - it takes the record's money first, so the keeper can pay and the trade is one
+   change on top. 1 = the squad's pot is matched with the record. */
+int ShopPotReady(void* keeper)
+{
+    ShopCtx c; shopst::Kept* k = 0; int at = -1;
+    void* own = 0; int cur = 0;
+    if (ShopKeeperEntry(keeper, &c, &k, &at) == 0 || ShopHolderExact(c.pos) == 0) return 0;
+    if (shoprec::SquadMoneyOf(&shopst::g_holdPot, c.id + "|" + c.squad, c.platoon) != 0) return 1;
+    if (KeeperPot(keeper, &own, &cur) != 1 || ShopPotFromRecord(c, own, cur, k->r.squads[(size_t)at].money) == 0) return 0;
+    ++shopst::g_heldBeforeTrade;
+    return 1;
 }
 int ShopRequestSeen(void* keeper, unsigned int asker, unsigned int epoch, unsigned int id, int* n, int* move)
 {
@@ -13136,17 +13282,15 @@ void ShopNoteRequest(void* keeper, unsigned int asker, unsigned int epoch, unsig
     int moneyChanged = 0;
     void* own = 0; int cur = 0;
     if (KeeperPot(keeper, &own, &cur) == 1)
-    {   /* by change when the pot was matched with the record before (ShopPotByChange), else the pot as it stands */
-        std::map<std::string, int>::iterator hp = shopst::g_holdPot.find(c.id + "|" + c.squad);
-        int pot = cur;
-        if (hp != shopst::g_holdPot.end())
-        {
-            pot = shoprec::ShopPotByChange(k->r.squads[(size_t)at].money, cur, hp->second);
-            if (pot != cur && KeeperPotWritePod(own, pot) == 0) { ++shopst::g_moneyFailed; pot = cur; }
-        }
-        cur = pot;
-        moneyChanged = shoprec::ShopMoneyFromPot(&r, c.squad, cur);   /* raises the generation when the money moved */
-        shopst::g_holdPot[c.id + "|" + c.squad] = cur;
+    {   /* by change when this squad's pot was matched with the record before, else the record's money and this one trade
+           (shoprec::SquadMoneyTradePot). The record takes that money also when the pot does not: the next pass puts it in */
+        shoprec::SquadMoney* const hp = shoprec::SquadMoneyOf(&shopst::g_holdPot, c.id + "|" + c.squad, c.platoon);
+        if (hp != 0) ShopOtherLook(c, own, cur, hp);
+        const int pot = shoprec::SquadMoneyTradePot(hp, k->r.squads[(size_t)at].money, cur, move);
+        int inPot = pot;
+        if (pot != cur && KeeperPotWritePod(own, pot) == 0) { ++shopst::g_moneyFailed; inPot = cur; }
+        moneyChanged = shoprec::ShopMoneyFromPot(&r, c.squad, pot);   /* raises the generation when the money moved */
+        ShopHold(c, own, inPot);
         if (moneyChanged != 0) ++shopst::g_captured;
     }
     if (reqChanged == 0 && moneyChanged == 0) return;
@@ -43399,6 +43543,7 @@ void ApplyShopRequest(const ItemRequestMsg& r, unsigned int fromPeer)
         DebugLog("[SHOP] holder id=" + N((long long)r.id) + ": the keeper's shop record may not be written by this game now (not the exact"
                  " holder, or a refused copy) - REFUSED before anything moved (counted shopFold notExact)");
     }
+    if (common == coopshop::kVOk && keeper != 0) ShopPotReady(keeper);   /* a squad made a moment ago takes the record's money before it pays or is paid */
     if (common == coopshop::kVOk && g_refuseNextLeft > 0 && g_refuseNextNpc == 0 && r.price > 0)
     {   /* TEST-ONLY refusenext: the earliest point where the holder would otherwise accept - nothing has moved */
         --g_refuseNextLeft; refuseNext = 1;
@@ -44287,6 +44432,7 @@ int ShopUndoRow(const ShopApplied& a, unsigned int id, unsigned int fromPeer, co
     void* const keeper = stock.keeper;
     std::vector<std::string> touched;
     int itemDone = 0, moneyDone = 0, got = 0, kept = 0, shortCats = 0;
+    if (goodsKey == 0 && keeper != 0) ShopPotReady(keeper);   /* the keeper's pay back moves the pot below: matched with the record first */
     std::string undoBack;   /* T-1 B5 fold 2: where a buy undo's units went (ShopUndoBackWords) */
     if (heldHere != 0 && a.dir == 0)
     {
@@ -46891,7 +47037,7 @@ int ProdOperateRun(void* pb, void* who, float amount)
 int FarmWriterDecide(void* b, FarmWriterView* out)
 {
     FarmWriterView fv;
-    fv.verdict = 0; fv.slot = -1; fv.byOwner = 0; fv.areaSlot = -1; fv.areaHere = 0;
+    fv.verdict = 0; fv.slot = -1; fv.byOwner = 0; fv.areaSlot = -1; fv.areaHere = 0; fv.handback = 0;
     float p[3] = { 0.0f, 0.0f, 0.0f };
     if (g_base != 0 && b != 0 && ItPlaus(b) && ItBoxPosPod(b, p) != 0)
     {
@@ -46901,6 +47047,7 @@ int FarmWriterDecide(void* b, FarmWriterView* out)
         {
             char pk[kBoxKeyCap]; pk[0] = 0;
             if (ItBoxKeyBuild(b, pk, kBoxKeyCap, 0, 0) != 0 && pk[0] != 0) v = ItHandbackGate(b, pk, p);
+            fv.handback = (v != kBoxMine) ? 1 : 0;
         }
         fv.byOwner = byO;
         fv.verdict = (v == kBoxMine) ? 1 : ((v == kBoxHeld) ? 2 : 0);
@@ -46914,7 +47061,7 @@ int FarmWriterHere(void* b) { return FarmWriterDecide(b, 0); }
 int WallWriterDecide(void* b, FarmWriterView* out)
 {
     FarmWriterView fv;
-    fv.verdict = 0; fv.slot = -1; fv.byOwner = 0; fv.areaSlot = -1; fv.areaHere = 0;
+    fv.verdict = 0; fv.slot = -1; fv.byOwner = 0; fv.areaSlot = -1; fv.areaHere = 0; fv.handback = 0;
     float p[3] = { 0.0f, 0.0f, 0.0f };
     if (g_base != 0 && b != 0 && ItPlaus(b) && ItBoxPosPod(b, p) != 0)
     {
@@ -46924,6 +47071,7 @@ int WallWriterDecide(void* b, FarmWriterView* out)
         {
             char pk[kBoxKeyCap]; pk[0] = 0;
             if (ItBoxKeyBuild(b, pk, kBoxKeyCap, 0, 0) != 0 && pk[0] != 0) v = ItHandbackGate(b, pk, p);
+            fv.handback = (v != kBoxMine) ? 1 : 0;
         }
         fv.byOwner = byO;
         fv.verdict = (v == kBoxMine) ? 1 : ((v == kBoxHeld) ? 2 : 0);
@@ -56961,6 +57109,7 @@ void ItKeeperUndoOwn(const ItPending& p, const char* why, void* bldInHand)
                  " this game's engine's move. Counted undoFailed.");
         return;
     }
+    ShopTradeCallNote(own, cur - newPot);   /* a trade's money given back by a plain write: a trade's change to the pot */
     SquadCatsNoteUndo(1, shortfall);
     DebugLog("[KEEPER] refused split trade undone: keeper uid=" + N((long long)p.keeperUid) + " " + what + " pot " + N((long long)cur) + " -> "
              + N((long long)newPot) + (shortfall > 0 ? " SHORT " + N((long long)shortfall) + " (the pot was spent below the price)" : std::string())

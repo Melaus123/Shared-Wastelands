@@ -70,6 +70,7 @@
 #include "playerstab.h"   /* T-545: the PLAYERS tab - its rows, words, tab numbers and the other game's lines */
 #include "joblever.h"     /* P17 / P43: the jobtest, cagetest and `boxdigest ... players` argument shapes */
 #include "panelfit.h"  /* P8i-b: the panel's size refusal and its give-up rule, as pure arithmetic */
+#include "../common/dooronstop.h"   /* TEST-ONLY `dooronstop` */
 #include "../common/hbmath.h"   /* E47-S2: the world-group heartbeat's cadence arithmetic - the same header the plugin compiles */
 #include "../common/squadevent.h"   /* T-1084: a world squad's events mark its record due on the heartbeat's early road - the same header the plugin compiles */
 #include "../common/tplsetup.h"   /* T-1416 fix attempt 1: a copy squad's template setup - the same header the plugin compiles */
@@ -3820,28 +3821,41 @@ void t_t1429_s12_gone()
     if (HeadGone(off)) Fail("t1429 s12: a head whose gone field is 0 reads as gone");
     /* fold 1 (review BLOCKER) / fold 2 (re-check SHOULD): gone only at a positive event - the engine's destroy with no living member,
        or the last member leaving an awake squad for death or another own squad, its living count 0 */
-    if (SquadGoneDecide(0, true, true, 0, 0, false, true, k, k) != kGoneNoEvent) Fail("t1429 s12: a squad leaving the live list (no event) is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, true, k, k) != kGoneYes) Fail("t1429 s12: the last member leaving an awake squad for death / another squad is not gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, false, k, k) != kGoneLeaverElsewhere) Fail("t1429 s12: a squad whose last member left for no squad of this player (an unload) is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, false, 0, 0, false, true, k, k) != kGoneAsleep) Fail("t1429 s12: a squad put to sleep (no active part) is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, true, true, k, k) != kGoneAsleep) Fail("t1429 s12: a squad holding an unloaded part is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 2, 2, false, true, k, k) != kGoneHasPeople) Fail("t1429 s12: a squad a person left with others in it is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 1, false, true, k, k) != kGoneHasPeople) Fail("t1429 s12: an empty active part with a living member counted elsewhere is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingUnread, false, true, k, k) != kGoneUnread) Fail("t1429 s12: a last-left squad whose living count is unread is gone");
+    if (SquadGoneDecide(0, true, true, 0, 0, false, true, k, k, false) != kGoneNoEvent) Fail("t1429 s12: a squad leaving the live list (no event) is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, true, k, k, false) != kGoneYes) Fail("t1429 s12: the last member leaving an awake squad for death / another squad is not gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, false, k, k, false) != kGoneLeaverElsewhere) Fail("t1429 s12: a squad whose last member left for no squad of this player (an unload) is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, false, 0, 0, false, true, k, k, false) != kGoneAsleep) Fail("t1429 s12: a squad put to sleep (no active part) is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, true, true, k, k, false) != kGoneAsleep) Fail("t1429 s12: a squad holding an unloaded part is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 2, 2, false, true, k, k, false) != kGoneHasPeople) Fail("t1429 s12: a squad a person left with others in it is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 1, false, true, k, k, false) != kGoneHasPeople) Fail("t1429 s12: an empty active part with a living member counted elsewhere is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingUnread, false, true, k, k, false) != kGoneUnread) Fail("t1429 s12: a last-left squad whose living count is unread is gone");
     /* fold 4 (T2652 F1523): the -2 marker is empty, not unread - an emptied awake squad whose leaver died is gone; one whose leaver went nowhere of this player is not */
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, false, true, k, k) != kGoneYes) Fail("t1429 s12 fold 4: an emptied squad (living -2) whose leaver died is not gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, false, false, k, k) != kGoneLeaverElsewhere) Fail("t1429 s12 fold 4: an emptied squad (living -2) whose leaver went elsewhere is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, false, 0, kLivingEmpty, false, true, k, k) != kGoneAsleep || SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, true, true, k, k) != kGoneAsleep)
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, false, true, k, k, false) != kGoneYes) Fail("t1429 s12 fold 4: an emptied squad (living -2) whose leaver died is not gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, false, false, k, k, false) != kGoneLeaverElsewhere) Fail("t1429 s12 fold 4: an emptied squad (living -2) whose leaver went elsewhere is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, false, 0, kLivingEmpty, false, true, k, k, false) != kGoneAsleep || SquadGoneDecide(kGoneEvLastLeft, true, true, 0, kLivingEmpty, true, true, k, k, false) != kGoneAsleep)
         Fail("t1429 s12 fold 4: an asleep / part-unloaded squad (living -2) is gone");
-    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 1, kLivingEmpty, false, true, k, k) != kGoneHasPeople) Fail("t1429 s12 fold 4: a squad with someone in its active part is gone");
+    if (SquadGoneDecide(kGoneEvLastLeft, true, true, 1, kLivingEmpty, false, true, k, k, false) != kGoneHasPeople) Fail("t1429 s12 fold 4: a squad with someone in its active part is gone");
     if (kLivingUnread == kLivingEmpty) Fail("t1429 s12 fold 4: the unread and empty markers are the same");
-    if (SquadGoneDecide(kGoneEvDestroy, true, false, 0, 0, true, false, k, k) != kGoneYes) Fail("t1429 s12: the engine's destroy of a squad with no living member is not gone");
-    if (SquadGoneDecide(kGoneEvDestroy, true, true, 1, 1, false, false, k, k) != kGoneHasPeople) Fail("t1429 s12: a destroy with a living member is gone");
-    if (SquadGoneDecide(kGoneEvDestroy, true, true, 0, -2, false, false, k, k) != kGoneUnread || SquadGoneDecide(kGoneEvDestroy, true, true, 0, -1, false, false, k, k) != kGoneUnread)
-        Fail("t1429 s12: a destroy whose living count is unread is gone");
-    if (SquadGoneDecide(kGoneEvDestroy, false, true, 0, 0, false, true, k, k) != kGoneUnread || SquadGoneDecide(kGoneEvLastLeft, false, true, 0, 0, false, true, k, k) != kGoneUnread)
+    if (SquadGoneDecide(kGoneEvDestroy, true, false, 0, 0, true, false, k, k, false) != kGoneYes) Fail("t1429 s12: the engine's destroy of a squad with no living member is not gone");
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 1, 1, false, false, k, k, false) != kGoneHasPeople) Fail("t1429 s12: a destroy with a living member is gone");
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 0, kLivingUnread, false, false, k, k, false) != kGoneUnread) Fail("t1429 s12: a destroy whose living count is unread is gone");
+    /* a destroy with nobody at all in the squad: the end of the player's dead-body squad, and of no other */
+    for (int act = 0; act < 2; ++act)
+    {
+        if (SquadGoneDecide(kGoneEvDestroy, true, act != 0, 0, kLivingEmpty, false, true, k, k, true) != kGoneYes) Fail("t1669: the emptied dead-body squad's destroy does not end its record - every load builds the body again");
+        if (SquadGoneDecide(kGoneEvDestroy, true, act != 0, 0, kLivingEmpty, false, true, k, k, false) != kGoneEmptyOther) Fail("t1669: another squad destroyed empty is gone, or has no word of its own");
+        if (SquadGoneDecide(kGoneEvDestroy, true, act != 0, 0, kLivingUnread, false, true, k, k, true) != kGoneUnread) Fail("t1669: a dead-body squad whose people were not read is gone");
+        if (SquadGoneDecide(kGoneEvDestroy, true, act != 0, 0, kLivingEmpty, true, true, k, k, true) != kGoneAsleep) Fail("t1669: a dead-body squad with an unloaded part is gone");
+    }
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 1, kLivingEmpty, false, true, k, k, true) != kGoneHasPeople) Fail("t1669: a dead-body squad with someone in its active part is gone as an empty one");
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 2, 1, false, true, k, k, true) != kGoneHasPeople) Fail("t1669: a dead-body squad with a living person is gone");
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 1, 0, false, true, k, k, true) != kGoneYes || SquadGoneDecide(kGoneEvDestroy, true, true, 1, 0, false, true, k, k, false) != kGoneYes) Fail("t1669: a squad destroyed with only dead people in it is not gone");
+    if (SquadGoneDecide(kGoneEvDestroy, false, true, 0, kLivingEmpty, false, true, k, k, true) != kGoneUnread) Fail("t1669: a dead-body squad whose own id was not read is gone");
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 0, kLivingEmpty, false, true, SquadKey("Other"), k, true) != kGoneOtherSquad) Fail("t1669: another squad at the dead-body squad's address is gone");
+    if (std::string(GoneVerdictName(kGoneEmptyOther)) != "empty-not-dead-squad") Fail("t1669: the empty squad's word");
+    if (SquadGoneDecide(kGoneEvDestroy, false, true, 0, 0, false, true, k, k, false) != kGoneUnread || SquadGoneDecide(kGoneEvLastLeft, false, true, 0, 0, false, true, k, k, false) != kGoneUnread)
         Fail("t1429 s12: an unread squad is gone");
-    if (SquadGoneDecide(kGoneEvDestroy, true, true, 0, 0, false, true, SquadKey("Other"), k) != kGoneOtherSquad || SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, true, "", k) != kGoneOtherSquad)
+    if (SquadGoneDecide(kGoneEvDestroy, true, true, 0, 0, false, true, SquadKey("Other"), k, false) != kGoneOtherSquad || SquadGoneDecide(kGoneEvLastLeft, true, true, 0, 0, false, true, "", k, false) != kGoneOtherSquad)
         Fail("t1429 s12: another squad at that address is marked gone");
     if (std::string(GoneVerdictName(kGoneYes)) != "gone" || std::string(GoneVerdictName(kGoneLeaverElsewhere)) != "leaver-elsewhere" || std::string(GoneVerdictName(99)) != "?")
         Fail("t1429 s12: the gone verdict names");
@@ -8222,7 +8236,7 @@ void t_t1047c_live_bar()
 void t_t1047e_player_box()
 {
     using namespace coopbrec;
-    if (kProtocol != 227u || hovrec::kGameProtocol != 264u) Fail("t1047e: the world-server protocol is not 176 or the game-to-game protocol not 250");
+    if (kProtocol != 227u || hovrec::kGameProtocol != 265u) Fail("t1047e: the world-server protocol is not 176 or the game-to-game protocol not 250");
     const std::string key = "12-box.mod@3,41@1003,-205,100";
     const std::string hs = T823Hash("12-box.mod");
     const std::string oldId = MakeBoxRecId(key);
@@ -9946,7 +9960,7 @@ void t_t1047g_handover()
             if (sess.empty() || sess.find("coopbrec::PutAskTail(&b, at);") == std::string::npos
                 || sess.find("!coopbrec::TakeAskTail(&m0.payload[0], m0.payload.size(), &ask, &askLen)") == std::string::npos
                 || sess.find("r.askId = ask.askId; r.askSlot = ask.slot; r.askCarry = ask.carry;") == std::string::npos
-                || sess.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
+                || sess.find("const unsigned int kProtocolVersion = 265;") == std::string::npos)
                 Fail("t1047g: the item request does not carry the ask's id (ASK1, game protocol 180 and later)");
             const size_t pt = sess.find("coopbrec::PutAskTail(&b, at);"), ph = sess.find("coophold::PutHoldTail(&b, ht);");
             if (pt == std::string::npos || ph == std::string::npos || pt < ph) Fail("t1047g: the ASK1 trailer is not the last block of the item request");
@@ -11118,7 +11132,7 @@ void t_t889_wire_and_protocol()
 
     /* the numbers: game-to-game protocol 189 (net/session.cpp's kProtocolVersion, which this test cannot see, asserts it equals
        kGameProtocol; an older game has no SHOT_FIRED, FIGHT_CHOICE or HAND and is refused); message 79 (free on main and outside 73-78) */
-    if (kGameProtocol != 264u) Fail("t889: the game-to-game protocol is not 264");
+    if (kGameProtocol != 265u) Fail("t889: the game-to-game protocol is not 265");
     if (kMsgHandover != 79u || cooplive::kInnerItemHandover != 79u) Fail("t889: MSG_ITEM_HANDOVER is 79");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerItemHandover)) Fail("t889: the world server road delivers it");
     if (!cooplive::LiveInnerWaitsForWorld(cooplive::kInnerItemHandover)) Fail("t889: it waits for the world like the other item messages");
@@ -12135,7 +12149,7 @@ void t_t1084_step3()
 void t_t1047f_record_link()
 {
     using namespace piecerec;
-    if (kProtocol != 227u || baseshow::kProtocol != 227u || hovrec::kGameProtocol != 264u) Fail("t1047f: the world-server protocol is not 176 or the game-to-game protocol not 250");
+    if (kProtocol != 227u || baseshow::kProtocol != 227u || hovrec::kGameProtocol != 265u) Fail("t1047f: the world-server protocol is not 176 or the game-to-game protocol not 250");
     PieceLive l;
     l.have = 1; l.hasPower = 0;
     PieceTownSet(&l, 77u);
@@ -12539,7 +12553,7 @@ void t1097g_context_origin_wire()
     const size_t gb = sess.find("GetU32(m.payload, off + 4, &bw)"), go = sess.find("GetU32(m.payload, off + 8, &ow)");
     if (pb == std::string::npos || po == std::string::npos || po < pb) Fail("t1097g: CONTEXT's writer does not put the origin after the birth flag");
     if (gb == std::string::npos || go == std::string::npos || sess.find("unsigned int originWire = 0xFFFFFFFFu;") == std::string::npos) Fail("t1097g: CONTEXT's reader does not take the origin after the birth flag, unknown when absent");
-    if (sess.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("t1097g: the game-to-game protocol is not 264");
+    if (sess.find("const unsigned int kProtocolVersion = 265;") == std::string::npos) Fail("t1097g: the game-to-game protocol is not 265");
 }
 
 /* The decided blow on HIT (hitwire.h): a round trip after the HIT's own bytes, trailing bytes ignored; none / not known names;
@@ -12966,7 +12980,7 @@ void t_t1101_swing_end_wire()
         || cooplive::CharStreamRoute(cooplive::kInnerSwingEnd) != (unsigned int)cooplive::kRouteArea)
         Fail("t1101 swing end: it does not ride SWING's road (AREA)");
     if (cooplive::AreaMissedIsOneOff(cooplive::kInnerSwingEnd) != cooplive::AreaMissedIsOneOff(cooplive::kInnerSwing)) Fail("t1101 swing end: a missed one is not treated as a missed SWING");
-    if (hovrec::kGameProtocol != 264u) Fail("t1101 swing end: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1101 swing end: the game-to-game protocol is not 265");
     std::vector<unsigned int> got;
     const int n = spawnpace::MessageSubjects(spawnpace::kMsgSwingEnd, (const unsigned char*)&b[0], b.size(), &got);
     std::vector<unsigned int> sw;
@@ -13042,7 +13056,7 @@ void t_t1101_fight_choice_wire()
         || cooplive::CharStreamRoute(cooplive::kInnerFightChoice) != (unsigned int)cooplive::kRouteArea)
         Fail("t1101 fight choice: it does not ride SWING's road (AREA)");
     if (cooplive::CharStreamIndex(cooplive::kInnerFightChoice) != -1) Fail("t1101 fight choice: it took a counted stream column (the twelve are unchanged)");
-    if (hovrec::kGameProtocol != 264u) Fail("t1101 fight choice: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1101 fight choice: the game-to-game protocol is not 265");
     std::vector<unsigned int> got, sw;
     const int n = spawnpace::MessageSubjects(spawnpace::kMsgFightChoice, (const unsigned char*)&b[0], b.size(), &got);
     const int ns = spawnpace::MessageSubjects(spawnpace::kMsgSwing, (const unsigned char*)&b[0], b.size(), &sw);
@@ -13299,7 +13313,7 @@ void t_t330_ranged_mode_bits()
     if (kRangedModeRevertCap < 1 || !RangedModeRevertsLeft(0) || !RangedModeRevertsLeft(kRangedModeRevertCap - 1)
         || RangedModeRevertsLeft(kRangedModeRevertCap) || RangedModeRevertsLeft(kRangedModeRevertCap + 5))
         Fail("t330 ranged: the write-backs under one word do not stop at the cap");
-    if (hovrec::kGameProtocol != 264u) Fail("t330 ranged: the game-to-game protocol is not 264 (the bits ride the same latchBits word)");
+    if (hovrec::kGameProtocol != 265u) Fail("t330 ranged: the game-to-game protocol is not 265 (the bits ride the same latchBits word)");
 }
 
 /* T-330 aim (statewire.h WithAim, aimstamp.h): bit 17 aiming, bit 18 'read'; bits 0-16 (the ranged mode 15-16 among them)
@@ -14026,7 +14040,7 @@ void t_t330_shot_fired_wire()
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerShotFired)) Fail("t330 fired: refused from the world server");
     if (cooplive::CharStreamNeedsOwnerGate(cooplive::kInnerShotFired)) Fail("t330 fired: its handler's own owner test is gated twice");
     if (cooplive::LiveInnerWaitsForWorld(cooplive::kInnerShotFired)) Fail("t330 fired: a relayed fire waits for a world");
-    if (hovrec::kGameProtocol != 264u) Fail("t330 fired: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t330 fired: the game-to-game protocol is not 265");
     std::vector<unsigned int> got;
     const int n = spawnpace::MessageSubjects(spawnpace::kMsgShotFired, (const unsigned char*)&b[0], b.size(), &got);
     if (n != 2 || got.size() != 2 || got[0] != 0x01020304u || got[1] != 77) Fail("t330 fired: it does not wait for its shooter and target");
@@ -14143,7 +14157,7 @@ void t_t330_hand_wire()
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerHand)) Fail("t330 hand: refused from the world server");
     if (cooplive::CharStreamNeedsOwnerGate(cooplive::kInnerHand)) Fail("t330 hand: its handler's own owner test is gated twice");
     if (cooplive::LiveInnerWaitsForWorld(cooplive::kInnerHand)) Fail("t330 hand: a hand word waits for a world");
-    if (hovrec::kGameProtocol != 264u) Fail("t330 hand: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t330 hand: the game-to-game protocol is not 265");
     if (!Encode(&b, h)) Fail("t330 hand: the word for the subject leg not encoded");
     std::vector<unsigned int> got;
     if (spawnpace::MessageSubjects(spawnpace::kMsgHand, (const unsigned char*)&b[0], b.size(), &got) != 1 || got.size() != 1 || got[0] != 0x01020304u)
@@ -14233,7 +14247,7 @@ void t_t1101_block_pick_wire()
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerBlockPick)) Fail("t1101 block pick: refused from the world server");
     if (cooplive::CharStreamNeedsOwnerGate(cooplive::kInnerBlockPick)) Fail("t1101 block pick: its handler's own owner test is gated twice");
     if (cooplive::LiveInnerWaitsForWorld(cooplive::kInnerBlockPick)) Fail("t1101 block pick: a relayed pick waits for a world");
-    if (hovrec::kGameProtocol != 264u) Fail("t1101 block pick: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1101 block pick: the game-to-game protocol is not 265");
     std::vector<unsigned int> got;
     const int n = spawnpace::MessageSubjects(spawnpace::kMsgBlockPick, (const unsigned char*)&b[0], b.size(), &got);
     if (n != 2 || got.size() != 2 || got[0] != 0x01020304u || got[1] != 77) Fail("t1101 block pick: it does not wait for its defender and attacker");
@@ -15120,7 +15134,7 @@ void t_t1122_awakehand()
 {
     using namespace raidsq;
     if (kLendKindAwake != 7 || kLendKindAwake <= kLendKindUnknown) Fail("t1122 awake: AWAKE is not lend kind 7");
-    if (hovrec::kGameProtocol != 264u) Fail("t1122 awake: the game-to-game protocol is not 264 (AWAKE is a new kind)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1122 awake: the game-to-game protocol is not 265 (AWAKE is a new kind)");
     /* the message: the LEND layout with full 0, then the leader's uid */
     {
         LendMsg m; m.kind = kLendKindAwake; m.serial = 0x12340005u; m.lender = 2; m.id = "Dust Bandits_219"; m.full = 0; m.faction = "12-gamedata.base"; m.squad = "bandit raid";
@@ -15186,7 +15200,7 @@ void t_t1122_awakehand()
     if (kEndActForget == kEndActNone || kEndActForget == kEndActNote || kEndActForget == kEndActRemove || kEndActForget == kEndActLeave) Fail("t1122 awake: kEndActForget is not its own action");
     /* the wiring */
     const std::string st = T313ReadFile("../coop-plugin/store.cpp"), ho = T313ReadFile("../coop-plugin/handoff.cpp"), ss = T313ReadFile("../coop-plugin/net/session.cpp"), hr = T313ReadFile("../common/handrec.h");
-    if (ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos) Fail("t1122 awake: the game-to-game protocol is not raised to 222");
+    if (ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos) Fail("t1122 awake: the game-to-game protocol is not raised to 222");
     /* step 1: AWAKE before each hand-over message (forced XFER, follow-leader XFER, XFER resend, RELEASE offer and its resend), on the road they take */
     {
         const char* pairs[][2] = {
@@ -15548,11 +15562,11 @@ void t_t1122_returnref()
     if (ReturnRefUnmarks(0, 1, 0) != 1 || ReturnRefUnmarks(0, -3, 1) != 1) Fail("t1122 returnref fold 6: a loaded RETURN (or one left as a note) keeps the squad in the handed-over index");
     if (ReturnRefUnmarks(0, -2, 0) != 0 || ReturnRefUnmarks(0, -3, 0) != 0) Fail("t1122 returnref fold 6: a failed load takes the squad out of the handed-over index (its old people would be written over the returned record)");
     /* the protocol */
-    if (hovrec::kGameProtocol != 264u) Fail("t1122 returnref: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1122 returnref: the game-to-game protocol is not 265");
     /* the wiring */
     const std::string st = T313ReadFile("../coop-plugin/store.cpp"), ss = T313ReadFile("../coop-plugin/net/session.cpp"), hr = T313ReadFile("../common/handrec.h");
     if (st.empty() || ss.empty() || hr.empty()) { Fail("t1122 returnref: a source file is not readable"); return; }
-    if (ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos) Fail("t1122 returnref: the game-to-game protocol is not raised to 222");
+    if (ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos) Fail("t1122 returnref: the game-to-game protocol is not raised to 222");
     {   /* the holder: the sleep write noted on its row, cleared when seen awake; the put-away names it; no bytes saved there */
         const size_t sw = T1122At(st, "RecordPutKeepSeq(worldId, r); g_byWorldId[worldId] = platoon; g_localWrittenAt[platoon] = r.writtenAt; ++g_written;", 0), sn = T1122At(st, "const bool sent = splitHeld != 0 ? true : SendOne(r);", sw);   /* T-1552: a new squad's held split write counts as on its way */
         const size_t nt = T1122At(st, "AwakeSleepWrote(platoon, worldId, r.writtenAt, sent ? 1 : 0);", sn);
@@ -15715,9 +15729,9 @@ void t_t1122_lendref()
     }
     if (st.find(" raidLendRef[written,noId,writerRefused,notSent,released,askRefused,builtNow,builtAtRecv,waited,waitDup,timedOut,recvRefused,lenderGone,backWritten,backNotWritten,backReleased,keepOwn,waiting]=") == std::string::npos)
         Fail("t1122 lendref: the REPORT does not carry the numbers");
-    if (hovrec::kGameProtocol != 264u) Fail("t1122 lendref: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1122 lendref: the game-to-game protocol is not 265");
     const std::string ss = T313ReadFile("../coop-plugin/net/session.cpp");
-    if (ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("t1122 lendref: the session does not speak 242");
+    if (ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos) Fail("t1122 lendref: the session does not speak 242");
 }
 
 /* T-1122 review folds on lend by reference (2026-11-06): WITHDRAWN (kind 9) for a TAKEN / RETURN naming a serial the lender has not open,
@@ -16306,7 +16320,7 @@ void t_t1122_raidlend()
         if (EncodeLend(m, &b) != 1 || DecodeLend(&b[0], b.size(), &d) != 1) Fail("t1122 lend: a finite LEND is refused");
     }
     /* the numbers */
-    if (kMsgRaidLend != 86u || cooplive::kInnerRaidLend != kMsgRaidLend || !cooplive::LiveInnerAccepted(cooplive::kInnerRaidLend) || hovrec::kGameProtocol != 264u) Fail("t1122 lend: the message number (86) or the game-to-game protocol (222)");
+    if (kMsgRaidLend != 86u || cooplive::kInnerRaidLend != kMsgRaidLend || !cooplive::LiveInnerAccepted(cooplive::kInnerRaidLend) || hovrec::kGameProtocol != 265u) Fail("t1122 lend: the message number (86) or the game-to-game protocol (222)");
     /* the wiring */
     const std::string st = T313ReadFile("../coop-plugin/store.cpp"), ss = T313ReadFile("../coop-plugin/net/session.cpp"), tr = T313ReadFile("../coop-plugin/net/transport.h");
     {
@@ -16356,7 +16370,7 @@ void t_t1122_raidlend()
         if (st.find("raidsq::GoneFor(StoreRosterSlotInWorld(r.lender) != 0 ? 1 : 0, &r.goneSeen, &r.goneSince, now)") == std::string::npos
             || st.find("gone = raidsq::GoneFor(there, &g->second.goneSeen, &g->second.goneSince, now);") == std::string::npos) Fail("t1122 lend: a roster blip ends a lend");
     }
-    if (tr.find("MSG_RAID_LEND = 86") == std::string::npos || ss.find("case MSG_RAID_LEND: OnRaidLend(m); break;") == std::string::npos || ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
+    if (tr.find("MSG_RAID_LEND = 86") == std::string::npos || ss.find("case MSG_RAID_LEND: OnRaidLend(m); break;") == std::string::npos || ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos)
         Fail("t1122 lend: the message is not numbered, dispatched, or the protocol not raised");
 }
 
@@ -16420,7 +16434,7 @@ void t_t1122_wakebox()
         std::vector<char> withBox; EncodeLend(a, &withBox);
         LendMsg o = a; o.why = kRefNotHolder; if (EncodeLend(o, &b) != 1 || b.size() + 16 != withBox.size() || DecodeLend(&b[0], b.size(), &d) != 1 || d.box.ok != 0) Fail("t1122 wakebox: another refusal carries a box");
     }
-    if (hovrec::kGameProtocol != 264u) Fail("t1122 wakebox: the game-to-game protocol is not 264 (REFUSED's wake box)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1122 wakebox: the game-to-game protocol is not 265 (REFUSED's wake box)");
     /* T-1122 review fold (item 2): the lender travels a squad on only where its OWN game would not wake it - HostTravelDecide over
        WakeBoxOuterOf (the game's box at its largest: never smaller than the borrower's box for the same flags) */
     for (int f = 0; f < 16; ++f)
@@ -17437,7 +17451,7 @@ void t_t1122_campaign()
     if (RaidEndApply(kLendAsked, 1, kEndDefeated) != kEndActNone || RaidEndApply(kLendIdle, 1, kEndArrived) != kEndActNone || RaidEndApply(kLendTaken, 0, kEndDefeated) != kEndActNone
         || RaidEndApply(kLendTaken, 1, kEndNone) != kEndActNone) Fail("t1122 campaign: a stale RAID_END acts");
     /* the numbers */
-    if (kMsgRaidEnd != 87u || kMsgRaidEnd == kMsgRaidLend || cooplive::kInnerRaidEnd != kMsgRaidEnd || !cooplive::LiveInnerAccepted(cooplive::kInnerRaidEnd) || hovrec::kGameProtocol != 264u)
+    if (kMsgRaidEnd != 87u || kMsgRaidEnd == kMsgRaidLend || cooplive::kInnerRaidEnd != kMsgRaidEnd || !cooplive::LiveInnerAccepted(cooplive::kInnerRaidEnd) || hovrec::kGameProtocol != 265u)
         Fail("t1122 campaign: RAID_END is not message 87 of game-to-game protocol 222, or the relay does not take it");
     /* the wiring */
     const std::string st = T313ReadFile("../coop-plugin/store.cpp"), ss = T313ReadFile("../coop-plugin/net/session.cpp"), tr = T313ReadFile("../coop-plugin/net/transport.h");
@@ -18053,7 +18067,7 @@ void t_t980_freed_wire_and_handoff()
     if (JoinAskLost(kJoinAskWaitMs - 1) || !JoinAskLost(kJoinAskWaitMs)) Fail("T-980: the join ask's time limit is not kJoinAskWaitMs");
     /* the hire owner check refuses only an unreadable cage / slave field (a caged person and a freed slave pass) - its reasons */
     if (coophire::kNoCaged != 7 || coophire::kNoSlave != 8) Fail("T-980: the hire refusal numbers moved");
-    if (hovrec::kGameProtocol != 264u) Fail("T-980: the game-to-game protocol is not 264 (prison kinds 10-12)");
+    if (hovrec::kGameProtocol != 265u) Fail("T-980: the game-to-game protocol is not 265 (prison kinds 10-12)");
 }
 /* T-980 (src/common/prisonwire.h): the cage the unlock event found the copy in decides the freed message's cage bit and the cage's
    open request - a release takes the copy out of the cage before the send, a pick of the shackles only leaves the cage locked */
@@ -18664,7 +18678,7 @@ void t_spot_sync()
     if (td == std::string::npos || it.find("SpWorldTeardown();", td) > tdEnd) Fail("spot wiring: teardown drops the waiting items");
     if (se.find("coop::GroundSpotNoteWire(spotsync::EncodeSpot(&b, m.spot), 0);") == std::string::npos
         || se.find("coopistat::DecodeAddTail(&m.payload[0], m.payload.size(), at, &im.bag, &im.owner, &im.gear, &im.spot, &te);") == std::string::npos
-        || se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
+        || se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos)
         Fail("spot wiring: ITEM_MOVE writes and reads the SPT1 block (protocol 204)");
 }
 /* T-1214 review folds: (a) a loading / presuming game does not roll at a spot; (b) the replace removal is queued for GroundDrain, never
@@ -21535,7 +21549,7 @@ void t_t1205_review_fold()
         || clo.find("at->second.regrowSure = sure;") == std::string::npos || clo.find("s_limbSeen.erase(uid);") == std::string::npos)
         Fail("t1205 fold 8: the copy's grow-back is not gated");
     /* 9: the game-to-game protocol raised */
-    if (hovrec::kGameProtocol != 264u) Fail("t1205 fold 9: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1205 fold 9: the game-to-game protocol is not 265");
     /* 10: a withdrawn twin's god row goes with its owner */
     const std::string spw = T313ReadFile("../coop-plugin/spawn.cpp");
     const size_t dp = spw.find("int DropPeerOwnedCopy(unsigned int uid, int departed)");
@@ -23718,6 +23732,259 @@ void t_t1141_door_record()
         || DoorJudgeRemove("door.x", 2, 2) != coopbrec::kBrRefuseBadId)
         Fail("door record: only the area's holder removes a door record");
 }
+/* T-1593 (F2710): a door change whose write was on its way when the world server stopped. One game's kept copy of one door record, moved by
+   doorrec.h's own functions the way doors.cpp moves it (the wiring below pins the calls). */
+struct T1593Kept
+{
+    doorrec::DoorRec r, conf, lostRec;
+    int have, confHave, pending, lost;
+    long long stamp; long sentLink;
+    T1593Kept() : have(0), confHave(0), pending(0), lost(0), stamp(0), sentLink(0) {}
+    void Arrive(const doorrec::DoorRec& in, long link, int me)
+    {
+        Settle(link);
+        if (doorrec::DoorRecArrivalTakes(have, r.generation, in.generation) == 0) return;
+        if (lost != 0 && doorrec::DoorRecLostStands(lostRec, confHave, conf, in, me) == 0) lost = 0;
+        r = in; have = 1; pending = 0; conf = in; confHave = 1;
+    }
+    void Send(int state, int me, long link, long long st)
+    {
+        doorrec::DoorRec v = r; v.state = state;
+        SendRec(v, me, link, st);
+    }
+    void SendRec(doorrec::DoorRec v, int me, long link, long long st)
+    {
+        v.generation = doorrec::DoorRecNextGen(have, r.generation, 0); v.writerSlot = me; v.flags = doorrec::kDrFlagState;
+        r = v; have = 1; pending = 1; stamp = st; sentLink = link; lost = 0;
+    }
+    void Echo(long long st) { if (doorrec::DoorRecEchoConfirms(pending, stamp, 1, st) != 0) { pending = 0; stamp = 0; conf = r; confHave = 1; } }
+    int Settle(long link) { return doorrec::DoorRecLinkSettle(link, sentLink, &pending, &stamp, &r, &have, conf, confHave, &lost, &lostRec); }
+    int Lay(int weHold, int nobody, int held)
+    {
+        if (lost != 0 && have != 0) weHold = doorrec::DoorRecLostHold(weHold, nobody);
+        return doorrec::DoorRecLayDecide(have, weHold, (held != 0 || lost != 0) ? 1 : 0, 0);
+    }
+};
+static std::string T1240NoCr(const std::string& s);   /* below: a source read without its carriage returns */
+/* the record a game sent, as the world server judges and reads it, the way a game that kept `before` holds it after the arrival - and after the older record comes once more */
+static doorrec::DoorRec T1593Stored(const doorrec::DoorRec& sent, const doorrec::DoorRec& before, long link)
+{
+    std::vector<char> b;
+    doorrec::DoorRec got;
+    if (!doorrec::EncodeDoorRec(&b, sent) || b.empty()
+        || doorrec::DoorJudgeWrite(doorrec::MakeDoorRecId(before.key), &b[0], b.size(), sent.writerSlot, sent.writerSlot, 1, before.generation, 0, &got) != coopbrec::kBrAccept)
+    { Fail("t1593: the world server refuses the change sent again"); return before; }
+    T1593Kept g; g.Arrive(before, link, 0); g.Arrive(got, link, 0); g.Arrive(before, link, 0);
+    return g.r;
+}
+void t_t1593_door_lost_write()
+{
+    using namespace doorrec;
+    DoorRec w1;   /* the stored record: shut, generation 1, written by game 0; this game is game 1 and holds the area */
+    w1.key = "4093-TwoStorey.mod@43,11@530499,-956241,9565"; w1.flags = kDrFlagState; w1.generation = 1; w1.writerSlot = 0; w1.hasLock = 1; w1.lockLevel = 22; w1.health = 12.0f;
+    const long up1 = 1, up2 = 3;   /* the link's number moves at its loss and at its return */
+    /* 1. in flight at the reset: the stored record is the known one, and the holder sends the change again above it */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500);
+        if (k.r.generation != 2 || k.Settle(up1) != 0 || k.pending != 1) Fail("t1593: a write still on its own link is taken as lost");
+        if (k.Settle(up2) != 1 || k.lost != 1 || k.pending != 0 || k.r.generation != 1 || k.r.state != 0 || k.lostRec.state != 1)
+            Fail("t1593: a write in flight at the link reset is kept as the world's");
+        k.Arrive(w1, up2, 1);
+        if (k.lost != 1 || k.r.generation != 1) Fail("t1593: the stored record this game's lost write was made over ends the lost write");
+        const int what = k.Lay(1, 0, 0);
+        if (what != kDrLayWriteHeld || DoorRecLostLay(k.lost, what, 1) != kDrLostSendDoor) Fail("t1593: the holder does not send its lost change again");
+        if (DoorRecLostLay(k.lost, what, 0) != kDrLostLayCopy) Fail("t1593: a door loaded again since does not take the lost change");
+        DoorRec live = k.r; live.state = 1;
+        if (DoorRecWriteDecide(1, 1, DoorRecChangeMask(1, k.r, live), 0, 0) != kDrWrite) Fail("t1593: the change sent again writes no record");
+        k.Send(1, 1, up2, 900);
+        if (k.r.generation != 2 || k.lost != 0) Fail("t1593: the change sent again is not above the stored record");
+        k.Echo(900);
+        if (k.pending != 0 || k.conf.state != 1 || k.Settle(5) != 0) Fail("t1593: the change sent again is not confirmed");
+    }
+    /* the stored record comes before the reset runs: it is not dropped as older than the lost write */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500); k.Arrive(w1, up2, 1);
+        if (k.r.generation != 1 || k.lost != 1 || k.Settle(up2) != 0) Fail("t1593: a stored record arriving before the link reset is dropped as older than the lost write");
+    }
+    /* 2. a confirmed change: nothing is lost, the lay is the record's */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500); k.Echo(500);
+        if (k.Settle(up2) != 0 || k.lost != 0 || k.r.generation != 2 || k.r.state != 1 || k.Lay(1, 0, 0) != kDrLayRecord) Fail("t1593: a confirmed change is taken as lost");
+    }
+    /* stored, but its answer lost with the link: the stored record says so and nothing is sent again */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500);
+        const DoorRec stored = k.r;
+        k.Settle(up2); k.Arrive(stored, up2, 1);
+        if (k.lost != 0 || k.r.generation != 2 || k.Lay(1, 0, 0) != kDrLayRecord) Fail("t1593: a write stored before the link went is sent again");
+    }
+    /* two writes in flight, only the first stored: the second is still sent again */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500);
+        const DoorRec first = k.r;
+        k.Send(0, 1, up1, 501); k.Settle(up2); k.Arrive(first, up2, 1);
+        if (k.lost != 1 || k.lostRec.state != 0 || k.r.generation != 2) Fail("t1593: the second of two writes in flight is given up when only the first was stored");
+    }
+    /* 3. the holder changed meanwhile: the world's record is laid; nobody named yet, or the answer not in: the lay waits for the map */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500); k.Settle(up2); k.Arrive(w1, up2, 1);
+        const int other = k.Lay(0, 0, 0);
+        if (other != kDrLayRecord || DoorRecLostLay(k.lost, other, 1) != kDrLostWorldWins || k.r.state != 0) Fail("t1593: a game that no longer holds the area does not take the world's door");
+        if (k.Lay(0, 1, 0) != kDrLayWait || k.Lay(-1, 0, 0) != kDrLayWait || DoorRecLostLay(k.lost, kDrLayWait, 1) != kDrLostNone)
+            Fail("t1593: a lost change is given up before the area has a holder");
+        DoorRec by2 = w1; by2.generation = 2; by2.writerSlot = 2; by2.lockWord = 1;   /* another game wrote it since, at the very generation */
+        k.Arrive(by2, up2, 1);
+        if (k.lost != 0 || k.r.writerSlot != 2 || k.Lay(1, 0, 0) != kDrLayRecord) Fail("t1593: a lost change is written over another game's newer one");
+    }
+    /* no record in the world (a lost seed): seeded again by the holder */
+    {
+        T1593Kept k; k.r = w1; k.Send(1, 1, up1, 500); k.Settle(up2);
+        const int what = k.Lay(1, 0, 0);
+        if (k.have != 0 || what != kDrLaySeed || DoorRecLostLay(k.lost, what, 1) != kDrLostSeeded) Fail("t1593: a lost first record is not seeded again");
+    }
+    /* 4. a change made after the link went down sent no write (the wiring: DrSend marks nothing before its send succeeds): nothing is lost,
+       the lay is the record's, and the outage journal's replay writes the change once, above the stored record */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1);
+        DoorRec door = w1; door.state = 1;   /* opened here with the link down */
+        if (k.Settle(up2) != 0 || k.lost != 0 || k.Lay(1, 0, 0) != kDrLayRecord || k.Lay(1, 0, 1) != kDrLayWriteHeld || DoorRecLostLay(0, kDrLayWriteHeld, 1) != kDrLostNone)
+            Fail("t1593: a door with no write in flight is laid another way after the link's return");
+        if (DoorRecWriteDecide(1, 0, DoorRecChangeMask(1, k.r, door), 0, 0) != kDrHoldUntilLaid) Fail("t1593: a journaled change replayed before the lay is not held for it");
+        if (DoorRecWriteDecide(1, 1, DoorRecChangeMask(1, k.r, door), 0, 0) != kDrWrite) Fail("t1593: a journaled change replayed after the lay writes no record");
+        k.SendRec(door, 1, up2, 900); k.Echo(900);
+        if (k.conf.state != 1 || k.conf.generation != 2 || k.pending != 0) Fail("t1593: a journaled change does not end as the world's record");
+        const DoorRec stored = T1593Stored(k.r, w1, up2);
+        DoorRec now = w1; now.state = 1;   /* the door read again at the entry's next replay */
+        if (stored.generation != 2 || DoorRecWriteDecide(1, 1, DoorRecChangeMask(1, stored, now), 0, 0) != kDrSkipNoChange) Fail("t1593: a journaled change is written twice");
+        if (DoorRecWriteDecide(1, 1, DoorRecChangeMask(1, stored, w1), 0, 0) != kDrWrite) Fail("t1593: a door shut again after a journaled open writes nothing");
+    }
+    /* ... with a lost write before it: the door's newest state goes out, not the lost one's, and the replay has nothing left to write */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, 500);
+        DoorRec door = k.r; door.state = 0; door.lockWord = 3;   /* shut and locked here with the link down */
+        k.Settle(up2);
+        const int what = k.Lay(1, 0, 0);
+        if (DoorRecLostLay(k.lost, what, 1) != kDrLostSendDoor || DoorRecChangeMask(1, k.r, door) != kDrChLock) Fail("t1593: the door's newest state is not what goes out for a lost write");
+        k.SendRec(door, 1, up2, 900); k.Echo(900);
+        if (k.lost != 0 || k.conf.state != 0 || k.conf.lockWord != 3 || k.conf.generation != 2) Fail("t1593: a lost write's older state beats the door's newest one");
+        const DoorRec stored = T1593Stored(k.r, w1, up2);
+        DoorRec now = w1; now.lockWord = 3;   /* the door read again at the replay: shut and locked */
+        if (stored.generation != 2 || DoorRecWriteDecide(1, 1, DoorRecChangeMask(1, stored, now), 0, 0) != kDrSkipNoChange) Fail("t1593: the replay after a lost write's resend writes again");
+        if (DoorRecChangeMask(1, stored, w1) != kDrChLock) Fail("t1593: the lock sent again does not reach the stored record");
+    }
+    /* two writes in one second: each has its own stamp, so the first one's answer leaves the second unanswered - and lost with its link */
+    {
+        const long long s1 = DoorRecNextStamp(0, 500), s2 = DoorRecNextStamp(s1, 500), s3 = DoorRecNextStamp(s2, 500), s4 = DoorRecNextStamp(s3, 900);
+        if (s1 != 500 || s2 != 501 || s3 != 502 || s4 != 900) Fail("t1593: two door writes in one second carry one stamp");
+        T1593Kept k; k.Arrive(w1, up1, 1); k.Send(1, 1, up1, s1); k.Send(0, 1, up1, s2); k.Echo(s1);
+        if (k.pending != 1 || k.Settle(up2) != 1 || k.lost != 1) Fail("t1593: the answer to the first of two writes in one second confirms the second");
+    }
+    /* a state still owed by its pace when the area is left before its lay: written over the lost write's facts, not over the older record */
+    {
+        T1593Kept k; k.Arrive(w1, up1, 1);
+        DoorRec locked = k.r; locked.lockWord = 3;
+        k.SendRec(locked, 1, up1, 500); k.Settle(up2);
+        for (int owed = 0; owed <= 1; ++owed)
+        {   /* 0 = the older record's own state: written too, the lock change is still missing there */
+            if (DoorRecStateOwedFlush(owed, 1, k.have, DoorRecOwedRecState(k.have, k.lost, k.r.state), 0) != 1) Fail("t1593: an owed state beside a lost write is not written");
+            DoorRec rec = DoorRecLostCopyFor(DoorRecIsPlayer(k.r), k.r, k.lostRec); rec.state = owed;
+            T1593Kept n = k; n.SendRec(rec, 1, up2, 900);
+            if (n.r.lockWord != 3 || n.r.state != owed || n.r.generation != 2 || n.r.lockLevel != 22) Fail("t1593: an owed state written at the area's leave drops the lost lock change");
+        }
+        /* the door unlocked and opened since, its write waiting for its pace: the lost lock does not come back with the owed state */
+        DoorRec now = w1; now.state = 1; now.flags = 0; now.generation = 0; now.writerSlot = -1;
+        k.lostRec = DoorRecLostNewest(k.lostRec, now);
+        if (k.lostRec.lockWord != 0 || k.lostRec.state != 1 || k.lostRec.generation != 2 || k.lostRec.writerSlot != 1 || DoorRecStateReal(k.lostRec.flags) == 0)
+            Fail("t1593: a waiting write leaves the lost write's older lock");
+        if (DoorRecOwedRecState(1, 0, 1) != 1 || DoorRecOwedRecState(0, 0, 1) != -1) Fail("t1593: an owed state with no lost write is compared with another state than the record's");
+    }
+    /* a lost player write on a door that is a town's again (the purchase lost with it), and the other way round */
+    {
+        DoorRec live = w1; live.state = 1; live.lockWord = 3; live.lockLevel = 40;
+        DoorRec bought = DoorRecPlayerFields(live), town = DoorRecTownFields(live);
+        DoorRec old = w1; old.flags = 0;
+        const DoorRec t = DoorRecLostCopyFor(0, old, bought);
+        if (t.health != 12.0f || t.lockLevel != 22 || t.hasLock != 1 || t.state != 1 || t.lockWord != 3 || DoorRecStateReal(t.flags) == 0) Fail("t1593: a lost player write puts health -1 or level 0 on a town's door");
+        if (DoorRecIsPlayer(DoorRecLostCopyFor(1, bought, town)) != 1) Fail("t1593: a lost town write goes over a player's record as a town's");
+        if (DoorRecLostCopyFor(0, w1, town).lockLevel != 40 || DoorRecLostCopyFor(1, w1, bought).lockWord != 3) Fail("t1593: a lost write of the door's own kind is not taken whole");
+    }
+    /* the other games: a held word that is an older record's gives way to the record that arrives; a live word stays */
+    if (DoorRecArrivalKeepsLive(1, 0) != 1 || DoorRecArrivalKeepsLive(1, 1) != 0 || DoorRecArrivalKeepsLive(0, 0) != 0
+        || DoorRecLayState(0, 1, DoorRecArrivalKeepsLive(1, 1), 1, 0, 0) != 1 || DoorRecLayState(0, 1, DoorRecArrivalKeepsLive(1, 0), 1, 0, 0) != 0)
+        Fail("t1593: an older record's state on another game's door beats the newer record");
+    /* the wiring */
+    const std::string d = T1240NoCr(T313ReadFile("../coop-plugin/doors.cpp"));
+    const size_t reset = d.find("void DoorsRecLinkReset()\n{"), resetEnd = d.find("void DoorsRecAreaRebuilt(int c)\n{", reset);
+    const size_t arrive = d.find("void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes)\n{");
+    if (reset == std::string::npos || resetEnd == std::string::npos || arrive == std::string::npos) { Fail("t1593 wiring: doors.cpp lacks the link reset or the record arrival"); return; }
+    const size_t settle = d.find("DrLostSettle(it->first, it->second);", reset), mark = d.find("g_drResetLink = StoreNotebookLinkGen();", reset);
+    if (settle == std::string::npos || settle > resetEnd || mark == std::string::npos || mark > resetEnd) Fail("t1593 wiring: the link reset leaves an unanswered write as the world's");
+    const size_t before = d.find("DrLostSettle(id, k);", arrive), takes = d.find("doorrec::DoorRecArrivalTakes(k.have, k.r.generation, r.generation)", arrive);
+    if (before == std::string::npos || takes == std::string::npos || before > takes) Fail("t1593 wiring: a stored record is compared with a lost write");
+    const char* const need[] = {
+        "    k.sentLink = StoreNotebookLinkGen();\n    if (k.lost != 0) { k.lost = 0; k.resent = 1; ++g_drLostSent; }",
+        "const int what = doorrec::DoorRecLayDecide(haveRec, weHold, (held != 0 || lost != 0) ? 1 : 0, await);",
+        "const int lostDo = doorrec::DoorRecLostLay(lost, what, (carried != 0) ? 1 : 0);",
+        "if (QueueOut(r->key, live.state, live.lockWord, 1, lostWho) == 0)",
+        "if (QueueOut(r->key, rec.state, rec.lockWord, 1, lostWho) == 0)",
+        "doorrec::DoorRecArrivalKeepsLive(arrivedNow, (int)h->ofRecord);",
+        "if (k.lost != 0 && doorrec::DoorRecLostStands(k.lostRec, k.confHave, k.conf, r, StoreMySlot()) == 0)",
+        "DoorRow* back = (undo != 0 && k.resent != 0 && k.have != 0) ? RowByKey(sent.key.c_str()) : 0;",
+        "rec = doorrec::DoorRecLostCopyFor(player, rec, k->second.lostRec);",
+        "const int recState = doorrec::DoorRecOwedRecState(have, lost, (have != 0) ? k->second.r.state : -1);",
+        "if (lost != 0) rec = doorrec::DoorRecLostCopyFor(doorrec::DoorRecIsPlayer(rec), rec, k->second.lostRec);\n        rec.state = owed;",
+        "if (lost != 0 && (owed == 0 || owed == 1)) k->second.lostRec.state = owed;",
+        "r->recStateOwedPos[0] = pos[0]; r->recStateOwedPos[1] = pos[1]; r->recStateOwedPos[2] = pos[2];\n        if (lost != 0) g_drec[id].lostRec = doorrec::DoorRecLostNewest(g_drec[id].lostRec, live);",
+        /* every live word ends the held word's record mark: the holder's adopt of a report, of its own change, and a holder's word taken in */
+        "::InterlockedExchange(&h->state, (long)h->actorState);\n                ::InterlockedExchange(&h->ofRecord, 0);",
+        "::InterlockedExchange(&h->state, (long)state);\n                ::InterlockedExchange(&h->ofRecord, 0);",
+        "h->state = state;\n            ::InterlockedExchange(&h->recWord, 0);   /* a newer holder word than the laid record */\n            ::InterlockedExchange(&h->ofRecord, 0);",
+        /* a lost write is looked at only after the reset of the link it is on now */
+        "if (lost != 0 && g_drResetLink != StoreNotebookLinkGen())\n    {",
+        0 };
+    for (int i = 0; need[i] != 0; ++i)
+        if (d.find(need[i]) == std::string::npos) Fail(std::string("t1593 wiring: doors.cpp lacks: ") + need[i]);
+    /* the guard leaves the row for the reset's lay, before the lay takes anything from it */
+    const size_t guard = d.find("if (lost != 0 && g_drResetLink != StoreNotebookLinkGen())\n    {"), unlay = d.find("::InterlockedExchange(&r->recLaid, 0);\n        return 0;", guard);
+    const size_t takesHeld = d.find("const int held = (r->recHeld != 0) ? 1 : 0;", guard);
+    if (guard == std::string::npos || unlay == std::string::npos || takesHeld == std::string::npos || unlay > takesHeld) Fail("t1593 wiring: a lost write is decided before the new link's reset");
+    /* the not-holder arm: the door goes back to its lay */
+    const size_t arm = d.find("if (v == doorrec::kDrSkipNotHolder)\n    {"), armEnd = d.find("if (v != doorrec::kDrWrite) return;", arm);
+    const size_t armLost = d.find("if (lost != 0)\n        {", arm), armLay = d.find("::InterlockedExchange(&r->recLaid, 0);\n            ::InterlockedExchange(&g_dirty, 1);", arm);
+    if (arm == std::string::npos || armEnd == std::string::npos || armLost == std::string::npos || armLay == std::string::npos || armLost > armLay || armLay > armEnd)
+        Fail("t1593 wiring: a change sent again after the area changed hands leaves the door as it is");
+    /* no link: nothing is marked as sent */
+    const size_t send = d.find("int DrSend(const std::string& id, doorrec::DoorRec rec, const float* pos, int seed, const std::string& what, int quiet = 0)\n{");
+    const size_t out = d.find("if (!StoreSendDoorRecord(id, pos[0], pos[1], pos[2], b, &stamp))", send), marked = d.find("k.pending = 1;", send);
+    if (send == std::string::npos || out == std::string::npos || marked == std::string::npos || out > marked) Fail("t1593 wiring: a door write is marked as sent before it is");
+    const std::string st = T1240NoCr(T313ReadFile("../coop-plugin/store.cpp"));
+    if (st.find("g_doorStampLast = doorrec::DoorRecNextStamp(g_doorStampLast, (long long)StoreStampClock());") == std::string::npos
+        || st.find("if (owner == (int)StoreOwnerField() && writtenAt > g_doorStampLast) g_doorStampLast = writtenAt;") == std::string::npos
+        || st.find("if (!doorrec::IsDoorRecId(id) || !LinkUp() || bytes.empty()) return false;\n    const long long stamp = DoorStampNext();") == std::string::npos
+        || st.find("return SendGoneAny(id, DoorStampNext());") == std::string::npos)
+        Fail("t1593 wiring: store.cpp does not give each door write its own stamp");
+}
+/* TEST-ONLY `dooronstop` (dooronstop.h): when it changes its doors, and its words */
+void t_t1593_dooronstop()
+{
+    using namespace coopdoor;
+    if (DoorOnStopJudge(-1.0, 9) != kOnStopWait || DoorOnStopJudge(1.2, 9) != kOnStopWait || DoorOnStopJudge(2.1, 1) != kOnStopWait || DoorOnStopJudge(4.4, 1) != kOnStopWait)
+        Fail("dooronstop: doors are changed while the world server still speaks, or after one long frame");
+    if (DoorOnStopJudge(2.0, 5) != kOnStopFire || DoorOnStopJudge(3.5, 5) != kOnStopFire || DoorOnStopJudge(3.6, 99) != kOnStopLate)
+        Fail("dooronstop: the doors are not changed inside the time a change can still be written");
+    std::vector<OnStopStep> v;
+    if (DoorOnStopParse("flip:last  lock:3796-TwoStorey.mod@43,11@530654,-939961,9951", &v) == 0 || v.size() != 2 || v[0].lock != 0 || v[0].key != "last"
+        || v[1].lock != 1 || v[1].key != "3796-TwoStorey.mod@43,11@530654,-939961,9951")
+        Fail("dooronstop: its doors do not read back");
+    if (DoorOnStopParse("", &v) != 0 || DoorOnStopParse("flip:", &v) != 0 || DoorOnStopParse("open:last", &v) != 0 || DoorOnStopParse("flip:last x", &v) != 0
+        || DoorOnStopParse("flip:1 flip:2 flip:3 flip:4 flip:5 flip:6 flip:7 flip:8 flip:9", &v) != 0 || !v.empty())
+        Fail("dooronstop: a wrong line is taken");
+    const std::string d = T1240NoCr(T313ReadFile("../coop-plugin/doors.cpp")), c = T1240NoCr(T313ReadFile("../coop-plugin/command_channel.cpp"));
+    const size_t tick = d.find("void DoorsTick()\n{"), call = d.find("    DoorOnStopTick();", tick), idle = d.find("if (::InterlockedCompareExchange(&g_dirty, 0, 0) == 0) return;", tick);
+    if (tick == std::string::npos || call == std::string::npos || idle == std::string::npos || call > idle) Fail("dooronstop: the door tick does not ask it before it idles");
+    if (c.find("#ifdef SW_DEV_BUILD\n    else if (verb == \"dooronstop\")\n") == std::string::npos || c.find("WriteStatus(coop::DoorOnStopCommand(Trim(arg)));") == std::string::npos)
+        Fail("dooronstop: the command channel does not dispatch it, or not in a DEV build only");
+}
 /* the roads the door record replaced stay gone: the load-time (rep 0) door publish, the link-up re-offer and the catch-up re-offer */
 void t_t1141_roads_removed()
 {
@@ -24143,7 +24410,7 @@ void t_t1135_give_folds()
 void t_t890_work_tool_wire()
 {
     using namespace coopstate;
-    if (hovrec::kGameProtocol != 264u) Fail("t890 tool: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t890 tool: the game-to-game protocol is not 265");
     const float parts[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
     const float hg[2] = { 40.0f, 2.0f };
     cooplimb::LimbsWire lw;
@@ -25032,7 +25299,7 @@ void t_t1192_craft_part()
 void t_t1192_craft_ask()
 {
     using namespace powerwire;
-    if (kCraftAsk != 19 || kCraftAnswer != 20 || kCraftAsk == kPowerAsk || hovrec::kGameProtocol != 264u) Fail("t1192 ask: the kinds or the game-to-game protocol (222)");
+    if (kCraftAsk != 19 || kCraftAnswer != 20 || kCraftAsk == kPowerAsk || hovrec::kGameProtocol != 265u) Fail("t1192 ask: the kinds or the game-to-game protocol (222)");
     PowerMsg a; a.kind = kCraftAsk; a.key = "1944-gamedata.base@44,11@554625,-945325,9949"; a.seq = 7u; a.sid = "1945-gamedata.base"; a.extra = "77-x.mod"; a.mode = 2;
     std::vector<char> b;
     PowerMsg g;
@@ -25484,7 +25751,7 @@ void t_t929_review_folds_and_home_key()
         if (e == std::string::npos || s == std::string::npos || e < s) Fail("t929r: the seed is marked sent before its SEED_END");
     }
     if (camp.find("BUILT by the engine's camp pass: list spot ") == std::string::npos) Fail("t929r: the BUILT line does not compare the list's spot with the built camp's position");
-    if (sess.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hovrec::kGameProtocol != 264u || sess.find("campKey.assign(&m.payload[off + 16], kl);") == std::string::npos
+    if (sess.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hovrec::kGameProtocol != 265u || sess.find("campKey.assign(&m.payload[off + 16], kl);") == std::string::npos
         || sess.find("PutU32(&b, (unsigned int)key.size()); b.insert(b.end(), key.begin(), key.end());") == std::string::npos)
         Fail("t929r: the CONTEXT does not carry the home camp's key (game protocol 211)");
     if (sp.find("coop::CampListKeyOfTown(town)") == std::string::npos || sp.find("town = homeWay == campg::kHomeByCampKey ? coop::CampTownOfListKey(pc.campKey) : 0;") == std::string::npos) Fail("t929r: a group's home camp is not sent or found by its key");
@@ -27407,7 +27674,7 @@ void t_t930_mapdots_rules()
         Fail("t930: the dot colour is not the team blue #5a9be6");
     /* the road: inner type 206, read by the store layer only; the game-to-game protocol 207 (198 on the branch before the merge with main) */
     if (cooplive::kInnerMapDots != 206u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerMapDots) || cooplive::LiveInnerAccepted(cooplive::kInnerMapDots)
-        || hovrec::kGameProtocol != 264u)
+        || hovrec::kGameProtocol != 265u)
         Fail("t930: MAP_DOTS is not road-local inner type 206 on game-to-game protocol 222");
 }
 void t_t930_teammap_pins()
@@ -27582,7 +27849,7 @@ void t_t930_t1925_pending()
         if (cl == std::string::npos || pe == std::string::npos || pe > cl + 80 || pt == std::string::npos || st == std::string::npos || st > pt + 140)
             Fail("T1925 fix 2: a CLOSE does not drop the kept OPEN, or the stepping is not in the tick");
     }
-    if (hovrec::kGameProtocol != 264u || cooplive::kInnerMapDots != 206u) Fail("T1925 fix 2: the wire moved (no protocol change is part of this fix)");
+    if (hovrec::kGameProtocol != 265u || cooplive::kInnerMapDots != 206u) Fail("T1925 fix 2: the wire moved (no protocol change is part of this fix)");
 }
 
 /* T-478 (owner 1447 b) TEST-ONLY: the `money [<amount>]` lever - its parse, its line, and that it moves the purse on the money road */
@@ -27727,8 +27994,9 @@ void t_t1576_areawatch()
         if (seen.count(1) != 0 || seen.count(0) != 1) Fail("t1576: a slot that leaves the world is forgotten");
         HostSeenUpdate(&seen, in, t0 + 41000); if (seen[1] != t0 + 41000) Fail("t1576: its next spell counts from its own start");
     }
-    if (PickWhyText(1, 0, 0, 0, 0, 0) != "a character is held (unreadable)" || PickWhyText(0, 0, 3, 0, 0, 0).find("no update") != 0
-        || PickWhyText(0, 9, 2, 0, 0, 0) != "role single" || PickWhyText(0, 9, 0, 1, 4, 0) != "writes blocked, not a player" || PickWhyText(0, 9, 0, 0, 0, 0) != "no refusal counted")
+    if (PickWhyText(1, 0, 0, 0, 0, 0, 0, 0) != "a character is held (unreadable)" || PickWhyText(0, 0, 3, 0, 0, 0, 0, 0).find("no update") != 0
+        || PickWhyText(0, 9, 2, 0, 0, 0, 0, 0) != "role single" || PickWhyText(0, 9, 0, 1, 4, 0, 0, 0) != "writes blocked, not a player" || PickWhyText(0, 9, 0, 0, 0, 0, 0, 0) != "no refusal counted"
+        || PickWhyText(0, 9, 0, 0, 0, 0, 2, 1) != "dead, a living one is awaited, destroyed")
         Fail("t1576: the pick's refusals in words");
     for (int g = kGateNoZoneManager; g <= kGateSendFailed; ++g) if (std::string(GateText(g)) == "none") Fail("t1576: every gate has its words");
     if (std::string(GateText(kGateNone)) != "none" || std::string(GateText(99)) != "none") Fail("t1576: no gate");
@@ -28848,9 +29116,9 @@ void t_t1260_screen_take()
         if (cs::TakeTail(&e[0], e.size(), &got) != 0) Fail("t1260 wire: an older game's request (no STK1) is read as having one");
     }
     {   /* the protocol number */
-        if (cs::kGameProtocolScreenTake != 217u || hovrec::kGameProtocol != 264u) Fail("t1260 protocol: the STK1 block is not of protocol 217 or the game-to-game protocol is not 264");
+        if (cs::kGameProtocolScreenTake != 217u || hovrec::kGameProtocol != 265u) Fail("t1260 protocol: the STK1 block is not of protocol 217 or the game-to-game protocol is not 265");
         const std::string se = T1260Flat("../coop-plugin/net/session.cpp");
-        if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos
+        if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos
             || se.find("typedef char ScreenTakeProtocolAgrees[(kProtocolVersion >= coopstake::kGameProtocolScreenTake) ? 1 : -1];") == std::string::npos)
             Fail("t1260 protocol: the session does not speak 242");
         const size_t ph = se.find("coophold::PutHoldTail(&b, ht);"), ps = se.find("    coopstake::PutTail(&b, r.screenTake);"), pa = se.find("coopbrec::PutAskTail(&b, at);");
@@ -30479,7 +30747,7 @@ void t_t1262_wiring()
     if (se.find("if (coop::EffectBurnHoldsLost(uid)) return;") == npos || se.find("if (coop::EffectBurnPending(uid)) return false;") == npos)
         Fail("t1262 wiring: the lost-copy book does not hold a burned body back");
     if (ef.find("if (m.kind == cooffect::kKindBurn)") == npos || ef.find("BurnTick(now);") == npos) Fail("t1262 wiring: BURN is not dispatched or not ticked");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == npos || hovrec::kGameProtocol != 264u) Fail("t1262 wiring: the game-to-game protocol is not 264");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == npos || hovrec::kGameProtocol != 265u) Fail("t1262 wiring: the game-to-game protocol is not 265");
 }
 
 /* T-1262 review folds 1-4, 6, 8: ONE ROW'S STEP (cooffect::BurnRowStep / BurnRowAfter) by behaviour - a failed send is sent again,
@@ -31625,7 +31893,7 @@ void t_t1131_caught_kind3()
     const std::string se = T313ReadFile("../coop-plugin/net/session.cpp");
     if (se.find("if (kind == coopcrime::kCrimeKindCaught) { coop::ApplyRemoteCaught(uid, s, caught, m.peer); return; }") == std::string::npos
         || se.find("if (SideSendToOwnerOf(MSG_CRIME, c.watcherUid, &b[0], b.size(), &to, &why)) return 1;") == std::string::npos
-        || se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
+        || se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos)
         Fail("t1131 kind3 wiring: the session does not take kind 3, does not send it to the watcher's owner, or does not speak 224");
     if (cr.find("if (ra == 0 || (ra != g_caughtEv8At && ra != g_caughtEv2FAt)) return orig_caughtAlert(dlg, who, ev, flag);") == std::string::npos
         || cr.find("if ((int)ev == coopcrime::kCaughtEvCaught) { g_caughtPend = p; return 0; }") == std::string::npos
@@ -34602,7 +34870,7 @@ void t_t1318_whole_wiring()
 {
     const std::string ho = T313ReadFile("../coop-plugin/handoff.cpp"), ss = T313ReadFile("../coop-plugin/net/session.cpp"), hr = T313ReadFile("../common/handrec.h");
     if (ho.empty() || ss.empty() || hr.empty()) { Fail("t1318 D3: a source file is not readable"); return; }
-    if (ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos) Fail("t1318 D3: the game-to-game protocol is not 264");
+    if (ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos) Fail("t1318 D3: the game-to-game protocol is not 265");
     /* the sender: every RELEASE offer carries the world bit; the not-offered rule runs before the 64-row split and settles asleep whole */
     if (ho.find("msg.flags = cooplo::kRelFlagPutAway | cooplo::kRelFlagWorldWhole | (r.lentWhole != 0 ? cooplo::kRelFlagLentWhole : 0u);") == std::string::npos) Fail("t1318 D3: a RELEASE offer without the world bit");
     {
@@ -42409,7 +42677,7 @@ void t_t1401_log_caps()
         Fail("t1401: build.cpp - each kind its cap, a failed hit always written, the report's flush");
     size_t hits = 0;
     for (size_t at = bc.find("BdLogHit("); at != std::string::npos; at = bc.find("BdLogHit(", at + 1)) ++hits;
-    if (hits != 30) Fail("t1401: build.cpp - the 29 hit lines go through BdLogHit (T-1396: 7 gate blow lines added)");
+    if (hits != 34) Fail("t1401: build.cpp - the 33 hit lines go through BdLogHit");
     const size_t hb = bc.find("\"[BUILD] hit on a player wall key=%.63s%s cut=%g blunt=%g%s LOST");
     if (hb == std::string::npos || bc.find("BdLogCapped(", hb) < bc.find("BdLogHit(line, key, 1, atk", hb)) Fail("t1401: build.cpp - a lost hit is written always");
     std::string ic = T313ReadFile("../coop-plugin/items.cpp");
@@ -42899,7 +43167,7 @@ void t_t1393_ping_wire()
     if (cooplive::kInnerSpotPing != 207u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerSpotPing) || cooplive::LiveInnerAccepted(cooplive::kInnerSpotPing)
         || cooplive::kInnerChat != 205u || cooplive::kInnerMapDots != 206u)
         Fail("t1393: SPOT_PING is not the road-local inner type 207");
-    if (hovrec::kGameProtocol != 264u) Fail("t1393: the game-to-game protocol is not 264 (T-1393 took 233, main's T-1021 234, T-1408 235, the merge with T-1429 s10 236)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1393: the game-to-game protocol is not 265 (T-1393 took 233, main's T-1021 234, T-1408 235, the merge with T-1429 s10 236)");
     if (std::string(kDefaultKey) != "G" || std::string(kActionName) != "sw_ping") Fail("t1393: the ping key's default is not G on the action sw_ping");
 }
 void t_t1437_ping_cfg()
@@ -44723,7 +44991,7 @@ void t_t1401c_thread_wire()
     if (cooplive::kInnerLogThread != 209u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogThread) || cooplive::LiveInnerAccepted(cooplive::kInnerLogThread)
         || cooplive::kInnerLogThread == cooplive::kInnerLogReply || cooplive::kInnerLogThread == cooplive::kInnerSpotPing || cooplive::kInnerLogThread == cooplive::kInnerMapDots)
         Fail("t1401c: LOG_THREAD is not inner type 209, the store layer's own");
-    if (hovrec::kGameProtocol != 264u) Fail("t1401c: the game-to-game protocol is not 264 (T-1401 step 2c; 234 / 235 are held by effort/t1408a)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1401c: the game-to-game protocol is not 265 (T-1401 step 2c; 234 / 235 are held by effort/t1408a)");
     /* who the reporter tells: every game heard from except one that only said 'not loaded here' */
     if (!ThreadGoesTo(kReplySending, false) || !ThreadGoesTo(kReplyQueued, false) || !ThreadGoesTo(kReplyAnsweredYou, false) || !ThreadGoesTo(kReplyLogUnreadable, false))
         Fail("t1401c: a game that answered is not told the thread");
@@ -45264,8 +45532,8 @@ void t_t1429_s10_wiring()
         if (body.find("SavePod") != std::string::npos || body.find("Send") != std::string::npos || body.find("RecordSettingsPut") != std::string::npos || body.find("g_recSetLast") != std::string::npos)
             Fail("t1429 s10 wiring: the squadset lever must only read");
     }
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos)
-        Fail("t1429 s10 wiring: the game-to-game protocol is not 264");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos)
+        Fail("t1429 s10 wiring: the game-to-game protocol is not 265");
 }
 /* T-1429 copy settings (F1457 design A): A COPY'S SETTINGS FROM ITS RECORD - which fields a fill sets (only those the record carries; the
    type never - the announce's; a base town this game's data does not hold left as it is; "" set as none; the restock only for a trader;
@@ -45485,7 +45753,7 @@ void t_t1429_s4_door_state()
         0 };
     for (int i = 0; need[i] != 0; ++i)
         if (d.find(need[i]) == std::string::npos) Fail(std::string("t1429 s4 wiring: doors.cpp lacks: ") + need[i]);
-    if (hovrec::kGameProtocol != 264u) Fail("t1429 s4: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1429 s4: the game-to-game protocol is not 265");
 }
 /* T-1429 s3 (owner 1777 / 1788; F1491): a building's CONSTRUCTION PAUSE on its piece record - LIVE flag bits 9 / 10 (no bytes), refused by an
    older peer; written by the record's writer at the engine's toggle 0x5464B0 and finish 0x5618B0 (two new address rows, hooked), carried by
@@ -46342,7 +46610,7 @@ void t_t1429_s3_pause()
 {
     namespace pr = piecerec;
     if (pr::kPrLiveFlagPauseKnown != 512u || pr::kPrLiveFlagPaused != 1024u || pr::kPrLiveFlagsAll != 4095u || pr::kPrLiveFlagsBeforePause != 511u
-        || (pr::kPrLiveFlagsBeforePause & (pr::kPrLiveFlagPauseKnown | pr::kPrLiveFlagPaused)) != 0u || pr::kProtocol != 227u || hovrec::kGameProtocol != 264u)
+        || (pr::kPrLiveFlagsBeforePause & (pr::kPrLiveFlagPauseKnown | pr::kPrLiveFlagPaused)) != 0u || pr::kProtocol != 227u || hovrec::kGameProtocol != 265u)
         Fail("t1429 s3: the pause is bits 9 / 10 of world-server protocol 216 (game-to-game 254), outside an older peer's bits");
     /* round trips: a pause-only part, paused and not; a power part with the pause; not known stays not known */
     for (int v = 0; v <= 1; ++v)
@@ -48779,7 +49047,7 @@ void t_t1463_char_check()
     cooppar::ParityReq bad5 = r; bad5.kind = 5;
     std::vector<char> w5;
     if (cooppar::EncodeParityReq(&w5, bad5) || !w5.empty()) Fail("t1463 wire: an unknown kind 5 encodes");
-    if (hovrec::kGameProtocol != 264u) Fail("t1463 wire: the game-to-game protocol is not 264 (T-1463 took 247, T-1467 248)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1463 wire: the game-to-game protocol is not 265 (T-1463 took 247, T-1467 248)");
 }
 void t_t1463_wiring()
 {
@@ -51409,7 +51677,7 @@ void t_t1467_carryhand()
     if (coopsquad::kXferReasonCarry != 3 || std::string(coopsquad::XferReasonName(coopsquad::kXferReasonCarry)) != "carry") Fail("t1467 wire: the carry reason is not 3 'carry'");
     unsigned int r = 0; int wb = -1;
     if (!cooplo::XferReasonSplit(cooplo::XferReasonWord(coopsquad::kXferReasonCarry, 0), &r, &wb) || r != 3u || wb != 0) Fail("t1467 wire: the carry reason does not survive the reason word");
-    if (hovrec::kGameProtocol != 264u) Fail("t1467 wire: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1467 wire: the game-to-game protocol is not 265");
 }
 void t_t1467_wiring()
 {
@@ -51728,7 +51996,7 @@ void t_t1482_plan_wire()
     if (cooplo::ReleaseFixedLen(&rb[0], rb.size()) != fixed || !cooplo::ReleaseDecode(&rb[0], fixed, &rd) || rd.rows.size() != 2
         || !DecodeTail(&rb[0] + fixed, rb.size() - fixed, 2, &out)) Fail("t1482 wire: a RELEASE reads as its rows then one plan per row");
     if (cooplo::ReleaseFixedLen(&rb[0], fixed - 1) != 0 || cooplo::ReleaseFixedLen(&rb[0], 15) != 0) Fail("t1482 wire: a RELEASE shorter than its rows has no fixed part");
-    if (hovrec::kGameProtocol != 264u) Fail("t1482 wire: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("t1482 wire: the game-to-game protocol is not 265");
 }
 /* T-1482: the wiring - read at the hand-over and on the stream, kept before the row goes, put back at the safe point after setupAI */
 void t_t1482_wiring()
@@ -51802,7 +52070,7 @@ void t_t1482_wiring()
         || ss.find("coop::AiPlanArrived(mem[i].uid, plans[i], 2);") == std::string::npos
         || ss.find("coop::AiPlanArrived(r.rows[i].uid, plans[i], 2);") == std::string::npos
         || ss.find("aiplan::Encode(&b, plan != 0 ? *plan : none);") == std::string::npos) Fail("t1482 wiring: INTENT, XFER and RELEASE carry the plan both ways");
-    if (ss.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || ss.find("if (ver != kProtocolVersion)") == std::string::npos) Fail("t1482 wiring: protocol 253, an older game refused at HELLO / WELCOME");
+    if (ss.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || ss.find("if (ver != kProtocolVersion)") == std::string::npos) Fail("t1482 wiring: protocol 253, an older game refused at HELLO / WELCOME");
 }
 
 
@@ -52539,7 +52807,7 @@ void t_t1481_camview_rule()
     if (cooplive::kInnerCamView != 210u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerCamView) || cooplive::LiveInnerAccepted(cooplive::kInnerCamView)
         || cooplive::kInnerCamView == cooplive::kInnerLogThread || cooplive::kInnerCamView == cooplive::kInnerSpotPing)
         Fail("t1481 cam: CAM_VIEW is not the road-local inner type 210");
-    if (hovrec::kGameProtocol != 264u) Fail("t1481 cam: the game-to-game protocol is not 264 (T-1481's CAM_VIEW came at 250, T-578 251)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1481 cam: the game-to-game protocol is not 265 (T-1481's CAM_VIEW came at 250, T-578 251)");
 }
 
 /* T-1481: the wiring - the existing keep-updated hook asks the cameras after the engine and before the carry keep, the hook's half
@@ -55257,8 +55525,8 @@ void t_t578_walkend_goal()
 void t_t578_walkend_wiring()
 {
     const std::string se = T313ReadFile("../coop-plugin/net/session.cpp"), rp = T313ReadFile("../coop-plugin/replicate.cpp"), hr = T313ReadFile("../common/handrec.h");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || se.find(" 253 (T-578, owner 1966 b") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos)
-        Fail("t578 walkend wiring: the game-to-game protocol is not 264");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || se.find(" 253 (T-578, owner 1966 b") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos)
+        Fail("t578 walkend wiring: the game-to-game protocol is not 265");
     if (se.find("ok = aiplan::DecodeWalkEnd(&m.payload[0], m.payload.size(), &at, &walk);") == std::string::npos
         || se.find("coop::ApplyRemoteWalkEnd(uid, type, v[0], v[2], haveWalk ? &walk : 0);") == std::string::npos
         || se.find("if (walk != 0) aiplan::EncodeWalkEnd(&b, *walk);") == std::string::npos)
@@ -55685,7 +55953,7 @@ void t_t1533d_return_wire()
         Fail("t1533d wire: the ledger id is not bit 62 + slot + request id");
     unsigned long long last = 0ULL;
     if (coopbrec::BoxChangeIdNext(&last, 1798000000000ULL) >= LedgerId(0, 0u)) Fail("t1533d wire: a clock-made change id reaches the return ids");
-    if (kGameProtocolReturn != 254u || hovrec::kGameProtocol != 264u) Fail("t1533d wire: the return kinds are not of game-to-game protocol 254");
+    if (kGameProtocolReturn != 254u || hovrec::kGameProtocol != 265u) Fail("t1533d wire: the return kinds are not of game-to-game protocol 254");
 }
 /* T-1533: every branch of the pure decisions - where A sends, when, the holder's decision, its answer from the placing, A on each
    answer, the NOT HOLDER re-read, which row takes the return, the taker's own end */
@@ -55818,13 +56086,13 @@ void t_f2629_groundland()
         Fail("f2629 re-check (d): a put-back is counted returned when it had no room or the item stayed on the cursor");
     if (coopground::SpillNoteHere(0) != 1 || coopground::SpillNoteHere(1) != 0) Fail("f2629 re-check (b): the building spill's drop is noted twice, or not at all");
     /* 5. the protocol number */
-    if (kGameProtocolGroundLand != 264u || hovrec::kGameProtocol != 264u) Fail("f2629 protocol: the ground LAND is not of game-to-game protocol 264");
+    if (kGameProtocolGroundLand != 264u || hovrec::kGameProtocol != 265u) Fail("f2629 protocol: the ground LAND is not of game-to-game protocol 264");
     /* SOURCE TEXT ONLY from here: the wiring the suite cannot link */
     const std::string se = T313ReadFile("../coop-plugin/net/session.cpp"), it = T313ReadFile("../coop-plugin/items.cpp");
     const size_t np = std::string::npos;
-    if (se.find("const unsigned int kProtocolVersion = 264;") == np
+    if (se.find("const unsigned int kProtocolVersion = 265;") == np
         || se.find("typedef char GroundLandProtocolAgrees[(kProtocolVersion >= coophold::kGameProtocolGroundLand && kProtocolVersion == hovrec::kGameProtocol) ? 1 : -1];") == np)
-        Fail("f2629 wiring: the session does not speak 264");
+        Fail("f2629 wiring: the session does not speak 265");
     {   /* the release: armed before the engine's release, landed after it */
         const size_t d = it.find("void detour_mouseReleaseNoWindow(void* mouse)\n{");
         const size_t a = it.find("    const int groundArmed = HdGroundReleaseArm();", d == np ? 0 : d);
@@ -55974,10 +56242,10 @@ void t_t1533f_commit()
     if (NotWriterGroundWait(1, 0, 2, 1, 0) != 1 || NotWriterGroundWait(1, 1, 2, 1, 0) != 0 || NotWriterGroundWait(1, 0, 2, 0, 0) != 0 || NotWriterGroundWait(0, 0, 2, 1, 0) != 0)
         Fail("t1533f Q1: the not-the-writer ground drop does not wait exactly while the asker holds the item in the world");
     /* 8. the protocol number */
-    if (kGameProtocolCommit != 255u || hovrec::kGameProtocol != 264u) Fail("t1533f protocol: the commit is not of game-to-game protocol 255");
+    if (kGameProtocolCommit != 255u || hovrec::kGameProtocol != 265u) Fail("t1533f protocol: the commit is not of game-to-game protocol 255");
     /* SOURCE TEXT ONLY from here: the wiring the suite cannot link */
     const std::string se = T313ReadFile("../coop-plugin/net/session.cpp"), it = T313ReadFile("../coop-plugin/items.cpp");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || se.find("typedef char CommitProtocolAgrees[(kProtocolVersion >= coophold::kGameProtocolCommit) ? 1 : -1];") == std::string::npos)
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || se.find("typedef char CommitProtocolAgrees[(kProtocolVersion >= coophold::kGameProtocolCommit) ? 1 : -1];") == std::string::npos)
         Fail("t1533f wiring: the session does not speak 255");
     if (se.find("b.push_back((char)(unsigned char)coophold::DirByteOf(r.dir, r.holdId));") == std::string::npos || se.find("if (coophold::HoldTailWritten(r.dir, r.holdId) != 0)") == std::string::npos)
         Fail("t1533f wiring: the send does not write the commit's dir flag and HLD1");
@@ -56556,7 +56824,7 @@ void t_t1533g_line()
         std::vector<char> z;
         PutRestTail(&z, 0u, 4);
         if (TakeRestTail(&z[0], z.size(), &rh, &ru) != 0) Fail("t1533g F2434: a rest block naming no hold is read");
-        if (kGameProtocolRest != 256u || hovrec::kGameProtocol != 264u) Fail("t1533g F2434: the game protocol is not 262");
+        if (kGameProtocolRest != 256u || hovrec::kGameProtocol != 265u) Fail("t1533g F2434: the game protocol is not 262");
         /* the writer's serve: x5 held, x1 asked; the asker keeps x4 -> kept; another count, or no rest left -> refused busy */
         if (PartServeRest(1, 4, 4) != kPrKeep || PartServeRest(1, 3, 4) != kPrMismatch || PartServeRest(1, 4, 0) != kPrMismatch || PartServeRest(0, 0, 4) != kPrNone)
             Fail("t1533g F2434: the part serve's rest decision is wrong");
@@ -56987,8 +57255,8 @@ void t_t1533g_line()
 void t_t1533d_return_wiring()
 {
     const std::string se = T313ReadFile("../coop-plugin/net/session.cpp"), it = T313ReadFile("../coop-plugin/items.cpp"), hr = T313ReadFile("../common/handrec.h");
-    if (se.find("262 (unreleased): TAKEN_REFUSED (message 90) answers a refused TAKEN with the refuser's gen and whether a body of the person is live there or is its player character, so the taker takes it above that gen, yields a player character, or the two-body check settles it; a game of 261 would never send it, so the pair SHIPS TOGETHER. 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER. 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come. 259 (T-1575 F2495)") == std::string::npos || se.find(" 258 (T-1557") == std::string::npos || se.find(" 254 (T-1533, owner 1986)") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos)
-        Fail("t1533d wiring: the game-to-game protocol is not 264");
+    if (se.find("262 (unreleased): TAKEN_REFUSED (message 90) answers a refused TAKEN with the refuser's gen and whether a body of the person is live there or is its player character, so the taker takes it above that gen, yields a player character, or the two-body check settles it; a game of 261 would never send it, so the pair SHIPS TOGETHER. 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER. 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come. 259 (T-1575 F2495)") == std::string::npos || se.find(" 258 (T-1557") == std::string::npos || se.find(" 254 (T-1533, owner 1986)") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos)
+        Fail("t1533d wiring: the game-to-game protocol is not 265");
     if (se.find("bool SendItemHandoverBody(const std::vector<char>& body, int toSlot)") == std::string::npos
         || se.find("    return ItemSendTo(MSG_ITEM_HANDOVER, toSlot, &body[0], body.size(), 0u, 0);") == std::string::npos)
         Fail("t1533d wiring: the RETURN body does not go on MSG_ITEM_HANDOVER by slot");
@@ -65132,7 +65400,7 @@ void t_t1586_taken()
         || uidkeep::HeldSpawnAct(uidkeep::kWordKeep) != uidkeep::kHeldSpawnDrop || uidkeep::HeldSpawnAct(uidkeep::kWordPlayerKept) != uidkeep::kHeldSpawnDrop)
         Fail("t1586 taken: the held TAKEN's act");
     /* the numbers */
-    if (cooplo::kMsgTaken != 89u || cooplive::kInnerTaken != 89u || cooplo::kGameProtocolTaken != 261u || hovrec::kGameProtocol != 264u)
+    if (cooplo::kMsgTaken != 89u || cooplive::kInnerTaken != 89u || cooplo::kGameProtocolTaken != 261u || hovrec::kGameProtocol != 265u)
         Fail("t1586 taken: TAKEN is not message 89 of game-to-game protocol 261");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerTaken) || !cooplive::LiveInnerWaitsForWorld(cooplive::kInnerTaken)) Fail("t1586 taken: a relayed TAKEN is refused, or dropped without a world");
     /* the shared release rule (uidkeep::ReleaseOnWord, asked by UidKeepReleaseApply for the SPAWN and the TAKEN alike) */
@@ -65802,7 +66070,7 @@ void t_t1586_taken_refused()
     if (cooplo::GenReadoptSeen(0u, 0u, 0u) != 1u || cooplo::GenReadoptSeen(9u, 3u, 5u) != 10u || cooplo::GenReadoptSeen(2u, 6u, 4u) != 7u || cooplo::GenReadoptSeen(2u, 4u, 6u) != 7u)
         Fail("t1586 refused: GenReadoptSeen is not GenReadopt over the higher record");
     /* the numbers */
-    if (cooplo::kMsgTakenRefused != 90u || cooplive::kInnerTakenRefused != 90u || cooplo::kGameProtocolTakenRefused != 262u || hovrec::kGameProtocol != 264u)
+    if (cooplo::kMsgTakenRefused != 90u || cooplive::kInnerTakenRefused != 90u || cooplo::kGameProtocolTakenRefused != 262u || hovrec::kGameProtocol != 265u)
         Fail("t1586 refused: TAKEN-REFUSED is not message 90 of game-to-game protocol 262");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerTakenRefused) || !cooplive::LiveInnerWaitsForWorld(cooplive::kInnerTakenRefused)) Fail("t1586 refused: a relayed TAKEN-REFUSED is refused, or dropped without a world");
 }
@@ -65846,7 +66114,7 @@ void t_t1586_taken_refused_wiring()
     T1586Pin(se, "session.cpp", "typedef char TakenRefusedProtocolAgrees[(kProtocolVersion >= cooplo::kGameProtocolTakenRefused && (unsigned int)MSG_TAKEN_REFUSED == cooplo::kMsgTakenRefused", 1);
     T1586Pin(le, "liveenvelope.h", "        || t == kInnerTakenRefused;", 2);
     T1586Pin(se, "session.cpp", "262 (unreleased): TAKEN_REFUSED (message 90)", 1);
-    T1586Pin(hr, "handrec.h", "const unsigned int kGameProtocol = 264;", 1);
+    T1586Pin(hr, "handrec.h", "const unsigned int kGameProtocol = 265;", 1);
     T1586Pin(se, "session.cpp", "if (ver != kProtocolVersion)", 2);
 }
 /* T-1586 review folds (640452300): the player character kept, the gap hold, the slot, the cap's erase, a live refusal whatever its gen */
@@ -70318,6 +70586,11 @@ const TestRow kTests[] =
     { "pausemenu_closed_up_in_multiplayer",                           t_pausemenu_closed_up_in_multiplayer },
     { "pausemenu_order_and_reopen_never_move_twice",                  t_pausemenu_order_and_reopen_never_move_twice },
     { "pausemenu_refuses_rows_out_of_order",                          t_pausemenu_refuses_rows_out_of_order },
+    { "pausemenu_open_step",                                          t_pausemenu_open_step },
+    { "pausemenu_single_player_untouched",                            t_pausemenu_single_player_untouched },
+    { "pausemenu_worlds_in_one_launch",                               t_pausemenu_worlds_in_one_launch },
+    { "pausemenu_put_back_leaves_moved_rows",                         t_pausemenu_put_back_leaves_moved_rows },
+    { "pausemenu_single_player_wiring",                               t_pausemenu_single_player_wiring },
     { "pausemenu_hosting_row",                                        t_pausemenu_hosting_row },
     { "pausemenu_multiplayer_row",                                    t_pausemenu_multiplayer_row },
     { "tagcfg_read_write",                                            t_tagcfg_read_write },
@@ -70672,6 +70945,9 @@ const TestRow kTests[] =
     , { "t1429_restock_keeps_fresh", t_t1429_restock_keeps_fresh }   /* a squad the game restocks keeps its fresh men: no record swap inside its own fill, the saved men on its gone list; the probes gone */
     , { "t1659_first_wake_decide", t_t1659_first_wake_decide }   /* a squad this save never activated gets the record's people as saved */
     , { "t1659_first_wake_wiring", t_t1659_first_wake_wiring }   /* and its wiring in store.cpp */
+    , { "t1669_watchpick_decide", t_t1669_watchpick_decide }   /* the watched character: a living one before a dead one, never one being destroyed; the held one let go once he is gone */
+    , { "t1669_watchpick_wiring", t_t1669_watchpick_wiring }   /* its wiring in the destroy hook, the pick and the zone tick */
+    , { "t1669_dead_squad_ends", t_t1669_dead_squad_ends }   /* the emptied dead-body squad's destroy ends its record: the mark reaches the decision */
     , { "t1660_id_taken_again", t_t1660_id_taken_again }   /* a copy squad refused its id takes it once the holder is removed */
     , { "t1552_f2451_build_decide", t_t1552_f2451_build_decide }   /* a build from a squad's record never makes a second body (recordbuild.h) */
     , { "t1552_f2452_delete_line", t_t1552_f2452_delete_line }   /* the squad-delete caller / state line (F2452) */
@@ -70899,6 +71175,8 @@ const TestRow kTests[] =
     , { "t772c_holder_cancel", t_t772c_holder_cancel }   /* a home shop trade's cancel at the area's holder: each answer's ending, settle-only, the marker, the rebase's money, the wire */
     , { "t772c_durable_undo", t_t772c_durable_undo }   /* the undone mark waits for the counters' stored records; a lost change applied again once; a counter that never records ends the cancel */
     , { "t772c_goods_undo", t_t772c_goods_undo }   /* an owed undo's goods in box records: the undo list, an older save, the mark's money, a gone claimer re-claimed, the owed cap */
+    , { "t1475_home_money", t_t1475_home_money }   /* a recorded squad that is no trader: its runner writes its money, the holder of its home's area records it, an owed record goes again */
+    , { "t1475_held_money", t_t1475_held_money }   /* a shop squad made again takes the record's money, a trade reaching it first is one change on top; other writers counted */
     , { "t772_shop_money", t_t772_shop_money }   /* trades through the record: a resend once, two askers kept, the runner's pot with requests in flight, no record = today */
     , { "t772_shop_after_run", t_t772_shop_after_run }   /* a refill writes once per building refill; money with a change count; the repair once per refill */
     , { "t1018_keeper_unknown_money", t_t1018_keeper_unknown_money }   /* T-1018: a keeper's unknown money over that stock */
@@ -71711,6 +71989,8 @@ const TestRow kTests[] =
     , { "t1429_copyset_fill", t_t1429_copyset_fill }   /* T-1429 copy settings: which fields a copy's fill sets (type kept, trader-only restock, unknown town left, the stale rule), the dedupe */
     , { "t1429_copyset_wiring", t_t1429_copyset_wiring }   /* T-1429 copy settings: the fill at the making and the arrival, owed at the take-over and run at the tick / write; the lever's summary in the log */
     , { "t1429_s10_wiring", t_t1429_s10_wiring }   /* T-1429 s10: the three writes, the build's line, the read-only lever, protocol 235 */
+    , { "t1593_dooronstop", t_t1593_dooronstop }   /* TEST-ONLY dooronstop: doors changed when the world server falls silent */
+    , { "t1593_door_lost_write", t_t1593_door_lost_write }   /* T-1593: a door write unanswered when its link went - sent again by the holder, given up to another game's record, a confirmed or later change untouched */
     , { "t1429_s4_door_state", t_t1429_s4_door_state }   /* T-1429 s4: an ordinary door's open / shut in its world-server record - the settled rule, the write, the lay, a player's door, protocol 237 */
     , { "t1391b_base_roads", t_t1391b_base_roads }   /* T-1391 (owner 1821): the content base on the load, adopt and start-up copy roads - T2619 / T2654 replayed */
     , { "t1391b_base_wiring", t_t1391b_base_wiring }   /* T-1391: the main-thread load, the adopt, the start-up copy, the clear order, the BASE line */
@@ -71949,6 +72229,13 @@ const TestRow kTests[] =
     , { "t1495_house_loose_body", t_t1495_house_loose_body }   /* T-1495: a loose body never takes a house out of a record */
     , { "t1495_house_place", t_t1495_house_place }   /* T-1495: the place in a turned house, there and back */
     , { "t1495_house_wiring", t_t1495_house_wiring }   /* T-1495: the scan, the restore, the record, the copy */
+    , { "joinedclean_mark", t_joinedclean_mark }   /* the play mark's file, what is on its way, what the next session carries on */
+    , { "joinedclean_names", t_joinedclean_names }   /* the copies' folder names, the file kinds, the files beside a copy */
+    , { "joinedclean_verdict", t_joinedclean_verdict }   /* age, future, no mark, unsent, open, run here, unknown file, link */
+    , { "joinedclean_half_states", t_joinedclean_half_states }   /* the empty table, what a join reads, which of two folders it picks; the order in store.cpp */
+    , { "joinedclean_seen", t_joinedclean_seen }   /* the first-seen mark, and that it never stands in for a play mark */
+    , { "joinedclean_disk", t_joinedclean_disk }   /* the file steps on a real folder of its own: rename, empty table, stop halfway, the rest */
+    , { "joinedclean_call", t_joinedclean_call }   /* the title screen's pump calls the clean-up */
     , { "t1619_open_select_wiring", t_t1619_open_select_wiring }   /* T-1619: cursortest open <boxKey> select - the left click's window call, the refusal, the flag 9 read */
     , { "t965_sale_record", t_t965_sale_record }   /* T-965: the sale total in a box record - written, carried, judged by the world server */
     , { "t965_sale_book", t_t965_sale_book }   /* T-965: the total booked once into money.txt, the owner's inbox and one line */
@@ -71975,6 +72262,19 @@ const TestRow kTests[] =
     , { "t1632_way_out_changes", t_t1632_way_out_changes }   /* a map that becomes another at each question in turn, one that never rests, the three reads of a map at rest in order */
     , { "t1632_unstuck_lines", t_t1632_unstuck_lines }   /* /unstuck: the approved lines word for word, which wins when two fit, what a finished search says, the last look before the move */
     , { "t1632_waytest_wiring", t_t1632_waytest_wiring }   /* TEST-ONLY waytest: dispatched in the test build only; the search stepped every frame; go moves after the block, only when ready; the four map calls' rows in both tables and bound */
+    , { "t1628_owed_ends_by_the_owners_answer", t_t1628_owed_ends_by_the_owners_answer }   /* hits owed to an absent wall owner: summed from the writer's own copy, never from the owner's reported health; ended by its answer; a carried or repaired part not taken again */
+    , { "t1628_refused_at_the_return", t_t1628_refused_at_the_return }   /* a hit on the owner's wall runs during its hand-back; a refused result stays owed and is asked again */
+    , { "t1628_answer_lost", t_t1628_answer_lost }   /* a resend is answered, not applied; a hit joined after a lost answer counts once */
+    , { "t1628_wall_ends_while_owed", t_t1628_wall_ends_while_owed }   /* the attack brings the wall down; a wall gone, built again or unfinished ends the debt */
+    , { "t1628_two_writers_in_turn", t_t1628_two_writers_in_turn }   /* two writers' debts add up in any order over any loaded area copy; joined walls owe as one */
+    , { "t1628_wiring", t_t1628_wiring }   /* build.cpp asks the tested decisions; no STATE settles a debt */
+    , { "t1628_ruined_section_stays_down", t_t1628_ruined_section_stays_down }   /* a hit on a joined section leaves its ruined neighbour's record alone */
+    , { "t1628_record_carries_the_hits", t_t1628_record_carries_the_hits }   /* the writer quit first: the lower record is taken; an owed hit after it is gated; no older, own or 0.00 record is taken */
+    , { "t1628_not_found_or_gone", t_t1628_not_found_or_gone }   /* an ask not found yet waits; a debt on a wall its owner does not have ends */
+    , { "t1628_repair_reaches_the_lead_copy", t_t1628_repair_reaches_the_lead_copy }   /* hits, the owner's whole or partial repair, a second absence with one hit: only that hit remains */
+    , { "t1628_kept_hit_writer_left", t_t1628_kept_hit_writer_left }   /* a kept hit whose writer's game left is parked again */
+    , { "t1628_kept_hit_repaired", t_t1628_kept_hit_repaired }   /* a kept hit ends when its wall was repaired meanwhile */
+    , { "t1628_kept_hit_placed_anew", t_t1628_kept_hit_placed_anew }   /* a kept hit ends when its wall was placed anew */
 };
 
 }   /* namespace suite */

@@ -9569,7 +9569,7 @@ void t_t478_buy()
             Fail("T-478 buy: a REQ with join type 42 / 48 must round-trip");
     }
     /* the protocol */
-    if (hovrec::kGameProtocol != 264u) Fail("T-478 buy: the game-to-game protocol is not 264");
+    if (hovrec::kGameProtocol != 265u) Fail("T-478 buy: the game-to-game protocol is not 265");
     /* the address rows (1.0.68 from tools/gen_table_1068.py, forward and --reverse 'same'; signatures regenerated and proven) */
     {
         std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt");

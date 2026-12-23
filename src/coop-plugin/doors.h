@@ -137,6 +137,7 @@ void DoorsForgetOwner(void* building);
 // MAIN THREAD, TEST-ONLY (T-160): `doortest open|close|lock|npclock|show <nearest|last|key>` / `doortest show held` - see doors.cpp.
 std::string DoorTestCommand(const std::string& arg);
 #ifdef SW_DEV_BUILD
+std::string DoorOnStopCommand(const std::string& arg);   /* TEST-ONLY `dooronstop` (DEV): doors changed when the world server falls silent - see doors.cpp */
 void DoorTestGoneNoteHit(void* attacker);   /* `doortest gone arm` (DEV): a door hit, noted from the hit hook (any thread) while armed */
 #endif
 unsigned long long DoorsOpenDoorRva();   /* P18 fold 1: DoorStuff::openDoor (1.0.65 0x297000), 0 = no address row */

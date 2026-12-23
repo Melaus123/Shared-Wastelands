@@ -650,6 +650,7 @@ long long g_nudges = 0, g_keptUntaken = 0, g_xferInOutsideRing = 0;
 long long g_tick = 0, g_squadsSeen = 0, g_xferOut = 0, g_xferResent = 0, g_xferAbandoned = 0, g_ackIn = 0, g_released = 0;
 long long g_xferIn = 0, g_taken = 0, g_takeCarriedNotIssued = 0, g_takeOrdersDropped = 0, g_takeOrdersDropUnread = 0, g_ackOut = 0, g_xferInUnknownUid = 0, g_teleports = 0;
 std::set<void*> g_moneyKnown;   /* T-799 D1: the squad pots (Ownerships) whose money is known on this game - see coopsquad::MoneyKnownAfter */
+std::set<void*> g_moneyFromSave;   /* those of them whose money only a save told - see coopsquad::MoneyFromSaveAfter */
 long long g_moneyKnownMarks = 0, g_catsWithheldNow = 0;
 long long g_moneyEv[coopsquad::kMoneyEvKinds] = { 0, 0, 0, 0, 0, 0, 0, 0 }, g_moneyKnownCleared = 0;   /* T-799 D1: marks asked, by event kind; marks cleared */
 long long g_recMoneyCarried = 0, g_recMoneyNotCarried = 0;                     /* T-799 D2: records written with / without the money */
@@ -669,11 +670,16 @@ void KeeperMoneyKnownMark(void* own, int ev)
     if (own == 0) return;
     if (ev > 0 && ev < coopsquad::kMoneyEvKinds) ++g_moneyEv[ev];
     const int was = (g_moneyKnown.find(own) != g_moneyKnown.end()) ? 1 : 0;
+    if (coopsquad::MoneyFromSaveAfter((g_moneyFromSave.find(own) != g_moneyFromSave.end()) ? 1 : 0, was, ev) != 0) g_moneyFromSave.insert(own);
+    else g_moneyFromSave.erase(own);
     if (coopsquad::MoneyKnownAfter(was, ev) != 0) { if (g_moneyKnown.insert(own).second) ++g_moneyKnownMarks; }
     else if (was != 0) { g_moneyKnown.erase(own); ++g_moneyKnownCleared; }   /* a record without the money, or a freed pot */
 }
 int KeeperMoneyKnown(void* own) { return (own != 0 && g_moneyKnown.find(own) != g_moneyKnown.end()) ? 1 : 0; }
-void KeeperMoneyKnownClear() { g_moneyKnown.clear(); g_catsWithheldNow = 0; g_holderRestock.clear(); g_hrResends.clear(); g_hrSentLogged.clear(); g_hrAppliedLogged.clear(); }
+int KeeperMoneyFromSave(void* own) { return (own != 0 && g_moneyFromSave.find(own) != g_moneyFromSave.end()) ? 1 : 0; }
+void KeeperMoneyKnownClear() { g_moneyKnown.clear(); g_moneyFromSave.clear(); g_catsWithheldNow = 0; g_holderRestock.clear(); g_hrResends.clear(); g_hrSentLogged.clear(); g_hrAppliedLogged.clear(); }
+/* 1 = a refill the holder of the home's area sent for the squad led by `leader` has arrived and is not in its pot yet */
+int KeeperRestockDue(unsigned int leader) { return (g_holderRestock.find(leader) != g_holderRestock.end()) ? 1 : 0; }
 /* items.cpp: a keeper whose pot is not its squad's embedded pot (the mark store.cpp sets at a load would name another object) */
 void KeeperPotMismatchNote() { ++g_keeperPotMismatch; }
 /* store.cpp: the list beside a save - 0 written, 1 not written, 2 read at a load, 3 present but not a list (read as empty) */

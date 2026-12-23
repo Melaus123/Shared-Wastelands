@@ -1,14 +1,15 @@
 /* src/common/pausemenu.h - T-514 (owner 448): WHERE THE PAUSE MENU'S ROWS GO.
  *
  * Kenshi's pause menu (data/gui/layout/Kenshi_MainMenuPopupPanel.layout) is a panel holding NEW GAME, SAVE GAME, LOAD GAME,
- * OPTIONS and EXIT GAME at one row pitch, then a gap, then RESUME. The mod may add REPORT A BUG (owner 378 d): its own row set
+ * OPTIONS and EXIT GAME at one row pitch, then a gap, then RESUME. In single player the mod leaves the menu alone (OpenStep). In
+ * a multiplayer world, and in a game in which the mod switched itself off, it adds REPORT A BUG (owner 378 d): its own row set
  * apart by that same gap below EXIT GAME, RESUME one more pitch-plus-gap further down. In a multiplayer world NEW GAME, SAVE
- * GAME and LOAD GAME are hidden and the rows below them close up to where NEW GAME stands; outside one every row is where
- * Kenshi put it. The game that hosts a multiplayer world also gets HOSTING (owner 454): the top row, every row below it one
+ * GAME and LOAD GAME are hidden and the rows below them close up to where NEW GAME stands; in a switched-off game every other row
+ * is where Kenshi put it. The game that hosts a multiplayer world also gets HOSTING (owner 454): the top row, every row below it one
  * pitch further down, the panel one pitch taller. In a multiplayer world (host and joiner alike) MULTIPLAYER (owner 1245) stands
  * directly below OPTIONS: EXIT GAME and every row below it one pitch further down, the panel one pitch taller.
  *
- * Every answer is computed from Kenshi's own positions (recorded once, before anything was moved) and the panel's CURRENT
+ * Every placement is computed from Kenshi's own positions (recorded before the mod's first change to the menu) and the panel's CURRENT
  * centre, never from where a row stands now - so the answer is the same whichever caller asks first, and asking again on the
  * same menu moves nothing. Pure integer arithmetic, no MyGUI; swept by src/coop-test/test_main.cpp.
  *
@@ -24,6 +25,28 @@ const char* const kBugButtonName = "BugReportPauseButton";
 const char* const kHostingButtonName = "SWHostingPauseButton";
 /* MULTIPLAYER's button on the panel (ui.cpp makes and places it; its click opens the MULTIPLAYER window). */
 const char* const kMultiplayerButtonName = "SWMultiplayerPauseButton";
+
+/* What the mod does with the menu now. */
+enum
+{
+    kLeave = 0,              /* nothing: no widget looked up, added, moved, shown or hidden */
+    kPutBack = 1,            /* the mod's own changes are taken back, once */
+    kRecordAndArrange = 2,   /* the menu as it stands is recorded, then arranged */
+    kArrange = 3             /* arranged again from the positions already recorded */
+};
+/* `switchedOff` = the mod switched itself off in this game (its menu keeps REPORT A BUG, owner 1824); `mpWorld` = this game is in
+   a multiplayer world; `holdsOurs` = the menu still carries the mod's changes. Kenshi keeps one menu for the whole launch, so a
+   menu arranged in a multiplayer world is still arranged when a single-player world opens it. */
+inline int OpenStep(bool switchedOff, bool mpWorld, bool holdsOurs)
+{
+    if (switchedOff || mpWorld) return holdsOurs ? kArrange : kRecordAndArrange;
+    return holdsOurs ? kPutBack : kLeave;
+}
+inline bool StepArranges(int step) { return step == kRecordAndArrange || step == kArrange; }
+
+/* One coordinate at kPutBack: what stood there before the mod's first change, but only while it is still the one the mod set; a
+   coordinate anything else has set since stays. */
+inline int PutBackTo(int now, int ours, int before) { return now == ours ? before : now; }
 
 /* Kenshi's layout as the engine built it: each button's top inside the panel, and the panel's height. */
 struct KenshiRows

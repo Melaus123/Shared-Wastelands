@@ -23,6 +23,7 @@ void P072Install(unsigned long long imgBase);   /* PROBE P072: from InstallWorld
 std::string P072ReportToken();                  /* PROBE P072: counters for the [WORLDGEN] REPORT line */
 }
 #include "spawn.h"
+#include "ai_spike.h"     /* TargetDestroyAccepted: the watched character's watch ends with the accepted destroy */
 #include "worldsync.h"   // F322: WorldPtr   // P038 / F319: RetireOnDestroy
 #include "zones.h"        /* P4z: SectorOf / HeldByOtherTS - the decision-33 area question */
 #include "../common/removalreason.h"   /* M7a3: the engine's removal reason - an unload is never sent as a death */
@@ -531,6 +532,11 @@ bool detour_destroy(GameWorld* self, RootObject* obj, bool justUnloaded, const c
     const bool destroyed = orig_destroy(self, obj, justUnloaded, debugInfo);
     coop::BuildEngineDestroyDone((void*)obj, engRm, destroyed ? 1 : 0);
     if (destroyed && doomCaptured) coop::DoomNote(doom);
+    /* The watched character (ai_spike.cpp g_target) is let go here, by address, whether or not he has a uid: a body destroyed before he
+       was numbered never reaches ForgetTarget (NotifyDespawn runs only for an object the registry holds, and off the main thread a
+       uid 0 is dropped), and a watch left on freed memory stops every area report while no last known position exists. After DoomNote, so the pick refuses
+       this address already. Any thread; the line is WatchTick's. */
+    if (destroyed) coop::TargetDestroyAccepted(obj);
     return destroyed;
 }
 

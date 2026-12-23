@@ -9341,9 +9341,9 @@ void t_t578_seat_wiring()
     if (cl.find("int PoseOperateJobNow(::Character* c)") == std::string::npos) Fail("t578 wiring: clothing.cpp's operate-job test");
     if (rp.find("if (PoseSeatHoldsCopy(uid)) { PoseSeatNoteSnapGated(); return 8; }") == std::string::npos)
         Fail("t578 wiring: the combat-close snap skips a seated copy");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos
-        || hovrec::kGameProtocol != 264u)
-        Fail("t578 wiring: the game-to-game protocol is not 264");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos
+        || hovrec::kGameProtocol != 265u)
+        Fail("t578 wiring: the game-to-game protocol is not 265");
 }
 
 /* T-1494 (design C): body limits judged in game units - at m = 1 every limit is its written value; at m = 5 a 5x walk is a walk. */

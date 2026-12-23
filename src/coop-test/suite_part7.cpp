@@ -5428,6 +5428,217 @@ void t_t772_shop_money()
     if (ShopRevokeRoad(0, 1, 0) != 0 || ShopRevokeRoad(1, 1, 0) != 1 || ShopRevokeRoad(1, 0, 0) != 2 || ShopRevokeRoad(1, 1, 1) != 2)
         Fail("t772c: the cancel road");
 }
+/* Two games and the world server for one recorded squad that is no trader, stepped by the plugin's own rule (shoprec::HomeMoneyStep):
+   each game its pot, whether that money is known there, its copy of the record and whether that copy is owed; the runner's money goes
+   to the other game's pot by its announcement, a stored record to the other game's copy. */
+struct T1475Game { int pot, known, rec, owed; };
+struct T1475Town
+{
+    T1475Game g[2];
+    int server, runner, holder, link, writes;
+    T1475Town(int money, int runnerNow, int holderNow) : server(money), runner(runnerNow), holder(holderNow), link(1), writes(0)
+    { for (int i = 0; i < 2; ++i) { g[i].pot = money; g[i].known = 1; g[i].rec = money; g[i].owed = 0; } }
+    void Send(int i)
+    {
+        if (link == 0) { g[i].owed = 1; return; }
+        g[i].owed = 0; server = g[i].rec; g[1 - i].rec = g[i].rec; ++writes;
+    }
+    void Step(int i, int moneyDue)
+    {
+        const int s = shoprec::HomeMoneyStep(runner == i ? 1 : 0, moneyDue, g[i].known, holder == i ? 1 : 0, g[i].pot, g[i].rec, g[i].owed);
+        if (s == shoprec::kHomePotFromRecord) { g[i].pot = g[i].rec; g[i].known = 1; }
+        else if (s == shoprec::kHomeRecordFromPot) { g[i].rec = g[i].pot; Send(i); }
+        else if (s == shoprec::kHomeSendOwed) Send(i);
+    }
+    void Announce() { if (g[runner].known != 0) { g[1 - runner].pot = g[runner].pot; g[1 - runner].known = 1; } }
+    void Second() { Step(0, 0); Step(1, 0); Announce(); }
+    int All(int money) const { return (g[0].pot == money && g[1].pot == money && g[0].rec == money && g[1].rec == money && server == money) ? 1 : 0; }
+};
+/* The money of a recorded squad that is no trader is written by the game that runs it, wherever its home's area is held. */
+void t_t1475_home_money()
+{
+    using namespace shoprec;
+    /* game 0 holds the home's area, game 1 runs the squad: what it spends stays spent, what it earns stays, and the record follows */
+    {
+        T1475Town t(5000, 1, 0);
+        t.g[1].pot = 3800;
+        t.Step(1, 0);
+        if (t.g[1].pot != 3800) Fail("t1475h: the runner's spent money came back from the record");
+        t.Second(); t.Second();
+        if (t.All(3800) == 0) Fail("t1475h: the holder of the home's area did not take the runner's money into the record");
+        t.g[1].pot = 4500;
+        t.Second(); t.Second(); t.Second(); t.Second();
+        if (t.All(4500) == 0 || t.writes != 2) Fail("t1475h: earned money was lost, or written more than once");
+        /* a trader's rule on such a squad would put the old amount back: the case above tells the two apart */
+        if (ShopMoneyRoute(1, 0) != kMoneyFromRecord || ShopRunnerPot(5000, 0) != 5000) Fail("t1475h: the trader rule changed - look at this test again");
+    }
+    /* a write that did not go out is sent by the pass itself, with no further change of the money; the older record never comes back */
+    {
+        T1475Town t(5000, 0, 0);
+        t.link = 0; t.g[0].pot = 3800;
+        t.Second(); t.Second();
+        if (t.server != 5000 || t.g[0].owed != 1 || t.g[0].pot != 3800) Fail("t1475h: a write with no link was not kept as owed");
+        t.link = 1;
+        t.Second();
+        if (t.All(3800) == 0 || t.g[0].owed != 0) Fail("t1475h: an owed record waited for the next change of the money");
+        t.Second();
+        if (t.writes != 1) Fail("t1475h: a record that is not owed was sent again");
+    }
+    /* a write that was refused or overtaken: this game's copy is an older record again - the pot's money is written over it */
+    {
+        T1475Town t(3800, 0, 0);
+        t.g[0].rec = t.g[1].rec = t.server = 5000;
+        t.Second(); t.Second();
+        if (t.All(3800) == 0) Fail("t1475h: a refused write left the older money standing");
+    }
+    /* the squad and the area change hands while the record is older than the pot: the new runner waits for the announced money, then
+       keeps it, and the new holder writes it */
+    {
+        T1475Town t(5000, 0, 0);
+        t.g[0].pot = 4100; t.g[1].pot = 5000; t.runner = 1; t.holder = 1;
+        t.Step(1, 1);
+        if (t.g[1].pot != 5000 || t.writes != 0) Fail("t1475h: a new runner did not wait for the money announced to it");
+        t.g[1].pot = 4100;   /* the take-over's own write */
+        t.Second(); t.Second();
+        if (t.All(4100) == 0) Fail("t1475h: a take-over brought the older record's money back");
+    }
+    /* made again, its money not known: the record's money goes in once, also where another game holds the area; a copy waits */
+    {
+        T1475Town t(5000, 1, 0);
+        t.g[0].pot = t.g[1].pot = 0; t.g[0].known = t.g[1].known = 0;
+        t.Step(0, 0);
+        if (t.g[0].pot != 0 || t.server != 5000) Fail("t1475h: an unknown pot was written into the record");
+        t.Second(); t.Second();
+        if (t.All(5000) == 0 || t.writes != 0) Fail("t1475h: a squad made again did not get its money back");
+    }
+    /* the holder's refill to 6000 reaches a runner that does not know its money (200 in the pot, 5000 in its record): it is the money
+       once, whether the runner's pass comes between its arrival and its write or before its arrival; pay made in between (-50) stays */
+    for (int passFirst = 0; passFirst < 2; ++passFirst)
+    {
+        T1475Town t(5000, 1, 0);
+        t.g[1].pot = 200; t.g[1].known = 0;
+        if (passFirst != 0) t.Step(1, 0);
+        const long long d = coopsquad::HolderRestockDelta(6000, t.g[1].pot);
+        if (passFirst == 0) t.Step(1, 1);
+        t.g[1].pot -= 50;
+        int want = 0;
+        if (coopsquad::HolderRestockWant(t.g[1].pot, d, &want) == 0 || want != 5950) Fail("t1475h: a refill was added on top of the record's money");
+        t.g[1].pot = want; t.g[1].known = 1; t.g[0].pot = 6000; t.g[0].rec = 6000; t.Send(0);
+        t.Second(); t.Second();
+        if (t.All(5950) == 0) Fail("t1475h: a refill's money did not settle on both games and in the record");
+    }
+    if (HomeMoneyStep(0, 0, 1, 1, -5, 100, 0) != kHomeLeave || HomeMoneyStep(0, 0, 1, 1, kSrMoneyMax, 100, 0) != kHomeRecordFromPot) Fail("t1475h: a pot out of the record's range");
+    /* a save's money is as old as the save, until anything newer tells the pot's money */
+    {
+        using namespace coopsquad;
+        if (MoneyFromSaveAfter(0, 0, kMoneyEvEngineLoaded) != 1 || MoneyFromSaveAfter(1, 1, kMoneyEvNone) != 1 || MoneyFromSaveAfter(0, 1, kMoneyEvEngineLoaded) != 0)
+            Fail("t1475h: a save's money was not told apart");
+        if (MoneyFromSaveAfter(1, 1, kMoneyEvPeerWritten) != 0 || MoneyFromSaveAfter(1, 1, kMoneyEvRestockHere) != 0 || MoneyFromSaveAfter(1, 1, kMoneyEvRecordApplied) != 0
+            || MoneyFromSaveAfter(1, 1, kMoneyEvGone) != 0) Fail("t1475h: newer money was still taken for the save's");
+    }
+}
+/* The remembered money of a shop squad belongs to one living squad (shoprec::SquadMoney). A squad made again holds 0 until the record's
+   money is put in: with the entry of the squad before it still there - or freed, or a new squad at the freed one's address - the
+   holder's pass gives it the record's money and writes nothing, and a trade request that reaches it first is one change on top of the
+   record's money. An ordinary trade still travels as one change. Two squads of one template do not share an entry. The names this game
+   carries changes for (ShopRebase's held list) outlive the squad. A change no trade call made is answered once, a call seen in part
+   not at all. */
+void t_t1475_held_money()
+{
+    using namespace shoprec;
+    int sqA = 0, sqB = 0;
+    const std::string key("shop.1.2.#a|barman");
+    SquadMoneyMap m;
+    ShopRec r; r.generation = 7; { ShopSquad s; s.name = "barman"; s.money = 51745; r.squads.push_back(s); }
+    /* first sight: the record's money, nothing to write */
+    if (SquadMoneyOf(&m, key, &sqA) != 0 || SquadMoneyPassPot(0, 51745, 0) != 51745) Fail("t1475: a squad seen for the first time did not take the record's money");
+    SquadMoneySet(&m, key, &sqA, 51745);
+    /* an ordinary trade: +120 in the pot is written once */
+    {
+        const SquadMoney* h = SquadMoneyOf(&m, key, &sqA);
+        if (h == 0 || SquadMoneyPassPot(h, 51745, 51865) != 51865) Fail("t1475: an ordinary trade was not taken as a change");
+        ShopRec w = r;
+        if (ShopMoneyFromPot(&w, "barman", 51865) != 1 || w.squads[0].money != 51865 || w.generation != 8) Fail("t1475: an ordinary trade was not written");
+        SquadMoneySet(&m, key, &sqA, 51865);
+        if (ShopMoneyFromPot(&w, "barman", SquadMoneyPassPot(SquadMoneyOf(&m, key, &sqA), 51865, 51865)) != 0) Fail("t1475: a trade was written twice");
+        if (SquadMoneyTradePot(SquadMoneyOf(&m, key, &sqA), 51865, 51665, -200) != 51665) Fail("t1475: a trade request on a matched squad");
+        if (SquadMoneyTradePot(SquadMoneyOf(&m, key, &sqA), 51965, 51665, -200) != 51765) Fail("t1475: a trade request lost another writer's change");
+    }
+    r.squads[0].money = 51865;
+    /* made again, the old squad's entry still there: 0 in the new pot is no trade */
+    {
+        const SquadMoney* h = SquadMoneyOf(&m, key, &sqB);
+        ShopRec w = r;
+        const int pot = SquadMoneyPassPot(h, 51865, 0);
+        if (h != 0 || pot != 51865 || ShopMoneyFromPot(&w, "barman", pot) != 0 || w.generation != r.generation)
+            Fail("t1475: a squad made again was compared with the money of the squad before it");
+        /* a trade request that reaches it first: bought for 300 (the pot holds 300), sold for 200 (the pot could not go below 0) */
+        if (SquadMoneyTradePot(h, 51865, 300, 300) != 52165) Fail("t1475: a purchase reaching a new squad did not go on top of the record's money");
+        if (SquadMoneyTradePot(h, 51865, 0, -200) != 51665) Fail("t1475: a sale reaching a new squad did not come off the record's money");
+    }
+    /* freed, then another squad at the very same address */
+    {
+        if (SquadMoneyEnd(&m, &sqA) != 1 || SquadMoneyOf(&m, key, &sqA) != 0) Fail("t1475: a freed squad's money was still remembered");
+        if (SquadMoneyEnd(&m, &sqA) != 0 || SquadMoneyEnd(&m, 0) != 0 || SquadMoneyOf(&m, key, 0) != 0) Fail("t1475: an ended entry was ended or found again");
+        if (m.count(key) != 1) Fail("t1475: the name this game carries changes for went with the squad");
+        if (SquadMoneyPassPot(SquadMoneyOf(&m, key, &sqA), 51865, 0) != 51865) Fail("t1475: a squad at a freed squad's address was compared with its money");
+        SquadMoneySet(&m, key, &sqA, 51865);
+        if (SquadMoneyOf(&m, key, &sqA) == 0) Fail("t1475: a new squad was not remembered");
+    }
+    /* two living squads of one template: each has its own entry, in two shops and under one name */
+    {
+        const std::string other("shop.1.2.#b|barman");
+        SquadMoneySet(&m, other, &sqB, 900);
+        const SquadMoney* a = SquadMoneyOf(&m, key, &sqA); const SquadMoney* b = SquadMoneyOf(&m, other, &sqB);
+        if (a == 0 || b == 0 || a->pot != 51865 || b->pot != 900 || SquadMoneyOf(&m, key, &sqB) != 0) Fail("t1475: two squads of one template shared an entry");
+        SquadMoneyEnd(&m, &sqB);
+        if (SquadMoneyOf(&m, key, &sqA) == 0 || SquadMoneyOf(&m, other, &sqB) != 0) Fail("t1475: freeing one squad ended the other's entry");
+        /* both under one name: a trade of +100 on the first is written once, the second then follows the record and writes nothing */
+        SquadMoneySet(&m, key, &sqB, 51865);
+        ShopRec w = r;
+        const int first = SquadMoneyPassPot(SquadMoneyOf(&m, key, &sqA), w.squads[0].money, 51965);
+        if (first != 51965 || ShopMoneyFromPot(&w, "barman", first) != 1 || w.squads[0].money != 51965) Fail("t1475: a trade on one of two squads under a name was lost");
+        SquadMoneySet(&m, key, &sqA, first);
+        const int second = SquadMoneyPassPot(SquadMoneyOf(&m, key, &sqB), w.squads[0].money, 51865);
+        if (second != 51965 || ShopMoneyFromPot(&w, "barman", second) != 0) Fail("t1475: the second squad under a name undid the first's trade");
+        SquadMoneySet(&m, key, &sqB, second);
+        if (SquadMoneyEnd(&m, &sqB) != 1 || SquadMoneyOf(&m, key, &sqA) == 0) Fail("t1475: freeing the second squad under a name ended the first's entry");
+    }
+    /* a change no trade call made */
+    {
+        SquadMoney h; h.squad = &sqA; h.pot = h.seen = 1000;
+        int was = 0; long long by = 0;
+        if (SquadMoneyOther(&h, 1120, 120, &was, &by) != 0 || SquadMoneyOther(&h, 1120, 0, &was, &by) != 0) Fail("t1475: a trade was taken for another writer's change");
+        /* a call seen in part: its note first, its money at the next look */
+        if (SquadMoneyOther(&h, 1120, 50, &was, &by) != 0 || SquadMoneyOther(&h, 1170, 0, &was, &by) != 0 || SquadMoneyOther(&h, 1170, 0, &was, &by) != 0)
+            Fail("t1475: a trade call seen in part was taken for another writer's change");
+        if (SquadMoneyOther(&h, 870, 0, &was, &by) != 0 || SquadMoneyOther(&h, 870, 0, &was, &by) != 1 || was != 1170 || by != -300)
+            Fail("t1475: a change no trade call made was not answered with its old money");
+        if (SquadMoneyOther(&h, 870, 0, &was, &by) != 0) Fail("t1475: one change was answered twice");
+    }
+    /* a recorded squad that is no trader (a noble's house, a barracks, citizens) gets the money part of the pass, on every game */
+    if (ShopPassOf(1, 0) != kPassWhole || ShopPassOf(0, 1) != kPassMoney || ShopPassOf(0, 0) != kPassNone) Fail("t1475: which squads the shop pass covers");
+    {
+        const std::string it = T23NoCr(T313ReadFile("../coop-plugin/items.cpp"));
+        const size_t np = std::string::npos;
+        const size_t t = it.find("static void ItTraderHomeTick()\n{");
+        const size_t p = (t == np) ? np : it.find("shoprec::ShopPassOf(homeOk == 1 ? 1 : 0, ItThWhyOf(sv.ap) == kThWhyTraderOff ? 1 : 0);", t);
+        const size_t q = (p == np) ? np : it.find("if (pass == shoprec::kPassMoney) ShopMoneyTick(sv.ap, (void*)sv.leader);", p);
+        const size_t e = (t == np) ? np : it.find("\n}\n", t);
+        if (q == np || e == np || q > e) Fail("t1475: the once-a-second pass leaves out recorded squads that are no traders");
+        const size_t m = it.find("void ShopMoneyTick(void* ap, void* leader)\n{");
+        const size_t me = (m == np) ? np : it.find("\n}\n", m);
+        if (me == np || it.substr(m, me - m).find("shoprec::HomeMoneyStep(runs, ") == np || it.substr(m, me - m).find("ShopMoneyPass(") != np) Fail("t1475: a non-trader's money pass does not run its own money rule");
+        if (me != np && (it.substr(m, me - m).find("SquadCatsAdoptDue(ap, lu) != 0 || KeeperRestockDue(lu) != 0") == np || it.substr(m, me - m).find("ShopCtxRead(ap, &c, 1)") == np))
+            Fail("t1475: a non-trader's money pass does not wait for a refill on its way, or holds the squad's name against its refill");
+        const size_t a = it.find("int ShopApRecorded(void* ap)\n{");
+        const size_t ae = (a == np) ? np : it.find("\n}\n", a);
+        if (ae == np || it.substr(a, ae - a).find("ShopRunnerKeepsMoney(platoon) != 0) return 0;") == np) Fail("t1475: a non-trader's announced money is still left to the record");
+        const size_t w = it.find("void ShopTraderTick(void* ap, void* leader)\n{");
+        const size_t we = (w == np) ? np : it.find("\n}\n", w);
+        if (we == np || it.substr(w, we - w).find("ShopMoneyPass(c, k, at, leader, holderNow);") == np) Fail("t1475: a trader's pass does not run the money rule");
+    }
+}
 /* T-772c: a home shop trade's cancel at the holder of the shop's area. The holder's step per case (not the holder before anything;
    no record yet is no answer), the asker's ending per answer and which answer it takes, when it sends (a refusal held 10 s), the
    settle-only road (this game holds the area: decided here; no holder: kept pending) and verdict (never a fresh apply), the cancelled
@@ -11390,8 +11601,8 @@ void t_t23_wiring()
         if (bc.find(need[i]) == std::string::npos) Fail(std::string("t23 wiring: build.cpp lacks ") + need[i]);
     if (pr.find("(h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot),") == std::string::npos)
         Fail("t23 wiring: the world server's judge does not pass the hand-over flag and the sender's loaded bit");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos)
-        Fail("t23 wiring: the game-to-game protocol is not 264");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 265;") == std::string::npos)
+        Fail("t23 wiring: the game-to-game protocol is not 265");
     if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos || piecerec::kProtocol != 227u) Fail("t23 wiring: the world-server protocol is not 187");
 }
 /* T-23 review fold: a refused hand-over seed is a seed again; the seed carries the owner's outpost the piece got; the writer's owed
@@ -12088,7 +12299,7 @@ void t_t1061_lock_rules()
 void t_t1061_lock_msg()
 {
     using namespace coopbrec;
-    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 264u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
+    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 265u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerBoxLock) || !cooplive::LiveInnerWaitsForWorld(cooplive::kInnerBoxLock)) Fail("t1061 msg: BOX_LOCK is refused from the world server or dropped while the world loads");
     if (cooplive::AddrGroupOf(cooplive::kInnerBoxLock) != cooplive::kAddrGroupItem) Fail("t1061 msg: BOX_LOCK is not counted with the item road");
     BoxLockMsg m; m.kind = kBlmAsk; m.key = "12-box.mod@3,41@1003,-205,100"; m.lock.locked = 0; m.lock.level = 40; m.lock.hardness = 1.5f;
@@ -12137,7 +12348,7 @@ void t_t1061_wiring()
     for (size_t i = 0; i < sizeof(goneIt) / sizeof(goneIt[0]); ++i)
         if (it.find(goneIt[i]) != std::string::npos) Fail(std::string("t1061 wiring: items.cpp still uses ") + goneIt[i]);
     if (dr.find("BoxLockPickNote(lock, own);") == std::string::npos) Fail("t1061 wiring: the pick tick does not hand a non-door lock to the box road");
-    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
+    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos)
         Fail("t1061 wiring: the session does not take BOX_LOCK or does not speak protocol 228");
     if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos || st.find("const unsigned int kStoreProtocol = 227;") == std::string::npos)
         Fail("t1061 wiring: the world server and the game do not both speak world-server protocol 216");
@@ -12659,7 +12870,7 @@ void t_cursorpiece_y()
 void t_t1242_books_wire()
 {
 
-    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 264u)
+    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 265u)
         Fail("t1242 wire: RESEARCH_BOOK is not message 88 of game-to-game protocol 211");
     if (!cooplive::LiveInnerAccepted(88u) || !cooplive::LiveInnerWaitsForWorld(88u)) Fail("t1242 wire: the relay does not carry RESEARCH_BOOK or does not keep it for the world");
     bookshare::Msg m; m.op = bookshare::kOpAsk; m.reqId = 0x01000007u; m.askerSlot = 1; m.tech = "2025-gamedata.base";
@@ -12841,7 +13052,7 @@ void t_t1242_books_wiring()
     const std::string t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
     const std::string sig = T313ReadFile("../coop-plugin/addresses/signatures.sig");
     if (st.empty() || se.empty() || t65.empty() || t68.empty() || sig.empty()) { Fail("t1242 wiring: a source file is not readable"); return; }
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
         || se.find("ItemSendTo(MSG_RESEARCH_BOOK, toSlot, &body[0], body.size(), 0u, 0)") == std::string::npos || tr.find("MSG_RESEARCH_BOOK = 88") == std::string::npos)
         Fail("t1242 wiring: the session does not speak 221 or does not carry RESEARCH_BOOK by slot");
     const char* const need[] = {
@@ -13527,7 +13738,7 @@ void t_t860_cage_decide()
         Fail("t860 msg: BOX_LOCK's not-holder answer does not round-trip");
     m.kind = 9;
     if (coopbrec::EncodeBoxLockMsg(&by, m)) Fail("t860 msg: an unknown BOX_LOCK kind encodes");
-    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 264u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
+    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 265u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
     {   /* fold 2: a cage kind carries its generation and base lock; a cage message cut before them is refused */
         coopbrec::BoxLockMsg t; t.kind = coopbrec::kBlmCageTaken; t.key = "#0123abcd@12,34@-501,77,30"; t.gen = 41; t.base.locked = 1;
         std::vector<char> tb; coopbrec::BoxLockMsg tr;
@@ -13719,7 +13930,7 @@ void t_t1296_freed_take_out()
         if (EncodePrison(&nb, bad)) Fail("T-1296: FREED with freedLeft 2 encodes");
         PrisonMsg d; if (d.freedLeft != 0) Fail("T-1296: a new message's freedLeft is not 0");
     }
-    if (hovrec::kGameProtocol != 264u) Fail("T-1296: the game-to-game protocol is not 264 (FREED's freedLeft)");
+    if (hovrec::kGameProtocol != 265u) Fail("T-1296: the game-to-game protocol is not 265 (FREED's freedLeft)");
     const std::string sp = T23NoCr(T313ReadFile("../coop-plugin/spawn.cpp"));
     const std::string sh = T23NoCr(T313ReadFile("../coop-plugin/speech.cpp"));
     const std::string se = T23NoCr(T313ReadFile("../coop-plugin/net/session.cpp"));
@@ -13743,7 +13954,7 @@ void t_t1296_freed_take_out()
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
         if (sp.find(need[i]) == std::string::npos) Fail(std::string("T-1296 wiring: missing in spawn.cpp: ") + need[i]);
     if (sh.find("m.freedLeft = FreedCopyLeftCageNow(x.uid, x.cagedAtEvent);") == std::string::npos) Fail("T-1296 wiring: FREED's send does not fill freedLeft");
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
     if (sp.find("P290") != std::string::npos) Fail("T-1296: probe P290 is still in spawn.cpp");
     /* the arrest road's release: setPrisonMode off, then the walk-out order (B3:14981-14982, T2403) */
     const size_t a = sp.find("int PrisonReleasePod(::Character* c, void* cage, double pardonUntil, void* relFac, int relMode)");
@@ -14387,7 +14598,7 @@ void t_t1333_bldg_wiring()
         "|| bldgrec::BldgRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 227;", "&& !bldgrec::IsBldgRecId(wid)) TownLossFromGone(" };
     for (size_t i = 0; i < sizeof(needSm) / sizeof(needSm[0]); ++i)
         if (sm.find(needSm[i]) == std::string::npos) Fail(std::string("t1333 wiring: store_main.cpp lacks ") + needSm[i]);
-    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
+    if (se.find("const unsigned int kProtocolVersion = 265;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
 }
 /* T-1333 TEST-ONLY lever `buildtest townhit <key> <cut> <blunt> [door|door=<i>] [times]`: its words' parse (bldgrec.h
    BgTownHitLeverParse), and that build.cpp starts only the engine's own hit (vt+0x1F0 through the hooks) - never a record write, never
@@ -16848,7 +17059,7 @@ void t_t1408_fold13()
         "if (L != 0 && L != b) { BdWallLeadPass(lead, L, road); return; }",
         "if (!mem.empty()) BdWallLeadGone(key, mem);",
         "BdWgOnce(\"refused\", key, line);",
-        "const int wgNewer = wallgroup::LeadStampNewer(row->second.wgLeadHave, row->second.wgLeadStamp, m.groupStamp);",
+        "const int wgNewer = (wallgroup::LeadStampNewer(row->second.wgLeadHave, row->second.wgLeadStamp, m.groupStamp) != 0 && wallgroup::LeadStampNotOlder(row->second.gStamp, m.groupStamp) != 0) ? 1 : 0;",
         "for (int i = 0; i < n; ++i) if (BdIsWall(pcs[i].b) == 1) BdWallFactFromEngine(pcs[i].b, \"placement\");",
         "if (BdIsWall(b) == 1) { BdWgLeadReset(m.key); BdWallJoinFromRecord(m.key, b, \"copy\"); }",
         "if (BdIsWall(b) == 1) { BdWgLeadReset(w.p.key); BdWallJoinFromRecord(w.p.key, b, \"copy\"); }",

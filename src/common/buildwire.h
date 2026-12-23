@@ -55,8 +55,8 @@ const unsigned char kBuildHit = 18;            /* kind | key | u32 seq | f32 cut
                                                   which the asker stops sending it (6 'not the writer': the asker asks the writer once more).
                                                   The RESULT form, verdict kBuildHitResult: kind | key | u32 seq | f32 drop | f32 needed | u8 7 | u8 flags | f32 after -
                                                   a writer that is not the wall's owner sends what its hit did to every game: drop = the progress the hit took (>= 0, raw:
-                                                  the engine's hit removes a fixed amount), after / needed = the owner's health after it as the writer expects it (the
-                                                  share after / needed is what is compared), flags bit 0 = the hit made the wall a ruin, bit 1 = owed (sent again to the
+                                                  the engine's hit removes a fixed amount), after / needed = the writer's copy's health after it (the owner compares it
+                                                  as a share with its live health), flags bit 0 = the hit made the wall a ruin, bit 1 = owed (sent again to the
                                                   owner's game only: the summed drop of every hit on that wall that game did not take). 16 / 17 are powerwire.h's */
 const unsigned char kBuildHitFlagDestroyed = 1, kBuildHitFlagOwed = 2;
 /* An ask or an answer (any verdict but kBuildHitResult) ends in i8 door | u8 repair: door = the index of the hit door in its piece's door
@@ -954,8 +954,8 @@ inline int BuildRepairOrderVerdict(int task, int standInOwned, int destroyed, in
    write for kBuildWallProgress and kBuildWallCompleteDamaged.
    A complete STATE whose progress is below its needed is a hit wall (a hit lowers a complete wall's progress, its health): an
    own-record copy is complete and takes the same share of its own needed (kBuildWallCompleteDamaged - a progress write, as the engine's
-   hit makes; no 0.999 cap, the piece stays complete). A shared-record copy is completed only: a progress write there would land in
-   every member's record, so it keeps materials only, as for an unfinished STATE. A complete STATE at its needed on an own-record copy
+   hit makes; no 0.999 cap, the piece stays complete). A shared-record copy is completed only (its lead's STATE writes the group's
+   health, wallgroup::CopyOwnState), as for an unfinished STATE. A complete STATE at its needed on an own-record copy
    returns kBuildWallComplete with *progress = liveN: a copy a hit had lowered is put back to full health. */
 const int kBuildWallMatsOnly = 0, kBuildWallProgress = 1, kBuildWallComplete = 2, kBuildWallCompleteDamaged = 3;
 inline int BuildWallCopyAction(int ownState, int complete, float p, float n, float liveN, float* progress)
@@ -977,6 +977,12 @@ inline int BuildWallCopyAction(int ownState, int complete, float p, float n, flo
     if (!(v <= cap)) v = cap;
     *progress = v;
     return kBuildWallProgress;
+}
+/* a FINISHED wall copy under the owner's whole-health STATE (kBuildWallComplete with to = the full health): 1 = its health is lower and is
+   put back. ownState as above: an own record, or a group's through its lead copy - a member's STATE writes no health */
+inline int BuildWallCopyRestore(int act, int ownState, int copyComplete, float liveP, float to)
+{
+    return (act == kBuildWallComplete && ownState != 0 && copyComplete != 0 && to > 0.0f && liveP < to * 0.999f) ? 1 : 0;
 }
 /* T-1408 (owner ruling: the shared record is the truth, the save is not the primary source; one source per fact). A wall group's progress
    is ONE fact with ONE clock, a Lamport stamp: every write of it - the owner's wall step, applied help, finish and dismantle step
@@ -1365,6 +1371,25 @@ inline int BuildHitVerdict(int dup, int held, int loaded, int destroyed, int wri
     if (writer == 0) return kBuildHitNotWriter;
     return kBuildHitApplied;
 }
+/* THE ASKING GAME: a wall's ask the other game answered without running it, for a reason that passes - its piece is not found there yet
+   (the area is still being walked), or it does not know yet that it writes the wall. The hit is kept, parked, until an event says who
+   writes the wall now (BuildHitAskWake). 1 = keep it */
+inline int BuildHitAskKept(int verdict, int door, int repair)
+{
+    return (door < 0 && repair == 0 && (verdict == kBuildHitNotLoaded || verdict == kBuildHitNotWriter)) ? 1 : 0;
+}
+/* a kept hit of a wall that stands here has no life limit: it ends when it is answered or the wall is gone. Any other ask ends at its
+   hit's life (asked before = its first ask was refused) */
+inline int BuildHitAskWaits(int askedBefore, int door, int repair, int wallHere)
+{
+    return (askedBefore != 0 && door < 0 && repair == 0 && wallHere != 0) ? 1 : 0;
+}
+/* a parked hit's writer is decided anew: a STATE or record of the wall came (woken - its owner's arrival sends one), or an area map after
+   the one it was parked under. 1 = decide now */
+inline int BuildHitAskWake(int woken, unsigned int mapSeqNow, unsigned int mapSeqParked)
+{
+    return (woken != 0 || mapSeqNow != mapSeqParked) ? 1 : 0;
+}
 /* A HIT's DROP: the progress the writer's hit took, p0 - p1 read around its replay (never below 0; not a number = 0) */
 inline float BuildHitDrop(float p0, float p1)
 {
@@ -1406,39 +1431,113 @@ inline float BuildHitShare(float p, float n)
     return p / n;
 }
 const float kBuildHitShareEps = 1.0e-4f;   /* shares closer than this are the same health (float rounding across games) */
-/* liveP / liveN is above after / n (shares; with either one unusable, the raw values) */
-inline int BuildHitAbove(float liveP, float liveN, float after, float n)
+/* a kept hit asked again whose writer's game left before it answered is parked again: it never waits for that one game's return.
+   waits = BuildHitAskWaits; reachable = that game can be sent to. 1 = park it */
+inline int BuildHitAskPark(int waits, int parked, int reachable) { return (waits != 0 && parked == 0 && reachable == 0) ? 1 : 0; }
+/* a kept hit is over before it is asked again: the wall it fell on was placed anew (another placement number, both known), or repaired
+   since - more health than when it was hit, under a newer group stamp (an older word that only raises this copy is no repair) */
+inline int BuildHitAskOver(unsigned int nonceHit, unsigned int nonceNow, float pHit, float nHit, unsigned int stampHit, float pNow, float nNow, unsigned int stampNow)
 {
-    const float a = BuildHitShare(liveP, liveN), b = BuildHitShare(after, n);
-    if (a < 0.0f || b < 0.0f) return (liveP > after) ? 1 : 0;
-    return (a > b + kBuildHitShareEps) ? 1 : 0;
+    if (nonceHit != 0 && nonceNow != 0 && nonceHit != nonceNow) return 1;
+    const float a = BuildHitShare(pHit, nHit), b = BuildHitShare(pNow, nNow);
+    return (stampNow > stampHit && a >= 0.0f && b > a + kBuildHitShareEps) ? 1 : 0;
 }
-/* THE OWNER'S GAME: an owed result is applied once (seen = its seq from that writer was taken here) and only while this game's health
-   share is above the share the writer expects after the hits - a zone record the writer saved after them already carries them */
-inline int BuildHitOwedApplies(int seen, float liveP, float liveN, float after, float n)
+/* THE OWNER'S GAME: the health an owed result may lower this wall to, in this game's own units: the writer's copy's health after its hits
+   (after / n, as a share of liveN), less `others` - what other games' hits and this game's own took off this wall since its area loaded
+   here, which that writer's copy never had. Never below 0. */
+inline float BuildHitOwedFloor(float liveN, float after, float n, float others)
 {
-    return (seen == 0 && BuildHitAbove(liveP, liveN, after, n) != 0) ? 1 : 0;
+    const float s = BuildHitShare(after, n);
+    float f = (s >= 0.0f && liveN > 0.0f && liveN < 3.0e38f) ? s * liveN : after;
+    if (others > 0.0f && others < 3.0e38f) f -= others;
+    return (f > 0.0f) ? f : 0.0f;
 }
-/* THE OWNER'S GAME: an owed result's new health - the summed raw drop off the live health, never below the writer's expected share of
-   this game's own needed, so a record that already carries part of the drop is lowered to the expected health and never past it, and a
-   repair made here since is kept. A ruin in the result, or a health at <= 0, ruins it (kBuildHitResDestroy); kBuildHitResProgress when
-   it lowers (*to = the value); kBuildHitResNone otherwise. */
-inline int BuildHitOwedTarget(int msgDestroyed, int liveComplete, float liveP, float liveN, float drop, float after, float n, float* to)
+/* THE OWNER'S GAME: an owed result is applied once (seen = its seq from that writer was taken here). A drop only while this wall's live
+   health is above BuildHitOwedFloor - an area copy the writer saved after its hits already carries them; a ruin always (a wall sharing
+   its group's health can stand at 0). */
+inline int BuildHitOwedApplies(int seen, int msgDestroyed, float liveP, float liveN, float after, float n, float others)
+{
+    if (seen != 0) return 0;
+    if (msgDestroyed != 0) return 1;
+    const float eps = kBuildHitShareEps * ((liveN > 0.0f && liveN < 3.0e38f) ? liveN : 1.0f);
+    return (liveP > BuildHitOwedFloor(liveN, after, n, others) + eps) ? 1 : 0;
+}
+/* THE OWNER'S GAME: an owed result's new health - the summed raw drop off the live health, never below BuildHitOwedFloor, so a wall whose
+   area copy already carries part of the drop is lowered to what the writer left and never past it, and a repair made here since is
+   kept. A ruin in the result, or a health at <= 0, ruins it (kBuildHitResDestroy); kBuildHitResProgress when it lowers (*to = the
+   value); kBuildHitResNone otherwise (an unfinished wall is being built again: nothing old is taken off it). */
+inline int BuildHitOwedTarget(int msgDestroyed, int liveComplete, float liveP, float liveN, float drop, float after, float n, float others, float* to)
 {
     *to = liveP;
     if (msgDestroyed != 0) { *to = 0.0f; return kBuildHitResDestroy; }
     if (liveComplete == 0 || !(drop >= 0.0f && drop < 3.0e38f) || !(liveP > -3.0e38f && liveP < 3.0e38f)) return kBuildHitResNone;
     float v = liveP - drop;
-    const float s = BuildHitShare(after, n);
-    if (s >= 0.0f && liveN > 0.0f && liveN < 3.0e38f && v < s * liveN) v = s * liveN;
+    const float f = BuildHitOwedFloor(liveN, after, n, others);
+    if (v < f) v = f;
     if (!(v < liveP)) return kBuildHitResNone;
     if (!(v > 0.0f)) { *to = 0.0f; return kBuildHitResDestroy; }
     *to = v;
     return kBuildHitResProgress;
 }
+/* THE OWNER'S GAME: what hits took off one of its walls since the wall's area loaded here, per game that made them (slot;
+   kBuildHitTakenHere = hits this game's own engine ran). Read only as BuildHitOwedFloor's `others`; the wall's live health stays the
+   one health. Forgotten when the wall's area loads again: the health read then is the start of the next count. */
+const int kBuildHitTakenHere = -1;
+struct BuildHitTakenRow { std::string key; int slot; float drop; };
+inline void BuildHitTakenNote(std::vector<BuildHitTakenRow>* t, const std::string& key, int slot, float drop, size_t cap)
+{
+    if (!(drop > 0.0f && drop < 3.0e38f) || cap == 0) return;
+    for (size_t i = 0; i < t->size(); ++i) if ((*t)[i].key == key && (*t)[i].slot == slot) { (*t)[i].drop += drop; return; }
+    while (t->size() >= cap) t->erase(t->begin());
+    BuildHitTakenRow r;
+    r.key = key; r.slot = slot; r.drop = drop;
+    t->push_back(r);
+}
+inline void BuildHitTakenForget(std::vector<BuildHitTakenRow>* t, const std::string& key)
+{
+    for (size_t i = 0; i < t->size(); ) { if ((*t)[i].key == key) t->erase(t->begin() + (std::ptrdiff_t)i); else ++i; }
+}
+/* A HIT on a wall THIS GAME OWNS while its hand-back runs (the owner is the writer, but the box road first asks the previous writer for
+   the box's contents): the hit runs here at once. A wall's health is no box content, and a hit takes a fixed amount off the live
+   health, so what the previous writer still sends (its owed hits) lands the same before or after it. A door's health does not take
+   this road: its record can still be on its way. 1 = run it here */
+inline int BuildOwnWallHitHere(int verdict, int handback, int ownPiece, int door)
+{
+    return (verdict == 1 || (handback != 0 && ownPiece != 0 && door < 0)) ? 1 : 0;
+}
+/* A WRITER'S GROUP STEP: whether a joined section takes the group's health into its record. A ruined one does not: a ruin is that
+   section's alone, and a record saying it stands would raise it again on the other games. Its piece as read now says it, else its row */
+inline int BuildGroupStepTakes(int liveRead, int liveDestroyed, int rowDestroyed)
+{
+    return ((liveRead != 0) ? liveDestroyed : rowDestroyed) != 0 ? 0 : 1;
+}
+/* THE OWNER'S GAME: a record of its own finished standing wall is laid. The wall keeps its own health, except where ANOTHER game wrote
+   the record (otherWrote) with a group stamp newer than the value here (liveStamp) and no older than any record held of the group
+   (keptStamp), and it says less: hits that game wrote while this one was away - their owed form can be lost with that game. 1 = the wall
+   takes *to, in this game's own units. An owed form that comes after it is measured against that health (BuildHitOwedApplies) and takes
+   nothing twice. A record at 0 is not taken: a finished wall whose health was never measured reads the same. */
+inline int BuildOwnWallTakeLower(int otherWrote, unsigned int recStamp, unsigned int liveStamp, unsigned int keptStamp, int recComplete, int recDestroyed,
+                                 float recP, float recN, float liveP, float liveN, float* to)
+{
+    *to = liveP;
+    if (otherWrote == 0 || recStamp == 0 || recStamp <= liveStamp || recStamp < keptStamp || recComplete == 0 || recDestroyed != 0) return 0;
+    const float s = BuildHitShare(recP, recN);
+    if (!(s > 0.0f) || !(liveN > 0.0f && liveN < 3.0e38f)) return 0;
+    if (!(s * liveN + kBuildHitShareEps * liveN < liveP)) return 0;
+    *to = s * liveN;
+    return 1;
+}
+/* THE OWNER'S GAME: an owed result names a wall that does not stand here. 1 = it is gone for good, and the writer is told: its row is
+   removed, or there is none although the area was walked and its records laid (areaSettled) and no record says it stands (recordLive).
+   Never while a placement of it waits. 0 = it may still come: not answered, the writer asks again */
+inline int BuildHitOwedGoneHere(int haveRow, int rowRemoved, int placePending, int areaSettled, int recordLive)
+{
+    if (placePending != 0) return 0;
+    if (haveRow != 0) return rowRemoved != 0 ? 1 : 0;
+    return (areaSettled != 0 && recordLive == 0) ? 1 : 0;
+}
 /* THE OWNER'S GAME: an own wall found again when its area loads here (the zone scan's walk of a newly loaded zone) owes one STATE
-   for that arrival - a game that wrote hits on it while it was not loaded here holds their drop until this game's STATE for the
-   wall reaches it (the writer's BuildHitOwedOnState). Only an own wall (not a copy, not removed) whose PLACE went out.
+   for that arrival, so the other games see its health as it stands here. Only an own wall (not a copy, not removed) whose PLACE went out.
    1 = its STATE goes now */
 inline int BuildOwnWallArriveState(int own, int copyHere, int removed, int sentOk, int isWall)
 {
@@ -1526,14 +1625,18 @@ inline int BuildTestRepairTarget(int complete, int destroyed, int ownedHere, flo
     *to = t;
     return (t != p) ? kBuildTestRepairWrite : kBuildTestRepairNone;
 }
-/* THE WRITER'S GAME: what it owes the owner's game for one wall - ONE entry per (wall key, owner slot): the summed raw drop of every hit
-   it wrote there that the owner's game has not taken, and the owner's health it expects after them (expectP in units of needN: the
-   owner's last known health minus the sum, never below 0; 0 after a ruin). seq = the owed form's seq, drawn again whenever a hit is
-   added; the fresh results in the sum by their own seqs; the last owed send (its seq, sum and the number of hits it held). */
+/* THE WRITER'S GAME: what it owes the owner's game for one wall's health - ONE entry per health and owner slot: the summed raw drop of
+   every hit it wrote there that the owner's game has not taken, and its own copy's health after them (expectP in units of needN; 0 after
+   a ruin). Walls joined in a group share one health, so their hits share one entry, named by the wall hit last; a ruin is that wall's
+   alone and its entry takes no further hit. The entry ends only by the owner's answer to a seq (BuildHitOwedAnswer), by repairs made
+   here while the owner is away (BuildHitOwedRaised), or with the wall (BuildHitOwedAct) - never by a health the owner reported.
+   nonce = the placement hit; seq = the owed form's seq, drawn again whenever a hit is added; the fresh results in the sum by their own
+   seqs; the last owed send (its seq, sum and the number of hits it held). */
 struct BuildHitOwedRow
 {
     std::string key;
     int ownerSlot;
+    unsigned int nonce;
     unsigned int seq;
     float sum, expectP, needN;
     unsigned char destroyed;
@@ -1544,29 +1647,46 @@ struct BuildHitOwedRow
     size_t sentCount;
     int sent;
     unsigned long sentAt;
-    BuildHitOwedRow() : ownerSlot(-1), seq(0), sum(0.0f), expectP(0.0f), needN(0.0f), destroyed(0), sentSeq(0), sentSum(0.0f), sentCount(0), sent(0), sentAt(0) {}
+    BuildHitOwedRow() : ownerSlot(-1), nonce(0), seq(0), sum(0.0f), expectP(0.0f), needN(0.0f), destroyed(0), sentSeq(0), sentSum(0.0f), sentCount(0), sent(0), sentAt(0) {}
 };
-/* a hit's fresh result into the owed table: added to its wall's entry (the sum grows, the expected health falls by the drop, a new owed
-   seq) or a new entry whose expected health starts from baseP / baseN - the owner's last known health for the wall. Past cap entries the
+/* a hit's fresh result into the owed table. afterP / afterN = this game's copy's health after the hit. shareKey = the key of an entry
+   whose wall shares this wall's health here (empty = none): that entry takes the hit and this wall's name. The sum grows by the drop; the
+   expected health is afterP, or the entry's own less the drop where that is lower (the owner's older word may have raised this copy
+   while the hits were still owed). An entry of a ruin or of another placement at this key is over: a new one starts. Past cap entries the
    oldest entry goes; past hitCap hits the oldest hit's seq is forgotten (its drop stays in the sum). Returns the entries dropped. */
-inline size_t BuildHitOwedAdd(std::vector<BuildHitOwedRow>* t, const std::string& key, int ownerSlot, unsigned int hitSeq, float drop, unsigned char destroyed,
-                              float baseP, float baseN, unsigned int owedSeq, size_t cap, size_t hitCap)
+inline size_t BuildHitOwedAdd(std::vector<BuildHitOwedRow>* t, const std::string& key, const std::string& shareKey, int ownerSlot, unsigned int nonce, unsigned int hitSeq,
+                              float drop, unsigned char destroyed, float afterP, float afterN, unsigned int owedSeq, size_t cap, size_t hitCap)
 {
+    if (cap == 0) return 1;
+    for (size_t i = 0; i < t->size(); )
+    {
+        const BuildHitOwedRow& o = (*t)[i];
+        if (o.key == key && o.ownerSlot == ownerSlot && (o.destroyed != 0 || (o.nonce != 0 && nonce != 0 && o.nonce != nonce))) t->erase(t->begin() + (std::ptrdiff_t)i);
+        else ++i;
+    }
     BuildHitOwedRow* e = 0;
-    for (size_t i = 0; i < t->size(); ++i) if ((*t)[i].key == key && (*t)[i].ownerSlot == ownerSlot) e = &(*t)[i];
+    for (size_t i = 0; i < t->size(); ++i)
+        if ((*t)[i].ownerSlot == ownerSlot && (*t)[i].destroyed == 0 && ((*t)[i].key == key || (!shareKey.empty() && (*t)[i].key == shareKey))) e = &(*t)[i];
     size_t dropped = 0;
+    const float d = (drop > 0.0f && drop < 3.0e38f) ? drop : 0.0f;
+    float ex = (afterP > 0.0f && afterP < 3.0e38f) ? afterP : 0.0f;
     if (e == 0)
     {
-        if (cap == 0) return 1;
         while (t->size() >= cap) { t->erase(t->begin()); ++dropped; }
         BuildHitOwedRow r;
-        r.key = key; r.ownerSlot = ownerSlot; r.expectP = (baseP > 0.0f && baseP < 3.0e38f) ? baseP : 0.0f; r.needN = baseN;
+        r.ownerSlot = ownerSlot;
         t->push_back(r);
         e = &t->back();
     }
-    const float d = (drop > 0.0f && drop < 3.0e38f) ? drop : 0.0f;
+    else
+    {
+        const float s = BuildHitShare(e->expectP, e->needN);
+        const float was = ((s >= 0.0f && afterN > 0.0f && afterN < 3.0e38f) ? s * afterN : e->expectP) - d;
+        if (was < ex) ex = (was > 0.0f) ? was : 0.0f;
+    }
+    e->key = key; e->nonce = nonce;
     e->sum += d;
-    e->expectP = (e->expectP - d > 0.0f) ? e->expectP - d : 0.0f;
+    e->expectP = ex; e->needN = afterN;
     if (destroyed != 0) { e->destroyed = 1; e->expectP = 0.0f; }
     e->seq = owedSeq;
     e->hitSeqs.push_back(hitSeq);
@@ -1579,25 +1699,40 @@ inline size_t BuildHitOwedAdd(std::vector<BuildHitOwedRow>* t, const std::string
     }
     return dropped;
 }
+/* health a repair put back on the wall HERE while this game writes it (its owner away): it pays off that much of the owed drop, and the
+   expected health rises with it. 1 = nothing is owed any more (the entry goes). A ruin is not repaired by this road. */
+inline int BuildHitOwedRaised(BuildHitOwedRow* e, float gain)
+{
+    if (e->destroyed != 0 || !(gain > 0.0f && gain < 3.0e38f)) return 0;
+    e->sum -= gain;
+    e->expectP += gain;
+    if (e->needN > 0.0f && e->expectP > e->needN) e->expectP = e->needN;
+    if (e->sum > 1.0e-6f) return 0;
+    e->sum = 0.0f;
+    return 1;
+}
 /* the entry's owed form is sent now */
 inline void BuildHitOwedMarkSent(BuildHitOwedRow* e, unsigned long now)
 {
     e->sentSeq = e->seq; e->sentSum = e->sum; e->sentCount = e->hitSeqs.size(); e->sent = 1; e->sentAt = now;
 }
-/* the owner's game at slot answered seq for key. A verdict meaning it took the result (applied, ruin, faulted) takes it out of the
-   entry - the last owed send (its sum and its hits) or one fresh hit (its drop; the expected health stays, the owner holds the hit now);
-   the entry goes when nothing is left. Any other verdict ('not the writer', gone, not loaded) keeps it for the next owed round. */
-const int kBuildHitOwedNoMatch = 0, kBuildHitOwedTaken = 1, kBuildHitOwedKept = 2;
-inline int BuildHitOwedAnswer(std::vector<BuildHitOwedRow>* t, const std::string& key, unsigned int seq, int slot, int verdict)
+/* the owner's game at slot answered seq. The seq alone names the hit (every seq of this game comes from one counter): an entry can carry
+   another wall's name by now. A verdict meaning it took the result (applied, ruin, faulted) takes it out of the entry - the last owed
+   send (its sum and its hits) or one fresh hit (its drop; the expected health stays, the owner holds the hit now); the entry goes when
+   nothing is left. 'Gone' (the owner holds no such wall any more) ends the whole entry. Any other verdict ('not the writer', not
+   loaded) keeps it for the next owed round. */
+const int kBuildHitOwedNoMatch = 0, kBuildHitOwedTaken = 1, kBuildHitOwedKept = 2, kBuildHitOwedEnded = 3;
+inline int BuildHitOwedAnswer(std::vector<BuildHitOwedRow>* t, unsigned int seq, int slot, int verdict)
 {
     for (size_t i = 0; i < t->size(); ++i)
     {
         BuildHitOwedRow& e = (*t)[i];
-        if (e.key != key || e.ownerSlot != slot) continue;
+        if (e.ownerSlot != slot) continue;
         size_t h = 0;
         while (h < e.hitSeqs.size() && e.hitSeqs[h] != seq) ++h;
         const int isSent = (e.sentSeq != 0 && e.sentSeq == seq) ? 1 : 0;
         if (isSent == 0 && h == e.hitSeqs.size()) continue;
+        if (verdict == kBuildHitGone) { t->erase(t->begin() + (std::ptrdiff_t)i); return kBuildHitOwedEnded; }
         if (verdict != kBuildHitApplied && verdict != kBuildHitRuin && verdict != kBuildHitFaulted) return kBuildHitOwedKept;
         if (isSent != 0)
         {
@@ -1620,16 +1755,27 @@ inline int BuildHitOwedAnswer(std::vector<BuildHitOwedRow>* t, const std::string
     }
     return kBuildHitOwedNoMatch;
 }
-/* THE WRITER'S GAME: the owner's STATE for a wall it owes (read from the owner's live piece, so the piece is loaded there), compared as
-   shares. At or below the expected share, or a ruin: cleared. Above it: sent again (owed) - not while the last send is younger than
-   gapMs and the owed seq has not changed since (seqChanged: a hit was added). */
-const int kBuildHitOwedKeep = 0, kBuildHitOwedClear = 1, kBuildHitOwedResend = 2;
-inline int BuildHitOwedOnState(float stateP, float stateN, int stateDestroyed, float after, float n, unsigned long now, unsigned long sentAt, int sent,
-                               int seqChanged, unsigned long gapMs)
+/* THE WRITER'S GAME: what to do with an owed entry now. wallGone = the wall hit is no more (taken down, built again as another placement,
+   or this game's own now): the debt ends with it. ownerThere = the owner's game has the wall's area loaded by the area map and can be
+   reached: the owed form goes to it, and goes again until it answers - never sooner than gapMs after the last send unless a hit was
+   added (seqChanged). The gap only spaces the repeats; no time ends a debt. */
+const int kBuildHitOwedKeep = 0, kBuildHitOwedEnd = 1, kBuildHitOwedSend = 2;
+inline int BuildHitOwedAct(int wallGone, int ownerThere, unsigned long now, unsigned long sentAt, int sent, int seqChanged, unsigned long gapMs)
 {
-    if (stateDestroyed != 0 || BuildHitAbove(stateP, stateN, after, n) == 0) return kBuildHitOwedClear;
+    if (wallGone != 0) return kBuildHitOwedEnd;
+    if (ownerThere == 0) return kBuildHitOwedKeep;
     if (sent != 0 && seqChanged == 0 && (unsigned long)(now - sentAt) < gapMs) return kBuildHitOwedKeep;
-    return kBuildHitOwedResend;
+    return kBuildHitOwedSend;
+}
+/* whether the wall an entry was made for is no more. rowGone = its row here is removed, or the wall is this game's own now; rowNonce =
+   the row's placement (0 = no row or not known); recHave / recRemoved / recNonce = the newest record of the key held here */
+inline int BuildHitOwedWallGone(unsigned int nonce, int rowGone, unsigned int rowNonce, int recHave, int recRemoved, unsigned int recNonce)
+{
+    if (rowGone != 0) return 1;
+    if (nonce != 0 && rowNonce != 0 && rowNonce != nonce) return 1;
+    if (recHave == 0) return 0;
+    const int same = (nonce == 0 || recNonce == 0 || recNonce == nonce) ? 1 : 0;
+    return (recRemoved != 0) ? same : (same != 0 ? 0 : 1);
 }
 /* The writer's game: the seqs replayed for one asker, the newest last (a resend that crossed the answer is not hit twice) */
 inline int BuildHitSeen(const std::vector<unsigned int>& recent, unsigned int seq)

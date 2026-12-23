@@ -2,7 +2,8 @@
 //
 // WHAT THE PLAYER SEES. A small REPORT A BUG button in the title screen's bottom-left corner (369, Kenshi's message-box button
 // style), and REPORT A BUG on its own row of Kenshi's pause menu between EXIT GAME and RESUME, set apart by the menu's own gap
-// and lettered in the menu buttons' own highlight colour (378 d). Either opens the REPORT A BUG window: Kenshi's framed window
+// and lettered in the menu buttons' own highlight colour (378 d) - in a multiplayer world and in a game in which the mod switched
+// itself off (1824), never in single player (T-1666). Either opens the REPORT A BUG window: Kenshi's framed window
 // with a close X and a size grip in its bottom-right corner (2150: it only grows, from its opening size up to the screen, the box
 // takes the extra room, and the size is kept until Kenshi closes), centred, and modal (nothing behind it takes a click).
 // WHAT HAPPENED?, the typed box (six rows tall at the opening size, with Kenshi's scroll bar for longer text, 2148; Enter is

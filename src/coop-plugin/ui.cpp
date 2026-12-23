@@ -11478,10 +11478,11 @@ static int UiMenuShowPod(uintptr_t fn, void* panel)
    A post-hook on the menu's show (MainMenuPopup_show above): the engine's own show re-enables NEW GAME and SAVE GAME on every open
    (decomp_913250.txt), so AFTER it runs, while HandSaveBlocked() (store.cpp: the title down and a multiplayer world), the three
    buttons are hidden AND disabled (no click or key reaches them) and OPTIONS, EXIT GAME, REPORT A BUG and RESUME move up to where
-   NEW GAME stands, at Kenshi's row pitch and gap, the panel shrunk to fit around its own centre (pausemenu.h Place). Outside a
-   multiplayer world the three are shown, LOAD GAME (which the show leaves alone) is enabled again if this disabled it, and every
-   Kenshi row is where Kenshi put it. Kenshi's positions are recorded once per panel, the first time this sees it, before anything
-   moves. REPORT A BUG (bugreport.cpp PauseRowInner) calls UiPauseMenuArrange after adding its button; every call places all rows
+   NEW GAME stands, at Kenshi's row pitch and gap, the panel shrunk to fit around its own centre (pausemenu.h Place).
+   IN SINGLE PLAYER THE MENU IS LEFT ALONE (T-1666, pausemenu.h OpenStep): no widget is looked up, added, moved or changed. Kenshi
+   keeps one menu for the whole launch (the getter above), so the menu as it stands is recorded before the mod's first change to
+   it, and a single-player open that finds it still arranged takes the mod's changes back once, before the engine's show
+   (UiPausePutBackBody). REPORT A BUG (bugreport.cpp PauseRowInner) calls UiPauseMenuArrange after adding its button; every call places all rows
    from Kenshi's positions, so neither the order of the two calls nor a reopen moves anything twice. The buttons are found by
    layout suffix under the panel's own root (panel+8) only. MAIN THREAD (ESC, or `uimenu ingame`). Opens in a multiplayer world
    are counted; one line is logged each time the arrangement changes. The save / load / new-game refusals in store.cpp stand
@@ -11531,37 +11532,99 @@ static MyGUI::Widget* UiPauseMpMake(MyGUI::Widget* pp, MyGUI::Widget* options)
     return b;
 }
 static long long g_hiddenOpens = 0;
-static int g_arrangeLastLogged = -100, g_disabledLoad = 0;
-static MyGUI::Widget* g_pmPanel = 0;          /* the MainMenuPopupPanel whose Kenshi positions g_pmKenshi holds */
+static int g_arrangeLastLogged = -100;
+static int g_pmOurs = 0;                      /* 1 = the menu carries changes of the mod's */
+static int g_pmShown[3] = { 1, 1, 1 };        /* NEW GAME, SAVE GAME, LOAD GAME shown before the mod's first change */
+static int g_pmLoadOn = 1;                    /* LOAD GAME enabled before the mod's first change */
+static MyGUI::Widget* g_pmPanel = 0;          /* the MainMenuPopupPanel whose positions before the mod's first change g_pmKenshi and
+                                                 g_pmKenshiTop hold; 0 = none recorded */
 static pausemenu::KenshiRows g_pmKenshi;
-static pausemenu::Placement g_pmLast;         /* the last placement applied, for the log line */
+static int g_pmKenshiTop = 0;
+static int g_pmPlaced = 0;                    /* 1 = g_pmLast was applied to g_pmPanel */
+static pausemenu::Placement g_pmLast;         /* the last placement applied: the log line's, and what kPutBack takes back */
 static void* (*orig_pauseMenuShow)(void*) = 0;
 static int g_pauseMenuShowHooked = 0;   /* T-927: 1 = AddHook on the menu's show succeeded (UiPauseMenuShowHooked) */
 static int g_pmReportOnly = 0;          /* T-1457: 1 = the switched-off game's report-only hook (InstallUiPauseMenuReportOnly): never a
                                            multiplayer world, nothing of another feature asked */
 /* Result bits: 1 a multiplayer world (the three hidden), 2 REPORT A BUG on the panel, 4 every row placed, 8 * (found of the three,
-   0..3), 32 HOSTING on the panel, 64 MULTIPLAYER on the panel. < 0: -3 the panel holds no widget, -1 a MyGUI throw, -2 a fault. */
+   0..3), 32 HOSTING on the panel, 64 MULTIPLAYER on the panel; or, in single player, kPmResLeft (left alone) or kPmResPutBack + (the
+   positions left where something else had moved them, 0..8). < 0: -3 the panel holds no widget, -1 a MyGUI throw, -2 a fault. */
+static const int kPmResLeft = 128, kPmResPutBack = 256;
+static const char* const kPmSuffix[6] = { "NewGameButton", "SaveGameButton", "LoadGameButton", "OptionsButton", "ExitGameButton", "ResumeButton" };
+static int UiPauseStepNow()
+{
+    const bool block = g_pmReportOnly != 0 ? false : HandSaveBlocked();   /* T-1457: a switched-off game is never in a multiplayer world */
+    return pausemenu::OpenStep(g_pmReportOnly != 0, block, g_pmOurs != 0);
+}
+/* T-1666: the mod's changes taken back - the three rows shown, LOAD GAME enabled, every row's top and the panel's top and height as
+   recorded, each only while it is still what the mod set (what another mod moved stays); the mod's three buttons hidden and
+   disabled. NEW GAME's and SAVE GAME's enabled state is the engine's: its show, which runs right after this, sets both. */
+static int UiPausePutBackBody(MyGUI::Widget* root)
+{
+    MyGUI::Widget* w[6];
+    for (int i = 0; i < 6; ++i) w[i] = FindByLayoutSuffix(root, kPmSuffix[i], 0);
+    for (int i = 0; i < 3; ++i)
+        if (w[i] != 0 && g_pmShown[i] != 0 && !w[i]->getVisible()) w[i]->setVisible(true);
+    if (w[2] != 0 && g_pmLoadOn != 0 && !w[2]->getEnabled()) w[2]->setEnabled(true);
+    int moved = 0;
+    MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
+    if (pp != 0 && pp == g_pmPanel && g_pmPlaced != 0)
+    {
+        const pausemenu::KenshiRows& k = g_pmKenshi;
+        const pausemenu::Placement& p = g_pmLast;
+        const int before[6] = { k.newGame, k.saveGame, k.loadGame, k.options, k.exitGame, k.resume };
+        const int ours[6] = { p.newGame, p.saveGame, p.loadGame, p.options, p.exitGame, p.resume };
+        for (int i = 0; i < 6; ++i)
+        {
+            if (w[i] == 0) continue;
+            const int now = w[i]->getTop(), to = pausemenu::PutBackTo(now, ours[i], before[i]);
+            if (now != ours[i]) ++moved;
+            if (to != now) w[i]->setPosition(w[i]->getLeft(), to);
+        }
+        const MyGUI::IntCoord pc = pp->getCoord();
+        const int top = pausemenu::PutBackTo(pc.top, p.panelTop, g_pmKenshiTop), height = pausemenu::PutBackTo(pc.height, p.panelHeight, k.panelHeight);
+        if (pc.top != p.panelTop) ++moved;
+        if (pc.height != p.panelHeight) ++moved;
+        if (top != pc.top || height != pc.height) pp->setCoord(MyGUI::IntCoord(pc.left, top, pc.width, height));
+    }
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    const char* const mine[3] = { pausemenu::kBugButtonName, pausemenu::kHostingButtonName, pausemenu::kMultiplayerButtonName };
+    for (int i = 0; i < 3; ++i)
+    {
+        MyGUI::Widget* b = gui != 0 ? gui->findWidgetT(std::string(mine[i]), false) : 0;
+        if (b != 0) { b->setVisible(false); b->setEnabled(false); }
+    }
+    g_pmOurs = 0;
+    g_pmPanel = 0;
+    g_pmPlaced = 0;
+    return kPmResPutBack + moved;
+}
 static int UiPauseArrangeBody(void* panel)
 {
+    const int step = UiPauseStepNow();
+    if (step == pausemenu::kLeave) return kPmResLeft;   /* single player: not even a widget looked up */
     MyGUI::Widget* root = *(MyGUI::Widget**)((char*)panel + 8);
     if (root == 0) return -3;
-    const bool block = g_pmReportOnly != 0 ? false : HandSaveBlocked();   /* T-1457: a switched-off game is never in a multiplayer world */
-    static const char* const kSuffix[6] = { "NewGameButton", "SaveGameButton", "LoadGameButton", "OptionsButton", "ExitGameButton", "ResumeButton" };
+    if (step == pausemenu::kPutBack) return UiPausePutBackBody(root);
+    const bool block = g_pmReportOnly == 0;   /* arranged = a multiplayer world, or a switched-off game */
     MyGUI::Widget* w[6];
     int found = 0;
-    for (int i = 0; i < 6; ++i) w[i] = FindByLayoutSuffix(root, kSuffix[i], 0);
+    for (int i = 0; i < 6; ++i) w[i] = FindByLayoutSuffix(root, kPmSuffix[i], 0);
+    if (step == pausemenu::kRecordAndArrange)
+    {
+        for (int i = 0; i < 3; ++i) g_pmShown[i] = (w[i] == 0 || w[i]->getVisible()) ? 1 : 0;
+        g_pmLoadOn = (w[2] == 0 || w[2]->getEnabled()) ? 1 : 0;
+        g_pmPanel = 0;   /* the positions are recorded below, before anything moves */
+        g_pmPlaced = 0;
+    }
+    g_pmOurs = 1;   /* from here on the menu is changed */
     for (int i = 0; i < 3; ++i)
     {
         if (w[i] == 0) continue;
         ++found;
         if (block) { w[i]->setEnabled(false); w[i]->setVisible(false); }
-        else
-        {
-            w[i]->setVisible(true);
-            if (i == 2 && g_disabledLoad != 0) { w[i]->setEnabled(true); g_disabledLoad = 0; }
-        }
+        else w[i]->setVisible(true);
     }
-    if (block) g_disabledLoad = 1;
     int r = (block ? 1 : 0) + 8 * found;
     MyGUI::Widget* pp = FindByLayoutSuffix(root, "MainMenuPopupPanel", 0);
     bool all = pp != 0;
@@ -11574,12 +11637,19 @@ static int UiPauseArrangeBody(void* panel)
         k.options = w[3]->getTop(); k.exitGame = w[4]->getTop(); k.resume = w[5]->getTop();
         k.panelHeight = pp->getHeight();
         g_pmKenshi = k;
+        g_pmKenshiTop = pp->getTop();
         g_pmPanel = pp;
+        g_pmPlaced = 0;
     }
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     MyGUI::Widget* bug = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kBugButtonName), false) : 0;
     if (bug != 0 && bug->getParent() != pp) bug = 0;
-    if (bug != 0) r += 2;
+    if (bug != 0)
+    {
+        r += 2;
+        if (!bug->getVisible()) bug->setVisible(true);   /* hidden by UiPausePutBackBody in a single-player world of this launch */
+        if (!bug->getEnabled()) bug->setEnabled(true);
+    }
     MyGUI::Widget* hosting = gui != 0 ? gui->findWidgetT(std::string(pausemenu::kHostingButtonName), false) : 0;
     if (hosting != 0 && hosting->getParent() != pp) { gui->destroyWidget(hosting); hosting = 0; }
     const bool hostRow = block && PanelHostingNow();
@@ -11600,6 +11670,8 @@ static int UiPauseArrangeBody(void* panel)
         if (mp != 0) { mp->setVisible(false); mp->setEnabled(false); }                  /* nor MULTIPLAYER over EXIT GAME */
         return r;
     }
+    g_pmLast = p;
+    g_pmPlaced = 1;
     const int tops[6] = { p.newGame, p.saveGame, p.loadGame, p.options, p.exitGame, p.resume };
     for (int i = 0; i < 6; ++i)
         if (w[i]->getTop() != tops[i]) w[i]->setPosition(w[i]->getLeft(), tops[i]);
@@ -11619,7 +11691,6 @@ static int UiPauseArrangeBody(void* panel)
         r += 64;
     }
     if (pc.top != p.panelTop || pc.height != p.panelHeight) pp->setCoord(MyGUI::IntCoord(pc.left, p.panelTop, pc.width, p.panelHeight));
-    g_pmLast = p;
     return r + 4;
 }
 static int UiPauseArrangeCatching(void* panel)
@@ -11641,6 +11712,17 @@ static void UiPauseArrangeLog(int r)
     {
         ErrorLog(std::string("[UI] pause menu arranging FAILED (") + (r == -3 ? "the panel holds no widget" : (r == -1 ? "a MyGUI throw" : "a fault"))
                  + ") - NEW GAME / SAVE GAME / LOAD GAME may be shown and clickable on this open; the save / load / new-game refusals still stand");
+        return;
+    }
+    if (r == kPmResLeft)
+    {
+        DebugLog("[UI] pause menu in single player: left as it is - nothing added, moved or changed by the mod");
+        return;
+    }
+    if (r >= kPmResPutBack)
+    {
+        DebugLog("[UI] pause menu in single player after a multiplayer world: the mod's changes taken back and its buttons hidden ("
+                 + coopui::PanelNum((long long)(r - kPmResPutBack)) + " position(s) left where something else had moved them)");
         return;
     }
     const bool block = (r & 1) != 0, bug = (r & 2) != 0, placed = (r & 4) != 0, hosting = (r & 32) != 0, mprow = (r & 64) != 0;
@@ -11676,9 +11758,12 @@ static int UiMenuVisiblePod(void* panel);
 static void* detour_pauseMenuShow(void* panel)
 {
     if (panel != 0 && ChatTakesEscape() != 0) return 0;   /* ESC while the chat is open closes the chat (its tick), and the ESC that just closed it is the chat's too: the menu stays shut */
+    const bool arranges = pausemenu::StepArranges(UiPauseStepNow());
+    if (panel != 0 && !arranges) UiPauseMenuArrange(panel);   /* T-1666: single player - the menu is left alone, or the mod's changes are taken back once, before the show */
     void* ret = orig_pauseMenuShow(panel);
     if (panel == 0) return ret;
     ClockGameMenuVisible(UiMenuVisiblePod(panel));   /* T-927: the menu's pause vote follows its own state (store.cpp); its show may have declined (its guard) */
+    if (!arranges) return ret;
     if (HandSaveBlocked()) ++g_hiddenOpens;
     BugReportPauseMenuShown(panel);   /* T-461: REPORT A BUG on its own row (its own SEH frame); it arranges the menu when it adds the row */
     UiPauseMenuArrange(panel);
@@ -11804,10 +11889,11 @@ static int UiHostingServerWatch()
     return 1;
 }
 /* An open pause menu arranged again (its own guarded frame), so HOSTING follows PanelHostingNow() while the menu is up.  A menu
-   never arranged in this process is left alone: Kenshi's menu getter would create it, and its first open arranges it anyway. */
+   not arranged now is left alone: Kenshi's menu getter would create it, and its first open arranges it anyway.  Once this game
+   is not in a multiplayer world the menu's next open takes the mod's changes back (detour_pauseMenuShow), not this. */
 static void UiPauseMenuRearrange()
 {
-    if (g_pmPanel == 0) return;
+    if (g_pmPanel == 0 || !pausemenu::StepArranges(UiPauseStepNow())) return;
     const uintptr_t get = (uintptr_t)AddrAbs(kT228MenuGet);
     if (get == 0) return;
     int fault = 0;

@@ -74,7 +74,7 @@ void UiPreloadRefusedBox(int joining);
 // ui1: log the host-left dialog's and the notice's on-screen rectangles when they changed ([UI] rect ...). MAIN THREAD.
 int UiDialogRectPoll();
 // T-514 (owner 448): the pause menu's NEW GAME / SAVE GAME / LOAD GAME are hidden and disabled on every open while HandSaveBlocked()
-// and the rows below close up (a post-hook on the menu's show 0x913250). Install once, after the address table. Opens in a
+// and the rows below close up (a hook on the menu's show 0x913250); in single player the menu is left alone. Install once, after the address table. Opens in a
 // multiplayer world -> the [SAVE] hb line's handSave[].
 void InstallUiPauseMenuArrange();
 // T-1457 (owner decision 1824): the switched-off game's pause menu - instead of InstallUiPauseMenuArrange, a report-only post-hook on
@@ -86,8 +86,9 @@ long long UiHandSaveHiddenOpens();
 int UiPauseMenuPanelVisible(void* panel);
 /* T-927: 1 = the menu's show is hooked (InstallUiPauseMenuArrange), so its opens are seen (store.cpp ClockGameMenuVisible) */
 int UiPauseMenuShowHooked();
-// T-514: shows / hides the three and places every row of the pause menu `panel` (the engine's MainMenuPopup) from Kenshi's own
-// positions - the same answer whoever calls and however often. >= 0 done (ui.cpp's result bits), < 0 not done. MAIN THREAD.
+// T-514: in a multiplayer world (or a switched-off game) shows / hides the three and places every row of the pause menu `panel` (the
+// engine's MainMenuPopup) from Kenshi's own positions - the same answer whoever calls and however often. T-1666: in single player it
+// touches nothing, but takes the mod's changes back once when the menu still carries them. >= 0 done (ui.cpp's result bits), < 0 not done. MAIN THREAD.
 int UiPauseMenuArrange(void* panel);
 // uishot (owner 2026-09-27, option a) - TEST-ONLY `uipreview <what>` from the command channel (MAIN THREAD: the title or the
 // in-game pump). Shows one co-op screen through the code that shows it for real, with sample text, so the harness can

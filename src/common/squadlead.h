@@ -291,6 +291,13 @@ inline int MoneyKnownAfter(int known, int ev)
     if (ev == kMoneyEvRecordNoMoney || ev == kMoneyEvGone || ev == kMoneyEvSavedUnknown) return 0;
     return (known != 0 || ev == kMoneyEvRestockHere || ev == kMoneyEvPeerWritten || ev == kMoneyEvEngineLoaded || ev == kMoneyEvRecordApplied) ? 1 : 0;
 }
+/* 1 = all this game knows of the pot's money is what a save held (the engine's own read of it): it is as old as that save, so a shop
+   record that names the squad comes before it (shoprec::HomeMoneyStep). Any other event ends that. */
+inline int MoneyFromSaveAfter(int fromSave, int known, int ev)
+{
+    if (ev == kMoneyEvNone) return fromSave;
+    return (ev == kMoneyEvEngineLoaded && (known == 0 || fromSave != 0)) ? 1 : 0;
+}
 /* The road a group's people container was read by (store.cpp detour_loadFromDisk). kLoadRoadRecord: one of the mod's notebook
    records, read in place of the save's file (a LOAD-OVERRIDE). kLoadRoadEngineFile: the save's own file. kLoadRoadOwnOverlay: the
    player's own record, or a pending strip's copy of the save's file, read in place of it. A people container does not hold the

@@ -69,6 +69,11 @@ void ReleaseSuppression();
 ::Character* GetTarget();
 // H030: clear the watch if `obj` is the target (call from the destroy detour). Main thread only.
 void ForgetTarget(const void* obj);
+// The destroy hook, after the engine accepted a destroy: the watch is let go if it names `obj`, uid or not. Any thread; no log, no lock.
+void TargetDestroyAccepted(const void* obj);
+// Every frame, from ZonesTick: the destroy hook's owed line; a held character the engine no longer knows is let go; one held who is dead or
+// cannot be read gives way to a living player character of this game. Main thread.
+void WatchTick();
 // T-1479 (F2050): true while a watched character is held, even one the engine no longer knows (GetTarget then answers 0). Main thread.
 bool TargetHeld();
 #ifdef SW_DEV_BUILD
@@ -76,11 +81,12 @@ bool TargetHeld();
 // player character, nothing changed. Main thread only.
 bool WatchCharacter(::Character* c);
 #endif
-// T-1479 (F2050): " pick[held,target,autoCaptured,byVerb,forgotten]=... pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=..."
-// for the release [ZONES] REPORT line: what the auto pick holds and why it took nothing. Main thread, report time only.
+// T-1479 (F2050): " pick[held,target,autoCaptured,byVerb,forgotten,letGoDestroy,deadPassed,notLivePassed,letGoNet,movedToLiving]=...
+// pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=..." for the release [ZONES] REPORT line: what the auto pick holds, how
+// watches ended, whom it passed over and why it took nothing. Main thread, report time only.
 std::string PickReport();
-// T-1576 (F2445): the pick's counters - out5 = updates, roleSingle, writesBlocked, notPlayer, busy (PickReport's pickIdle[...]). Main thread.
-void PickCounts(long long* out5);
+// T-1576 (F2445): the pick's counters - out7 = updates, roleSingle, writesBlocked, notPlayer, busy, deadPassed, notLivePassed (PickReport's). Main thread.
+void PickCounts(long long* out7);
 
 // M2b: suppress decisions for a SPECIFIC character (not just the captured target), so
 // several puppets can be gated at once. Idempotent.

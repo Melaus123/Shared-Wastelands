@@ -1427,10 +1427,10 @@ static void AreaWatchNote(int gate)
         SW_RATELOG(g_qAreaWatchEnd, "[ZONES] area report goes again", 0, 0, std::string("[ZONES] area report goes again - the last stop was: ") + areawatch::GateText(g_awLastGate));
     if (say != areawatch::kJoinerSayStop) return;
     ++g_awLines;
-    long long pc[5] = { 0, 0, 0, 0, 0 }; PickCounts(pc);
+    long long pc[7] = { 0, 0, 0, 0, 0, 0, 0 }; PickCounts(pc);
     DebugLog(std::string("[ZONES] no area report: stopped at ") + areawatch::GateText(gate) + " - stopped " + N((long long)((now - g_aw.stopFromMs) / 1000))
              + " s without a break, in the world " + N((long long)((now - g_awWorldFromMs) / 1000))
-             + " s; watched-character pick: " + areawatch::PickWhyText(TargetHeld() ? 1 : 0, pc[0], pc[1], pc[2], pc[3], pc[4]) + PickReport()
+             + " s; watched-character pick: " + areawatch::PickWhyText(TargetHeld() ? 1 : 0, pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6]) + PickReport()
              + " noZoneManager=" + N(g_noZoneManager) + " noPlayer=" + N(g_noPlayer) + " areasSent=" + N(g_areasSent)
              + " (the first line after 30 s stopped, then at most once a minute while a report stops)");
 }
@@ -1439,6 +1439,7 @@ void ZonesTick()
 {
     ++g_tick;
     FarTownStep();   /* T-1469: every frame - reads only, and only when an area's line is due */
+    WatchTick();   /* every frame, before the watched character is asked for below: one the engine no longer knows is let go, a dead one gives way to a living one */
     static double lastReport = 0.0; const double nowR = NowSec();
     if (nowR - lastReport < 1.0) { ZonesEarlyReport(); return; }   /* P4s: once a second by the clock; T-1442 step 1b: between them, the early report of an area loaded / unloaded (no clock state touched) */
     void* zm = ZoneManagerPtr();

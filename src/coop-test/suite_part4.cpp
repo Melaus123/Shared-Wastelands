@@ -206,27 +206,27 @@ void t_t904_wall_hit()
     if (coopbuild::BuildHitResultAccept(1, 0, 3, 1, 1) != 1) Fail("T-904: the owner refused an owed result for a hit made while it was away");
     if (coopbuild::BuildHitResultAccept(2, 3, 3, 1, 0) != 0) Fail("T-904: a game that is not the owner took an owed result");
     /* the owed result on the owner, compared as shares: (seen, liveP, liveN, after, n) */
-    if (coopbuild::BuildHitOwedApplies(0, 30.0f, 40.0f, 22.5f, 40.0f) != 1) Fail("T-904: an owed result on an older, healthier zone record was not applied");
-    if (coopbuild::BuildHitOwedApplies(0, 22.5f, 40.0f, 22.5f, 40.0f) != 0) Fail("T-904: an owed result was applied on a zone record that already carries it");
-    if (coopbuild::BuildHitOwedApplies(1, 30.0f, 40.0f, 22.5f, 40.0f) != 0) Fail("T-904: an owed result was applied twice");
-    if (coopbuild::BuildHitOwedApplies(0, 45.0f, 80.0f, 22.5f, 40.0f) != 0) Fail("T-904: the same share on a record with another needed (45/80 against 22.5/40) was taken as healthier");
-    if (coopbuild::BuildHitOwedApplies(0, 40.0f, 80.0f, 27.5f, 40.0f) != 0) Fail("T-904: a lower share was taken as healthier because its raw health is higher");
-    if (coopbuild::BuildHitOwedApplies(0, 60.0f, 80.0f, 22.5f, 40.0f) != 1) Fail("T-904: a higher share on a record with another needed was not applied");
+    if (coopbuild::BuildHitOwedApplies(0, 0, 30.0f, 40.0f, 22.5f, 40.0f, 0.0f) != 1) Fail("T-904: an owed result on an older, healthier zone record was not applied");
+    if (coopbuild::BuildHitOwedApplies(0, 0, 22.5f, 40.0f, 22.5f, 40.0f, 0.0f) != 0) Fail("T-904: an owed result was applied on a zone record that already carries it");
+    if (coopbuild::BuildHitOwedApplies(1, 0, 30.0f, 40.0f, 22.5f, 40.0f, 0.0f) != 0) Fail("T-904: an owed result was applied twice");
+    if (coopbuild::BuildHitOwedApplies(0, 0, 45.0f, 80.0f, 22.5f, 40.0f, 0.0f) != 0) Fail("T-904: the same share on a record with another needed (45/80 against 22.5/40) was taken as healthier");
+    if (coopbuild::BuildHitOwedApplies(0, 0, 40.0f, 80.0f, 27.5f, 40.0f, 0.0f) != 0) Fail("T-904: a lower share was taken as healthier because its raw health is higher");
+    if (coopbuild::BuildHitOwedApplies(0, 0, 60.0f, 80.0f, 22.5f, 40.0f, 0.0f) != 1) Fail("T-904: a higher share on a record with another needed was not applied");
     /* the owed result's new health: (msgDestroyed, liveComplete, liveP, liveN, drop, after, n) */
     {
         float to = -1.0f;
-        if (coopbuild::BuildHitOwedTarget(0, 1, 30.0f, 40.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResProgress || to != 22.5f) Fail("T-904: an owed sum was not taken off the owner's health");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 25.0f, 40.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResProgress || to != 22.5f) Fail("T-904: an owed sum went past the expected health on a record carrying part of it");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 35.0f, 40.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResProgress || to != 27.5f) Fail("T-904: a repair made since the hits was overwritten by the owed sum");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 60.0f, 80.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResProgress || to != 52.5f) Fail("T-904: the raw owed drop was not taken off a record with another needed");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 50.0f, 80.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResProgress || to != 45.0f) Fail("T-904: an owed drop went below the expected share of a record with another needed");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 22.5f, 40.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResNone) Fail("T-904: an owed sum lowered a health already at the expected share");
-        if (coopbuild::BuildHitOwedTarget(0, 1, 5.0f, 40.0f, 10.0f, 0.0f, 40.0f, &to) != coopbuild::kBuildHitResDestroy || to != 0.0f) Fail("T-904: an owed sum past 0 did not ruin the wall");
-        if (coopbuild::BuildHitOwedTarget(1, 1, 30.0f, 40.0f, 2.5f, 0.0f, 40.0f, &to) != coopbuild::kBuildHitResDestroy) Fail("T-904: an owed ruin did not ruin the wall");
-        if (coopbuild::BuildHitOwedTarget(0, 0, 30.0f, 40.0f, 7.5f, 22.5f, 40.0f, &to) != coopbuild::kBuildHitResNone) Fail("T-904: an owed sum was written to an unfinished wall");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 30.0f, 40.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 22.5f) Fail("T-904: an owed sum was not taken off the owner's health");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 25.0f, 40.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 22.5f) Fail("T-904: an owed sum went past the expected health on a record carrying part of it");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 35.0f, 40.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 27.5f) Fail("T-904: a repair made since the hits was overwritten by the owed sum");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 60.0f, 80.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 52.5f) Fail("T-904: the raw owed drop was not taken off a record with another needed");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 50.0f, 80.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 45.0f) Fail("T-904: an owed drop went below the expected share of a record with another needed");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 22.5f, 40.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResNone) Fail("T-904: an owed sum lowered a health already at the expected share");
+        if (coopbuild::BuildHitOwedTarget(0, 1, 5.0f, 40.0f, 10.0f, 0.0f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResDestroy || to != 0.0f) Fail("T-904: an owed sum past 0 did not ruin the wall");
+        if (coopbuild::BuildHitOwedTarget(1, 1, 30.0f, 40.0f, 2.5f, 0.0f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResDestroy) Fail("T-904: an owed ruin did not ruin the wall");
+        if (coopbuild::BuildHitOwedTarget(0, 0, 30.0f, 40.0f, 7.5f, 22.5f, 40.0f, 0.0f, &to) != coopbuild::kBuildHitResNone) Fail("T-904: an owed sum was written to an unfinished wall");
     }
     /* an own wall's STATE when its area loads again: (own, copyHere, removed, sentOk, isWall) */
-    if (coopbuild::BuildOwnWallArriveState(1, 0, 0, 1, 1) != 1) Fail("T-904: an own wall whose area loaded again sent no STATE - a hit drop owed on it waits for one");
+    if (coopbuild::BuildOwnWallArriveState(1, 0, 0, 1, 1) != 1) Fail("T-904: an own wall whose area loaded again sent no STATE");
     if (coopbuild::BuildOwnWallArriveState(1, 1, 0, 1, 1) != 0 || coopbuild::BuildOwnWallArriveState(0, 0, 0, 1, 1) != 0) Fail("T-904: a copy / not-own wall sent an arrival STATE");
     if (coopbuild::BuildOwnWallArriveState(1, 0, 1, 1, 1) != 0) Fail("T-904: a removed own wall sent an arrival STATE");
     if (coopbuild::BuildOwnWallArriveState(1, 0, 0, 0, 1) != 0) Fail("T-904: an own wall sent an arrival STATE before its PLACE went out");
@@ -246,55 +246,54 @@ void t_t904_wall_hit()
         if (coopbuild::BuildTestRepairTarget(1, 0, 0, 4.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairRefused || to != 4.0f) Fail("T-1615: the progress lever did not refuse a whole piece another game owns");
         if (coopbuild::BuildTestRepairTarget(0, 0, 0, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-1615: the progress lever refused an unfinished piece instead of leaving it to the engine's routine");
     }
-    /* the owner's STATE on the writer, compared as shares: (stateP, stateN, destroyed, after, n, now, sentAt, sent, seqChanged, gap) */
-    if (coopbuild::BuildHitOwedOnState(22.5f, 40.0f, 0, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedClear) Fail("T-904: the owner at the expected share did not clear the owed entry");
-    if (coopbuild::BuildHitOwedOnState(45.0f, 80.0f, 0, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedClear) Fail("T-904: the owner at the expected share of another needed did not clear the owed entry");
-    if (coopbuild::BuildHitOwedOnState(40.0f, 80.0f, 0, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedClear) Fail("T-904: a lower share with a higher raw health was taken as missing the hits");
-    if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 1, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedClear) Fail("T-904: the owner's ruin did not clear the owed entry");
-    if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 0, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedResend) Fail("T-904: the owed entry was not sent on the owner's healthier STATE");
-    if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 0, 22.5f, 40.0f, 1000, 0, 1, 0, 5000) != coopbuild::kBuildHitOwedKeep) Fail("T-904: an unchanged owed entry was sent again inside its gap");
-    if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 0, 22.5f, 40.0f, 1000, 0, 1, 1, 5000) != coopbuild::kBuildHitOwedResend) Fail("T-904: an owed entry with a hit added was not sent at once");
-    if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 0, 22.5f, 40.0f, 6000, 0, 1, 0, 5000) != coopbuild::kBuildHitOwedResend) Fail("T-904: an owed entry was not sent again after its gap");
+    /* an owed entry now: (wallGone, ownerThere, now, sentAt, sent, seqChanged, gap) */
+    if (coopbuild::BuildHitOwedAct(0, 0, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedKeep) Fail("T-904: an owed entry was sent while its owner's game does not have the area loaded");
+    if (coopbuild::BuildHitOwedAct(0, 0, 4000000000ul, 0, 1, 0, 5000) != coopbuild::kBuildHitOwedKeep) Fail("T-904: an owed entry did not outlast its owner's absence");
+    if (coopbuild::BuildHitOwedAct(0, 1, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedSend) Fail("T-904: the owed entry was not sent when its owner's game loaded the area");
+    if (coopbuild::BuildHitOwedAct(0, 1, 1000, 0, 1, 0, 5000) != coopbuild::kBuildHitOwedKeep) Fail("T-904: an unchanged owed entry was sent again inside its gap");
+    if (coopbuild::BuildHitOwedAct(0, 1, 1000, 0, 1, 1, 5000) != coopbuild::kBuildHitOwedSend) Fail("T-904: an owed entry with a hit added was not sent at once");
+    if (coopbuild::BuildHitOwedAct(0, 1, 6000, 0, 1, 0, 5000) != coopbuild::kBuildHitOwedSend) Fail("T-904: an owed entry was not sent again after its gap");
+    if (coopbuild::BuildHitOwedAct(1, 1, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedEnd) Fail("T-904: the debt on a wall that is gone was kept");
     /* the owed table: one entry per wall and owner, its hits summed */
     {
         std::vector<coopbuild::BuildHitOwedRow> t;
-        coopbuild::BuildHitOwedAdd(&t, "w1", 2, 101, 2.5f, 0, 30.0f, 40.0f, 900, 4, 8);
-        coopbuild::BuildHitOwedAdd(&t, "w1", 2, 102, 2.5f, 0, 99.0f, 99.0f, 901, 4, 8);
-        coopbuild::BuildHitOwedAdd(&t, "w1", 2, 103, 2.5f, 0, 99.0f, 99.0f, 902, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w1", "", 2, 7, 101, 2.5f, 0, 27.5f, 40.0f, 900, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w1", "", 2, 7, 102, 2.5f, 0, 25.0f, 40.0f, 901, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w1", "", 2, 7, 103, 2.5f, 0, 22.5f, 40.0f, 902, 4, 8);
         if (t.size() != 1 || t[0].sum != 7.5f || t[0].expectP != 22.5f || t[0].needN != 40.0f || t[0].seq != 902u || t[0].hitSeqs.size() != 3)
-            Fail("T-904: three hits on one wall while its owner was away were not summed into one owed entry from the owner's last health");
+            Fail("T-904: three hits on one wall while its owner was away were not summed into one owed entry with this game's health after them");
         else
         {   /* the owner comes back on its older record (30/40): all three hits are sent and taken */
             float to = -1.0f;
-            if (coopbuild::BuildHitOwedOnState(30.0f, 40.0f, 0, t[0].expectP, t[0].needN, 0, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedResend
-                || coopbuild::BuildHitOwedTarget(0, 1, 30.0f, 40.0f, t[0].sum, t[0].expectP, t[0].needN, &to) != coopbuild::kBuildHitResProgress || to != 22.5f)
+            if (coopbuild::BuildHitOwedApplies(0, 0, 30.0f, 40.0f, t[0].expectP, t[0].needN, 0.0f) != 1
+                || coopbuild::BuildHitOwedTarget(0, 1, 30.0f, 40.0f, t[0].sum, t[0].expectP, t[0].needN, 0.0f, &to) != coopbuild::kBuildHitResProgress || to != 22.5f)
                 Fail("T-904: the owner coming back on an older record did not take all three summed hits");
         }
-        coopbuild::BuildHitOwedAdd(&t, "w2", 2, 201, 1.0f, 0, 10.0f, 20.0f, 910, 4, 8);
-        coopbuild::BuildHitOwedAdd(&t, "w1", 3, 301, 1.0f, 0, 10.0f, 20.0f, 920, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w2", "", 2, 8, 201, 1.0f, 0, 9.0f, 20.0f, 910, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w1", "", 3, 7, 301, 1.0f, 0, 9.0f, 20.0f, 920, 4, 8);
         if (t.size() != 3) Fail("T-904: owed entries of another wall or another owner were merged");
         coopbuild::BuildHitOwedMarkSent(&t[0], 100);
-        if (coopbuild::BuildHitOwedAnswer(&t, "w1", 902, 2, coopbuild::kBuildHitNotWriter) != coopbuild::kBuildHitOwedKept || t.size() != 3 || t[0].sum != 7.5f)
+        if (coopbuild::BuildHitOwedAnswer(&t, 902, 2, coopbuild::kBuildHitNotWriter) != coopbuild::kBuildHitOwedKept || t.size() != 3 || t[0].sum != 7.5f)
             Fail("T-904: a 'not the writer' answer took the owed hits out");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w1", 101, 2, coopbuild::kBuildHitNotLoaded) != coopbuild::kBuildHitOwedKept || t[0].sum != 7.5f)
+        if (coopbuild::BuildHitOwedAnswer(&t, 101, 2, coopbuild::kBuildHitNotLoaded) != coopbuild::kBuildHitOwedKept || t[0].sum != 7.5f)
             Fail("T-904: a 'not loaded' answer took a fresh hit out");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w1", 101, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedTaken || t[0].sum != 5.0f || t[0].expectP != 22.5f
+        if (coopbuild::BuildHitOwedAnswer(&t, 101, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedTaken || t[0].sum != 5.0f || t[0].expectP != 22.5f
             || t[0].sentCount != 2 || t[0].sentSum != 5.0f)
             Fail("T-904: a fresh hit the owner took did not leave the entry (the expected health kept)");
-        coopbuild::BuildHitOwedAdd(&t, "w1", 2, 104, 2.5f, 0, 0.0f, 0.0f, 903, 4, 8);
+        coopbuild::BuildHitOwedAdd(&t, "w1", "", 2, 7, 104, 2.5f, 0, 20.0f, 40.0f, 903, 4, 8);
         if (t[0].sum != 7.5f || t[0].expectP != 20.0f || t[0].seq == t[0].sentSeq) Fail("T-904: a hit after the owed send did not change the entry's seq");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w1", 902, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedTaken || t[0].sum != 2.5f || t[0].hitSeqs.size() != 1)
+        if (coopbuild::BuildHitOwedAnswer(&t, 902, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedTaken || t[0].sum != 2.5f || t[0].hitSeqs.size() != 1)
             Fail("T-904: the owner taking the owed send did not take out exactly the hits it held");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w1", 104, 2, coopbuild::kBuildHitRuin) != coopbuild::kBuildHitOwedTaken || t.size() != 2) Fail("T-904: an emptied owed entry stayed");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w9", 1, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedNoMatch) Fail("T-904: an answer for no owed hit matched");
-        if (coopbuild::BuildHitOwedAnswer(&t, "w2", 201, 3, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedNoMatch) Fail("T-904: another game's answer took an owed hit out");
+        if (coopbuild::BuildHitOwedAnswer(&t, 104, 2, coopbuild::kBuildHitRuin) != coopbuild::kBuildHitOwedTaken || t.size() != 2) Fail("T-904: an emptied owed entry stayed");
+        if (coopbuild::BuildHitOwedAnswer(&t, 1, 2, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedNoMatch) Fail("T-904: an answer for no owed hit matched");
+        if (coopbuild::BuildHitOwedAnswer(&t, 201, 3, coopbuild::kBuildHitApplied) != coopbuild::kBuildHitOwedNoMatch) Fail("T-904: another game's answer took an owed hit out");
         std::vector<coopbuild::BuildHitOwedRow> c;
         size_t dropped = 0;
-        for (int k = 0; k < 5; ++k) dropped += coopbuild::BuildHitOwedAdd(&c, std::string(1, (char)('a' + k)), 1, 10 + k, 1.0f, 0, 10.0f, 20.0f, 50 + k, 4, 8);
+        for (int k = 0; k < 5; ++k) dropped += coopbuild::BuildHitOwedAdd(&c, std::string(1, (char)('a' + k)), "", 1, 1, 10 + k, 1.0f, 0, 9.0f, 20.0f, 50 + k, 4, 8);
         if (dropped != 1 || c.size() != 4 || c[0].key != "b") Fail("T-904: the owed table did not drop its oldest wall past its cap");
-        for (int k = 0; k < 10; ++k) coopbuild::BuildHitOwedAdd(&c, "e", 1, 100 + k, 1.0f, 0, 0.0f, 0.0f, 200 + k, 4, 8);
+        for (int k = 0; k < 10; ++k) coopbuild::BuildHitOwedAdd(&c, "e", "", 1, 1, 100 + k, 1.0f, 0, 8.0f - k, 20.0f, 200 + k, 4, 8);
         if (c.back().hitSeqs.size() != 8 || c.back().sum != 11.0f || c.back().expectP != 0.0f) Fail("T-904: a raid on one wall did not keep its whole sum past the hit cap");
-        coopbuild::BuildHitOwedAdd(&c, "b", 1, 300, 1.0f, 1, 0.0f, 0.0f, 301, 4, 8);
+        coopbuild::BuildHitOwedAdd(&c, "b", "", 1, 1, 300, 1.0f, 1, 0.0f, 20.0f, 301, 4, 8);
         if (c[0].destroyed != 1 || c[0].expectP != 0.0f) Fail("T-904: a ruining hit did not set the owed entry's expected health to 0");
     }
     /* the repair-refused marker: (wall, ownRecord, copyComplete, refundNow, ownerKnown, prevP, newP) */

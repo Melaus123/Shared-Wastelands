@@ -43,8 +43,13 @@
 static swlogbudget::Gate s_rlCaptureLinesShown;   /* [DRIVE] captured target */
 static swlogbudget::Gate s_rlForgetLinesShown;   /* [DRIVE] watched target */
 namespace { swlogbudget::Gate g_qM2bSuppressed, g_qM2bReleased; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
+static swlogbudget::Gate s_rlDeadPassedLines;   /* [DRIVE] dead player character passed over */
+static swlogbudget::Gate s_rlNetLinesShown;   /* [DRIVE] watched target gone */
+static swlogbudget::Gate s_rlMovedLinesShown;   /* [DRIVE] watch moves */
 #include "game/Character.h"
 #include "game/CharMovement.h"
+#include "game/GameWorld.h"   /* activeCharacters: LivingPlayerFind */
+#include "../common/watchpick.h"   /* who is watched and when he is let go - the SAME header the offline suite compiles */
 
 // `AI` and `CombatClass` are opaque here: game/forward.h (via game/Character.h) declares both names, and
 // this file only ever holds and compares their pointers. The hook targets are our own address-table rows
@@ -128,6 +133,16 @@ long long g_targetVerbCaptured = 0;   // AUD: captured because `watchplayer`/`wa
 long long g_pickIdle = 0, g_pickRoleSingle = 0, g_pickWritesBlocked = 0, g_pickNotPlayer = 0, g_pickBusy = 0;
 unsigned int g_captureLinesShown = 0, g_forgetLinesShown = 0;   /* T-1479: SW_FIRSTN - the release build writes the first 20 of each */
 volatile AI*        g_targetAI    = 0;   // target->getBrain(), resolved at capture (main thread)
+/* The other ways a watch ends or a candidate is refused, for the same REPORT line. g_targetLetGoDestroy and the owed line are written
+   by the destroy hook on any thread (interlocked); the rest are MAIN THREAD. */
+volatile LONG64 g_targetLetGoDestroy = 0;   // let go when the engine accepted his destroy (TargetDestroyAccepted)
+volatile LONG   g_letGoOwed = 0;            // of them, those whose log line WatchTick still owes
+void* volatile  g_letGoObj  = 0;            // the last one's address, for that line (never dereferenced)
+long long g_targetLetGoNet = 0;             // held, but the engine no longer knew him (WatchTick)
+long long g_targetMoved    = 0;             // a dead or unreadable one held gave way to a living one (WatchTick)
+long long g_pickDeadPassed = 0;             // updates of a dead player character the pick passed over
+long long g_pickNotLive    = 0;             // updates of a character the engine no longer knows (his destroy accepted) passed over
+int g_livingAsked = 0; unsigned long g_livingAskedMs = 0; Character* g_livingSeen = 0;   // LivingPlayerNow's kept answer
 volatile LONG       g_armCapture  = 0;   // 1 = capture the next character we see
 volatile LONG       g_captureBusy = 0;   /* AUD-b (review-aud M-1): one capture body at a time, whichever path armed it */
 volatile LONG       g_wantPlayer  = 0;   // 1 = only capture a player-squad character
@@ -242,6 +257,64 @@ static AI* SafeGetAI(Character* c)
 {
     __try { return c->getBrain(); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// This game's first living player character on the engine's update list, 0 when there is none. A dead or freed one never answers:
+// LiveCharacter refuses a character whose destroy was accepted, hasDied must read 'no'. Main thread; walks the whole list, so only
+// LivingPlayerNow calls it.
+static Character* LivingPlayerFind()
+{
+    if (GameWorldPtr() == 0) return 0;
+    const GameHashSet<Character*>::type& all = GameWorldPtr()->activeCharacters();
+    for (GameHashSet<Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        Character* c = *it;
+        if (c == 0 || !SafeIsPlayerCharacter(c)) continue;
+        if (LiveCharacter(c) != 0 && StoreIsDeadPod((void*)c) == 0) return c;
+    }
+    return 0;
+}
+
+// The same question, asked of the engine at most once every watchpick::kLivingAskMs. The answer may be that old: a caller that is
+// going to hold the character asks LivingPlayerFind's two tests of him again.
+static Character* LivingPlayerNow()
+{
+    const unsigned long now = ::GetTickCount();
+    if (watchpick::LivingAskDue(g_livingAsked != 0, g_livingAskedMs, now))
+    {
+        g_livingSeen = LivingPlayerFind();
+        g_livingAsked = 1; g_livingAskedMs = now;
+    }
+    return g_livingSeen;
+}
+
+// May the pick take this character (watchpick::PickDecide)? Asked only of one the pick would otherwise take, with nobody held.
+static bool PickMayTake(Character* c, bool playerPick)
+{
+    const bool usable = (LiveCharacter(c) != 0);
+    const int dead = (usable && playerPick) ? StoreIsDeadPod((void*)c) : 0;
+    const int d = watchpick::PickDecide(usable, playerPick, dead, dead == 1 && LivingPlayerNow() != 0);
+    if (d == watchpick::kPassNotLive) { ++g_pickNotLive; return false; }
+    if (d == watchpick::kPassDead)
+    {
+        ++g_pickDeadPassed;
+        SW_RATELOG(s_rlDeadPassedLines, "[DRIVE] dead player character passed over", 0, 0, std::string("[DRIVE] dead player character passed over: ") + Ptr(c)
+                   + " is dead and this game has a living one - the watch goes to that one (the count is pick[..deadPassed..] on the [ZONES] REPORT line)");
+        return false;
+    }
+    return true;
+}
+
+// The one way a watch on `obj` ends without a new one: exactly one caller wins for one watch, so it is counted once. The AI is
+// cleared only while it is still the one captured with him (the main thread may pick another between the two steps). Any thread:
+// no lock, no log, no allocation.
+static bool ClearWatchOf(const void* obj)
+{
+    if (obj == 0 || obj != (const void*)g_target) return false;
+    PVOID ai = (PVOID)g_targetAI;
+    if (InterlockedCompareExchangePointer((PVOID volatile*)&g_target, 0, (PVOID)obj) != (PVOID)obj) return false;
+    InterlockedCompareExchangePointer((PVOID volatile*)&g_targetAI, 0, ai);
+    return true;
 }
 
 // T-578 attempt 2 (F2179) - A SEATED COPY IS PUT ON ITS SEAT AGAIN INSIDE ITS OWN threadedUpdate, BEFORE THE ENGINE'S MOVEMENT
@@ -603,7 +676,8 @@ void detour_update(Character* self)
     // AUD 2026-09-17: THE MOD ARMS ITS OWN WATCH. No non-verb path ever set g_armCapture, so without
     // `watchplayer` the load centre stayed empty and nothing was ever shared. Whenever no target is held
     // and the configured role is a session role (host or client), the next player-squad character seen
-    // becomes the load centre. The auto path CAPTURES ONLY: it never touches g_suppressOn, g_freezeOn or
+    // becomes the load centre - a dead one only while this game has nobody living, one the engine is about to free never
+    // (PickMayTake). The auto path CAPTURES ONLY: it never touches g_suppressOn, g_freezeOn or
     // the measurement counters ArmCommon resets. The gate is re-evaluated on every character update, so a
     // target lost to ForgetTarget or to a world teardown is picked up again by itself.
     if (g_target == 0)
@@ -622,6 +696,8 @@ void detour_update(Character* self)
         bool acceptable = autoWatch ? SafeIsPlayerCharacter(self)
                                     : ((g_wantPlayer == 0) || SafeIsPlayerCharacter(self));
         if (autoWatch && !acceptable) ++g_pickNotPlayer;
+        /* never one the engine is about to free; a dead one only when this game has nobody living */
+        if (acceptable && !PickMayTake(self, autoWatch != 0 || g_wantPlayer != 0)) acceptable = false;
         if (acceptable && (autoWatch ? (InterlockedCompareExchange(&g_captureBusy, 1, 0) == 0)
                                      : (InterlockedCompareExchange(&g_armCapture, 0, 1) == 1)))
         {
@@ -963,7 +1039,8 @@ bool MoveTarget(float dx, float dz)
     return true;
 }
 
-/* g_target is stored at capture and cleared by the destroy detour; the engine must also still know it this frame. */
+/* g_target is stored at capture and cleared by the destroy detour (TargetDestroyAccepted, ForgetTarget) or by WatchTick; the engine
+   must also still know it this frame. */
 ::Character* GetTarget()
 {
     return LiveCharacter((Character*)g_target);
@@ -987,14 +1064,67 @@ bool WatchCharacter(::Character* c)
 // later read (TargetPos, zones.cpp's load centre, spawn's reference character) touches a freed object.
 void ForgetTarget(const void* obj)
 {
-    if (obj == 0 || obj != (const void*)g_target) return;
-    InterlockedExchangePointer((PVOID volatile*)&g_target, 0);
-    InterlockedExchangePointer((PVOID volatile*)&g_targetAI, 0);
+    if (!ClearWatchOf(obj)) return;
     ++g_targetForgotten;
     /* T-1479: a release line too (was DEV-only under T-879 G) - a forget happens only when the watched character itself is
        destroyed; the first 20 per process, the count is pick[...forgotten] on the [ZONES] REPORT line (PickReport) */
     if (QuietLogPass(&s_rlForgetLinesShown, "[DRIVE] watched target", 0, 0))
         ErrorLog(std::string("[DRIVE] watched target ") + Ptr(obj) + " was destroyed - watch cleared; until re-armed the zone tick keeps reporting the areas loaded around the last known position (orphan mode) - when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
+}
+
+/* The destroy hook (worldgen.cpp detour_destroy), after the engine ACCEPTED a destroy: the watch goes if it names this object, with
+   or without a uid (ForgetTarget is reached only on the main thread, and only for an object the registry holds). A destroy ForgetTarget
+   already answered finds no watch here, so one destroy is counted once. Called after DoomNote, so the pick already refuses this address.
+   ANY THREAD: no lock, no log, no allocation - WatchTick writes the line. */
+void TargetDestroyAccepted(const void* obj)
+{
+    if (!ClearWatchOf(obj)) return;
+    InterlockedIncrement64(&g_targetLetGoDestroy);
+    InterlockedExchangePointer(&g_letGoObj, (PVOID)obj);
+    InterlockedIncrement(&g_letGoOwed);
+}
+
+/* Every frame (ZonesTick, before its once-a-second gate). Three steps:
+     1. the line the destroy hook owes;
+     2. a held character the engine no longer knows is let go (watchpick::NetLetsGo), so that the next player character updated is
+        picked - not while a world loads or is torn down, when the engine's answers are not settled;
+     3. a held player character who is dead, or of whom nothing can be read now, gives way to a living one, when this game has one
+        (asked at most once a second).
+   With nobody living he stays held: a dead one's areas go on being reported. */
+void WatchTick()
+{
+    const LONG owed = InterlockedExchange(&g_letGoOwed, 0);
+    if (owed != 0 && QuietLogPass(&s_rlForgetLinesShown, "[DRIVE] watched target", 0, 0))
+        ErrorLog(std::string("[DRIVE] watched target ") + Ptr(g_letGoObj) + " was destroyed - watch cleared at the engine's destroy"
+                 + (owed > 1 ? " (" + Num((long long)owed) + " since the last such line)" : std::string())
+                 + "; when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
+    Character* const held = (Character*)g_target;
+    if (held == 0 || EngineWritesBlocked()) return;
+    const int v = LiveCharacterVerdict(held);
+    if (watchpick::NetLetsGo(v))
+    {
+        if (!ClearWatchOf(held)) return;
+        ++g_targetLetGoNet;
+        SW_RATELOG(s_rlNetLinesShown, "[DRIVE] watched target gone", 0, 0, std::string("[DRIVE] watched target gone: ") + Ptr(held)
+                   + " is no longer a character the engine knows (" + livechar::VerdictName(v) + ") - watch cleared; when the configured role is host"
+                   + " or client the mod re-arms itself on the next player-squad character it sees (the count is pick[..letGoNet..] on the [ZONES] REPORT line)");
+        return;
+    }
+    if (ConfigRole() == kRoleSingle) return;
+    const bool unsettled = watchpick::Unsettled(v);   /* then nothing of him is read */
+    if (!unsettled && (!livechar::Usable(v) || StoreIsDeadPod((void*)held) != 1 || !SafeIsPlayerCharacter(held))) return;
+    Character* const next = LivingPlayerNow();
+    if (!watchpick::MoveToLiving(v, unsettled ? 0 : 1, next != 0) || next == held) return;
+    /* the kept answer may be a second old: he is asked again before he is held */
+    if (LiveCharacter(next) == 0 || !SafeIsPlayerCharacter(next) || StoreIsDeadPod((void*)next) != 0) return;
+    AI* ai = SafeGetAI(next);
+    if (!LooksLikeObject(ai)) ai = 0;
+    InterlockedExchangePointer((PVOID volatile*)&g_targetAI, ai);
+    InterlockedExchangePointer((PVOID volatile*)&g_target, next);
+    ++g_targetMoved;
+    SW_RATELOG(s_rlMovedLinesShown, "[DRIVE] watch moves", 0, 0, std::string("[DRIVE] watch moves: ") + Ptr(held)
+               + (unsettled ? std::string(" cannot be read (") + livechar::VerdictName(v) + ") - " : std::string(" is dead - "))
+               + Ptr(next) + ", a living player character of this game, is watched now (the count is pick[..movedToLiving] on the [ZONES] REPORT line)");
 }
 
 /* T-1479 (F2050): true while a watched character is held, whether or not the engine still knows it (GetTarget's test). Main thread. */
@@ -1004,12 +1134,13 @@ bool TargetHeld() { return g_target != 0; }
    at report time only. */
 std::string PickReport()
 {
-    return " pick[held,target,autoCaptured,byVerb,forgotten]=" + Num(g_target != 0 ? 1 : 0) + "," + Ptr((const void*)g_target)
+    return " pick[held,target,autoCaptured,byVerb,forgotten,letGoDestroy,deadPassed,notLivePassed,letGoNet,movedToLiving]=" + Num(g_target != 0 ? 1 : 0) + "," + Ptr((const void*)g_target)
          + "," + Num(g_targetAutoCaptured) + "," + Num(g_targetVerbCaptured) + "," + Num(g_targetForgotten)
+         + "," + Num((long long)g_targetLetGoDestroy) + "," + Num(g_pickDeadPassed) + "," + Num(g_pickNotLive) + "," + Num(g_targetLetGoNet) + "," + Num(g_targetMoved)
          + " pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=" + Num(g_pickIdle) + "," + Num(g_pickRoleSingle)
          + "," + Num(g_pickWritesBlocked) + "," + Num(g_pickNotPlayer) + "," + Num(g_pickBusy);
 }
-void PickCounts(long long* out5) { out5[0] = g_pickIdle; out5[1] = g_pickRoleSingle; out5[2] = g_pickWritesBlocked; out5[3] = g_pickNotPlayer; out5[4] = g_pickBusy; }   /* T-1576: see ai_spike.h */
+void PickCounts(long long* out7) { out7[0] = g_pickIdle; out7[1] = g_pickRoleSingle; out7[2] = g_pickWritesBlocked; out7[3] = g_pickNotPlayer; out7[4] = g_pickBusy; out7[5] = g_pickDeadPassed; out7[6] = g_pickNotLive; }   /* T-1576: see ai_spike.h */
 
 // --- M2b per-character gating (main thread only) ---
 
@@ -1415,6 +1546,7 @@ void AiSpikeWorldTeardown()
     const bool hadTarget = (g_target != 0);
     InterlockedExchangePointer((PVOID volatile*)&g_target, (PVOID)0);
     InterlockedExchangePointer((PVOID volatile*)&g_targetAI, (PVOID)0);
+    g_livingAsked = 0; g_livingSeen = 0;   // the next world's people are asked afresh
     // The direct drive is a per-frame command aimed at that target; leaving frames armed would
     // push against a pointer that is now 0 for the rest of the countdown.
     InterlockedExchange(&g_driveFrames, 0);

@@ -660,10 +660,18 @@ long long g_hitNoWriter = 0, g_hitReasked = 0, g_hitNotWriterDropped = 0, g_hitR
 long long g_hitResultApplied = 0, g_hitResultSkipped = 0, g_hitNoRowRan = 0, g_hitHere = 0;
 int g_hitReplay = 0;   /* MAIN THREAD: > 0 while the mod replays a hit (BdHitReplayHere) - the hook lets the engine's hit run (asked with BdOnMain) */
 struct BdAtk { unsigned int uid; int known, whose, slot, where; char name[48], fac[48], task[64], tgt[192], aim[300]; float aimPos[3]; int aimPosOk; BdAtk() { std::memset(this, 0, sizeof *this); slot = -1; } };   /* T-1381: who swung a hit on a player wall or door (BdAttackerRead); known 1 read, 0 the engine gave none, -1 none carried (a repair's gain) */
-struct BdHitOut { std::string key; unsigned int seq; float cut, blunt; int slot; DWORD sentAt; int sent; DWORD madeAt; int reasked; int door, repair; BdAtk atk; };   /* door: -1 the piece, else its door index; repair 1: cut is a repair's gain */
+struct BdHitOut { std::string key; unsigned int seq; float cut, blunt; int slot; DWORD sentAt; int sent; DWORD madeAt; int reasked; int door, repair; BdAtk atk;
+                  int parked, wake; unsigned int parkSeq; unsigned int wNonce, wStamp; float wP, wN;   /* the wall as it was hit: placement, group stamp, health */
+                  BdHitOut() : parked(0), wake(0), parkSeq(0), wNonce(0), wStamp(0), wP(0.0f), wN(0.0f) {} };   /* parked: refused for a reason that passes - waits for a word of the wall (wake) or an area map after parkSeq */
+                    /* door: -1 the piece, else its door index; repair 1: cut is a repair's gain */
 struct BdHitLocal { std::string key; float cut, blunt; int reasked, noRow; DWORD at; int door, repair; BdAtk atk; };
 std::vector<BdHitLocal> g_hitLocal;                       /* MAIN THREAD: hits on player walls here, waiting for the K2 safe point's writer ask */
 std::vector<BdHitOut> g_hitOut;                           /* MAIN THREAD, the asking game: HITs not yet answered by the writer's game */
+/* MAIN THREAD: a STATE or a record of the wall came - a hit parked for it decides its writer anew at the next BdHitTick */
+void BdHitAskWake(const std::string& key)
+{
+    for (size_t i = 0; i < g_hitOut.size(); ++i) if (g_hitOut[i].parked != 0 && g_hitOut[i].key == key) g_hitOut[i].wake = 1;
+}
 struct BdHitIn { coopbuild::BuildMsg m; int slot; DWORD at; };
 std::vector<BdHitIn> g_hitIn;                             /* MAIN THREAD, the writer's game: HIT asks waiting for the K2 safe point */
 std::vector<BdHitIn> g_hitResIn;                          /* MAIN THREAD: HIT results from a writer that is not the owner, waiting for the K2 safe point */
@@ -675,11 +683,13 @@ const DWORD  kHitLifeMs = 10000;                          /* a HIT ask (or an ar
 const DWORD  kHitResendMs = 5000;                         /* a HIT not answered this long goes again (the writer answers a resend without a second hit);
                                                              an owed result goes to the owner's game again no sooner than this */
 long long g_hitResultRefused = 0, g_hitResultDup = 0, g_hitOwedGated = 0, g_hitOwedPut = 0, g_hitOwedDropped = 0, g_hitOwedSent = 0, g_hitOwedAcked = 0,
-          g_hitOwedCleared = 0, g_hitOwedNoSlot = 0, g_hitOwedKept = 0, g_hitGroupRestored = 0, g_hitGroupRestoreFailed = 0, g_hitGroupUnread = 0,
-          g_hitNotWall = 0, g_ownWallArrive = 0, g_ownWallArriveSent = 0;   /* the owner's game: own walls whose area loaded here again (their STATE asked / gone then) */
-std::vector<coopbuild::BuildHitOwedRow> g_hitOwed;        /* MAIN THREAD, the writer's game: per (wall, owner), the summed drop of the hits it wrote on another
-                                                             player's wall copy that the owner's game has not taken, until that game takes them or its STATE
-                                                             shows the expected health share */
+          g_hitOwedCleared = 0, g_hitOwedNoSlot = 0, g_hitOwedKept = 0, g_hitOwedRaised = 0, g_hitOwedWaits = 0, g_hitGroupUnread = 0,
+          g_hitNotWall = 0, g_ownWallArrive = 0, g_ownWallArriveSent = 0, g_ownWallTookLower = 0;   /* the owner's game: own walls whose area loaded here again (their STATE asked / gone then) */
+std::vector<coopbuild::BuildHitOwedRow> g_hitOwed;        /* MAIN THREAD, the writer's game: per (wall health, owner), the summed drop of the hits it wrote on
+                                                             another player's wall copy, until the owner's game answers that it took them */
+std::vector<coopbuild::BuildHitTakenRow> g_hitTaken;      /* MAIN THREAD, the owner's game: what hits took off its walls since each wall's area loaded here,
+                                                             per game that made them (coopbuild::BuildHitOwedFloor's `others`) */
+const size_t kHitTakenCap = 256;
 std::map<int, std::vector<unsigned int> > g_hitResSeenBy; /* MAIN THREAD: per writer slot, the result seqs taken here - kept across a world teardown, so a
                                                              result sent again is never applied twice */
 const size_t kHitOwedCap = 64, kHitOwedHitCap = 64;       /* owed entries (one per wall and owner; past it the oldest goes, counted) / hits kept per entry */
@@ -2265,8 +2275,8 @@ int BdWallOwnRecord(void* b)   /* coopbuild::BuildWallKeepsOwnRecord: 1 = the re
     if (r == 0) return -1;
     return coopbuild::BuildWallKeepsOwnRecord(r == (uintptr_t)b + kWallOwnRecord ? 1 : 0, BdWallGroupCountPod(b));
 }
-/* the wall's progress record's progress (+4) written: a group-record copy's record put back after a replayed hit (the engine's hit
-   0x29D520 lowers record+4 and, at <= 0, calls setDestroyed vt+0x340 - nothing else; build/decomp_29d520.txt). 1 = written. MAIN THREAD */
+/* the wall's progress record's progress (+4) written, and nothing else - the write the engine's hit makes (0x29D520 lowers record+4 and,
+   at <= 0, calls setDestroyed vt+0x340; build/decomp_29d520.txt). 1 = written. MAIN THREAD */
 int BdWallRecordProgressPut(void* b, float v)
 {
     const uintptr_t r = BdWallRecordPod(b);
@@ -9569,6 +9579,36 @@ int BdWriterSiblingLower(const std::string& key, BdReg& r, void* w, const BdReg&
     BdLogGroup(line);
     return ok != 0 ? 1 : 0;
 }
+/* MAIN THREAD: 1 = the wall of row `key` stands here and its health is the one `b` uses (a joined group's one record, or b itself) */
+int BdWallSharesHealth(const std::string& key, void* b)
+{
+    std::map<std::string, BdReg>::iterator it = g_reg.find(key);
+    if (b == 0 || it == g_reg.end() || it->second.removed != 0) return 0;
+    int fv = 0;
+    void* w = BdFindPiece(it->first, it->second, &fv);
+    if (w == 0 || BdIsWall(w) != 1) return 0;
+    const uintptr_t r = BdWallRecordPod(w);
+    return (r != 0 && r == BdWallRecordPod(b)) ? 1 : 0;
+}
+/* MAIN THREAD, the writer's game: a repair put `gain` health on the wall copy b while its owner is away - what is owed on that health
+   goes down by it (coopbuild::BuildHitOwedRaised), so the owner's game never takes a hit that was repaired here */
+void BdHitOwedRepaired(void* b, float gain)
+{
+    if (g_hitOwed.empty() || !(gain > 0.0f)) return;
+    for (size_t i = 0; i < g_hitOwed.size(); )
+    {
+        coopbuild::BuildHitOwedRow& o = g_hitOwed[i];
+        if (o.destroyed != 0 || BdWallSharesHealth(o.key, b) == 0) { ++i; continue; }
+        const float had = o.sum;
+        const int paid = coopbuild::BuildHitOwedRaised(&o, gain);
+        ++g_hitOwedRaised;
+        char ol[320];
+        _snprintf_s(ol, sizeof(ol), _TRUNCATE, "[BUILD] HIT drop owed on key=%.63s to slot%d: %.3f of health repaired here while the owner is away - owed %.3f -> %.3f%s; hitOwedRaised=%lld",
+                    o.key.c_str(), o.ownerSlot, gain, had, o.sum, paid != 0 ? ", nothing owed any more" : "", g_hitOwedRaised);
+        BdLogGroup(ol);
+        if (paid != 0) g_hitOwed.erase(g_hitOwed.begin() + (std::ptrdiff_t)i); else ++i;
+    }
+}
 void BdWriterGroupNote(const std::string& key, void* b, const BdReg& L, int force, int lowers, float dropShare)
 {
     if (b == 0 || BdIsWall(b) != 1) return;
@@ -9615,6 +9655,10 @@ void BdWriterGroupNote(const std::string& key, void* b, const BdReg& L, int forc
                 if (all[i] == 0 || ObjectPositionKey(all[i], k, kKeyCap, "", 3, 0) == 0) continue;
                 std::map<std::string, BdReg>::iterator row = BdRowByLiveKey(std::string(k));
                 if (row == g_reg.end() || BdCopyWriterHere(row->first) == 0) continue;
+                float gp = 0.0f, gn = 0.0f;
+                int gc = 0, gd = 0, gx = 0;
+                const int gRead = BdReadState(all[i], &gp, &gn, &gc, &gd, &gx);
+                if (row->first != key && coopbuild::BuildGroupStepTakes(gRead, gx, row->second.destroyed) == 0) continue;   /* a ruined section keeps its own record */
                 size_t t = 0;
                 while (t < keys.size() && keys[t] != row->first) ++t;
                 if (t == keys.size()) keys.push_back(row->first);
@@ -9628,7 +9672,7 @@ void BdWriterGroupNote(const std::string& key, void* b, const BdReg& L, int forc
         std::map<std::string, BdReg>::iterator row = g_reg.find(keys[i]);
         if (row == g_reg.end()) continue;
         BdReg& r = row->second;
-        if (ownRecs == 0) { r.progress = L.progress; r.needed = L.needed; r.complete = L.complete; r.destroyed = L.destroyed; }   /* an own-record copy keeps its own value */
+        if (ownRecs == 0) { r.progress = L.progress; r.needed = L.needed; r.complete = L.complete; r.destroyed = 0; }   /* the group's health; a ruin is the ruined section's alone (each taken here stands). An own-record copy keeps its own value */
         if (PieceRecWriterNote(row->first, r.progress, r.needed, r.complete, r.destroyed, r.mats, r.nMats, r.helpAcks.empty() ? 0 : &r.helpAcks, force) != 0) ++noted;
     }
     ++g_writerGroupSteps;
@@ -9658,6 +9702,7 @@ void BdWriterNoteRow(const std::string& key, BdReg& r, void* b, int force)
     int tot = -1;
     const int lowers = coopbuild::BuildWallWriteLowers(r.progress, r.needed, r.complete, r.destroyed, p, n, c, x);   /* T-1408 fold 8: against the row's last value */
     const float dropShare = coopbuild::BuildWallDropShare(r.progress, r.needed, p, n);   /* T-1408 fold 10 (F1304 SHOULD 1): the hit's size */
+    if (r.complete != 0 && c != 0 && x == 0 && p > r.progress) BdHitOwedRepaired(b, p - r.progress);   /* a finished wall's health went up here */
     r.progress = p; r.needed = n; r.complete = c; r.destroyed = x;
     r.nMats = BdReadMats(b, r.mats, (int)coopbuild::kBuildMaxMats, &tot);
     const int noted = PieceRecWriterNote(key, p, n, c, x, r.mats, r.nMats, r.helpAcks.empty() ? 0 : &r.helpAcks, force);
@@ -15614,7 +15659,9 @@ int BdApplyHelp(BdHelpIn& in)
         ra->seq = m.seq;
         float rp1 = 0.0f, rn1 = 0.0f;
         int rc1 = 0, rd1 = 0, rx1 = 0, rt1 = -1;
-        if (BdReadState(b, &rp1, &rn1, &rc1, &rd1, &rx1) != 0) coopbuild::BuildRowTakeLive(r, rp1, rn1, rc1, rx1, BdNoteSeqNow(), 0);   /* T-1525 review fold 4: the ruin reset above (its 0.4 share) is older than this read; re-check L2: a deferred reset's hold stays */
+        const int rRead = BdReadState(b, &rp1, &rn1, &rc1, &rd1, &rx1);
+        if (rRead != 0 && rok != 0 && rp1 > p0) BdHitOwedRepaired(b, rp1 - p0);   /* another player's wall this game writes: the repair pays off hits owed on it */
+        if (rRead != 0) coopbuild::BuildRowTakeLive(r, rp1, rn1, rc1, rx1, BdNoteSeqNow(), 0);   /* T-1525 review fold 4: the ruin reset above (its 0.4 share) is older than this read; re-check L2: a deferred reset's hold stays */
         r.nMats = BdReadMats(b, r.mats, (int)coopbuild::kBuildMaxMats, &rt1);
         r.gen = g_bdGen;
         if (rok != 0)
@@ -16454,7 +16501,7 @@ int BdApplyOne(const std::string& key, BdStatePend& s)
         int dc = 0, dd = 0, dx = 0;
         BdReadState(b, &dp, &dn, &dc, &dd, &dx);
         /* T-1408 fold 10 (F1331 1d): the ruin is this wall's - the engine's setDestroyed(1) zeroes the record it uses, its GROUP's; the
-           group's value read before it goes back (as the hit road's BdWallRecordProgressPut); the group's own STATEs carry any change.
+           group's value read before it goes back (BdWallRecordProgressPut); the group's own STATEs carry any change.
            T-1408 fold 11 (F1343 SHOULD 1): put back only once the ruin flag reads 1 - a ruin the engine postponed (message 16) keeps the
            value with the queued STATE, and the retry that finds the ruin ('already a ruin') puts it back */
         int gWant = 0;
@@ -16577,6 +16624,31 @@ int BdApplyOne(const std::string& key, BdStatePend& s)
                      okO != 0 ? "written" : "NOT written (faulted)", (int)m.nMats, brO0, brO, (int)m.broken);
         BdLogState(line);
         s.landed = piecerec::PieceOwnFinishedLanded(okO, wallO, brO, (int)m.broken);
+        int tookLower = 0;   /* a wall: hits another game wrote on it while this one was away, from its record (coopbuild::BuildOwnWallTakeLower) */
+        std::vector<std::string> lowKeys;
+        if (wallO != 0 && lx == 0)
+        {
+            lowKeys = BdGroupKeysOf(key);
+            unsigned int keptStamp = 0;
+            for (size_t i = 0; i < lowKeys.size(); ++i)
+            {
+                coopbuild::BuildMsg ks;
+                if (BdKeptState(lowKeys[i], &ks) != 0 && ks.groupStamp > keptStamp) keptStamp = ks.groupStamp;
+            }
+            std::map<std::string, PcrKept>::const_iterator kw = g_pcrKept.find(piecerec::MakePieceRecId(key));
+            const unsigned int liveStamp = BdGroupStampLive(lowKeys);
+            float lowTo = lp;
+            if (coopbuild::BuildOwnWallTakeLower((kw != g_pcrKept.end() && kw->second.h.writerSlot != StoreMySlot()) ? 1 : 0, m.groupStamp, liveStamp, keptStamp,
+                                                 (int)m.complete, (int)m.destroyed, m.progress, m.needed, lp, ln, &lowTo) != 0)
+            {
+                tookLower = BdWallRecordProgressPut(b, lowTo);   /* as the engine's hit writes it: the record the wall (its whole group) uses */
+                if (tookLower != 0) ++g_ownWallTookLower;
+                char ll[360];
+                _snprintf_s(ll, sizeof(ll), _TRUNCATE, "[BUILD] own wall key=%.63s: its record, written by slot%d's game (stamp %u, here %u), says less health - %.3f -> %.3f/%.2f %s; ownWallTookLower=%lld",
+                            key.c_str(), kw->second.h.writerSlot, m.groupStamp, liveStamp, lp, lowTo, ln, tookLower != 0 ? "taken" : "NOT taken (the write faulted)", g_ownWallTookLower);
+                BdLogState(ll);
+            }
+        }
         {   /* what the piece holds now: its first look measures this */
             int tO = -1;
             const int nO = BdReadMats(b, row->second.mats, (int)coopbuild::kBuildMaxMats, &tO);
@@ -16593,6 +16665,14 @@ int BdApplyOne(const std::string& key, BdStatePend& s)
                 if (dO != 0) row->second.dismantled = 1;
                 if (wasX != xO && row->second.own != 0 && row->second.via != 3) BdOwnDirty(1);   /* the flag rides pp.build, as the left-out flip's note did */
             }
+        }
+        if (tookLower != 0)
+        {   /* the record's stamp is the group's now, and every joined wall's row and record takes the health */
+            BdGroupStampTake(lowKeys, m.groupStamp);
+            void* lowLead = 0;
+            int lowListed = -1, lowRes = 0;
+            if (BdWallOwnRecord(b) == 0) (void)BdWallGroupWholePod(b, &lowLead, &lowListed, &lowRes);
+            if (lowLead != 0) BdOwnGroupLanded(key, lowLead, m.groupStamp); else BdOwnDirty(1);
         }
         if (coopbuild::BuildSentFromRecord(row->second.own, row->second.via == 3 ? 1 : 0, row->second.sentOk) != 0) coopbuild::BuildSentTakeRecord(row->second, m, coopbuild::kBuildMaxMats);   /* review fold 3 (LOW-2): the area's record laid here; re-check L1: the other games hold the record's values, not the row's */
         return 1;
@@ -16636,14 +16716,14 @@ int BdApplyOne(const std::string& key, BdStatePend& s)
            takes materials only: 0x558680 reads the segment's own fields, and a progress write there would land in every member's record.
            A complete STATE completes either kind through the engine's complete-now path (vt+0x230 FLT_MAX). A complete STATE below its
            needed (the owner's wall was hit) writes the owner's share of the own-record copy's needed as a progress write - the copy
-           stays complete, and is finished first when it is not; a group-record copy keeps materials only (completed, never written). */
+           stays complete, and is finished first when it is not; a group's health, lowered or whole again, is written once, through its lead copy. */
         wallOwn = BdWallOwnRecord(b);
         if (s.ownRec != 0) ++g_gsRecApply;   /* T-1408 fold 7: the engine calls below apply a record - no new work (BuildGroupNewWork) */
         float wp = 0.0f;
         /* T-1408 fold 13 (step 5): a lead copy whose group the record's fact names (this key, index 0) takes the owner's progress - once, into
            the record every joined member copy here reads; a member's record keeps materials only (wallgroup::CopyOwnState) */
         const int wgLeads = (s.ownRec == 0 && wallOwn == 0 && wallgroup::RecNamesLead(m.groupLead, m.groupIdx, key) != 0 && BdWallLeadOf(b) == b) ? 1 : 0;
-        const int wgNewer = wallgroup::LeadStampNewer(row->second.wgLeadHave, row->second.wgLeadStamp, m.groupStamp);   /* fold 13b / 13c: never an older value over a newer one (a hit) */
+        const int wgNewer = (wallgroup::LeadStampNewer(row->second.wgLeadHave, row->second.wgLeadStamp, m.groupStamp) != 0 && wallgroup::LeadStampNotOlder(row->second.gStamp, m.groupStamp) != 0) ? 1 : 0;   /* fold 13b / 13c: never an older value over a newer one (a hit) */
         const int wgOwn = wallgroup::CopyOwnState(wallOwn, s.ownRec, wgLeads, wgLeads, wgNewer);
         int wa = coopbuild::BuildWallCopyAction(wgOwn, (int)m.complete, m.progress, m.needed, ln, &wp);
         float ogV = 0.0f, ogLp = lp, ogLn = ln, ogShare = -1.0f;
@@ -16723,11 +16803,16 @@ int BdApplyOne(const std::string& key, BdStatePend& s)
             int ml2 = -1;
             if (ok && wa == coopbuild::kBuildWallCompleteDamaged)   /* finished, then the hit share */
                 ok = BdApplyStatePod(b, 1, coopbuild::BuildRepairFinishSafe(wp, ln, BdByteAtOr0(b, kBOwnComplete)), 0, 0, &ml2, upd, &stage);
-            else if (ok && wa == coopbuild::kBuildWallComplete && wallOwn > 0 && lc != 0 && wp > 0.0f && lp < wp * 0.999f)   /* a copy a hit had lowered is put back to full health */
+            else if (ok && coopbuild::BuildWallCopyRestore(wa, wgOwn, lc, lp, wp) != 0)   /* a copy a hit had lowered is put back to full health; a lead copy: its whole group's */
             {
                 const float wr = coopbuild::BuildRepairFinishSafe(wp, ln, BdByteAtOr0(b, kBOwnComplete));
                 BdWallCrossPod(b, wr, upd, key.c_str());   /* T-1294 fold 1 (H2) */
                 ok = BdApplyStatePod(b, 1, wr, 0, 0, &ml2, upd, &stage);
+            }
+            if (ok && wgOwn != 0 && wallOwn == 0 && wp > 0.0f && (wa == coopbuild::kBuildWallComplete || wa == coopbuild::kBuildWallCompleteDamaged))
+            {   /* the lead copy holds the owner's health of this stamp now: its members drawn again, no older STATE after it */
+                (void)BdWallSharesRedraw(b, "the owner's finished value on the lead copy", key.c_str());
+                row->second.wgLeadStamp = m.groupStamp; row->second.wgLeadHave = 1; ++g_wgLeadTook;
             }
         }
         if (ok && wa == coopbuild::kBuildWallCompleteDamaged) ++g_hitStateApplied;
@@ -17438,9 +17523,10 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
                     }
                 }
             }
+            if (zoneScan != 0 && kn->second.own != 0) coopbuild::BuildHitTakenForget(&g_hitTaken, kn->first);   /* its health was read anew with its area */
             if (zoneScan != 0 && coopbuild::BuildOwnWallArriveState(kn->second.own, kn->second.via == 3 ? 1 : 0, kn->second.removed, kn->second.sentOk, BdIsWall(b)) != 0)
-            {   /* an own wall whose area loaded here again: one STATE for this arrival - a game that wrote hits on it while it was not
-                   loaded here holds their drop until this game's STATE for the wall reaches it (BdHitOwedOnState); the health is read live */
+            {   /* an own wall whose area loaded here again: one STATE for this arrival, the health read live. Hits another game holds for it do
+                   not wait for this STATE: that game sends them when the area map shows this area loaded here (BdHitOwedTick) */
                 BdReg& ar = kn->second;
                 float ap = 0, an = 0;
                 int ac = 0, ad = 0, ax = 0;
@@ -17451,7 +17537,7 @@ int BdScanPiece(void* b, ::Faction* mine, long long gen0, int zoneScan)   /* T-2
                 const int went = (ar.stateAnnounce == 0) ? 1 : 0;   /* any STATE that went clears it */
                 if (went != 0) ++g_ownWallArriveSent;
                 char al[420];
-                _snprintf_s(al, sizeof(al), _TRUNCATE, "[BUILD] own wall key=%.63s: its area loaded here again - its STATE %s (%.2f/%.2f), so a game holding hits owed on it hands them over; ownWallArrive=%lld ownWallArriveSent=%lld",
+                _snprintf_s(al, sizeof(al), _TRUNCATE, "[BUILD] own wall key=%.63s: its area loaded here again - its STATE %s (%.2f/%.2f); ownWallArrive=%lld ownWallArriveSent=%lld",
                             kn->first.c_str(), went != 0 ? "went" : "did not go (the next send carries it)", ar.progress, ar.needed, g_ownWallArrive, g_ownWallArriveSent);
                 BdLogCapped(al);
             }
@@ -18438,6 +18524,7 @@ void PwLiveAreaLeft(int c);   /* the power section below, this namespace: a left
 int PcaApplyOne(const std::string& id, const PcrKept& k, int mySlot)
 {
     const std::string& key = k.h.key;
+    BdHitAskWake(key);
     const int removed = ((k.h.flags & piecerec::kPrFlagRemoved) != 0) ? 1 : 0;
     const int own = (k.h.ownerSlot == mySlot) ? 1 : 0;
     const int writerMine = (k.h.writerSlot == mySlot) ? 1 : 0;
@@ -21958,25 +22045,24 @@ unsigned int BdHitNewSeq()
 /* the engine's hit on a player wall HERE, this game being its writer. g_hitReplay lets the hook run it; g_bdSelf makes a ruin it causes
    the mod's own (BdCopyDestroyedHere never puts that back). An own piece's result goes through the hit event (BuildTick: STATE why=hit).
    A copy's (this game writes it as the area holder) goes to every game as a HIT result carrying the DROP the hit took (p0 - p1), so the
-   owner's game takes it off its own live health and a repair made there since is kept. A copy whose progress record is its GROUP's (or
-   unreadable) has that record's progress put back after the hit (BdWallRecordProgressPut): the hit is meant for one wall, never for
-   every segment sharing the record; a copy whose progress cannot be read before the hit is not hit (no drop could be sent). The result
-   takes this game's own seq (seq is the ask's, for the line), so one writer's results never share a seq. Its drop is summed into the
-   wall's owed entry for the owner's game (g_hitOwed) until that game takes it or its STATE shows the expected health share.
-   1 = the hit ran. */
+   owner's game takes it off its own live health and a repair made there since is kept. The engine's hit lowers the health record the
+   wall uses; walls joined in a group use one record, so a hit on one lowers them all, as in single player, and the lowered value stays
+   on this copy: the next hit starts from it, the last one ruins the wall, and every record of the group takes it (BdWriterNoteRow). A
+   ruin is the hit wall's alone: only its own record says so. A copy whose progress cannot be read before the hit is not hit (no drop
+   could be sent). The result takes this game's own seq (seq is the ask's, for the line), so one writer's results never share a seq. Its
+   drop is summed into the entry owed to the owner's game (g_hitOwed) until that game answers that it took it. 1 = the hit ran. */
 int BdHitReplayHere(const std::string& key, BdReg& r, void* b, float cut, float blunt, unsigned int seq)
 {
     const int ownPiece = (r.own != 0 && r.via != 3) ? 1 : 0;
     float p0 = 0.0f, n0 = 0.0f;
     int c0 = 0, d0 = 0, x0 = 0;
-    const int st0 = (ownPiece == 0) ? BdReadState(b, &p0, &n0, &c0, &d0, &x0) : 0;
-    const int groupRec = (ownPiece == 0 && BdWallOwnRecord(b) <= 0) ? 1 : 0;
+    const int st0 = BdReadState(b, &p0, &n0, &c0, &d0, &x0);
     char line[460];
     if (ownPiece == 0 && st0 == 0)
     {
         ++g_hitGroupUnread;
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] hit on a copy wall key=%.63s seq=%u NOT RUN: its progress could not be read before the hit (no drop to send%s); hitGroupUnread=%lld",
-                    key.c_str(), seq, groupRec != 0 ? ", and its group's record could not be put back" : "", g_hitGroupUnread);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] hit on a copy wall key=%.63s seq=%u NOT RUN: its progress could not be read before the hit (no drop to send); hitGroupUnread=%lld",
+                    key.c_str(), seq, g_hitGroupUnread);
         BdLogHit(line, key, 1, 0, coopbuild::BuildGateBlow(-1, 0, DoorsKeptDoorAt(b, 0) != 0 ? 1 : 0));   /* T-1396 */
         return 0;
     }
@@ -21987,17 +22073,21 @@ int BdHitReplayHere(const std::string& key, BdReg& r, void* b, float cut, float 
     --g_hitReplay;
     if (ok == 0) { ++g_hitFaulted; return 0; }
     ++g_hitReplayed;
-    if (ownPiece != 0) { BdQueueEvent(4, b, cut, 1, -1, 0, blunt); return 1; }
     float p1 = 0.0f, n1 = 0.0f;
     int c1 = 0, d1 = 0, x1 = 0;
     const int st = BdReadState(b, &p1, &n1, &c1, &d1, &x1);
-    const float drop = (st != 0) ? coopbuild::BuildHitDrop(p0, p1) : 0.0f;
-    if (st != 0) PieceRecHolderNote(key, p1, n1, c1, x1);   /* this game is the wall's writer (its owner away): the record takes the hit */
-    int put = -1;   /* -1 not a group's record, 1 put back, 0 the write faulted */
-    if (groupRec != 0)
+    const float drop = (st0 != 0 && st != 0) ? coopbuild::BuildHitDrop(p0, p1) : 0.0f;
+    if (ownPiece != 0)
     {
-        put = BdWallRecordProgressPut(b, p0);
-        if (put != 0) ++g_hitGroupRestored; else ++g_hitGroupRestoreFailed;
+        coopbuild::BuildHitTakenNote(&g_hitTaken, key, coopbuild::kBuildHitTakenHere, drop, kHitTakenCap);   /* on top of what other games' owed hits still take */
+        BdQueueEvent(4, b, cut, 1, -1, 0, blunt);
+        return 1;
+    }
+    if (st != 0 && x1 != 0) PieceRecHolderNote(key, p1, n1, c1, x1);   /* a ruin: this wall's record alone */
+    else if (st != 0)
+    {   /* the record takes the hit, and every record of its group the same value: measured from the health read before the hit */
+        r.progress = p0; r.needed = n0; r.complete = c0; r.destroyed = x0;
+        BdWriterNoteRow(key, r, b, 1);   /* every hit is written: the owner's game never lags behind this game's stamp, and a hit too small to notice is not lost with this game */
     }
     coopbuild::BuildMsg res;
     res.kind = coopbuild::kBuildHit; res.key = key; res.seq = BdHitNewSeq(); res.reason = coopbuild::kBuildHitResult;
@@ -22005,23 +22095,20 @@ int BdHitReplayHere(const std::string& key, BdReg& r, void* b, float cut, float 
     const bool enc = st != 0 && coopbuild::BuildEncodable(res);
     int owedNow = 0;
     if (enc && r.ownerSlot >= 0)
-    {   /* a new entry expects the owner's last known health (its last STATE for the wall) minus the drop - not this copy's record, which
-           a group-record copy has just put back; without a STATE from the owner, this copy's health before the hit */
-        float baseP = p0, baseN = n0;
-        if (r.ownerKnown != 0 && r.ownerLast.needed > 0.0f) { baseP = r.ownerLast.progress; baseN = r.ownerLast.needed; }
-        g_hitOwedDropped += (long long)coopbuild::BuildHitOwedAdd(&g_hitOwed, key, r.ownerSlot, res.seq, drop, res.destroyed, baseP, baseN, BdHitNewSeq(), kHitOwedCap, kHitOwedHitCap);
+    {   /* the entry of a wall sharing this health takes the hit too: one sum per health, in the order the hits fell */
+        std::string shareKey;
+        for (size_t i = 0; i < g_hitOwed.size() && shareKey.empty(); ++i)
+            if (g_hitOwed[i].ownerSlot == r.ownerSlot && g_hitOwed[i].destroyed == 0 && g_hitOwed[i].key != key && BdWallSharesHealth(g_hitOwed[i].key, b) != 0) shareKey = g_hitOwed[i].key;
+        g_hitOwedDropped += (long long)coopbuild::BuildHitOwedAdd(&g_hitOwed, key, shareKey, r.ownerSlot, r.nonce, res.seq, drop, res.destroyed, p1, n1, BdHitNewSeq(), kHitOwedCap, kHitOwedHitCap);
         ++g_hitOwedPut;
         owedNow = 1;
-        for (size_t i = 0; i < g_hitOwed.size(); ++i)
-            if (g_hitOwed[i].key == key && g_hitOwed[i].ownerSlot == r.ownerSlot) { res.needed = g_hitOwed[i].needN; res.hitAfter = g_hitOwed[i].expectP; }
     }
     else if (enc) ++g_hitOwedNoSlot;
     const bool sent = enc && coopbuild::BuildEncodable(res) && net::SendBuild(res);
     if (sent) ++g_hitResultSent; else ++g_hitResultNotSent;
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] -> HIT result key=%.63s seq=%u drop=%.2f (%.2f -> %.2f/%.2f) destroyed=%d to every game%s (this game wrote the hit on its copy as the area holder)%s%s; expects the owner at %.2f/%.2f; hitResultSent=%lld",
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] -> HIT result key=%.63s seq=%u drop=%.2f (%.2f -> %.2f/%.2f) destroyed=%d to every game%s (this game wrote the hit on its copy as the area holder)%s; hitResultSent=%lld",
                 key.c_str(), res.seq, drop, p0, p1, n1, x1, sent ? "" : " NOT SENT",
-                put < 0 ? "" : (put != 0 ? "; its group's record put back" : "; its group's record NOT put back (the write faulted)"),
-                owedNow != 0 ? "; owed to the owner's game until it takes it" : (enc ? "; NOT owed (the owner's slot is not known)" : ""), res.hitAfter, res.needed, g_hitResultSent);
+                owedNow != 0 ? "; owed to the owner's game until it takes it" : (enc ? "; NOT owed (the owner's slot is not known)" : ""), g_hitResultSent);
     BdLogHit(line, key, sent ? 0 : 1, 0, coopbuild::BuildGateBlow(-1, 0, DoorsKeptDoorAt(b, 0) != 0 ? 1 : 0));   /* T-1396 */
     return 1;
 }
@@ -22080,6 +22167,18 @@ void BdHitLocalQueue(const std::string& key, float cut, float blunt, int reasked
     if (atk != 0) h.atk = *atk;
     g_hitLocal.push_back(h);
 }
+/* the group stamp of the health wall b uses: its row's, or its group lead's row's where that is newer */
+unsigned int BdWallHealthStamp(void* b, const BdReg& r)
+{
+    unsigned int st = r.gStamp;
+    void* L = (BdWallOwnRecord(b) == 0) ? BdWallLeadOf(b) : 0;
+    char k[kKeyCap];
+    k[0] = 0;
+    if (L == 0 || L == b || ObjectPositionKey(L, k, kKeyCap, "", 3, 0) == 0) return st;
+    std::map<std::string, BdReg>::iterator lr = BdRowByLiveKey(std::string(k));
+    if (lr != g_reg.end() && lr->second.gStamp > st) st = lr->second.gStamp;
+    return st;
+}
 /* K2 safe point: who writes this player wall (the machines' writer). This game: the hit runs here. Another game: a HIT ask to it,
    numbered and sent again until answered or kHitLifeMs after the hit was made (madeAt). Nobody now: dropped (hitNoWriter). A piece at
    the key that is not a wall here now is not hit (hitNotWall). reasked = the ask a 'not the writer' answer gives once more. */
@@ -22112,7 +22211,7 @@ void BdHitDecide(const std::string& key, BdReg& r, float cut, float blunt, int r
     }
     FarmWriterView v;
     WallWriterDecide(b, &v);
-    if (v.verdict == 1)
+    if (coopbuild::BuildOwnWallHitHere(v.verdict, v.handback, (r.own != 0 && r.via != 3) ? 1 : 0, door) != 0)
     {
         ++g_hitHere;
         char gh[160];   /* T-1396 (log only): a gate blow's health before / after it ran here - the door's for a door, else the piece's */
@@ -22140,6 +22239,12 @@ void BdHitDecide(const std::string& key, BdReg& r, float cut, float blunt, int r
         o.door = door; o.repair = repair;
         o.atk = BdAtk(); o.atk.known = -1;
         if (atk != 0) o.atk = *atk;   /* T-1381: a re-ask names it too */
+        if (door < 0 && repair == 0)
+        {   /* what a repair or a new placement is told by, should this hit have to wait (coopbuild::BuildHitAskOver) */
+            int wc = 0, wd = 0, wx = 0;
+            if (BdReadState(b, &o.wP, &o.wN, &wc, &wd, &wx) == 0) { o.wP = 0.0f; o.wN = 0.0f; }
+            o.wNonce = r.nonce; o.wStamp = BdWallHealthStamp(b, r);
+        }
         if (g_hitOut.size() >= kHitOutCap)
         {
             if (BdGateKey(g_hitOut.front().key, g_hitOut.front().door, g_hitOut.front().repair) != 0)
@@ -22265,8 +22370,9 @@ bool BdHitAnswer(const std::string& key, unsigned int seq, int v, int slot)
 }
 /* this game's asks: each unanswered HIT goes when its writer's game is reachable by its own slot, again after kHitResendMs; one older
    than kHitLifeMs from the hit (made, then sent in the same safe point when the writer is reachable) is dropped - never sent after the
-   writer's game comes back, so no burst of old hits lands on its wall. A result whose send found no road is not sent to every game
-   again: the owner's game gets it as owed (BdHitOwedOnState) and the other games take the owner's STATE. */
+   writer's game comes back, so no burst of old hits lands on its wall. A wall's hit the asked game refused for a reason that passes
+   (coopbuild::BuildHitAskKept) has no such limit: no game ran it, so it waits for the wall's next writer, and ends answered or with the wall. A result whose send found no road is not sent to every game
+   again: the owner's game gets it as owed (BdHitOwedTick) and the other games take the piece's record. */
 void BdHitTick()
 {
     if (g_hitOut.empty()) return;
@@ -22274,7 +22380,55 @@ void BdHitTick()
     for (size_t i = 0; i < g_hitOut.size(); ++i)
     {
         BdHitOut& o = g_hitOut[i];
-        if (coopbuild::BuildHitExpired(now, o.madeAt, kHitLifeMs) != 0)
+        std::map<std::string, BdReg>::iterator wr = (o.reasked != 0) ? g_reg.find(o.key) : g_reg.end();
+        const int waits = coopbuild::BuildHitAskWaits(o.reasked, o.door, o.repair, (wr != g_reg.end() && wr->second.removed == 0) ? 1 : 0);
+        if (o.parked != 0 && waits == 0)
+        {
+            ++g_hitDropped;
+            char pl[260];
+            _snprintf_s(pl, sizeof(pl), _TRUNCATE, "[BUILD] HIT seq=%u key=%.63s ENDED unasked: that wall is gone; hitDropped=%lld", o.seq, o.key.c_str(), g_hitDropped);
+            BdLogHit(pl, o.key, 0, 0);
+            o.seq = 0;
+            continue;
+        }
+        if (coopbuild::BuildHitAskPark(waits, o.parked, net::BuildSlotTarget(o.slot) == o.slot ? 1 : 0) != 0)
+        {   /* its writer's game left without an answer: the next word of the wall or area map names the next one */
+            o.parked = 1; o.wake = 0; o.parkSeq = PieceMapSeqTS(); o.sent = 0;
+        }
+        if (o.parked != 0)
+        {   /* no game answered that it ran this hit: its writer is asked for anew at each event, never by a clock */
+            const unsigned int mapSeq = PieceMapSeqTS();
+            if (coopbuild::BuildHitAskWake(o.wake, mapSeq, o.parkSeq) == 0 || EngineWritesBlocked()) continue;
+            o.wake = 0; o.parkSeq = mapSeq;
+            int pv = 0;
+            void* pb = BdFindPiece(wr->first, wr->second, &pv);
+            if (pb == 0 || BdIsWall(pb) != 1) continue;   /* its area is not loaded here: the next event */
+            float pp = 0.0f, pn = 0.0f;
+            int pc = 0, pd = 0, px = 0;
+            if (BdReadState(pb, &pp, &pn, &pc, &pd, &px) == 0) continue;
+            if (coopbuild::BuildHitAskOver(o.wNonce, wr->second.nonce, o.wP, o.wN, o.wStamp, pp, pn, BdWallHealthStamp(pb, wr->second)) != 0)
+            {
+                ++g_hitDropped;
+                char ol[300];
+                _snprintf_s(ol, sizeof(ol), _TRUNCATE, "[BUILD] HIT seq=%u key=%.63s ENDED unasked: that wall was repaired or placed anew since (%.3f/%.2f when hit, %.3f/%.2f now); hitDropped=%lld",
+                            o.seq, o.key.c_str(), o.wP, o.wN, pp, pn, g_hitDropped);
+                BdLogHit(ol, o.key, 0, 0);
+                o.seq = 0;
+                continue;
+            }
+            FarmWriterView pw;
+            WallWriterDecide(pb, &pw);
+            if (coopbuild::BuildOwnWallHitHere(pw.verdict, pw.handback, (wr->second.own != 0 && wr->second.via != 3) ? 1 : 0, -1) != 0)
+            {   /* this game writes it now: the hit runs here at the next safe point */
+                BdHitLocalQueue(o.key, o.cut, o.blunt, 1, 0, 0, -1, 0, o.atk.known >= 0 ? &o.atk : 0);
+                o.seq = 0;
+                continue;
+            }
+            if (pw.verdict != 2 || pw.slot < 0 || net::BuildSlotTarget(pw.slot) != pw.slot) continue;   /* nobody reachable writes it yet */
+            o.parked = 0; o.slot = pw.slot; o.sent = 0; o.sentAt = 0;   /* the same number: a game that ran it and left before answering knows it again */
+            ++g_hitReasked;
+        }
+        if (waits == 0 && coopbuild::BuildHitExpired(now, o.madeAt, kHitLifeMs) != 0)
         {
             ++g_hitExpired;
             char el[300];
@@ -22298,48 +22452,65 @@ void BdHitTick()
     for (size_t i = 0; i < g_hitOut.size(); ++i) if (g_hitOut[i].seq != 0) { if (w != i) g_hitOut[w] = g_hitOut[i]; ++w; }
     g_hitOut.resize(w);
 }
-/* session dispatch, THE WRITER'S GAME: the owner's STATE for a wall this game owes hits on (coopbuild::BuildHitOwedOnState). The STATE
-   is read from the owner's live piece, so its arrival shows the piece loaded there. Compared as shares: at or below the expected share
-   (or a ruin) the entry is cleared; above it, the entry's owed form (the summed drop) goes to the owner's game only, at most every
-   kHitResendMs unless a hit was added - that game applies a seq once and never lowers its wall below the expected share. */
-void BdHitOwedOnState(const coopbuild::BuildMsg& m, int from)
+/* 1 = the wall an owed entry was made for is no more (coopbuild::BuildHitOwedWallGone): its row here is removed or this game's own now, or
+   the row or the newest record of the key names another placement or a removal. *slot = the wall's owner now (-1 not known) */
+int BdHitOwedWallGone(const coopbuild::BuildHitOwedRow& o, const std::string& id, int* slot)
 {
-    if (g_hitOwed.empty() || from < 0) return;
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(o.key);
+    std::map<std::string, PcrKept>::const_iterator k = g_pcrKept.find(id);
+    const int row = (r != g_reg.end()) ? 1 : 0, rec = (k != g_pcrKept.end()) ? 1 : 0;
+    const int rowGone = (row != 0 && (r->second.removed != 0 || (r->second.own != 0 && r->second.via != 3))) ? 1 : 0;
+    *slot = (row != 0) ? r->second.ownerSlot : -1;
+    return coopbuild::BuildHitOwedWallGone(o.nonce, rowGone, row != 0 ? r->second.nonce : 0u, rec,
+                                           (rec != 0 && (k->second.h.flags & piecerec::kPrFlagRemoved) != 0) ? 1 : 0, rec != 0 ? k->second.h.placement : 0u);
+}
+/* MAIN THREAD (BuildTick), THE WRITER'S GAME: what this game owes other players' games on their walls (coopbuild::BuildHitOwedAct). The
+   owner's game is asked to take it as soon as the area map shows the wall's area loaded there - this game need not have the area loaded
+   any more - and again, kHitResendMs apart, until it answers; that game applies a seq once. An entry stays through any absence of the
+   owner and ends by the owner's answer, or with the wall. */
+void BdHitOwedTick()
+{
+    if (g_hitOwed.empty()) return;
     const DWORD now = ::GetTickCount();
     char line[420];
-    size_t w = 0;
-    for (size_t i = 0; i < g_hitOwed.size(); ++i)
+    for (size_t i = 0; i < g_hitOwed.size(); )
     {
         coopbuild::BuildHitOwedRow& o = g_hitOwed[i];
-        int keep = 1;
-        if (o.key == m.key && o.ownerSlot == from)
+        const std::string id = piecerec::MakePieceRecId(o.key);
+        int sx = 0, sy = 0, slotNow = -1;
+        const int gone = BdHitOwedWallGone(o, id, &slotNow);
+        if (gone == 0 && slotNow >= 0 && slotNow != o.ownerSlot) { o.ownerSlot = slotNow; o.sent = 0; o.sentSeq = 0; o.sentSum = 0.0f; o.sentCount = 0; }   /* the wall changed hands: its owner now takes the hits */
+        int there = 0;
+        if (gone == 0 && piecerec::PieceRecIdParse(id, &sx, &sy, 0, 0, 0, 0) != 0 && net::BuildSlotTarget(o.ownerSlot) == o.ownerSlot)
         {
-            const int act = coopbuild::BuildHitOwedOnState(m.progress, m.needed, (int)m.destroyed, o.expectP, o.needN, now, o.sentAt, o.sent, o.seq != o.sentSeq ? 1 : 0, kHitResendMs);
-            if (act == coopbuild::kBuildHitOwedClear)
+            Sector sc; sc.x = sx; sc.y = sy;
+            there = (AreaMapRawViewTS(sc, o.ownerSlot, 0) == 1) ? 1 : 0;
+        }
+        const int act = coopbuild::BuildHitOwedAct(gone, there, now, o.sentAt, o.sent, o.seq != o.sentSeq ? 1 : 0, kHitResendMs);
+        if (act == coopbuild::kBuildHitOwedEnd)
+        {
+            ++g_hitOwedCleared;
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] HIT drop %.3f on key=%.63s owed to slot%d ENDED: that wall is gone (taken down, built again, or this game's own now); hitOwedCleared=%lld",
+                        o.sum, o.key.c_str(), o.ownerSlot, g_hitOwedCleared);
+            BdLogHit(line, o.key, 0, 0);
+            g_hitOwed.erase(g_hitOwed.begin() + (std::ptrdiff_t)i);
+            continue;
+        }
+        if (act == coopbuild::kBuildHitOwedSend)
+        {
+            coopbuild::BuildMsg rm;
+            BdHitOwedMsg(o, &rm);
+            if (coopbuild::BuildEncodable(rm) && net::SendBuildToSlot(rm, o.ownerSlot))
             {
-                keep = 0;
-                ++g_hitOwedCleared;
-                _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] HIT drop %.2f on key=%.63s owed to slot%d cleared: its STATE shows %.2f/%.2f (destroyed %d), at or below the expected %.2f/%.2f; hitOwedCleared=%lld",
-                            o.sum, o.key.c_str(), from, m.progress, m.needed, (int)m.destroyed, o.expectP, o.needN, g_hitOwedCleared);
+                coopbuild::BuildHitOwedMarkSent(&o, now);
+                ++g_hitOwedSent;
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] -> HIT owed key=%.63s seq=%u drop=%.3f (%u hits) destroyed=%d to slot%d: its game has the area loaded; this game's copy stood at %.3f/%.2f after them; hitOwedSent=%lld",
+                            o.key.c_str(), o.seq, o.sum, (unsigned int)o.hitSeqs.size(), (int)o.destroyed, o.ownerSlot, o.expectP, o.needN, g_hitOwedSent);
                 BdLogHit(line, o.key, 0, 0);
             }
-            else if (act == coopbuild::kBuildHitOwedResend && net::BuildSlotTarget(from) == from)
-            {
-                coopbuild::BuildMsg rm;
-                BdHitOwedMsg(o, &rm);
-                if (coopbuild::BuildEncodable(rm) && net::SendBuildToSlot(rm, from))
-                {
-                    coopbuild::BuildHitOwedMarkSent(&o, now);
-                    ++g_hitOwedSent;
-                    _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] -> HIT owed key=%.63s seq=%u drop=%.2f (%u hits) to slot%d: its STATE shows %.2f/%.2f, above the expected %.2f/%.2f; hitOwedSent=%lld",
-                                o.key.c_str(), o.seq, o.sum, (unsigned int)o.hitSeqs.size(), from, m.progress, m.needed, o.expectP, o.needN, g_hitOwedSent);
-                    BdLogHit(line, o.key, 0, 0);
-                }
-            }
         }
-        if (keep != 0) { if (w != i) g_hitOwed[w] = g_hitOwed[i]; ++w; }
+        ++i;
     }
-    g_hitOwed.resize(w);
 }
 /* session dispatch: an ask or a result is queued for the K2 safe point; an answer ends that seq - only from the game it was asked of; an
    answer from the owner's game for a result this game owes it ends that result; 'not the writer' asks the writer once more (at the K2
@@ -22360,13 +22531,14 @@ void BdHitOnRecv(const coopbuild::BuildMsg& m, int from)
     size_t i = 0;
     while (i < g_hitOut.size() && !(g_hitOut[i].seq == m.seq && g_hitOut[i].key == m.key)) ++i;
     char line[420];
-    const int owedAns = (i == g_hitOut.size()) ? coopbuild::BuildHitOwedAnswer(&g_hitOwed, m.key, m.seq, from, (int)m.reason) : coopbuild::kBuildHitOwedNoMatch;
+    const int owedAns = (i == g_hitOut.size()) ? coopbuild::BuildHitOwedAnswer(&g_hitOwed, m.seq, from, (int)m.reason) : coopbuild::kBuildHitOwedNoMatch;
     if (owedAns != coopbuild::kBuildHitOwedNoMatch)
     {
-        if (owedAns == coopbuild::kBuildHitOwedTaken) ++g_hitOwedAcked; else ++g_hitOwedKept;
+        if (owedAns == coopbuild::kBuildHitOwedTaken) ++g_hitOwedAcked; else if (owedAns == coopbuild::kBuildHitOwedEnded) ++g_hitOwedCleared; else ++g_hitOwedKept;
         _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT answer key=%.63s seq=%u from slot%d: %s - %s; hitOwedAcked=%lld hitOwedKept=%lld",
                     m.key.c_str(), m.seq, from, coopbuild::BuildHitWord((int)m.reason),
-                    owedAns == coopbuild::kBuildHitOwedTaken ? "the owner's game took that owed hit" : "the owner's game did not take it - kept owed for its next STATE",
+                    owedAns == coopbuild::kBuildHitOwedTaken ? "the owner's game took that owed hit"
+                        : (owedAns == coopbuild::kBuildHitOwedEnded ? "that wall is gone there: nothing owed any more" : "the owner's game did not take it - kept owed and asked again"),
                     g_hitOwedAcked, g_hitOwedKept);
         BdLogHit(line, m.key, 0, 0);
         return;
@@ -22383,6 +22555,17 @@ void BdHitOnRecv(const coopbuild::BuildMsg& m, int from)
     const int had = (i < g_hitOut.size()) ? 1 : 0;
     BdHitOut o;
     if (had != 0) { o = g_hitOut[i]; g_hitOut.erase(g_hitOut.begin() + (std::ptrdiff_t)i); }
+    if (had != 0 && coopbuild::BuildHitAskKept((int)m.reason, o.door, o.repair) != 0 && g_reg.find(o.key) != g_reg.end())
+    {   /* the game asked is still loading the wall, or the area map moved: nothing was hit there (no drop, nothing owed). A first 'not the
+           writer' decides anew at once; after that the next word of the wall or area map does (BdHitTick) */
+        o.wake = (m.reason == coopbuild::kBuildHitNotWriter && o.reasked == 0) ? 1 : 0;
+        o.parked = 1; o.parkSeq = PieceMapSeqTS(); o.reasked = 1; o.sent = 0;
+        g_hitOut.push_back(o);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT answer key=%.63s seq=%u from slot%d: %s - the hit waits for the wall's next writer; hitReasked=%lld",
+                    m.key.c_str(), m.seq, from, coopbuild::BuildHitWord((int)m.reason), g_hitReasked);
+        BdLogHit(line, m.key, 0, 0);
+        return;
+    }
     if (m.reason == coopbuild::kBuildHitNotWriter && had != 0)
     {
         if (o.reasked == 0) { ++g_hitReasked; BdHitLocalQueue(o.key, o.cut, o.blunt, 1, 0, o.madeAt, o.door, o.repair, &o.atk); }
@@ -22401,12 +22584,13 @@ void BdHitOnRecv(const coopbuild::BuildMsg& m, int from)
 }
 /* K2 safe point: a writer's HIT result on a game that did not run the hit. Taken only from the game this game's own writer ask names
    (coopbuild::BuildHitResultAccept): a stale writer (during a holder change) or any other game is refused, and the owner's game refuses
-   one while it writes the wall itself; an owed result is the owner's only. Each is taken once (g_hitResSeenBy); an owed one only while
-   the owner's health share is above the share the writer expects (coopbuild::BuildHitOwedApplies), and never lowered below that share
-   (coopbuild::BuildHitOwedTarget). The result carries the raw DROP: the OWNER's game takes it off its own piece's live health (at <= 0
+   one while it writes the wall itself; an owed result is the owner's only. Each is taken once (g_hitResSeenBy); an owed drop only while
+   the owner's live health is above what the writer's copy stood at after it, less what other hits took here since
+   (coopbuild::BuildHitOwedApplies), and never past that (coopbuild::BuildHitOwedTarget). The result carries the raw DROP: the OWNER's game takes it off its own piece's live health (at <= 0
    the engine's setDestroyed, as the engine's hit ruins it), sends its normal STATE and
-   answers the writer (applied; 'not the writer' when refused), so the writer stops owing it - a piece not loaded here is not answered
-   (the writer sends it again when this game's STATE shows the piece). A copy takes it as it takes the owner's STATE: an own-record copy
+   answers the writer (applied; 'not the writer' when refused), so the writer stops owing it. A piece not loaded here, or one still
+   unfinished whose finished record waits to be laid, is not answered (the writer sends it again); a wall taken down, or one this game
+   has no row for once its area is walked and its records laid, is answered 'gone' (coopbuild::BuildHitOwedGoneHere), which ends the debt. A copy takes it as it takes the owner's STATE: an own-record copy
    the drop off its own health (complete kept), a group-record copy a ruin only. */
 void BdHitResultApply(const coopbuild::BuildMsg& m, int from)
 {
@@ -22428,10 +22612,32 @@ void BdHitResultApply(const coopbuild::BuildMsg& m, int from)
     if (b == 0 || BdReadState(b, &lp, &ln, &lc, &ld, &lx) == 0)
     {
         ++g_hitResultSkipped;
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT result key=%.63s seq=%u from slot%d%s skipped: no live wall row loaded here (not answered); hitResultSkipped=%lld",
-                    m.key.c_str(), m.seq, from, m.hitOwed != 0 ? " (owed)" : "", g_hitResultSkipped);
-        BdLogHit(line, m.key, 1, 0);
+        bool goneTold = false;
+        if (m.hitOwed != 0 && b == 0)
+        {
+            const std::string gk = (it != g_reg.end()) ? it->first : m.key;
+            const int gz = PcrSecOfId(piecerec::MakePieceRecId(gk));
+            const int settled = (gz >= 0 && gz < coopbuild::kBuildZoneSectorCells && g_bdZoneActiveNow[gz] != 0 && g_bdZoneScanned[gz] != 0 && g_pcaDone[gz] != 0) ? 1 : 0;
+            coopbuild::BuildMsg gs;
+            if (coopbuild::BuildHitOwedGoneHere(it != g_reg.end() ? 1 : 0, (it != g_reg.end() && it->second.removed != 0) ? 1 : 0, BdPlacePending(gk) != 0 ? 1 : 0, settled, BdKeptState(gk, &gs)) != 0)
+                goneTold = BdHitAnswer(m.key, m.seq, coopbuild::kBuildHitGone, from);
+        }
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT result key=%.63s seq=%u from slot%d%s skipped: %s; hitResultSkipped=%lld",
+                    m.key.c_str(), m.seq, from, m.hitOwed != 0 ? " (owed)" : "", goneTold ? "that wall is gone here - the writer is told" : "no live wall row loaded here (not answered)", g_hitResultSkipped);
+        BdLogHit(line, m.key, m.hitOwed != 0 ? 0 : 1, 0);
         return;
+    }
+    if (m.hitOwed != 0 && own != 0 && lc == 0 && lx == 0)
+    {   /* unfinished here: the area's records may still bring it to the finished wall the hits fell on */
+        const int wc = PcrSecOfId(piecerec::MakePieceRecId(it->first));
+        if ((wc >= 0 && wc < coopbuild::kBuildZoneSectorCells && g_pcaDone[wc] == 0) || BdGroupRecordWaits(BdGroupKeysOf(it->first)) != 0)
+        {
+            ++g_hitOwedWaits;
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT result key=%.63s seq=%u from slot%d (owed) waits: the wall is unfinished here and its record is not laid yet (not answered); hitOwedWaits=%lld",
+                        m.key.c_str(), m.seq, from, g_hitOwedWaits);
+            BdLogHit(line, m.key, 0, 0);
+            return;
+        }
     }
     FarmWriterView wv;
     WallWriterDecide(b, &wv);
@@ -22451,23 +22657,27 @@ void BdHitResultApply(const coopbuild::BuildMsg& m, int from)
     }
     const int seen = coopbuild::BuildHitSeenBy(g_hitResSeenBy, from, m.seq);
     const int owedHere = (own != 0 && m.hitOwed != 0) ? 1 : 0;
-    const int take = (owedHere != 0) ? coopbuild::BuildHitOwedApplies(seen, lp, ln, m.hitAfter, m.needed) : (seen == 0 ? 1 : 0);
+    float others = 0.0f;   /* what other games' hits and this game's own took off this health since its area loaded here */
+    if (owedHere != 0)
+        for (size_t i = 0; i < g_hitTaken.size(); ++i)
+            if (g_hitTaken[i].slot != from && (g_hitTaken[i].key == it->first || BdWallSharesHealth(g_hitTaken[i].key, b) != 0)) others += g_hitTaken[i].drop;
+    const int take = (owedHere != 0) ? coopbuild::BuildHitOwedApplies(seen, (int)m.destroyed, lp, ln, m.hitAfter, m.needed, others) : (seen == 0 ? 1 : 0);
     if (take == 0)
     {   /* taken here already, or the owner's loaded health already carries these hits: remembered, answered, nothing written */
         if (seen != 0) ++g_hitResultDup; else ++g_hitOwedGated;
         coopbuild::BuildHitRememberBy(&g_hitResSeenBy, from, m.seq, kHitSeenCap);
         const bool told = (own != 0) ? BdHitAnswer(m.key, m.seq, coopbuild::kBuildHitApplied, from) : false;
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT result key=%.63s seq=%u from slot%d%s not written: %s; here %.2f/%.2f, expected %.2f/%.2f%s; hitResultDup=%lld hitOwedGated=%lld",
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[BUILD] <- HIT result key=%.63s seq=%u from slot%d%s not written: %s; here %.2f/%.2f, the writer's copy %.2f/%.2f, other hits here %.2f%s; hitResultDup=%lld hitOwedGated=%lld",
                     m.key.c_str(), m.seq, from, m.hitOwed != 0 ? " (owed)" : "",
-                    seen != 0 ? "taken here already (sent again)" : "this game's health share is not above the writer's expected share - the zone record it loaded carries the hits",
-                    lp, ln, m.hitAfter, m.needed, own != 0 ? (told ? " - answered" : " - the answer found no road") : "", g_hitResultDup, g_hitOwedGated);
+                    seen != 0 ? "taken here already (sent again)" : "the health loaded here already carries the hits",
+                    lp, ln, m.hitAfter, m.needed, others, own != 0 ? (told ? " - answered" : " - the answer found no road") : "", g_hitResultDup, g_hitOwedGated);
         BdLogHit(line, m.key, 0, 0);
         return;
     }
     const int recOk = (own != 0 || BdWallOwnRecord(b) > 0) ? 1 : 0;
     float to = lp;
     int act = coopbuild::kBuildHitResNone;
-    if (owedHere != 0) { if (lx == 0) act = coopbuild::BuildHitOwedTarget((int)m.destroyed, lc, lp, ln, m.hitDrop, m.hitAfter, m.needed, &to); }
+    if (owedHere != 0) { if (lx == 0) act = coopbuild::BuildHitOwedTarget((int)m.destroyed, lc, lp, ln, m.hitDrop, m.hitAfter, m.needed, others, &to); }
     else act = coopbuild::BuildHitDropAction(recOk, (int)m.destroyed, lx, lc, m.hitDrop, lp, &to);
     int ok = 1, stage = 0, ml = -1;
     if (act == coopbuild::kBuildHitResDestroy)
@@ -22481,6 +22691,8 @@ void BdHitResultApply(const coopbuild::BuildMsg& m, int from)
         const unsigned long long rUpd = Rva("UpdatePhysicalWithProgress");
         ok = (rUpd != 0) ? BdApplyStatePod(b, 1, coopbuild::BuildRepairFinishSafe(to, ln, BdByteAtOr0(b, kBOwnComplete)), 0, 0, &ml, (uintptr_t)::GetModuleHandleA(0) + (uintptr_t)rUpd, &stage) : 0;
     }
+    else if (owedHere != 0 && lx != 0 && m.destroyed != 0 && lp > 0.0f && BdWallOwnRecord(b) == 0)
+        ok = BdWallRecordProgressPut(b, 0.0f);   /* its record made it a ruin here already, its group's health put back: the hits that ruined it took that health too, as the engine's own hit leaves it */
     if (act != coopbuild::kBuildHitResNone && ok != 0) ++g_hitResultApplied;
     if (ok == 0) ++g_hitFaulted;
     coopbuild::BuildHitRememberBy(&g_hitResSeenBy, from, m.seq, kHitSeenCap);   /* a faulted write too: never tried twice */
@@ -22488,6 +22700,7 @@ void BdHitResultApply(const coopbuild::BuildMsg& m, int from)
     int c1 = lc, d1 = ld, x1 = lx;
     BdReadState(b, &p1, &n1, &c1, &d1, &x1);
     bool told = false;
+    if (own != 0) coopbuild::BuildHitTakenNote(&g_hitTaken, it->first, from, coopbuild::BuildHitDrop(lp, p1), kHitTakenCap);
     if (own != 0)
     {   /* the owner: its row takes the piece's state, its STATE goes now, and the writer is answered */
         BdReg& r = it->second;
@@ -23968,7 +24181,9 @@ void BdHitDrain()
         int db0 = 0, db1 = 0, dhl = 0, dlv = 0, dlb0 = 0, dlb1 = 0;
         const int dRead0 = (dr != 0 && b != 0) ? DoorsRecReadPod(dr, &dh0, &dmx, &db0, &dhl, &dlv, &dlb0) : 0;
         dh1 = dh0; db1 = db0; dlb1 = dlb0;
-        const int writer = (b != 0 && WallWriterDecide(b, 0) == 1) ? 1 : 0;
+        FarmWriterView wv;
+        const int wd = (b != 0) ? WallWriterDecide(b, &wv) : 0;
+        const int writer = (b != 0 && coopbuild::BuildOwnWallHitHere(wd, wv.handback, ownRow, m.hitDoor) != 0) ? 1 : 0;   /* an own wall's hit never waits for the hand-back */
         const int dup = coopbuild::BuildHitSeenBy(g_hitSeenBy, from, m.seq);
         int v = coopbuild::BuildHitVerdict(dup, held, b != 0 ? 1 : 0, x0, writer);
         if (v == coopbuild::kBuildHitApplied && dup == 0)
@@ -24210,7 +24425,8 @@ void BuildTick()
         if (it != g_reg.end()) BdMaybeSendState(it->first, it->second);
     }
     BdHelpTick();   /* help1: the helper's recorded work out as HELP_WORK, owed across a link loss */
-    BdHitTick();   /* HIT asks out to the walls' writers' games, sent again until answered; results whose first send found no road */
+    BdHitTick();   /* HIT asks out to the walls' writers' games, sent again until answered */
+    BdHitOwedTick();   /* the hits owed to the walls' owners' games, once their game has the area loaded, until answered */
     BdHelpAckTick();   /* help1 fold (review MED 4): confirmations go once pp.build holding them has landed */
     PieceRecDrain();   /* each marked piece's world-server record: one write per change */
     BdRosterTick();   /* build1-f */
@@ -37779,7 +37995,7 @@ void BuildForgetWorld()
     g_copyList.clear(); g_copyRetire.clear(); g_copyDiagOwed = 0; g_handLoad.clear();   /* T-23 fold 5: the hand-over keys come back with the list; P87 root: the copy list is in pp.build (OwnBuildTeardownFlush wrote it first) and read back at the next load */
     g_tomb.clear(); g_tombRetire.clear(); g_tombSendOwed = 0; g_tombInfo.clear(); g_tombVerifyOwed = 0; g_tombVerifyZone = -1; g_tombVerifyCursor = 0; g_recon.clear(); g_tombKill.clear(); g_tombKillNo.clear(); g_tombKillLater.clear(); g_refundSrc.clear(); g_ledgerPend.clear(); /* P14 (+ fold 1) */   /* P87: a world's tombstones are in its pp.build (written first); received REMOVEs belong to that world */
     g_ownRetireOwed.clear(); g_rsOwePlace.clear(); g_rsOweRemove.clear();   /* mmo8a2 (M2, M4), mmo8a3 (C): they go with their world (store.cpp handed pp.build's dirty rows to the writer first - mmo8a3 D1) */
-    g_hitOut.clear(); g_hitIn.clear(); g_hitLocal.clear(); g_hitResIn.clear(); g_hitOwed.clear(); g_wallRepHeld.clear(); BdRepHeldMirrorClear();   /* HITs, owed results and repair markers belong to the world they were made in; g_hitSeenBy and g_hitResSeenBy stay (an ask or a result sent again is not taken twice) */
+    g_hitOut.clear(); g_hitIn.clear(); g_hitLocal.clear(); g_hitResIn.clear(); g_hitOwed.clear(); g_hitTaken.clear(); g_wallRepHeld.clear(); BdRepHeldMirrorClear();   /* HITs, owed results and repair markers belong to the world they were made in; g_hitSeenBy and g_hitResSeenBy stay (an ask or a result sent again is not taken twice) */
     BdKeptForgetWorld();   /* KEPT: this world's table of rows worked here (the rows themselves are the link's, store.cpp) */
     g_scanOwed = 1;   /* mmo8a3 (B): the loaded world is scanned once, link or not */
     BdHouseForgetWorld();
@@ -37946,7 +38162,7 @@ void BdOwnerWordIn(const coopbuild::BuildMsg& m, int fromSlot, int fromAddr)
     if (m.kind == coopbuild::kBuildState)   /* build1-c: keep only the latest per key; applied at the safe point */
     {
         ++g_stateRecv;
-        BdHitOwedOnState(m, fromSlot);   /* the owner's piece is loaded there: a HIT result owed for it is cleared or sent again */
+        BdHitAskWake(m.key);
         std::map<std::string, BdStatePend>::iterator it = g_pendState.find(m.key);
         if (it != g_pendState.end())
         {
@@ -42281,10 +42497,10 @@ void ReportBuild()
                 g_hitResultSkipped, g_hitNoRowRan);
     DebugLog(std::string(hr));
     _snprintf_s(hr, sizeof(hr), _TRUNCATE, "[BUILD] REPORT wallHitWriter [resultRefused,resultDup,owedGated,owedPut,owedDropped,owedSent,owedAcked,owedCleared,owedNoSlot,owedKept,owedNow]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%u"
-                " [groupRestored,groupRestoreFailed,groupUnread,notWall]=%lld,%lld,%lld,%lld [wallRepHeldSet,wallRepHeldCleared,wallRepHeldDropped,wallRepHeldRefused,wallRepHeldNow]=%lld,%lld,%lld,%lld,%u [ownWallArrive,ownWallArriveSent]=%lld,%lld",
+                " [owedRaised,owedWaits,groupUnread,notWall]=%lld,%lld,%lld,%lld [wallRepHeldSet,wallRepHeldCleared,wallRepHeldDropped,wallRepHeldRefused,wallRepHeldNow]=%lld,%lld,%lld,%lld,%u [ownWallArrive,ownWallArriveSent,ownWallTookLower]=%lld,%lld,%lld",
                 g_hitResultRefused, g_hitResultDup, g_hitOwedGated, g_hitOwedPut, g_hitOwedDropped, g_hitOwedSent, g_hitOwedAcked, g_hitOwedCleared, g_hitOwedNoSlot,
-                g_hitOwedKept, (unsigned int)g_hitOwed.size(), g_hitGroupRestored, g_hitGroupRestoreFailed, g_hitGroupUnread, g_hitNotWall,
-                g_wallRepHeldSet, g_wallRepHeldCleared, g_wallRepHeldDropped, g_wallRepHeldRefused, (unsigned int)g_wallRepHeld.size(), g_ownWallArrive, g_ownWallArriveSent);
+                g_hitOwedKept, (unsigned int)g_hitOwed.size(), g_hitOwedRaised, g_hitOwedWaits, g_hitGroupUnread, g_hitNotWall,
+                g_wallRepHeldSet, g_wallRepHeldCleared, g_wallRepHeldDropped, g_wallRepHeldRefused, (unsigned int)g_wallRepHeld.size(), g_ownWallArrive, g_ownWallArriveSent, g_ownWallTookLower);
     DebugLog(std::string(hr));
     char dg[400];   /* T-805 */
     _snprintf_s(dg, sizeof(dg), _TRUNCATE, "[BUILD] REPORT dismantleGate[refusedMember,refusedOther,testOrder,askSent,askOffline,askRepeat,ansDone,ansRefused,askRecv,askDone,askRefused,askFaulted,askDropped"

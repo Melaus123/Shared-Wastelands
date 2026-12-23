@@ -637,6 +637,7 @@ void ShopRecordLinkLost();
 void ShopRecordEcho(const std::string& id, int hasStamp, long long stamp);   /* MAIN THREAD: the world server stored this game's shop record write sent with that stamp (RECORD_SEQ) */
 int  ShopRestockGate(void* ap, char force);
 void ShopTraderTick(void* ap, void* leader);
+void ShopMoneyTick(void* ap, void* leader);    /* the money of a recorded squad that is no trader (shoprec::HomeMoneyStep) */
 int  ShopRepairAsk(void* ap);
 int  ShopHolderExact(const float* pos);
 std::string ShopRestockDueCommand(const std::string& homeKey);
@@ -651,13 +652,17 @@ std::string NpcMoneyCommand(long long amount, const std::string& who);
 std::string ShopReport();
 void ShopRecWorldTeardown();
 /* Trades through the shop record: ApRecorded / KeeperRecorded (character; countIt 1 = counted as an announcement skipped) /
-   PlatoonRecorded: 1 = the shop record carries that keeper squad's money (today's money roads leave it alone); RequestSeen: 1 = the
+   PlatoonRecorded: 1 = the shop record carries that keeper squad's money (today's money roads leave it alone) - trader squads only,
+   any other squad's money is its runner's (shoprec::HomeMoneyStep); RequestSeen: 1 = the
    record says the holder applied this trade request already (asker slot key, the asker's epoch, the request id) - counted and said;
    NoteRequest: the holder applied it - the record takes the request as the asker's last applied one and the holder's pot as the money. */
 int  ShopApRecorded(void* ap);
 int  ShopKeeperRecorded(void* character, int countIt);
 int  ShopPlatoonRecorded(void* platoon);
-void ShopPlatoonForget(void* platoon);   /* a freed squad leaves the 'carried by a shop record' list */
+void ShopPlatoonForget(void* platoon);   /* a freed or newly made squad: off the 'carried by a shop record' list, its remembered money ended */
+void ShopPotLoaded(void* platoon);       /* a load set the squad's money: its remembered money ended */
+int  ShopPotReady(void* keeper);         /* before a trade or its undo moves a recorded keeper's money: a squad not matched yet takes the record's money first */
+void ShopTradeCallNote(const void* pot, int taken);   /* ANY THREAD: a trade call took `taken` from the pot (negative: gave) */
 int  ShopKeeperRecordRole(void* keeper);  /* shoprec::ShopTradeRole for keeper's squad: 0 no record, 1 this game records its trades, 2 refused */
 int  ShopRequestSeen(void* keeper, unsigned int asker, unsigned int epoch, unsigned int id, int* n, int* move);   /* 0 not applied, 1 applied (*n / *move its entry), 2 applied and cancelled */
 void ShopNoteRequest(void* keeper, unsigned int asker, unsigned int epoch, unsigned int id, int n, int move);
@@ -878,7 +883,7 @@ int  FarmWriterHere(void* b);
    slot = the game a 2 names (the owner rung's slot when the owner decided it, else the area holder of the building's area), -1 not
    known now; byOwner = the owner rung decided it; areaSlot = that area's holder when another game (-1 not / unknown), areaHere = this
    game holds it. Returns verdict. */
-struct FarmWriterView { int verdict; int slot; int byOwner; int areaSlot; int areaHere; };
+struct FarmWriterView { int verdict; int slot; int byOwner; int areaSlot; int areaHere; int handback; };   /* handback 1: this game writes its own piece, but its hand-back has not ended (verdict 0 until then) */
 int  FarmWriterDecide(void* b, FarmWriterView* out);
 /* MAIN THREAD: who writes a PLAYER WALL's health (a melee hit) - FarmWriterDecide's ask, asked as "wall"; the same answer and slot */
 int  WallWriterDecide(void* b, FarmWriterView* out);

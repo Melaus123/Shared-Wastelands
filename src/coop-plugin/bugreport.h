@@ -13,8 +13,9 @@ namespace coop {
 // nearby players' answers to the report being made, and sends this game's own answer to another player's ask. MAIN THREAD.
 void BugReportTick(int atTitle);
 
-// The pause menu's own show has just run (ui.cpp detour_pauseMenuShow, after its greying): REPORT A BUG is put on its own row
-// between EXIT GAME and RESUME if this menu does not hold it yet. `panel` = the engine's MainMenuPopup object. MAIN THREAD.
+// The pause menu's own show has just run in a multiplayer world or in a switched-off game (ui.cpp detour_pauseMenuShow and
+// detour_pauseMenuShowReportOnly; never called in single player): REPORT A BUG is put on its own row between EXIT GAME and RESUME
+// if this menu does not hold it yet. `panel` = the engine's MainMenuPopup object. MAIN THREAD.
 void BugReportPauseMenuShown(void* panel);
 
 // ESC at the title screen (ui.cpp detour_titleCloseOtherBits): 1 = the report window or one of its boxes is up and takes this

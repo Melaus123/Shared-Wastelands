@@ -34,7 +34,9 @@
  * Pure: no engine memory, no Windows, no globals. C++03 (VS2010 v100).
  */
 
+#include <cstddef>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #include "boxrec.h"   /* the box id rule, the byte helpers and the refusal reasons the shop record shares */
@@ -488,13 +490,44 @@ inline int ShopRepairApply(ShopRec* r, double now)
 
 /* ---- trades through the record ---- */
 /* WHOSE RULE MOVES A KEEPER SQUAD'S MONEY. No shop record carrying the squad: today's roads (the runner's announcement, the squad
-   record's money, the restock message). With one: the holder of the shop's area takes every money change on its pot into the
-   record; every other game sets its pot from the record. */
+   record's money, the restock message). With one, for a trader squad (its home's place says who runs it, so the holder of the shop's
+   area is its runner): the holder takes every money change on its pot into the record; every other game sets its pot from the record.
+   A recorded squad that is no trader: HomeMoneyStep. */
 const int kMoneyToday = 0, kMoneyHolderCapture = 1, kMoneyFromRecord = 2;
 inline int ShopMoneyRoute(int recordCarriesSquad, int holder)
 {
     if (recordCarriesSquad == 0) return kMoneyToday;
     return (holder != 0) ? kMoneyHolderCapture : kMoneyFromRecord;
+}
+/* WHAT THE ONCE-A-SECOND PASS DOES WITH A LOADED SQUAD. The restock gate keeps a record for every squad with a home building - a noble's
+   house, a barracks, citizens - so the pass looks after the money of all of them. traderHome: a trader squad whose home read;
+   notTrader: the squad read and is no trader. A squad that did not read waits. */
+const int kPassNone = 0, kPassWhole = 1, kPassMoney = 2;   /* whole = money, silence notes and a due refill's start */
+inline int ShopPassOf(int traderHome, int notTrader)
+{
+    return (traderHome != 0) ? kPassWhole : (notTrader != 0) ? kPassMoney : kPassNone;
+}
+/* THE MONEY OF A RECORDED SQUAD THAT IS NO TRADER. Its own spot says who runs it, its home's place who may write the record (the world
+   server takes a shop record from the holder of its area alone), so the two can be different games. The game that runs the squad's
+   leader is the one writer of its money: its announcement gives that money to every copy and to the next runner, and the holder of the
+   home's area copies it into the record - from its own pot, or from its copy's once the runner's money is in it. The record's money goes
+   into a pot at one moment only: on the runner, while the squad's money is not known there (a squad made anew, or loaded from a save).
+     runsLeader  this game runs the squad's leader.
+     moneyDue    a money another game sent for it is not put in yet: the last announcement of the game that ran it before, or a refill by the
+                 holder of its home's area. A refill waits as a change on top of the pot as it was at its arrival (coopsquad::HolderRestockDelta,
+                 which keeps the moves made since), so nothing else may fill the pot before it is added.
+     potKnown    the pot's money is the squad's: refilled here, announced by the runner, from the squad's own record, or put in from this one.
+     holder      this game may write the record now.
+     owed        this game's copy of the record has not reached the world server.
+   One step a pass; a write that fails is asked again at the next. */
+const int kHomeLeave = 0, kHomePotFromRecord = 1, kHomeRecordFromPot = 2, kHomeSendOwed = 3;
+inline int HomeMoneyStep(int runsLeader, int moneyDue, int potKnown, int holder, int pot, int recMoney, int owed)
+{
+    if (runsLeader != 0 && moneyDue != 0) return kHomeLeave;
+    if (runsLeader != 0 && potKnown == 0) return kHomePotFromRecord;
+    if (holder == 0) return kHomeLeave;
+    if (potKnown != 0 && pot != recMoney && pot >= 0 && pot <= kSrMoneyMax) return kHomeRecordFromPot;
+    return (owed != 0) ? kHomeSendOwed : kHomeLeave;
 }
 /* the applied entry of exactly this request (asker, epoch, id); 0 = not applied by any holder (a lower or higher id is another request) */
 inline const ShopReqDone* ShopReqFind(const ShopSquad& s, unsigned int asker, unsigned int epoch, unsigned int id)
@@ -679,6 +712,73 @@ inline int ShopPotByChange(int recMoney, int cur, int saved)
 {
     const long long v = (long long)recMoney + (long long)cur - (long long)saved;
     return (v < 0) ? 0 : (v > (long long)kSrMoneyMax ? kSrMoneyMax : (int)v);
+}
+/* THE REMEMBERED MONEY OF ONE LIVING SQUAD (the `saved` above). A shop's squad is made again whenever its area is loaded or its people
+   are made anew; the new squad holds 0 until the record's money is put into it, so what is remembered of the squad before it says
+   nothing about it.
+     squad   the squad the pot was matched on (its address, compared and never read through).
+     pot     its money when it last matched the record.
+     seen    its money when it was last looked at; other: the part of its changes since that no trade call made (SquadMoneyOther).
+   Two living squads of one template in one shop share the record's row but not an entry: each pot is compared with its own last money,
+   so a trade on one is one change and the other then follows the record.
+   The entry ends when its squad is freed or a load sets its money (SquadMoneyEnd); a squad made at a freed squad's address therefore
+   finds none. The NAME stays in the map with no entry under it: the changes this game wrote into the record for that name are still
+   this game's to carry over another writer's record (ShopRebase's `held`). */
+struct SquadMoney { int pot; const void* squad; int seen; long long other; int otherOld; SquadMoney() : pot(0), squad(0), seen(0), other(0), otherOld(0) {} };
+typedef std::map<std::string, std::vector<SquadMoney> > SquadMoneyMap;
+/* the entry of `key` for this very squad, else 0; valid until the map is next changed */
+inline SquadMoney* SquadMoneyOf(SquadMoneyMap* m, const std::string& key, const void* squad)
+{
+    SquadMoneyMap::iterator it = m->find(key);
+    if (it == m->end() || squad == 0) return 0;
+    for (size_t i = 0; i < it->second.size(); ++i)
+        if (it->second[i].squad == squad) return &it->second[i];
+    return 0;
+}
+/* the squad's pot holds `pot` and that matches the record */
+inline void SquadMoneySet(SquadMoneyMap* m, const std::string& key, const void* squad, int pot)
+{
+    if (squad == 0) return;
+    SquadMoney* h = SquadMoneyOf(m, key, squad);
+    if (h == 0) { std::vector<SquadMoney>& v = (*m)[key]; v.push_back(SquadMoney()); h = &v.back(); h->squad = squad; }
+    h->pot = pot; h->seen = pot;
+}
+/* the squad is freed, or a load set its money: no entry is valid for it any more. The count of entries ended. */
+inline int SquadMoneyEnd(SquadMoneyMap* m, const void* squad)
+{
+    int n = 0;
+    if (squad == 0) return 0;
+    for (SquadMoneyMap::iterator it = m->begin(); it != m->end(); ++it)
+        for (size_t i = it->second.size(); i-- > 0; )
+            if (it->second[i].squad == squad) { it->second.erase(it->second.begin() + (std::ptrdiff_t)i); ++n; }
+    return n;
+}
+/* THE HOLDER'S PASS: the money the squad's pot must have now. h 0 (a squad not matched yet): the record's, whatever the pot holds;
+   else the record's plus this game's own change since. */
+inline int SquadMoneyPassPot(const SquadMoney* h, int recMoney, int cur)
+{
+    return (h == 0) ? recMoney : ShopPotByChange(recMoney, cur, h->pot);
+}
+/* A TRADE REQUEST JUST APPLIED, `move` already in the pot (`cur`): the same, and on a squad not matched yet the record's money plus
+   that one trade. */
+inline int SquadMoneyTradePot(const SquadMoney* h, int recMoney, int cur, int move)
+{
+    return ShopPotByChange(recMoney, cur, (h == 0) ? cur - move : h->pot);
+}
+/* A LOOK AT THE POT for changes no trade call made. calls: what the trade calls added to this pot since the last look. A call made while
+   the pot is looked at is seen in part and comes out even at the next look, so a difference is answered only when it is still there
+   then. 1 = *was / *by: the money before the change and what it changed by (each change is answered once). */
+inline int SquadMoneyOther(SquadMoney* h, int cur, long long calls, int* was, long long* by)
+{
+    const long long d = (long long)cur - (long long)h->seen - calls;
+    const long long before = h->other;
+    if (before == 0 && d != 0) h->otherOld = h->seen;
+    h->seen = cur;
+    h->other = before + d;
+    if (before == 0 || h->other == 0) return 0;
+    *was = h->otherOld; *by = h->other;
+    h->other = 0;
+    return 1;
 }
 /* 1 = the request (asker, epoch, id) is not in the record but lies at or below the asker's floor: its list for that epoch is full and
    the id is below every id kept (ShopReqNote drops the lowest id). It may have been applied and dropped - it is refused, never

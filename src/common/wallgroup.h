@@ -86,6 +86,9 @@ inline int RecNamesLead(const std::string& recLead, unsigned recIdx, const std::
 /* fold 13c: have = the lead copy wrote an owner's value before; a first value passes whatever its stamp (0 included), a later one only
    with a higher stamp */
 inline int LeadStampNewer(int have, unsigned last, unsigned rec) { return (have == 0 || rec > last) ? 1 : 0; }
+/* a lead copy this game wrote itself (its owner away) carries that write's stamp (liveStamp): an owner's STATE older than it - the health
+   from before those hits - never lands over them; the owner's repair after them has a newer one */
+inline int LeadStampNotOlder(unsigned liveStamp, unsigned rec) { return (rec >= liveStamp) ? 1 : 0; }
 inline int CopyOwnState(int wallOwn, int ownRec, int copyLeads, int recLeads, int stampNewer)
 {
     if (wallOwn > 0) return 1;

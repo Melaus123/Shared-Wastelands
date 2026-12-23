@@ -4040,7 +4040,7 @@ void t_t1401b_nearby_reply()
     if (cooplive::kInnerLogReply != 208u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogReply) || cooplive::LiveInnerAccepted(cooplive::kInnerLogReply)
         || cooplive::kInnerLogReply == cooplive::kInnerMapDots || cooplive::kInnerLogReply == cooplive::kInnerLogAsk || cooplive::kInnerLogReply == cooplive::kInnerLogPart)
         Fail("t1401b: LOG_REPLY is not inner type 208, the store layer's own");
-    if (hovrec::kGameProtocol != 264u) Fail("t1401b: the game-to-game protocol is not 264 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
+    if (hovrec::kGameProtocol != 265u) Fail("t1401b: the game-to-game protocol is not 265 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
     /* the queue: oldest first, at most 4, a slot waiting once */
     AskQueue q;
     AskWaiting w;
@@ -6776,7 +6776,7 @@ void t_pausemenu_kenshi_layout_outside_multiplayer()
     if (p.newGame != 15 || p.saveGame != 65 || p.loadGame != 115 || p.options != 165 || p.exitGame != 215 || p.resume != 285)
         Fail("rows moved outside a multiplayer world");
     if (p.panelTop != 368 || p.panelHeight != 344) Fail("panel " + I(p.panelTop) + " " + I(p.panelHeight) + " is not Kenshi's 368 344");
-    /* REPORT A BUG outside a multiplayer world: its row set apart by the gap below EXIT GAME, RESUME one row and gap further. */
+    /* REPORT A BUG outside a multiplayer world (a game in which the mod switched itself off): its row set apart by the gap below EXIT GAME, RESUME one row and gap further. */
     if (!pausemenu::Place(k, false, true, false, 368, 344, &p)) { Fail("with the bug row refused"); return; }
     if (p.options != 165 || p.exitGame != 215 || p.bug != 285 || p.resume != 355 || p.panelHeight != 414 || p.panelTop != 333)
         Fail("bug row outside: bug " + I(p.bug) + " resume " + I(p.resume) + " panel " + I(p.panelTop) + "/" + I(p.panelHeight));
@@ -6844,6 +6844,156 @@ void t_pausemenu_refuses_rows_out_of_order()
     if (!pausemenu::Place(k, true, true, false, 0, 344, &p) || p.gap != 0) Fail("RESUME a pitch below (gap 0) refused");
     k = PmKenshi(); k.panelHeight = 0;
     if (pausemenu::Place(k, false, false, false, 0, 0, &p)) Fail("an empty panel accepted");
+}
+
+/* ================= T-1666: SINGLE PLAYER'S PAUSE MENU IS LEFT ALONE =================
+ * A model of Kenshi's one menu: opened as ui.cpp opens it - the step asked of OpenStep, the rows placed by Place, taken back by
+ * PutBackTo - with every write to it counted. `rows` are NEW GAME .. RESUME's tops. */
+struct PmMenu
+{
+    int rows[6], top, height;
+    bool shown[3], loadOn, bug;
+    int writes;
+    bool ours;
+    pausemenu::KenshiRows k;
+    pausemenu::Placement last;
+    int kTop;
+    bool kShown[3], kLoadOn;
+};
+void PmMenuFresh(PmMenu* m)
+{
+    const pausemenu::KenshiRows k = PmKenshi();
+    const int r[6] = { k.newGame, k.saveGame, k.loadGame, k.options, k.exitGame, k.resume };
+    for (int i = 0; i < 6; ++i) m->rows[i] = r[i];
+    for (int i = 0; i < 3; ++i) { m->shown[i] = true; m->kShown[i] = false; }
+    m->top = 368; m->height = 344; m->loadOn = true; m->bug = false; m->writes = 0; m->ours = false; m->kTop = 0; m->kLoadOn = false;
+}
+void PmLastTops(const pausemenu::Placement& p, int* t)
+{
+    t[0] = p.newGame; t[1] = p.saveGame; t[2] = p.loadGame; t[3] = p.options; t[4] = p.exitGame; t[5] = p.resume;
+}
+int PmOpen(PmMenu* m, bool switchedOff, bool mpWorld, bool host)
+{
+    const int step = pausemenu::OpenStep(switchedOff, mpWorld, m->ours);
+    if (step == pausemenu::kLeave) return step;
+    ++m->writes;
+    int t[6];
+    if (step == pausemenu::kPutBack)
+    {
+        const int before[6] = { m->k.newGame, m->k.saveGame, m->k.loadGame, m->k.options, m->k.exitGame, m->k.resume };
+        PmLastTops(m->last, t);
+        for (int i = 0; i < 6; ++i) m->rows[i] = pausemenu::PutBackTo(m->rows[i], t[i], before[i]);
+        for (int i = 0; i < 3; ++i) if (m->kShown[i]) m->shown[i] = true;
+        if (m->kLoadOn) m->loadOn = true;
+        m->top = pausemenu::PutBackTo(m->top, m->last.panelTop, m->kTop);
+        m->height = pausemenu::PutBackTo(m->height, m->last.panelHeight, m->k.panelHeight);
+        m->bug = false;
+        m->ours = false;
+        return step;
+    }
+    if (step == pausemenu::kRecordAndArrange)
+    {
+        m->k.newGame = m->rows[0]; m->k.saveGame = m->rows[1]; m->k.loadGame = m->rows[2];
+        m->k.options = m->rows[3]; m->k.exitGame = m->rows[4]; m->k.resume = m->rows[5];
+        m->k.panelHeight = m->height; m->kTop = m->top; m->kLoadOn = m->loadOn;
+        for (int i = 0; i < 3; ++i) m->kShown[i] = m->shown[i];
+    }
+    m->ours = true;
+    m->bug = true;
+    for (int i = 0; i < 3; ++i) m->shown[i] = !mpWorld;
+    if (mpWorld) m->loadOn = false;
+    if (!pausemenu::Place(m->k, mpWorld, true, host, mpWorld, m->top, m->height, &m->last)) { Fail("the model's menu refused"); return step; }
+    PmLastTops(m->last, t);
+    for (int i = 0; i < 6; ++i) m->rows[i] = t[i];
+    m->top = m->last.panelTop; m->height = m->last.panelHeight;
+    return step;
+}
+bool PmMenuSame(const PmMenu& a, const PmMenu& b)
+{
+    for (int i = 0; i < 6; ++i) if (a.rows[i] != b.rows[i]) return false;
+    for (int i = 0; i < 3; ++i) if (a.shown[i] != b.shown[i]) return false;
+    return a.top == b.top && a.height == b.height && a.loadOn == b.loadOn && a.bug == b.bug;
+}
+/* The whole table: single player is arranged never, put back only while the mod's changes stand; a multiplayer world and a
+   switched-off game are always arranged, recorded first when the menu carries nothing of the mod's. */
+void t_pausemenu_open_step()
+{
+    using namespace pausemenu;
+    if (OpenStep(false, false, false) != kLeave) Fail("single player: the menu is not left alone");
+    if (OpenStep(false, false, true) != kPutBack) Fail("single player after a multiplayer world: the mod's changes are not put back");
+    if (OpenStep(false, true, false) != kRecordAndArrange) Fail("a multiplayer world's first open does not record the menu as it stands");
+    if (OpenStep(false, true, true) != kArrange) Fail("a multiplayer world's later open records the mod's own positions");
+    if (OpenStep(true, false, false) != kRecordAndArrange || OpenStep(true, false, true) != kArrange) Fail("a switched-off game loses its REPORT A BUG row");
+    if (StepArranges(kLeave) || StepArranges(kPutBack) || !StepArranges(kRecordAndArrange) || !StepArranges(kArrange)) Fail("StepArranges");
+    if (PutBackTo(65, 65, 215) != 215 || PutBackTo(66, 65, 215) != 66 || PutBackTo(215, 65, 215) != 215) Fail("PutBackTo");
+}
+/* Single player alone: however often it opens, and wherever another mod put a row, nothing is written. */
+void t_pausemenu_single_player_untouched()
+{
+    PmMenu m, was;
+    PmMenuFresh(&m);
+    m.rows[3] = 215; m.rows[4] = 265; m.rows[5] = 335; m.height = 394; m.top = 343;   /* another mod's row at 165, the rows below it a pitch lower */
+    was = m;
+    for (int i = 0; i < 5; ++i)
+        if (PmOpen(&m, false, false, false) != pausemenu::kLeave) Fail("single-player open " + I(i) + " does something");
+    if (m.writes != 0 || m.bug || !PmMenuSame(m, was)) Fail("single player's menu was changed");
+}
+/* One launch, multiplayer -> single player -> multiplayer: the first single-player open gives back the menu as it stood, the later
+   ones write nothing, and the next world records the menu as another mod has left it since. */
+void t_pausemenu_worlds_in_one_launch()
+{
+    for (int host = 0; host < 2; ++host)
+    {
+        PmMenu m, was;
+        PmMenuFresh(&m);
+        m.shown[0] = false;   /* hidden by another mod before the mod's first change: it stays hidden */
+        m.rows[5] = 300; m.top = 361; m.height = 359;
+        was = m;
+        if (PmOpen(&m, false, true, host != 0) != pausemenu::kRecordAndArrange) Fail("multiplayer first: not recorded");
+        const PmMenu arranged = m;
+        if (PmOpen(&m, false, true, host != 0) != pausemenu::kArrange || !PmMenuSame(m, arranged)) Fail("a reopen in the multiplayer world moved something");
+        if (PmOpen(&m, false, true, false) != pausemenu::kArrange) Fail("the host's world server stopped: not arranged");   /* HOSTING leaves an open menu */
+        if (m.shown[1] || m.shown[2] || m.loadOn || !m.bug || PmMenuSame(m, was)) Fail("the multiplayer menu is not arranged");
+        if (PmOpen(&m, false, false, false) != pausemenu::kPutBack || !PmMenuSame(m, was)) Fail("the first single-player open does not give the menu back");
+        const int writes = m.writes;
+        for (int i = 0; i < 3; ++i) if (PmOpen(&m, false, false, false) != pausemenu::kLeave) Fail("a later single-player open does something");
+        if (m.writes != writes || !PmMenuSame(m, was)) Fail("a later single-player open changed the menu");
+        /* another mod grows the menu while single player runs; the next world starts from that and gives that back */
+        m.rows[4] += 50; m.rows[5] += 50; m.height += 50; m.top -= 25;
+        was = m;
+        if (PmOpen(&m, false, true, host != 0) != pausemenu::kRecordAndArrange || m.k.exitGame != was.rows[4] || m.kTop != was.top) Fail("the next multiplayer world uses an earlier world's positions");
+        if (PmOpen(&m, false, false, false) != pausemenu::kPutBack || !PmMenuSame(m, was)) Fail("the second single-player world does not get its menu back");
+    }
+}
+/* What another mod moved while the multiplayer world ran is left where it put it; the rest goes back. */
+void t_pausemenu_put_back_leaves_moved_rows()
+{
+    PmMenu m;
+    PmMenuFresh(&m);
+    PmOpen(&m, false, true, false);
+    m.rows[4] = 400;
+    m.height = 500;
+    if (PmOpen(&m, false, false, false) != pausemenu::kPutBack) Fail("not put back");
+    if (m.rows[4] != 400 || m.height != 500) Fail("a row or a height another mod set was changed");
+    if (m.rows[0] != 15 || m.rows[1] != 65 || m.rows[2] != 115 || m.rows[3] != 165 || m.rows[5] != 285 || m.top != 368) Fail("the mod's own rows did not go back");
+}
+/* ui.cpp asks OpenStep: single player is decided before the engine's show and before any widget is read, and REPORT A BUG's row
+   comes after that decision. */
+void t_pausemenu_single_player_wiring()
+{
+    const std::string ui = T313ReadFile("../coop-plugin/ui.cpp");
+    if (ui.empty()) { Fail("could not read ui.cpp"); return; }
+    const size_t d0 = ui.find("static void* detour_pauseMenuShow(void* panel)\n{"), d1 = d0 == std::string::npos ? d0 : ui.find("\n}\n", d0);
+    const std::string d = d1 == std::string::npos ? std::string() : ui.substr(d0, d1 - d0);
+    const size_t ask = d.find("const bool arranges = pausemenu::StepArranges(UiPauseStepNow());"), back = d.find("if (panel != 0 && !arranges) UiPauseMenuArrange(panel);"),
+                 show = d.find("orig_pauseMenuShow(panel);"), out = d.find("if (!arranges) return ret;"), bug = d.find("BugReportPauseMenuShown(panel);");
+    if (ask == std::string::npos || back == std::string::npos || show == std::string::npos || out == std::string::npos || bug == std::string::npos
+        || !(ask < back && back < show && show < out && out < bug))
+        Fail("the menu's show does not leave single player's menu alone");
+    const size_t b0 = ui.find("static int UiPauseArrangeBody(void* panel)\n{"), b1 = b0 == std::string::npos ? b0 : ui.find("\n}\n", b0);
+    const std::string b = b1 == std::string::npos ? std::string() : ui.substr(b0, b1 - b0);
+    const size_t leave = b.find("if (step == pausemenu::kLeave) return kPmResLeft;"), root = b.find("(char*)panel + 8");
+    if (leave == std::string::npos || root == std::string::npos || leave > root) Fail("the arranging reads the menu's widgets before it leaves single player alone");
 }
 
 /* ================= T-524: HOSTING ON THE HOST'S PAUSE MENU, AND THE INTERNET ADDRESS FROM THE LOOKUP WEBSITES ================= */

@@ -3848,21 +3848,27 @@ inline const char* DeadSquadPendName(int v)
    (a squad the engine puts to sleep or unloads leaves that list with its people still in it):
      kGoneEvDestroy  - the engine destroyed the squad (Faction's destroy, on the main thread, not the mod's own destroy, a world
                        teardown or the quit): gone when its own id still reads as the one its records were written under and it has no
-                       living member (people = the living count; -1 unread).
+                       living member (people = the living count; -1 unread). One with nobody at all in it (kLivingEmpty) is gone only when
+                       it is the player's dead-body squad (deadSquad).
      kGoneEvLastLeft - a person left it (the remove-member step) and at the next frame it is still awake (its active part there, no
                        unloaded part) with nobody in it (people = the active part's count).
    Anything else writes nothing. */
 const int kGoneEvDestroy = 1, kGoneEvLastLeft = 2;
 /* the living count's two markers (store.cpp LivingMembersPod): -1 the members not readable; -2 read whole, no awake members (empty) */
 const int kLivingUnread = -1, kLivingEmpty = -2;
-const int kGoneYes = 0, kGoneUnread = 1, kGoneHasPeople = 2, kGoneOtherSquad = 3, kGoneNoEvent = 4, kGoneAsleep = 5, kGoneLeaverElsewhere = 6;
+const int kGoneYes = 0, kGoneUnread = 1, kGoneHasPeople = 2, kGoneOtherSquad = 3, kGoneNoEvent = 4, kGoneAsleep = 5, kGoneLeaverElsewhere = 6,
+          kGoneEmptyOther = 7;
 /* fold 2 (re-check SHOULD): the last-member event is positive too. people = the active part's count, living = the squad's living
    members (LivingMembersPod; below 0 = unread). kGoneEvLastLeft is gone only when the squad is awake (its active part, no unloaded
    part), empty, its living count reads 0, AND the person who left is accounted for (leaverAccounted): dead, or in another squad of
    this player (a merge, a split). A person who left for no squad of this player (an unload, a region change, a faction change) never
-   makes it gone - the engine's destroy decides then. kGoneEvDestroy is gone when the living count reads 0. */
+   makes it gone - the engine's destroy decides then. kGoneEvDestroy is gone when the living count reads 0.
+   deadSquad = its stored head carries the dead-squad mark, or the engine's own dead-squad hand names it now. That squad is not
+   permanent: the engine never puts it to sleep, it destroys it once no body is left in it (each body decayed, or its area no longer
+   loaded), and the plain game keeps neither. So its destroy with nobody in it and no unloaded part is its end - without a gone head every
+   later load would build the same bodies again. Any other squad destroyed empty stays not gone, under its own name (kGoneEmptyOther). */
 inline int SquadGoneDecide(int event, bool read, bool activePlaus, int people, int living, bool unloadedPart, bool leaverAccounted,
-                           const std::string& keyNow, const std::string& keyStored)
+                           const std::string& keyNow, const std::string& keyStored, bool deadSquad)
 {
     if (event != kGoneEvDestroy && event != kGoneEvLastLeft) return kGoneNoEvent;
     if (!read) return kGoneUnread;
@@ -3877,6 +3883,12 @@ inline int SquadGoneDecide(int event, bool read, bool activePlaus, int people, i
            only kLivingUnread (-1, the members not readable) stays unread */
         if (living == kLivingEmpty) return kGoneYes;
     }
+    else if (living == kLivingEmpty)
+    {
+        if (people != 0) return people > 0 ? kGoneHasPeople : kGoneUnread;
+        if (unloadedPart) return kGoneAsleep;
+        return deadSquad ? kGoneYes : kGoneEmptyOther;
+    }
     if (living < 0) return kGoneUnread;
     if (living > 0) return kGoneHasPeople;
     return kGoneYes;
@@ -3884,7 +3896,8 @@ inline int SquadGoneDecide(int event, bool read, bool activePlaus, int people, i
 inline const char* GoneVerdictName(int v)
 {
     return v == kGoneYes ? "gone" : v == kGoneUnread ? "unread" : v == kGoneHasPeople ? "has-people" : v == kGoneOtherSquad ? "other-squad"
-         : v == kGoneNoEvent ? "no-event" : v == kGoneAsleep ? "asleep" : v == kGoneLeaverElsewhere ? "leaver-elsewhere" : "?";
+         : v == kGoneNoEvent ? "no-event" : v == kGoneAsleep ? "asleep" : v == kGoneLeaverElsewhere ? "leaver-elsewhere"
+         : v == kGoneEmptyOther ? "empty-not-dead-squad" : "?";
 }
 /* T-1429 s12 fold 1 (review SHOULD 3): a queued gone head's write obeys T-1062's death-wait hold as a squad record does (a death's
    left note goes to the store first, held at most waitMs); dropped when the squad's key is in the live list again. */

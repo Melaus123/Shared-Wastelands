@@ -72,7 +72,8 @@ inline int JoinerStep(JoinerWatch* w, int sessionRole, int worldRunning, int gat
 
 /* the watched-character pick's refusals in words, from its counters (ai_spike.cpp PickCounts: updates, roleSingle, writesBlocked,
    notPlayer, busy) and whether a character is held */
-inline std::string PickWhyText(int held, long long updates, long long roleSingle, long long writesBlocked, long long notPlayer, long long busy)
+inline std::string PickWhyText(int held, long long updates, long long roleSingle, long long writesBlocked, long long notPlayer, long long busy,
+                               long long deadPassed, long long notLive)
 {
     if (held != 0) return "a character is held (unreadable)";
     if (updates == 0) return "no update (the pick never ran: no character update came with nothing held)";
@@ -81,6 +82,8 @@ inline std::string PickWhyText(int held, long long updates, long long roleSingle
     if (writesBlocked > 0) s += std::string(s.empty() ? "" : ", ") + "writes blocked";
     if (notPlayer > 0)     s += std::string(s.empty() ? "" : ", ") + "not a player";
     if (busy > 0)          s += std::string(s.empty() ? "" : ", ") + "busy";
+    if (deadPassed > 0)    s += std::string(s.empty() ? "" : ", ") + "dead, a living one is awaited";
+    if (notLive > 0)       s += std::string(s.empty() ? "" : ", ") + "destroyed";
     return s.empty() ? std::string("no refusal counted") : s;
 }
 

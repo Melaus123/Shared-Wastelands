@@ -103,7 +103,7 @@ const char* const kLabelText       = "WHAT HAPPENED?";
 /* the title screen's note, right side (owner 425) */
 const char* const kTitleNoteHead   = "SHARED WASTELANDS - EXPERIMENTAL";
 const char* const kTitleNoteBody   = "Still in testing - expect bugs.\n"
-                                     "Report them with REPORT A BUG: below, or Esc in game.";
+                                     "Report them with REPORT A BUG: below, or Esc in multiplayer.";
 const char* const kCancelCaption   = "CANCEL";
 const char* const kSendCaption     = "SEND";
 const char* const kPreparingLine   = "Preparing your report...";

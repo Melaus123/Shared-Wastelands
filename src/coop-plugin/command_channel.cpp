@@ -1709,6 +1709,12 @@ void CommandChannelTick()
         WriteStatus(coop::StoreModVerClaimLever(Trim(rest)));
         finished = true;
     }
+    else if (verb == "joinedclean")   /* TEST-ONLY (DEV build): joinedclean old <days 0-400> | fixtures - this joined world's play mark dated back; four small joined folders beside it (store.cpp StoreJoinedCleanLever) */
+    {
+        std::string rest; std::getline(is, rest);
+        WriteStatus(coop::StoreJoinedCleanLever(Trim(rest)));
+        finished = true;
+    }
 #endif
     else if (verb == "worldaway")   /* T-546 step 8 TEST verb: worldaway <seconds 5-600> - this game's world-server link closed here and the
                                        re-dial held that long, then dialled again as after any outage, its world kept ([STORE] worldaway) */
@@ -3894,6 +3900,16 @@ void CommandChannelTick()
         std::string arg; std::getline(is, arg);
         WriteStatus(coop::DoorTestCommand(Trim(arg))); finished = true;
     }
+#ifdef SW_DEV_BUILD
+    else if (verb == "dooronstop")
+    {
+        // dooronstop <flip|lock>:<door key|last> ...   - TEST-ONLY, DEV build only: 1 to 8 doors armed while the world server runs; in the
+        // tick its area map has been silent for 2 s each is opened if shut and shut if open (flip), or gets its lock button (lock), so
+        // the changes are written to a server that is gone. doors.cpp DoorOnStopCommand / DoorOnStopTick. [DOORTEST] onstop lines.
+        std::string arg; std::getline(is, arg);
+        WriteStatus(coop::DoorOnStopCommand(Trim(arg))); finished = true;
+    }
+#endif
     else if (verb == "dooruse")
     {
         // dooruse <door key | nearest | last> me|npc   - T-1199 fold 2 TEST-ONLY: this game's player character (me) or the nearest of
