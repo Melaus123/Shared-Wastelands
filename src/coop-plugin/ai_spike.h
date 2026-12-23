@@ -71,9 +71,16 @@ void ReleaseSuppression();
 void ForgetTarget(const void* obj);
 // T-1479 (F2050): true while a watched character is held, even one the engine no longer knows (GetTarget then answers 0). Main thread.
 bool TargetHeld();
+#ifdef SW_DEV_BUILD
+// TEST-ONLY (command_channel.cpp `watchplayer squad <n>`): `c` becomes the captured target, its decisions intact. false = not a live
+// player character, nothing changed. Main thread only.
+bool WatchCharacter(::Character* c);
+#endif
 // T-1479 (F2050): " pick[held,target,autoCaptured,byVerb,forgotten]=... pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=..."
 // for the release [ZONES] REPORT line: what the auto pick holds and why it took nothing. Main thread, report time only.
 std::string PickReport();
+// T-1576 (F2445): the pick's counters - out5 = updates, roleSingle, writesBlocked, notPlayer, busy (PickReport's pickIdle[...]). Main thread.
+void PickCounts(long long* out5);
 
 // M2b: suppress decisions for a SPECIFIC character (not just the captured target), so
 // several puppets can be gated at once. Idempotent.
@@ -125,6 +132,10 @@ int WithdrawPulseFor(::Character* c, long gen);
 
 // Is this character currently decision-suppressed by us?
 bool IsSuppressed(::Character* c);
+// T-1586: the gate's room, read only. GateFreeSlots: the gate slots free now. GateCanStillNow: 0 its AI is readable and not gated (a
+// SuppressCharacter(c, true) would take a free slot), 1 gated already, -1 its AI unreadable (the gate would refuse it). MAIN THREAD.
+long GateFreeSlots();
+int GateCanStillNow(::Character* c);
 
 // P059 (review finding 2) - re-gating stops NEW decision passes; it does not stop the one already
 // running on the AI worker. Call this AFTER SuppressCharacter(c, true) and BEFORE touching that AI's

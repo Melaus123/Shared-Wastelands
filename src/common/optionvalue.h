@@ -52,7 +52,7 @@ inline bool ValueOk(const std::string& key, const std::string& value)
     /* T-1096 (owner 1224): HOST options - who may start a profile from a single-player save (all / owner / off, absent = all; the old "host" is kept as owner) and
        whether its money and research come along (yes / no, absent = yes); spimport.h holds the legal values. */
     if (spimport::IsOptionKey(key)) return spimport::OptionValueOk(key, value);
-    /* T-247 (owner 1679): DIFFERENT MODS - Accepted / Rejected (absent = accepted); an admin sets it (OnOptions) */
+    /* T-247 (owner 1679): DIFFERENT MODS - Accepted / Rejected (absent = rejected); an admin sets it (OnOptions) */
     if (key == coopmods::kModsRuleKey) return coopmods::ModsRuleValueOk(value);
     if (key.compare(0, 3, "gp.") == 0) return coopgp::GpValueOk(key, value, 0);
     if (key.compare(0, 3, "gt.") == 0) return coopgp::GtValueOk(key, value);

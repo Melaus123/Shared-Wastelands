@@ -116,10 +116,8 @@ inline int RunningNow(int lockHeld, int keyState) { return (lockHeld != 0 && key
 
 /* THE WORDS (owner-approved mock-ups, T-1158 sections 1, 2 and 9; kKeepOpenWarn owner 1509). */
 const char* const kKeepLabel   = "Keep this world running for others";
-const char* const kKeepNote    = "When you leave, the world keeps running in its own window. Only players who joined by address stay."
-                                 " Players who joined through Steam leave with you.";
-const char* const kKeepWarn    = "A world kept running checks only its password, if it has one. Keep it on your home network or a private"
-                                 " network such as Radmin or Hamachi.";   /* owner 1514 a (3) */
+const char* const kKeepNote    = "When you leave, the world keeps running in its own window. It takes IP connections only, not Steam:"
+                                 " players who joined through Steam leave with you.";
 const char* const kKeepOpenWarn = "No password: anyone who knows this world's address can join while you are away.";
 const char* const kRunningNowPlayed = "running now";   /* the worlds list's LAST PLAYED cell */
 const char* const kStopBtn     = "STOP WORLD";         /* in DELETE WORLD's place, and the dialog's action */
@@ -127,8 +125,8 @@ const char* const kStopTitle   = "STOP WORLD?";
 /* HOST GAME's status line when the world's lock cannot be checked (not an approved mock-up's words) */
 const char* const kLockUnknownText = "Couldn't check whether this world is already running. Try again.";
 
-/* Under the tick box: the note, and while ticked the warning under it. */
-inline std::string KeepNoteText(int ticked) { return ticked != 0 ? std::string(kKeepNote) + "\n" + kKeepWarn : std::string(kKeepNote); }
+/* Under the tick box: the note, ticked or not (T-1631: the warning under it was cut). */
+inline std::string KeepNoteText(int) { return std::string(kKeepNote); }
 inline std::string RunningNowText(const std::string& world) { return "\"" + world + "\" is still running. HOST joins it."; }
 inline std::string StopDlgText(const std::string& world) { return "Stop \"" + world + "\"? Everyone in it is disconnected. The world is saved first."; }
 inline std::string StoppedText(const std::string& world) { return "\"" + world + "\" stopped."; }
@@ -139,7 +137,11 @@ inline std::string StoppedText(const std::string& world) { return "\"" + world +
    again writes a new secret, so the mark ends with the run), and while the marked run is the pick HOST writes no password line into
    its rules.txt (owner 1508 b: a 0.4.0 world's password lock stays for the 0.4.1 world server) and its status line says this. */
 const char* const kOlderRunningLine = "This world is still running an older version. Press STOP WORLD, then HOST.";
-inline int OlderRunningMark(int keepJoin, int versionRefusal) { return (keepJoin != 0 && versionRefusal != 0) ? 1 : 0; }
+/* T-1578 review fold (2): the refusal may name the running world server's mod version (storelink.h RefuseWorldModVersion - reason 17, or
+   a 215+ world server's protocol refusal). worldNewer 1 = it names one above this game's own: that run is a NEWER version's, so it is
+   not marked older (the CAN'T HOST box says the version sentence, HOST GAME's line says the world is still running, and the password
+   line is written as for any world running now). 0 = older, the same, or not named - marked as before. */
+inline int OlderRunningMark(int keepJoin, int versionRefusal, int worldNewer = 0) { return (keepJoin != 0 && versionRefusal != 0 && worldNewer == 0) ? 1 : 0; }
 inline int OlderRunningNow(int runningNow, const std::string& markFolder, const std::string& markToken, const std::string& pickFolder, const std::string& pickToken)
 {
     return (runningNow != 0 && !markFolder.empty() && markFolder == pickFolder && markToken == pickToken) ? 1 : 0;

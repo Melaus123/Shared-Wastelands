@@ -8,7 +8,7 @@
 # NOTHING IS LEFT HALF-WRITTEN. Every check that can be asked of the source tree is asked BEFORE anything is written, and
 # every failure is listed together. The package is then built in a staging folder beside the output, checked again there
 # (copy hashes, tools\check_tables.py on the copied tables), and only then moved into place. Any failure sends the staging
-# folder to the Recycle Bin and exits 1; a zip is likewise made under a temporary name, re-read, and only then renamed.
+# folder deleted outright (decision 2088) and exits 1; a zip is likewise made under a temporary name, re-read, and only then renamed.
 #
 # What a player's mod folder holds, and why (Read, 2026-09-29):
 #   SharedWastelands.dll                 the mod (src\coop-plugin\build.bat). Must be newer than every source it is built from,
@@ -43,8 +43,8 @@
 #   pwsh -File tools\build-package.ps1                          # the main tree C:\code\kenshi-coop
 #   pwsh -File tools\build-package.ps1 -Tree C:\code\kenshi-coop-wt\<name>
 #   pwsh -File tools\build-package.ps1 -Zip                     # also build\package\<Name>-<commit>.zip
-#   pwsh -File tools\build-package.ps1 -Replace                 # an existing package / zip of the same name goes to the
-#                                                               # Recycle Bin (only after the new one passed every check)
+#   pwsh -File tools\build-package.ps1 -Replace                 # an existing package / zip of the same name is deleted
+#                                                               # outright, decision 2088 (only after the new one passed every check)
 # Exit 0 = package in place and verified; 1 = refused (the reasons are printed; nothing was left behind).
 # Test seam (tools\test_build_package.py only): KCOOP_PACKAGE_TEST_CORRUPT=<path in the mod folder> appends one byte to
 # that file's staged copy right after it is copied, so the copy check can be shown to refuse.
@@ -60,14 +60,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Send-ToRecycleBin([string]$p) {
+function Remove-Outright([string]$p) {
     if (-not $p -or -not (Test-Path -LiteralPath $p)) { return }
     Add-Type -AssemblyName Microsoft.VisualBasic
     if (Test-Path -LiteralPath $p -PathType Container) {
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'DeletePermanently')
     }
     else {
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'DeletePermanently')
     }
 }
 
@@ -96,7 +96,7 @@ try {
     $modSrc  = Join-Path $Tree "mod-package\$modDirName"
     $final   = Join-Path $OutRoot $Name
     $zipPath = Join-Path $OutRoot ("$Name-$short.zip")
-    if ((Test-Path -LiteralPath $final) -and -not $Replace) { throw "REFUSED: $final already exists (pass -Replace to put the old one in the Recycle Bin once the new one has passed)" }
+    if ((Test-Path -LiteralPath $final) -and -not $Replace) { throw "REFUSED: $final already exists (pass -Replace to delete the old one once the new one has passed)" }
     if ($Zip -and (Test-Path -LiteralPath $zipPath) -and -not $Replace) { throw "REFUSED: $zipPath already exists (pass -Replace)" }
 
     $problems = New-Object System.Collections.Generic.List[string]
@@ -196,6 +196,33 @@ try {
         if ($formText.IndexOf("`0DEV build`0", [System.StringComparison]::Ordinal) -ge 0) {
             if ($AllowDevBuild) { Write-Host "WARNING: packaging a DEV build of SharedWastelands.dll (-AllowDevBuild) - not for players" }
             else { $problems.Add("DEV BUILD: src\coop-plugin\SharedWastelands.dll is a DEV build (built with 'build.bat dev'; it carries the test-only probes) - rebuild it with src\coop-plugin\build.bat and no argument, or pass -AllowDevBuild on purpose") }
+        }
+    }
+
+    # ---- 2c. NO WORK NUMBER IN ANY SHIPPED PROGRAM (T-1583, decision 2111): tools\worknum_check.py reads every text string of
+    # the four programs (SharedWastelands.dll, SharedWastelandsLoader.dll, SharedWastelandsServer.exe, SharedWastelandsSetup.exe);
+    # one internal work number (task, finding, decision, probe, run, review or step code) refuses the package. The release
+    # build.bat files run the same check on the DLL and the world server; this one also covers the loader and the Setup.
+    $wnPy = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $wnPy) { $problems.Add("NO PYTHON: tools\worknum_check.py cannot be run on the programs") }
+    else {
+        foreach ($b in $bins) {
+            $bin = Join-Path $Tree $b.Src
+            if (-not (Test-Path -LiteralPath $bin)) { continue }   # a missing program is reported by its own check above
+            $wn = @(& python -I (Join-Path $Tree 'tools\worknum_check.py') $bin 2>&1)
+            if ($LASTEXITCODE -ne 0) { $problems.Add("WORK NUMBER: $($b.Src) carries an internal work number:`n    " + (($wn | Select-Object -First 12 | ForEach-Object { "$_" }) -join "`n    ")) }
+        }
+    }
+
+    # ---- 2d. NO CRASH BUILT IN BY THE COMPILER (T-688): tools\retslot_check.py follows every aligned 16-byte store of the finished
+    # mod DLL. VS2010 builds some functions that return a struct with such stores into a place the caller lines up only for the
+    # struct's own members; a caller that hands over a place that is not lined up crashes the game. One such caller refuses the package.
+    if ($wnPy -and (Test-Path -LiteralPath $dllForm)) {
+        $rsMap = Join-Path $Tree 'src\coop-plugin\SharedWastelands.map'
+        if (-not (Test-Path -LiteralPath $rsMap)) { $problems.Add("NO MAP: src\coop-plugin\SharedWastelands.map is missing - tools\retslot_check.py cannot check the mod; rebuild it with src\coop-plugin\build.bat") }
+        else {
+            $rs = @(& python -I (Join-Path $Tree 'tools\retslot_check.py') $dllForm --map $rsMap 2>&1)
+            if ($LASTEXITCODE -ne 0) { $problems.Add("COMPILED CRASH: tools\retslot_check.py found a fault in the mod, or could not read it (exit $LASTEXITCODE):`n    " + (($rs | Select-Object -Last 12 | ForEach-Object { "$_" }) -join "`n    ")) }
         }
     }
 
@@ -300,7 +327,7 @@ try {
     if ($staged.Count -ne $expect.Count -or @($staged | Where-Object { $expect -notcontains $_ }).Count -gt 0) { throw "REFUSED: the staged folder holds files the manifest does not list" }
 
     # ---- 8. into place ------------------------------------------------------------------------------------------------
-    if (Test-Path -LiteralPath $final) { Send-ToRecycleBin $final }   # only reachable with -Replace (checked at the top)
+    if (Test-Path -LiteralPath $final) { Remove-Outright $final }   # only reachable with -Replace (checked at the top)
     Move-Item -LiteralPath $staging -Destination $final
     $staging = $null
 
@@ -327,7 +354,7 @@ try {
             if ($seen -ne $want.Count) { throw "REFUSED: ZIP CHECK: $seen entries, the manifest lists $($want.Count)" }
         }
         finally { $za.Dispose() }
-        if (Test-Path -LiteralPath $zipPath) { Send-ToRecycleBin $zipPath }
+        if (Test-Path -LiteralPath $zipPath) { Remove-Outright $zipPath }
         Move-Item -LiteralPath $zipTmp -Destination $zipPath
         $zipTmp = $null
     }
@@ -340,8 +367,8 @@ try {
 catch {
     $msg = "$($_.Exception.Message)"
     if ($msg -notlike 'REFUSED*') { $msg = "REFUSED: unexpected error - $msg" }
-    try { Send-ToRecycleBin $staging } catch { $msg += "`n  (the staging folder $staging could not be sent to the Recycle Bin: $($_.Exception.Message))" }
-    try { Send-ToRecycleBin $zipTmp } catch { $msg += "`n  (the temporary zip $zipTmp could not be sent to the Recycle Bin: $($_.Exception.Message))" }
+    try { Remove-Outright $staging } catch { $msg += "`n  (the staging folder $staging could not be deleted: $($_.Exception.Message))" }
+    try { Remove-Outright $zipTmp } catch { $msg += "`n  (the temporary zip $zipTmp could not be deleted: $($_.Exception.Message))" }
     Write-Host $msg -ForegroundColor Red
     exit 1
 }

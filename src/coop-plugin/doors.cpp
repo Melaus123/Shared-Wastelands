@@ -16,6 +16,9 @@
 #include "spawn.h"          /* T-1309: FindSpawnedUid - the unlock job's actor's uid (lock-free, any thread) */
 #include "playerfaction.h"  /* T-1309: IsPlayerFaction, IsStandInFaction, StandInSlotOf - the actor's faction (any thread) */
 #include "policy.h"         /* T-1309: PolicyTeammateSlot - a teammate's faction (any thread) */
+#include "../common/doorsense.h"   /* the door step's sensing-list guard: the site check, the stub and its REPORT part - PURE */
+#include "game/GameWorld.h"   /* `doortest gone` (DEV): this game's loaded characters, activeCharacters() */
+#include "worldgen.h"   /* `doortest gone` (DEV): ModRemovalNote, DestroyLocalObject - the mod's own removal of a person */
 #include "../common/takeone.h"   /* T-1199 fold 1: cooptake1::RepeatSays - the per-door repeat line */
 #include "game/Faction.h"   /* T-1309: Faction::getName - the actor's faction name */
 #include "game/gamelayout.h"   /* T-1309: RootObjectBase_owner / RootObjectBase_shownName */
@@ -30,6 +33,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/reportlog.h"   /* T-1623: the [DOOR] unlocked / open refused lines */
 static swlogbudget::Gate s_rlDoorReplayWaitSaid;   /* [DOOR] outage queue */
 static swlogbudget::Gate s_rlDoorsL3791;   /* [DOOR] a door */
 static swlogbudget::Gate s_rlDoorsL3988;   /* [DOOR] an unlock job */
@@ -39,9 +43,11 @@ static swlogbudget::Gate s_rlDrStateApplied, s_rlDrStateOwed;   /* [DOOR] record
 static swlogbudget::Gate s_rlDrHealthLines, s_rlDrConfirmLines;   /* [DOORREC] written health only / confirmed (T-1546 e) */
 
 namespace coop {
+void PcaAreaLeftOwe(int c);   /* build.cpp, any thread: area c owes its 'area left' clean-up (DoorsRecAreaLeft among it) the next time it is not loaded */
 int BuildBuildingIsPlayers(void* building);   /* build.cpp: 1 = a player owns the building (its doors are its piece record's), -1 unreadable */
 void BuildDoorEngineRoads(unsigned long long* hitRva, unsigned long long* repairRva);   /* build.cpp: the hooked door hit / repair step, 0 = not hooked */
 int DoorWhoCurrent(uintptr_t retRva, char* out, int cap);   /* T-1401: who moves the door now (defined beside UnlockJobActorSide) */
+void DoorUnlockSay(const char* key, long before, long after, long holderWord);   /* T-1623: the [DOOR] unlocked line - namespace coop, defined beside DoorChangeLine */
 
 namespace {
 
@@ -50,6 +56,7 @@ namespace {
    build/bin/kenshi_x64.exe for THIS build rather than taken from a header (F530: header RVAs are
    wrong for this binary).  A prologue that does not match at install means the address is not the
    function this file believes it is, and the hook is REFUSED with a line that says so (F038). */
+unsigned long long kDoorSenseReadRva = 0; static coop::AddrReg kDoorSenseReadRva_reg("DoorSenseHandRead", &kDoorSenseReadRva);   /* Steam_1.0.65 0x33D6D5, 1.0.68 0x33D735 - a patch site, not a function: the door helper's read of a sensed character (common/doorsense.h) */
 unsigned long long kSetDoorOpenAmountRva = 0; static coop::AddrReg kSetDoorOpenAmountRva_reg("SetDoorOpenAmount", &kSetDoorOpenAmountRva);   /* P8h: the address table fills this. Steam_1.0.65 0x298CD0 */   /* the funnel: the only writer of +0x37C; node + physics + navmesh */
 unsigned long long kOpenDoorRva = 0; static coop::AddrReg kOpenDoorRva_reg("OpenDoor", &kOpenDoorRva);   /* P8h: the address table fills this. Steam_1.0.65 0x297000 */   /* state = OPENING if CLOSED; 6 callers; no lock check */
 unsigned long long kCloseDoorRva = 0; static coop::AddrReg kCloseDoorRva_reg("CloseDoor", &kCloseDoorRva);   /* P8h: the address table fills this. Steam_1.0.65 0x298C10 */   /* state = CLOSING if OPEN and not broken; 4 callers */
@@ -920,7 +927,7 @@ void P060Line(DoorRow* r, const char* key, int was, int now, int doaTenths, int 
 #ifdef SW_DEV_BUILD   /* T-910: the P060 line is the DEV build's only (the budget above still counts) */
     {
         char b[352];
-        _snprintf(b, 351, "[P060] door key=%s was=%d now=%d doa=%d locked=%d wants=%d broken=%d gate=%d hold=%s ret=0x%llX at=%s",
+        _snprintf(b, 351, "[DOORSTATE] door key=%s was=%d now=%d doa=%d locked=%d wants=%d broken=%d gate=%d hold=%s ret=0x%llX at=%s",
                   key, was, now, doaTenths, locked, wants, broken, gate, hold,
                   (unsigned long long)retRva, where);
         b[351] = 0;
@@ -1244,7 +1251,7 @@ DoorOpenActFn orig_doorOpenAct = 0;
 DoorOpenActFn orig_doorOpenLockAct = 0;
 /* T-1199 fold 4: the running open action as its detour records it - its opener class and its own `who` (the task context whose
    *(who+0x50)+0x20 the engine's locked branch ends). On DoorOpenActRun's stack; the TLS slot holds its address for the action's length. */
-struct DoorOpenActNow { int cls; void* who; };
+struct DoorOpenActNow { int cls; void* who; int modRefused; };   /* modRefused: T-1623 - the mod's Owner-only refusal ran inside this action */
 int DoorOpenerNow()
 {
     const DWORD t = g_doorOpenerTls;
@@ -1272,6 +1279,50 @@ int DoorOpenerPod(void* who)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return kOpenerNone; }
 }
+/* T-1623 [DOOR] open refused (src/common/reportlog.h): the opener's cancel flag, *(*(who+0x50)+0x20)+0x26D - the byte DoorTaskEndPod
+   writes and the engine's locked-door branch sets - read with plain guarded loads: 1 / 0, -1 unread. ANY THREAD. */
+int DoorCancelBytePod(void* who)
+{
+    if (who == 0 || DoorPlausible(who) == 0) return -1;
+    __try
+    {
+        const char* const ai = *(const char* const*)((const char*)who + 0x50);
+        if (ai == 0) return -1;
+        const char* const tk = *(const char* const*)(ai + 0x20);
+        if (tk == 0 || DoorPlausible((void*)tk) == 0) return -1;
+        return (*(volatile const unsigned char*)(tk + 0x26D) != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the running open action's character (who's vt+0x48, as DoorOpenerPod reads it); 0 unread. ANY THREAD */
+void* DoorOpenerCharPod(void* who)
+{
+    if (who == 0 || DoorPlausible(who) == 0) return 0;
+    __try
+    {
+        void* const ch = ((DoorGetPtrFn)((*(void***)who)[0x48 / 8]))(who);
+        return (ch != 0 && DoorPlausible(ch) != 0) ? ch : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* detour_openDoor's Owner-only refusal marks the open action it runs inside, so its cancel is not taken for the engine's lock */
+void DoorOpenerMarkRefused()
+{
+    const DWORD t = g_doorOpenerTls;
+    DoorOpenActNow* const a = (t == TLS_OUT_OF_INDEXES) ? 0 : (DoorOpenActNow*)::TlsGetValue(t);
+    if (a != 0) a->modRefused = 1;
+}
+/* the line, once the lock-test action set the cancel flag (0 -> 1) and the mod's own refusal did not: the opener's uid and whether
+   it is this game's player's. The action's own thread (often the AI worker): FindSpawnedUid is lock-free, the gate any-thread; the
+   door is not named (only an engine lookup of the task's hand finds it). */
+static swlogbudget::Gate s_rlDoorRefused;
+void DoorRefusedNote(void* who, int openerCls, int cancelAfter, int modRefused)
+{
+    if (swreportlog::DoorRefusedDue(0, cancelAfter, modRefused) == 0) return;
+    const unsigned int openerUid = FindSpawnedUid(DoorOpenerCharPod(who));
+    const int gate = QuietLogDecide(&s_rlDoorRefused, "[DOOR] open refused by a lock", swreportlog::DoorRefusedKey(openerUid), SW_UIDKEY);
+    if (gate != kLogGateDrop) RateLogOut(gate, swreportlog::DoorRefusedLine(openerUid, openerCls));
+}
 void DoorOpenActRun(DoorOpenActFn fn, void* task, void* who)
 {
     const DWORD t = g_doorOpenerTls;
@@ -1280,10 +1331,13 @@ void DoorOpenActRun(DoorOpenActFn fn, void* task, void* who)
     DoorOpenActNow now;
     now.cls = DoorOpenerPod(who);
     now.who = who;
+    now.modRefused = 0;
+    const int cancelBefore = (fn == orig_doorOpenLockAct) ? DoorCancelBytePod(who) : -1;   /* T-1623: the lock-test action's [DOOR] open refused line */
     if (now.cls == kOpenerMine) ::InterlockedIncrement64(&g_doorOpenActMine); else if (now.cls == kOpenerOther) ::InterlockedIncrement64(&g_doorOpenActOther);
     ::TlsSetValue(t, &now);
     __try { fn(task, who); }
     __finally { ::TlsSetValue(t, prev); }
+    if (cancelBefore == 0) DoorRefusedNote(who, now.cls, DoorCancelBytePod(who), now.modRefused);
 }
 /* T-1199 fold 4 (option A): END THE OPENER'S TASK AS THE ENGINE'S LOCKED DOOR DOES. The lock-test action 0x3370B0, on a locked door,
    calls FUN_140019538(*(*(who+0x50)+0x20)) - `*(u8*)(p + 0x26D) = 1`, nothing else (build/decomp_3370b0.txt, decomp_19538.txt) - and
@@ -1367,6 +1421,7 @@ unsigned char detour_openDoor(void* door)
     if (openerMine != 0 && PolicyDoorOpenRefused(door, (::InterlockedCompareExchange(&g_applying, 0, 0) != 0) ? 1 : 0, openerMine) != 0)
     {
         const long long n = ::InterlockedIncrement64(&g_doorOwnOnlyRefused);
+        DoorOpenerMarkRefused();   /* T-1623: this refusal's cancel is not the engine's lock */
         const int fromPanel = (ret != 0 && kDoorOpenButtonRet != 0 && ret == (uintptr_t)kDoorOpenButtonRet) ? 1 : 0;
         int task = cooptake1::kT1DoorTaskPanel;
         if (cooptake1::DoorRefusalEndsTask(1, fromPanel, (DoorOpenerNow() == kOpenerMine) ? 1 : 0) != 0)
@@ -1385,12 +1440,12 @@ unsigned char detour_openDoor(void* door)
         {
             char b[560];
             _snprintf(b, 559, "[DOOR] open refused door=%p ret=0x%llX by=%s task=%s n=%lld thisDoor=%ld in %lu ms - Owner only: another player's door"
-                              " (not a teammate's), its owner in the world or not, opened by this game's player (T-1199 fold 1, owner 1480); the"
+                              " (not a teammate's), its owner in the world or not, opened by this game's player; the"
                               " engine's open did not run%s", door, (unsigned long long)ret, fromPanel != 0 ? "panel" : "ai-open",
                       task == cooptake1::kT1DoorTaskPanel ? "none" : (task == cooptake1::kT1DoorTaskEnded ? "ended" : "unread"),
                       n, perDoor, (unsigned long)spanMs,
-                      task == cooptake1::kT1DoorTaskEnded ? "; the order is ended as at a locked door (its impossible flag, fold 4)"
-                          : (task == cooptake1::kT1DoorTaskNoTask ? "; the opener's task could not be read - the action will try again (fold 4)" : ""));
+                      task == cooptake1::kT1DoorTaskEnded ? "; the order is ended as at a locked door (its impossible flag)"
+                          : (task == cooptake1::kT1DoorTaskNoTask ? "; the opener's task could not be read - the action will try again" : ""));
             b[559] = 0;
             DebugLog(b);
             ::InterlockedExchange(&g_doorLogInFlight, 0);
@@ -1773,6 +1828,8 @@ int DoorApplyLock(DoorRow* r, DoorHeldRow* h)
                 int s2 = 0, d2 = 0, l2 = 0, w2 = 0, b2 = 0;
                 if (DoorReadPod(r->door, &s2, &d2, &l2, &w2, &b2) == 0) { ++g_doorReadFault; return coopdoor::kDoorLockStuckNone; }
                 ::InterlockedExchange(&r->locked, (long)coopdoor::DoorLockWord(l2, w2));
+                if (swreportlog::DoorUnlockDue(step == coopdoor::kDoorLockStepUnlock ? 1 : 0, (long)before, (long)coopdoor::DoorLockWord(l2, w2)) != 0)
+                    DoorUnlockSay(r->key, (long)before, (long)coopdoor::DoorLockWord(l2, w2), (long)h->locked);   /* T-1623 */
                 if (coopdoor::DoorLockWord(l2, w2) == before)
                 {
                     /* lockDoor refused a CLOSED door that has not settled: the next step is the direct lock write
@@ -2311,6 +2368,12 @@ int DrSecOfKey(const char* key)
 {
     return doorrec::DrKeyArea(key);
 }
+/* a record mark was set on row r (laid, waiting, arrived, a paced state write): DoorsRecAreaLeft clears or writes it, so the row's area
+   owes that clean-up - the row's area may not be loaded now */
+void DrRowAreaOwe(const DoorRow* r)
+{
+    if (r != 0) PcaAreaLeftOwe(DrSecOfKey(r->key));
+}
 /* The record road's holder answer for area c: the holder of the key's area, as the world server judges a door record (its id's area),
    asked through items.cpp's settled verdict at the area's centre point - not at the door's own position, which can lie across an area
    line from its key. 1 this game, 0 another game or nobody, -1 not known yet (coopdoor::DoorAreaHoldAnswer). */
@@ -2521,6 +2584,7 @@ void DrWriteRow(DoorRow* r, int st, int lk, int tickMoved = 0)
         }
         if (await != 0) ::InterlockedExchange(&r->recWait, 1);
         else if (weHold < 0) { ::InterlockedExchange(&r->recWait, 2); DrWaitSay(DrSecOfKey(r->key)); }
+        if (await != 0 || weHold < 0) DrRowAreaOwe(r);
         ::InterlockedExchange(&g_dirty, 1);
         DrLine(r, "change of " + id + " held until the lay:" + doorrec::DoorRecChangeWords(mask)
                   + (await != 0 ? " (a stored record or this game's seed's confirmation is awaited)" : (weHold < 0 ? " (the holder of its area is not known yet)" : "")));
@@ -2538,6 +2602,7 @@ void DrWriteRow(DoorRow* r, int st, int lk, int tickMoved = 0)
         r->recStateOwed = live.state;   /* review fold 2: and an area leave before then writes this one at once */
         r->recStateOwedPos[0] = pos[0]; r->recStateOwedPos[1] = pos[1]; r->recStateOwedPos[2] = pos[2];
         if (::InterlockedExchange(&r->recStateDirty, 1) == 0) ++g_drStatePaced;
+        DrRowAreaOwe(r);   /* an area leave before the pace is up writes it (DoorsRecAreaLeft) */
         ::InterlockedExchange(&g_dirty, 1);
         return;
     }
@@ -2630,7 +2695,7 @@ void DrSeedAtPlace(DoorRow* r, const std::string& ownerKey, const doorrec::DoorR
         {
             g_drSeedSaid[r->key] = 1;   /* said once: the lay seeds it (review fold: never blocks a later seed with the link down) */
             ++g_drSeedAtPlaceUp;
-            DebugLog("[DOORREC] T-1391 door " + id + " key='" + r->key + "' of piece '" + ownerKey + "' placed here: the link is up - seeded at the lay once the area map names its holder");   /* not DrLine: its 60-line session budget is spent by then (T2731 A: 179 lines) */
+            DebugLog("[DOORREC] door " + id + " key='" + r->key + "' of piece '" + ownerKey + "' placed here: the link is up - seeded at the lay once the area map names its holder");   /* not DrLine: its 60-line session budget is spent by then (T2731 A: 179 lines) */
         }
         return;
     }
@@ -2643,7 +2708,7 @@ void DrSeedAtPlace(DoorRow* r, const std::string& ownerKey, const doorrec::DoorR
     if (ok != 0) ++g_drSeedAtPlace; else ++g_drSeedAtPlaceFail;
     if (ok == 0 && g_drSeedSaid.count(r->key) != 0) return;   /* re-check fold: a failed queue said once per key, the rest counted (door REPORT seedAtPlace) */
     if (ok == 0) g_drSeedSaid[r->key] = 2;
-    DebugLog(std::string("[DOORREC] T-1391 door record SEEDED at placement: ") + id + " key='" + r->key + "' of piece '" + ownerKey + "'" + b
+    DebugLog(std::string("[DOORREC] door record SEEDED at placement: ") + id + " key='" + r->key + "' of piece '" + ownerKey + "'" + b
               + (ok != 0 ? " - queued in the outage journal under the door's record id (the link is down), published when it returns"
                          : " - could NOT be queued (a defect)"));
 }
@@ -2683,6 +2748,7 @@ int DrLayRow(DoorRow* r)
         ++g_drGoneRowSkip;
         ::InterlockedExchange(&r->recLaid, 1);
         ::InterlockedExchange(&r->recHeld, 0);
+        DrRowAreaOwe(r);
         return 3;
     }
     int byRecord = 0;
@@ -2692,12 +2758,14 @@ int DrLayRow(DoorRow* r)
            area picture settling, a held change kept for it */
         ++g_drKindUnread;
         ::InterlockedExchange(&r->recWait, 2);
+        DrRowAreaOwe(r);
         return 0;
     }
     if (byRecord != 0) ++g_drKindByRecord;
     ::InterlockedExchange(&r->recLaid, 1);
     ::InterlockedExchange(&r->recOwn, 0);
     ::InterlockedExchange(&r->recWait, 0);
+    DrRowAreaOwe(r);
     const std::string id = doorrec::MakeDoorRecId(r->key);
     if (id.empty()) { ::InterlockedExchange(&r->recHeld, 0); return 3; }
     doorrec::DoorRec live;
@@ -2732,6 +2800,7 @@ int DrLayRow(DoorRow* r)
         DrSeedAtPlace(r, ownerKey, live, pos, id, haveRec, await);   /* T-1391 fix attempt 2: a new piece's door seeded at its placement */
         ::InterlockedExchange(&r->recLaid, 0);
         ::InterlockedExchange(&r->recWait, (await != 0) ? 1 : 2);   /* laid again by the arrival, or by the area map / the picture settling */
+        DrRowAreaOwe(r);
         if (await == 0) DrWaitSay(DrSecOfKey(r->key));
         return 0;
     }
@@ -2860,6 +2929,7 @@ int DrOwedAdd(int c, const std::string& key)
     ++g_drOwedAdded;
     if (g_drOwedTally.find(c) == g_drOwedTally.end()) { DrOwedTally t; t.found = 0; t.registered = 0; g_drOwedTally[c] = t; }
     g_drOwedHas[c] = 1;
+    PcaAreaLeftOwe(c);   /* dropped by the area's clean-up (DrOwedLeave) */
     return 1;
 }
 /* area c owes nothing any more: its one line (when it was owed since the last leave) and its marks cleared */
@@ -3024,6 +3094,7 @@ int DoorResolveAreaKeys(int c, int* walked = 0)
         g_drOwedFound -= (long long)foundKeys.size();
         ++g_drOwedTorn;
         g_drOwedHas[c] = 1; g_drOwedWakeArea[c] = 1; ::InterlockedExchange(&g_drOwedWake, 1);
+        PcaAreaLeftOwe(c);   /* the keys owed again are dropped by the area's clean-up (DrOwedLeave) */
         if (walked != 0) *walked = 0;
         return 0;
     }
@@ -3323,6 +3394,7 @@ void DoorsRecAreaLay(int c)
 {
     if (c < 0 || c >= 64 * 64 || g_drAreaLaid[c] != 0) return;
     g_drAreaLaid[c] = 1;
+    PcaAreaLeftOwe(c);   /* its laid mark and its rebuilt mark's 2 are the clean-up's (DoorsRecAreaLeft) - a lay may run for an area not loaded (the test lever) */
     int laid = 0, seeded = 0, own = 0, heldWritten = 0, waiting = 0;
     if (!EngineWritesBlocked())
     {
@@ -3371,7 +3443,7 @@ void DrStateOwedFlush(DoorRow* r, const char* why)
     {
         doorrec::DoorRec rec = k->second.r;   /* the record this game keeps (a player door's field set stays one) */
         rec.state = owed;
-        if (DrSend(id, rec, r->recStateOwedPos, 0, std::string("a state change owed by its pace, written at once at ") + why + " (T-1429 s4)") != 0)
+        if (DrSend(id, rec, r->recStateOwedPos, 0, std::string("a state change owed by its pace, written at once at ") + why + " (s4)") != 0)
         {
             ++g_drStateOwedWritten;
             r->recStateLastAt = GetCurrentTickMs(); r->recStateHaveLast = 1;
@@ -3414,6 +3486,7 @@ void DoorsRecAreaLeft(int c)
 void DoorsRecLinkReset()
 {
     std::memset(g_drAreaLaid, 0, sizeof(g_drAreaLaid));
+    CageRecAreaReset(0);   /* T-1552: the cage road's area marks too (spawn.cpp) */
     DrOwedClearAll();   /* T-1400: no area is laid, so none owes */
     for (int c = 0; c < 64 * 64; ++c)
         if (g_drRebuilt[c] == 2) g_drRebuilt[c] = 1;
@@ -3432,6 +3505,7 @@ void DoorsRecAreaRebuilt(int c)
 {
     if (c < 0 || c >= 64 * 64) return;
     g_drRebuilt[c] = (g_drAreaLaid[c] != 0) ? 2 : 1;   /* laid already: swept at the next area map (DoorsRecMapEvent) */
+    if (g_drRebuilt[c] == 2) PcaAreaLeftOwe(c);   /* the area's clean-up turns 2 back to 1 (DoorsRecAreaLeft) */
     char b[200];
     _snprintf(b, 199, "[DOORREC] area %d,%d: its town was rebuilt here - its holder removes the area's door records that name no live door, at the area's lay or (laid already) the next area map",
               c / 64, c % 64);
@@ -3537,7 +3611,10 @@ void DoorRecordArrive(const std::string& id, const std::vector<char>& bytes)
         {   /* T-1429 s4 review S1: another game's record after the area's lay - its lay keeps a live word held here (doorrec::DoorRecLayState) */
             const int ac = DrSecOfKey(r.key.c_str());
             if (r.writerSlot != StoreMySlot() && ac >= 0 && ac < 64 * 64 && doorrec::DoorRecArrivalMarks(g_drAreaLaid[ac]) != 0)
+            {
                 ::InterlockedExchange(&row->recArrived, 1);
+                DrRowAreaOwe(row);   /* cleared by the area's clean-up (DoorsRecAreaLeft) */
+            }
         }
         ::InterlockedExchange(&row->recLaid, 0);
         ::InterlockedExchange(&row->recWait, 0);
@@ -3606,6 +3683,7 @@ void DoorRecRefuseArrive(const std::string& id, int reason, unsigned int storedG
             {
                 ::InterlockedExchange(&wr->recLaid, 0);
                 ::InterlockedExchange(&wr->recWait, 1);   /* laid again by the arrival */
+                DrRowAreaOwe(wr);   /* cleared by the area's clean-up (DoorsRecAreaLeft) */
             }
         }
         return;
@@ -4034,6 +4112,57 @@ void detour_unlockJobStep(void* task, void* who)
     }
 }
 
+/* THE DOOR STEP'S SENSING-LIST GUARD (common/doorsense.h). The AI's door helper reads every sensed character the lookup returns
+   with no null check; a character that left the world since the sensing pass built the list comes back null and the step crashed
+   on it. At install the helper's bytes are checked (site-7 .. site+0x9A, both builds) and the read's 8 bytes become a jump to a
+   stub that skips a gone character to the loop's own next entry and counts it. Any difference: not patched, one line says why. */
+int g_dsState = -1;                          /* 1 on, 0 off, -1 no address row (doorsense::StateWord) */
+volatile long long* g_dsGone = 0;            /* the stub page's counter (written by the stub on the AI thread) */
+const char* g_dsWhy = "not installed";
+int DsReadPod(uintptr_t at, unsigned char* out, size_t n) { __try { std::memcpy(out, (const void*)at, n); return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
+void* DsAllocNear(uintptr_t site)   /* a page within a rel32 jump of the site, searched downward in 64 KB steps (build.cpp's BdTpAllocNear) */
+{
+    const uintptr_t gran = 0x10000, start = site & ~(gran - 1);
+    for (uintptr_t i = 1; i < 0x7000; ++i)
+    {
+        if (start <= i * gran) break;
+        void* p = ::VirtualAlloc((void*)(start - i * gran), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (p != 0) return p;
+    }
+    return 0;
+}
+int DoorSenseInstall()
+{
+    if (kDoorSenseReadRva == 0) { g_dsState = -1; g_dsWhy = "no address row"; return 0; }
+    g_dsState = 0;
+    const uintptr_t site = g_base + (uintptr_t)kDoorSenseReadRva;
+    unsigned char w[doorsense::kWindowLen];
+    if (DsReadPod(site - doorsense::kBeforeOff, w, sizeof w) == 0) { g_dsWhy = "the helper's bytes could not be read"; return 0; }
+    if (doorsense::CheckWindow(w, &g_dsWhy) == 0) return 0;
+    unsigned char* page = (unsigned char*)DsAllocNear(site);
+    if (page == 0) { g_dsWhy = "no page for the stub within reach of the site"; return 0; }
+    unsigned char s[doorsense::kStubLen], j[doorsense::kSiteLen];
+    if (doorsense::BuildStub(s, (unsigned long long)(uintptr_t)page, (unsigned long long)site, (unsigned long long)(uintptr_t)(page + doorsense::kCounterOff)) != doorsense::kStubLen
+        || doorsense::BuildSiteJump(j, (unsigned long long)site, (unsigned long long)(uintptr_t)page) == 0)
+    { ::VirtualFree(page, 0, MEM_RELEASE); g_dsWhy = "the stub page is out of reach"; return 0; }
+    std::memcpy(page, s, sizeof s);   /* the page is fresh (zeroed): the counter starts at 0 */
+    ::FlushInstructionCache(::GetCurrentProcess(), page, sizeof s);
+    DWORD oldProt = 0;
+    if (!::VirtualProtect((void*)site, doorsense::kSiteLen, PAGE_EXECUTE_READWRITE, &oldProt)) { ::VirtualFree(page, 0, MEM_RELEASE); g_dsWhy = "VirtualProtect refused"; return 0; }
+    std::memcpy((void*)site, j, sizeof j);
+    DWORD ignored = 0;
+    ::VirtualProtect((void*)site, doorsense::kSiteLen, oldProt, &ignored);
+    ::FlushInstructionCache(::GetCurrentProcess(), (void*)site, doorsense::kSiteLen);
+    g_dsGone = (volatile long long*)(page + doorsense::kCounterOff);
+    unsigned char after[doorsense::kSiteLen];
+    if (DsReadPod(site, after, sizeof after) == 0 || std::memcmp(after, j, sizeof j) != 0)
+    { g_dsWhy = "written, but the site does not read back as the jump to the stub"; return 0; }
+    g_dsState = 1;
+    g_dsWhy = "patched (the site reads back as the jump to the stub)";
+    return 1;
+}
+long long DoorSenseGone() { return g_dsGone == 0 ? 0 : ::InterlockedCompareExchange64((volatile LONGLONG*)g_dsGone, 0, 0); }
+
 void InstallDoors()
 {
     g_base = (uintptr_t)::GetModuleHandleA(0);
@@ -4041,6 +4170,8 @@ void InstallDoors()
     std::memset(g_rows, 0, sizeof(g_rows));
     std::memset(g_held, 0, sizeof(g_held));
     std::memset(g_out, 0, sizeof(g_out));
+    DoorSenseInstall();   /* at plugin start, with the other door hooks: before a game is loaded, so no AI step is running the 8 bytes */
+    DebugLog(std::string("[DOOR] sensing-list guard (the door step skips a character that left the world): ") + doorsense::StateWord(g_dsState) + " - " + g_dsWhy);
 
     /* THE APPLIER IS VERIFIED BEFORE IT IS EVER CALLED.  It is not hooked, so nothing else would
        ever notice a wrong address: 29 bytes that write +0x380 and tail-jump into the funnel. */
@@ -4080,7 +4211,7 @@ void InstallDoors()
             && coop::AddHook((void*)(g_base + kDoorOpenLockActRva), (void*)&detour_doorOpenLockAct, (void**)&orig_doorOpenLockAct) == coop::SUCCESS) ++got;
         char oa[320];
         _snprintf(oa, 319, "[DOOR] door open actions hooked %d of 2 (0x%llX, 0x%llX), panel open ret 0x%llX - under Owner only another player's door"
-                           " is refused to this game's player's characters only (T-1199 fold 1)%s", got, kDoorOpenActRva, kDoorOpenLockActRva,
+                           " is refused to this game's player's characters only%s", got, kDoorOpenActRva, kDoorOpenLockActRva,
                   kDoorOpenButtonRet, (got == 2) ? "" : " - NOT BOTH: an open by an action not hooked is never refused");
         oa[319] = 0;
         if (got == 2) DebugLog(oa); else ErrorLog(oa);
@@ -4142,8 +4273,8 @@ void InstallDoors()
 
     {
         char b[288];
-        _snprintf(b, 287, "[DOOR] E45 installed: %d of 5 detours armed, applier %s, swing calls %d/2, lock calls %d/2"
-                          " (decision 40 - a door belongs to the game that HOLDS its patch of map)",
+        _snprintf(b, 287, "[DOOR] installed: %d of 5 detours armed, applier %s, swing calls %d/2, lock calls %d/2"
+                          " (a door belongs to the game that HOLDS its patch of map)",
                   g_hooked, g_setterOk != 0 ? "ready" : "REFUSED",
                   (g_playOpen != 0 ? 1 : 0) + (g_playClose != 0 ? 1 : 0),
                   (g_lockDoor != 0 ? 1 : 0) + (g_unlockDoor != 0 ? 1 : 0));
@@ -4175,6 +4306,7 @@ void SetDoorsOn(bool on) { g_on = on; DebugLog(std::string("[DOOR] doors ") + (o
 
 void DoorsWorldTeardown()
 {
+    CageRecAreaReset(1);   /* T-1552: the cage road's area marks and cage objects are of this world (spawn.cpp) */
     /* P8n-c (review-p8n-b): THE MEMSET BELOW DROPS EVERY REPORT STILL OUT, AND IT SAID NOTHING.
        An actor report the holder never answered was neither retried nor abandoned nor agreed with -
        it simply ceased to exist with the world, and the `report` identities could not account for it
@@ -4271,7 +4403,7 @@ int DoorsQueueReplay(const std::vector<char>& payload)
             {
                 DebugLog("[DOOR] outage queue: the queued state for '" + f[1] + "' is DROPPED - now that the notebook"
                          " is back this game's area picture says another game holds that door (verdict " + std::string(vb)
-                         + "), so the other game's own state stands (decision 40 asked at the write; counted as droppedNotMineNow).");
+                         + "), so the other game's own state stands (asked at the write; counted as droppedNotMineNow).");
                 return -2;
             }
             static long long s_doorReplayWaitSaid = 0;
@@ -4289,7 +4421,7 @@ int DoorsQueueReplay(const std::vector<char>& payload)
     ++g_doorPublished;
     DebugLog("[DOOR] outage queue: re-published '" + f[1] + "' state=" + f[2] + " lockWord=" + f[3]
              + " with a fresh generation - it was refused while the notebook was unreachable and is written"
-             " now (decision 52); the door's record is written with it when the change moves one of its facts");
+             " now; the door's record is written with it when the change moves one of its facts");
     DrWriteRow(RowByKey(f[1].c_str()), (f[2] == "1") ? coopdoor::kDoorOpen : coopdoor::kDoorClosed, (int)(f[3][0] - '0'));
     return 1;
 }
@@ -4402,7 +4534,7 @@ void ApplyDoorState(const std::string& key, int state, int locked, unsigned int 
                                   "[DOOR] REFUSING a holder publish for '%s' - this game's area picture is SETTLED"
                                   " and says this game holds that door's patch of map, so the other game's word is"
                                   " not authority for it.  Both games believing they hold one door is the"
-                                  " mutual-revert state review-p8n named: each publishes, each refuses, and neither"
+                                  " mutual-revert state: each publishes, each refuses, and neither"
                                   " overwrites the other until the pictures agree.  The message's generation is NOT"
                                   " consumed, so the holder's next publish is not filtered out.  Counted as"
                                   " holderWordRefusedOwnKey and logged once per door.",
@@ -4464,16 +4596,41 @@ void DoorChangeLine(const char* key, long st, long lk, long rep, const char* who
     }
     else if (v == swkeycap::kSummaryDue) DoorWhoSummaryLine(s);
 }
+/* T-1623 [DOOR] unlocked (src/common/reportlog.h): an unlock step this game's applier made moved the door's lock word - under its
+   own cap (g_doorUnlockCap: each door's first 10 lines, then one summary line a minute), apart from the change lines' g_doorWhoCap.
+   MAIN THREAD. */
+swkeycap::Cap g_doorUnlockCap(10, 1024);
+void DoorUnlockSummaryLine(const swkeycap::Summary& s)
+{
+    DebugLog("[DOOR] unlocked lines of '" + s.key + "': " + std::to_string((unsigned long long)s.held) + " more in the last "
+             + std::to_string((unsigned long long)(s.spanMs / 1000u)) + " s were not written (each door's first 10 are, then this summary a minute)");
+}
+void DoorUnlockSay(const char* key, long before, long after, long holderWord)
+{
+    swkeycap::Summary s;
+    const int v = swkeycap::Judge(&g_doorUnlockCap, std::string(key), ::GetTickCount(), std::string(), &s);
+    if (v == swkeycap::kWrite) DebugLog(swreportlog::DoorUnlockLine(std::string(key), before, after, holderWord));
+    else if (v == swkeycap::kSummaryDue) DoorUnlockSummaryLine(s);
+}
 void DoorWhoFlush(bool all)
 {
     std::vector<swkeycap::Summary> v;
     swkeycap::Flush(&g_doorWhoCap, ::GetTickCount(), all, &v);
     for (size_t i = 0; i < v.size(); ++i) DoorWhoSummaryLine(v[i]);
+    std::vector<swkeycap::Summary> u;   /* T-1623: the unlocked lines' own cap */
+    swkeycap::Flush(&g_doorUnlockCap, ::GetTickCount(), all, &u);
+    for (size_t i = 0; i < u.size(); ++i) DoorUnlockSummaryLine(u[i]);
 }
+#ifdef SW_DEV_BUILD
+void DoorTestGoneTick();   /* below, beside `doortest gone` */
+#endif
 void DoorsTick()
 {
     ::InterlockedExchangePointer((void* volatile*)&g_playLandedDoor, 0);
     DoorClockAdvance();
+#ifdef SW_DEV_BUILD
+    DoorTestGoneTick();   /* `doortest gone`'s armed check (DEV) */
+#endif
     if (!g_on) return;
     {   /* T-1401: the door changes' counts a minute old, looked at every 5 s (above the idle gate: a quiet door's count still comes) */
         static unsigned long s_whoFlushAt = 0;
@@ -4735,17 +4892,17 @@ void DoorsTick()
                         if (g_doorNoNotebookSaid == 0)
                         {
                             ++g_doorNoNotebookSaid;
-                            DebugLog(std::string("[DOOR] NO NOTEBOOK: past decision 44's grace this game"
+                            DebugLog(std::string("[DOOR] NO NOTEBOOK: past the outage grace this game"
                                      " writes no durable door state (the door road takes the box road's own"
                                      " ladder). The holder's state write for '") + key
                                      + "' and every one after it while the notebook is away is "
                                      + (queued ? std::string("QUEUED until it returns and re-published then"
-                                                             " with a fresh generation (decision 52)")
+                                                             " with a fresh generation")
                                                : std::string("LOST - it could not be written into the outage"
                                                              " journal either, which is a defect"
-                                                             " (decision 52)"))
+                                                             ))
                                      + ". The actor report to the area holder is NOT affected and"
-                                     " still goes out (decision 47). The numbers are"
+                                     " still goes out. The numbers are"
                                      " doorOutageQueue[queued,payloadRefused] in the report line below.");
                         }
                     }
@@ -4872,17 +5029,19 @@ void ReportDoors()
 {
     DoorWhoFlush(true);   /* T-1401: every held count first, so a report (and a bug report) carries them */
     {   /* T-1400 */
-        char ob[320];
-        _snprintf(ob, 319, "[DOOR] REPORT owed keys (T-1400): owedAdded=%lld owedFound=%lld owedRegistered=%lld owedDroppedOnLeave=%lld"
-                  " owedForgotten=%lld owedWalks=%lld owedTorn=%lld owedAreasNow=%d unsureSkips=%lld unsureRequeued=%lld",
+        char ds[80];
+        doorsense::ReportPart(ds, sizeof ds, g_dsState, DoorSenseGone());   /* the gone characters the door step met and skipped */
+        char ob[400];
+        _snprintf(ob, 399, "[DOOR] REPORT owed keys: owedAdded=%lld owedFound=%lld owedRegistered=%lld owedDroppedOnLeave=%lld"
+                  " owedForgotten=%lld owedWalks=%lld owedTorn=%lld owedAreasNow=%d unsureSkips=%lld unsureRequeued=%lld%s",
                   g_drOwedAdded, g_drOwedFound, g_drOwedRegistered, g_drOwedDroppedOnLeave, g_drOwedForgotten, g_drOwedWalks, g_drOwedTorn,
-                  g_drOwed.Areas(), g_doorUnsureSkips, g_doorUnsureRequeued);
-        ob[319] = 0;
+                  g_drOwed.Areas(), g_doorUnsureSkips, g_doorUnsureRequeued, ds);
+        ob[399] = 0;
         DebugLog(ob);
     }
     {
         char wl[240];
-        _snprintf(wl, 239, "[DOOR] REPORT log caps (T-1401): changeLines[doors,full,held,summaries]=%u,%llu,%llu,%llu (each door's first 10 changes in full, then one count a minute)",
+        _snprintf(wl, 239, "[DOOR] REPORT log caps: changeLines[doors,full,held,summaries]=%u,%llu,%llu,%llu (each door's first 10 changes in full, then one count a minute)",
                   (unsigned int)g_doorWhoCap.rows.size(), g_doorWhoCap.full, g_doorWhoCap.held, g_doorWhoCap.summaries);
         wl[239] = 0;
         DebugLog(wl);
@@ -4903,7 +5062,7 @@ void ReportDoors()
     }
     {   /* T-1429 s4 */
         char sr[300];
-        _snprintf(sr, 299, "[DOOR] REPORT record state (T-1429 s4): stateApplied=%lld ordinaryStateApplied=%lld ordinaryStateWrites=%lld stateLinesSuppressed=%lld"
+        _snprintf(sr, 299, "[DOOR] REPORT record state (s4): stateApplied=%lld ordinaryStateApplied=%lld ordinaryStateWrites=%lld stateLinesSuppressed=%lld"
                   " statePaced=%lld stateHeldLive=%lld stateNotReal=%lld stateOwed[written,none,lost]=%lld,%lld,%lld",
                   g_drStateApplied, g_drOrdStateApplied, g_drOrdStateWrites, g_drStateLinesSuppressed, g_drStatePaced, g_drStateHeldLive, g_drStateNotReal,
                   g_drStateOwedWritten, g_drStateOwedNone, g_drStateOwedLost);
@@ -5014,30 +5173,30 @@ void ReportDoors()
         f1[319] = 0;
         DebugLog(f1);
     }
-    DebugLog("[DOOR]   |  B12 / decision 52: doorOutageQueue[queued,payloadRefused] counts the HOLDER'S OWN"
-             " state writes refused past decision 44's grace with no notebook. `queued` are in the outage"
+    DebugLog("[DOOR]   | doorOutageQueue[queued,payloadRefused] counts the HOLDER'S OWN"
+             " state writes refused past the outage grace with no notebook. `queued` are in the outage"
              " journal beside the notebook's folder and are re-published with a FRESH generation at the next"
              " link-up (an old generation would be filtered out by the receiver); `payloadRefused` is a write"
              " the journal would not take, and is a door change LOST. SESSION-LINK DOOR MESSAGES ARE NEVER"
              " QUEUED: the actor report a non-holder sends the holder is not a durable write, reaches no"
-             " notebook, and keeps flowing with or without one (decision 47) - B12-a suppressed it for one"
-             " build and B12-c retired that arm. Both numbers read 0 by construction on every run before"
-             " B12-c rather than by absence, because the verdict was collapsed before the drain saw it.");
+             " notebook, and keeps flowing with or without one - suppressed it for one"
+             " build and retired that arm. Both numbers read 0 by construction on every run before"
+             " rather than by absence, because the verdict was collapsed before the drain saw it.");
     DebugLog("[DOOR]   |  doorApplied = onArrival + reapplyAfterForcedOpen + appliedHolderWord (SPANS inside it,"
              " not extra buckets).  doorKeyUnbuildable is the door road's own count at the detour and"
              " keyBuilderRefusals is items.cpp's count of the same events split by the builder's five reasons -"
-             " they measure the SAME event from two sides and are expected to agree.  E45 SHARES THE STATE AND NOT"
+             " they measure the SAME event from two sides and are expected to agree.  DOOR SYNC SHARES THE STATE AND NOT"
              " THE CAUSE: OPENING and CLOSING never go on the wire.  A holder's change to a settled door is PLAYED"
              " with the engine's own openDoor / closeDoor (swing[played], the engine's own swing and sound) and"
              " everything nobody watched move is SNAPPED (swing[snapped]): played + snapped = doorApplied.  The"
              " holder's LOCK WORD (locked + wantsToLock) is applied once the states agree, with the engine's own"
              " lockDoor / unlockDoor and the two direct writes the engine's own code makes (lock[...]), silently; a"
-             " live lock word no detour saw is this game's own (unseenLocal).  E45 IS STILL A COMPENSATION with a row in docs/parity-register.md, but"
-             " P8n REWROTE THE RULE: the five AI task actions and the player's own click are let through locally"
+             " live lock word no detour saw is this game's own (unseenLocal).  DOOR SYNC IS STILL A COMPENSATION with a row in docs/parity-register.md, but"
+             " THE RULE WAS REWRITTEN: the five AI task actions and the player's own click are let through locally"
              " and are NOT REVERTED BY THE APPLIER - the change is reported to the area holder, which adopts and"
-             " republishes it (see the P8n footer below).  The span that counted the old revert is retired and absent from the"
-             " verdict line rather than printed as zero (F172).");
-    DebugLog("[DOOR]   |  P8e-b (review-p8e C-1): NO CALL IS MADE THROUGH A STORED DOOR POINTER UNTIL THE ENGINE'S"
+             " republishes it (see the footer below).  The span that counted the old revert is retired and absent from the"
+             " verdict line rather than printed as zero.");
+    DebugLog("[DOOR]   |  NO CALL IS MADE THROUGH A STORED DOOR POINTER UNTIL THE ENGINE'S"
              " OWN ACTIVE-ZONE WALK STILL LISTS IT.  droppedInactive is rows dropped by that test - at the apply,"
              " at the publish, and in the sweep a ZoneMapContent::deactivate schedules - and each one is a door"
              " this game stops correcting until its next funnel call re-registers it, never a call through a"
@@ -5048,7 +5207,7 @@ void ReportDoors()
              " subscribers, not two detours) and purgeSweeps the main-thread sweeps they caused.  The walk is"
              " SHARED with the box road, list, memo and generation, so items' boxResolveWalks counts walks"
              " caused by either road.");
-    DebugLog("[DOOR]   |  P8o (T236g): A HOLDER NOW NAMES A DOOR ITS OWN ENGINE HAS NEVER MOVED."
+    DebugLog("[DOOR]   | A HOLDER NOW NAMES A DOOR ITS OWN ENGINE HAS NEVER MOVED."
              " A DoorRow is created by this game's setDoorState detours, so a holder whose zone had"
              " reloaded held no row for the key its peer kept reporting - 24 reports booked unnameable and"
              " dropped, about 100 s of visible disagreement.  An actor report for a key no row answers now"
@@ -5056,7 +5215,7 @@ void ReportDoors()
              " test uses, each building's door array (count at +0x1C0, elements at +0x1C8, stride 8, copied"
              " whole inside one SEH frame), and the key rebuilt FROM THE DOOR by the one builder the"
              " detours use, compared EXACTLY - there is no nearest-position fallback, because a swinging"
-             " door never moves the field the key is built from.  P8o-b: THE WALK MAKES NO VIRTUAL CALL."
+             " door never moves the field the key is built from.  THE WALK MAKES NO VIRTUAL CALL."
              " It reads a memo a worker's zone teardown can outdate, and SEH catches a fault but not a call"
              " through a garbage vtable slot - so the position comes from the +0x48 field through the key"
              " builder's POD mode and the gate test is read off the KEY, never asked of the object.  Its"
@@ -5076,38 +5235,38 @@ void ReportDoors()
              " later tick, so asked was never incremented for it.  LASTACTOR.UNNAMEABLE HAS THREE BOOKING"
              " SITES and is not an identity with the resolve misses: the row was no longer in the active"
              " zone walk, the row's key no longer rebuilds, or the resolve above could not name the key."
-             " P8o names the door; it does not change the adopt rule - a named door whose area verdict is"
+             " This names the door; it does not change the adopt rule - a named door whose area verdict is"
              " not ours still books ignoredNotHolder.");
-    DebugLog("[DOOR]   |  P8n: DOOR STATE FOLLOWS THE LAST ACTOR AND THE AREA HOLDER SERIALISES CONFLICTS."
+    DebugLog("[DOOR]   | DOOR STATE FOLLOWS THE LAST ACTOR AND THE AREA HOLDER SERIALISES CONFLICTS."
              " An ENGINE-originated change on either game is NOT REVERTED BY THE APPLIER; a later holder word or"
-             " an adopted report may supersede it - CONVERGENT, NOT FROZEN (P8n-b, review-p8n M-3: two deliberate"
+             " an adopted report may supersede it - CONVERGENT, NOT FROZEN (two deliberate"
              " paths do supersede an engine change - the applier's holder arm clears localWrite when the holder"
              " publishes, and the holder consumes a pending actor report before it reads the live state)."
              " On a game that does not hold the"
              " door it is SENT to the holder (lastActor.reported), the holder ADOPTS it (lastActor.adopted),"
              " applies it and republishes, and everyone converges on the last actor.  lastActor.kept is the"
-             " applier declining to revert - it is the number that read 2652 as doorRevertedNotHolder in T236d,"
-             " and THAT SPAN IS RETIRED FROM THIS LINE rather than printed as zero (F172); its slot is"
+             " applier declining to revert - it is the number that read 2652 as doorRevertedNotHolder,"
+             " and THAT SPAN IS RETIRED FROM THIS LINE rather than printed as zero; its slot is"
              " appliedHolderWord.  IDENTITIES: doorApplied = onArrival + reapplyAfterForcedOpen +"
-             " appliedHolderWord, WITH A HOLDER'S ADOPTION COUNTED AS appliedHolderWord (P8n-b, M-1 - the adopt"
+             " appliedHolderWord, WITH A HOLDER'S ADOPTION COUNTED AS appliedHolderWord (the adopt"
              " IS the holder's word for that door); received = adopted + ignoredNotHolder + unnameable +"
-             " superseded + rowUnusable, and rowUnusable is P8n-b's M-2 bucket for a report resolved without"
-             " adoption because this game's row for the door could not be used at all.  churn.reArmed is M-4's"
+             " superseded + rowUnusable, and rowUnusable is the bucket for a report resolved without"
+             " adoption because this game's row for the door could not be used at all.  churn.reArmed follows the"
              " ruling: a row given up on churn is re-armed by thirty seconds of continuous agreement, so no door"
-             " is dead for the run.  holderWordRefusedOwnKey is M-5's: a HOLDER publish for a door THIS game"
+             " is dead for the run.  holderWordRefusedOwnKey counts this: a HOLDER publish for a door THIS game"
              " holds is refused, which is what removes the both-games-hold mutual revert; report.noHolder is the"
              " half of the neither-holds case this game can see (its own picture named nobody).  originUnknown is"
              " a DOOR_STATE whose trailing origin byte was neither 0 nor 1 - IGNORED whole rather than taken as"
-             " the holder's word (L-8).  report.retried/abandoned is the actor report's own recurrence: it is"
-             " re-queued every 2 s until the holder's word lands and dropped after 15 s (L-6).  publishDroppedInactive is"
+             " the holder's word. report.retried/abandoned is the actor report's own recurrence: it is"
+             " re-queued every 2 s until the holder's word lands and dropped after 15 s. publishDroppedInactive is"
              " a SPAN inside droppedInactive (the other two sites are the apply and the sweep); worstUndone is"
              " the largest per-key undone total and worstChurnKey names that door.  A door mid-swing (2 OPENING"
              " or 3 CLOSING) is LEFT ALONE and counted as midSwingSkipped - the holder's state is only ever 0"
              " or 1, so comparing it against an animating door is what made every revert read was=2 now=0."
              " churn.undone counts corrections a NON-self writer reversed before the next agreement, and 3 of"
-             " them inside 5 s stops this game correcting that row (gaveUpChurn, logged once by key).  The P060"
-             " budget is now 20 lines PER KEY, so one runaway door cannot blind the log for every other door.");
-    DebugLog("[DOOR]   |  P8n-c (review-p8n-b): AN ABANDONED REPORT STAYS ABANDONED UNTIL THE DOOR AGREES."
+             " them inside 5 s stops this game correcting that row (gaveUpChurn, logged once by key).  The "
+             "budget is now 20 lines PER KEY, so one runaway door cannot blind the log for every other door.");
+    DebugLog("[DOOR]   |  AN ABANDONED REPORT STAYS ABANDONED UNTIL THE DOOR AGREES."
              " report.abandoned used to clear the pending flag and leave nothing on the row, so the next dirty"
              " tick opened a fresh 15 s episode and the documented bound held for one episode only.  A per-row"
              " latch now suppresses every later report verdict until the terminal-state compare AGREES - counted"
@@ -5349,6 +5508,334 @@ std::string DoorTestLine(const char* what, void* door, const char* key)
 }
 } // namespace
 
+#ifdef SW_DEV_BUILD
+/* `doortest gone [uid]` (DEV lever): a character that left the world put in a bashing NPC's sensing list on purpose, so that the door
+   step's guard (DoorSenseInstall) is seen skipping it. The bashing NPC: <uid>, else this game's own loaded NPCs whose running task is the
+   bash-door task, in the world's order. Its sensing list, read as the door helper reads it (doorsense::kSenseObjVt / kSenseBeginOff /
+   kSenseEndOff: the character's vt+0x68 object, a vector of 40-byte hands, begin +0x68 / end +0x70 - 1.0.65 0x33D669..0x33D6B6), is copied, each 40-byte hand entry resolved through Hand_asCharacter, and the first entry that is no player's, not the
+   basher and run by this game (doorsense::GonePick) is removed through ModRemovalNote + DestroyLocalObject (the game's destroy). The list
+   keeps that entry until the sensing pass (0x859A00, first in the AI's periodic step 0x510820) rebuilds it from the world, so the door
+   steps in between meet it. One line; one more line kGoneCheckMs later with the count again (DoorTestGoneTick). MAIN THREAD, behind
+   EngineWritesBlocked(). */
+const size_t kGoneEntryLen = doorsense::kEntryLen;   /* one entry: the hand's vtable and five words, the distance, a byte (decomp_8591a0) */
+typedef void* (*GoneSenseObjFn)(void* self);
+const size_t kGoneBodyOff = 0x648, kGoneTaskOff = 0x68;   /* Character -> CharBody -> the running task (clothing.cpp kToolCharBodyOff / kToolCurTaskOff) */
+const int kGoneMaxEntries = 64;
+const unsigned long kGoneCheckMs = 2000;
+int g_goneArmed = 0;
+unsigned long g_goneAt = 0;
+unsigned int g_goneUid = 0;
+long g_goneFrame = 0;
+long long g_goneBefore = 0;
+/* the list's entries copied into buf (at most cap); *total = the list's own count. The door helper's own road: the character's vt+0x68
+   (it returns the sensing object), then the vector at +0x68 (begin) / +0x70 (end), 40 bytes an entry. 1 read; 0 no sensing object
+   (*total -1) or begin / end that are not whole entries (*total -2); -1 a fault */
+int GoneListPod(const void* c, unsigned char* buf, int cap, int* n, int* total)
+{
+    *n = 0; *total = 0;
+    __try
+    {
+        void* const* vt = *(void* const* const*)c;
+        if (vt == 0) { *total = -1; return 0; }
+        const char* so = (const char*)((GoneSenseObjFn)vt[doorsense::kSenseObjVt / sizeof(void*)])((void*)c);
+        if (so == 0) { *total = -1; return 0; }
+        const unsigned long long beg = *(const unsigned long long*)(so + doorsense::kSenseBeginOff);
+        const unsigned long long end = *(const unsigned long long*)(so + doorsense::kSenseEndOff);
+        int cnt = 0;
+        if (doorsense::SenseListCount(beg, end, &cnt) == 0) { *total = -2; return 0; }
+        *total = cnt;
+        const int k = cnt < cap ? cnt : cap;
+        if (k > 0) std::memcpy(buf, (const void*)(uintptr_t)beg, (size_t)k * kGoneEntryLen);
+        *n = k;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+void* GoneHandCharPod(const void* hand)
+{
+    if (kUjHandCharRva == 0 || g_base == 0) return 0;
+    __try { return ((UjHandFn)(g_base + (uintptr_t)kUjHandCharRva))(hand); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void* GoneTaskPod(const void* c)
+{
+    __try { const char* body = *(const char* const*)((const char*)c + kGoneBodyOff); return body != 0 ? *(void* const*)(body + kGoneTaskOff) : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void* GoneFactionPod(const void* c)
+{
+    __try { return *(void* const*)((const char*)c + gamelayout::RootObjectBase_owner); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void GoneNamePod(const void* c, char* out, int cap)
+{
+    out[0] = 0;
+    __try
+    {
+        const std::string* s = (const std::string*)((const char*)c + gamelayout::RootObjectBase_shownName);
+        const size_t n = s->size();
+        if (n < (size_t)cap) { std::memcpy(out, s->c_str(), n); out[n] = 0; }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+int GoneIsBasher(void* c)
+{
+    void* t = GoneTaskPod(c);
+    if (t == 0 || DoorPlausible(t) == 0) return 0;
+    const unsigned int vt = PolicyVtableRvaPod(t);
+    char cls[96];
+    cls[0] = 0;
+    if (vt == 0 || PolicyClassNamePod(vt, cls, (int)sizeof cls) == 0) return 0;
+    return doorsense::IsBashTaskClass(cls);
+}
+int GonePlayerSide(void* c)
+{
+    void* f = GoneFactionPod(c);
+    if (f == 0 || DoorPlausible(f) == 0) return 0;
+    return (PolicyTeammateSlot(f) >= 0 || IsStandInFaction((::Faction*)f) || IsPlayerFaction((::Faction*)f)) ? 1 : 0;
+}
+void GoneCheckOut(const char* when)
+{
+    if (g_goneArmed == 0) return;
+    g_goneArmed = 0;
+    const long long now = DoorSenseGone();
+    char b[240];
+    _snprintf(b, 239, "[DOORTEST] gone check (%s): removed uid=%u %.1f s ago (frame %ld, now %ld) senseGoneSkipped before=%lld now=%lld (+%lld)",
+              when, g_goneUid, (double)(unsigned long)(GetCurrentTickMs() - g_goneAt) / 1000.0, g_goneFrame, MainFrameCount(), g_goneBefore, now, now - g_goneBefore);
+    b[239] = 0;
+    DebugLog(b);
+}
+/* MAIN THREAD, every door tick: the armed check's line once kGoneCheckMs have passed */
+void GoneArmTick();
+void DoorTestGoneTick()
+{
+    if (g_goneArmed != 0 && (unsigned long)(GetCurrentTickMs() - g_goneAt) >= kGoneCheckMs) GoneCheckOut("due");
+    GoneArmTick();   /* `doortest gone arm` */
+}
+/* the removal itself, on one basher: its list copied and resolved, GonePick's entry removed. 1 removed (*marker = the removed entry's
+   hand bytes, *line the [DOORTEST] gone line), 0 not removed (*why says why; *line set when the destroy refused), -1 the list unread */
+int GoneRemoveFrom(void* b, const char* tag, long frame, long long before, unsigned char* marker, unsigned int* removedUid, std::string* line, std::string* why)
+{
+    static unsigned char buf[kGoneMaxEntries * kGoneEntryLen];
+    int n = 0, total = 0;
+    const int lr = GoneListPod(b, buf, kGoneMaxEntries, &n, &total);
+    if (lr != 1)
+    {
+        *why = lr < 0 ? std::string("a bashing NPC's sensing list read faulted")
+             : (total == -1 ? std::string("a bashing NPC has no sensing object (its vt+0x68 answered 0)") : std::string("a bashing NPC's sensing list's begin / end are not whole 40-byte entries"));
+        return -1;
+    }
+    doorsense::GoneEntry e[kGoneMaxEntries];
+    void* who[kGoneMaxEntries];
+    unsigned int uids[kGoneMaxEntries];
+    for (int i = 0; i < n; ++i)
+    {
+        who[i] = GoneHandCharPod(buf + (size_t)i * kGoneEntryLen);
+        e[i].resolved = (who[i] != 0 && DoorPlausible(who[i]) != 0) ? 1 : 0;
+        e[i].basher = (who[i] == b) ? 1 : 0;
+        e[i].player = e[i].resolved != 0 ? GonePlayerSide(who[i]) : 0;
+        uids[i] = e[i].resolved != 0 ? FindSpawnedUid(who[i]) : 0;
+        e[i].mine = (uids[i] != 0 && net::IsUidMine(uids[i])) ? 1 : 0;
+    }
+    int pick = -1;
+    if (doorsense::GonePick(1, e, n, &pick) != doorsense::kGoneRemove)
+    {
+        int res = 0, pl = 0, ba = 0, mi = 0;
+        for (int i = 0; i < n; ++i) { res += e[i].resolved; pl += e[i].player; ba += e[i].basher; mi += (e[i].resolved != 0 && e[i].mine != 0) ? 1 : 0; }
+        char w[200];
+        _snprintf(w, 199, "no entry of a bashing NPC's sensing list is a non-player character run by this game (count %d, read %d: resolved %d, players %d, the basher %d, this game's %d)", total, n, res, pl, ba, mi);
+        w[199] = 0;
+        *why = w;
+        return 0;
+    }
+    char bn[64], rn[64];
+    GoneNamePod(b, bn, (int)sizeof bn);
+    GoneNamePod(who[pick], rn, (int)sizeof rn);
+    const unsigned int bu = FindSpawnedUid(b);
+    std::memcpy(marker, buf + (size_t)pick * kGoneEntryLen + doorsense::kHandOff, doorsense::kHandLen);
+    *removedUid = uids[pick];
+    GoneCheckOut("replaced");   /* a check still armed is written now, before this removal re-arms it */
+    coop::ModRemovalNote(who[pick]);
+    const bool removed = coop::DestroyLocalObject(who[pick]);
+    char l[440];
+    _snprintf(l, 439, "[DOORTEST] gone%s: basher uid=%u '%s' list=%d (read %d) entry %d uid=%u '%s' %s frame=%ld senseGoneSkipped before=%lld",
+              tag, bu, bn, total, n, pick, uids[pick], rn, removed ? "removed through the game's destroy" : "NOT removed (the destroy refused)", frame, before);
+    l[439] = 0;
+    DebugLog(l);
+    *line = l;
+    if (removed) { g_goneArmed = 1; g_goneAt = GetCurrentTickMs(); g_goneUid = uids[pick]; g_goneFrame = frame; g_goneBefore = before; return 1; }
+    *why = "the destroy refused";
+    return 0;
+}
+/* `doortest gone arm <seconds> [count]`: armed, the door-hit hook notes the uid of an NPC of this game that hits a door (any thread); the
+   door tick (main thread) takes it as the basher when it is on the bash-door task and removes from its list as `doortest gone` does,
+   then again each time the removed entry has left its list (the sensing pass rebuilt it), up to count; disarmed on count or time. */
+int g_armOn = 0, g_armDone = 0, g_armCount = 0;
+unsigned long g_armAt = 0, g_armLimitMs = 0;
+unsigned int g_armBasher = 0;
+unsigned char g_armMarker[doorsense::kHandLen];
+volatile LONG g_armHitUid = 0;   /* written by the hit hook (any thread), taken by the tick */
+volatile LONG64 g_armHitsSeen = 0, g_armHitsNoted = 0;   /* hits the hook met while armed / noted (an NPC run by this game) */
+long long g_armTakes = 0, g_armNotBasher = 0, g_armNoEntry = 0, g_armRefusedLines = 0;
+unsigned long g_armRefusedLineAt = 0;
+void DoorTestGoneNoteHit(void* attacker)
+{
+    if (g_armOn == 0) return;
+    ::InterlockedIncrement64(&g_armHitsSeen);
+    if (attacker == 0 || g_armHitUid != 0) return;
+    const unsigned int u = FindSpawnedUid(attacker);   /* lock-free, any thread */
+    if (u != 0 && net::IsUidMineAnyThread(u) && ::InterlockedCompareExchange(&g_armHitUid, (LONG)u, 0) == 0) ::InterlockedIncrement64(&g_armHitsNoted);
+}
+/* this game's own NPCs on the bash-door task (first: first, when it is one), at most 16. MAIN THREAD. */
+void GoneBashers(void* first, std::vector<void*>* out)
+{
+    if (first != 0 && DoorPlausible(first) != 0 && GonePlayerSide(first) == 0 && GoneIsBasher(first) != 0) out->push_back(first);
+    if (coop::GameWorldPtr() == 0) return;
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) return;
+    for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end() && out->size() < 16; ++it)
+    {
+        void* ch = (void*)*it;
+        if (ch == first || DoorPlausible(ch) == 0) continue;
+        const unsigned int u = FindSpawnedUid(ch);
+        if (u == 0 || !net::IsUidMine(u) || GonePlayerSide(ch) != 0) continue;
+        if (GoneIsBasher(ch) != 0) out->push_back(ch);
+    }
+}
+void GoneArmOff(const char* why)
+{
+    char b[320];
+    _snprintf(b, 319, "[DOORTEST] gone arm: disarmed - %s (%d of %d removals, %.1f s armed) hits[seen,noted]=%lld,%lld takes=%lld notBasher=%lld noEntry=%lld senseGoneSkipped=%lld",
+              why, g_armDone, g_armCount, (double)(unsigned long)(GetCurrentTickMs() - g_armAt) / 1000.0, (long long)g_armHitsSeen, (long long)g_armHitsNoted,
+              g_armTakes, g_armNotBasher, g_armNoEntry, DoorSenseGone());
+    b[319] = 0;
+    DebugLog(b);
+    g_armOn = 0; g_armBasher = 0;
+    ::InterlockedExchange(&g_armHitUid, 0);
+}
+/* MAIN THREAD, every door tick while armed */
+void GoneArmTick()
+{
+    if (g_armOn == 0) return;
+    if (EngineWritesBlocked()) return;
+    const unsigned long el = (unsigned long)(GetCurrentTickMs() - g_armAt);
+    ::Character* bc = g_armBasher != 0 ? FindSpawned(g_armBasher) : 0;
+    const int live = (bc != 0 && DoorPlausible(bc) != 0 && GoneIsBasher((void*)bc) != 0) ? 1 : 0;
+    int inList = 0;
+    if (live != 0)
+    {
+        static unsigned char lb[kGoneMaxEntries * kGoneEntryLen];
+        int n = 0, total = 0;
+        inList = (GoneListPod((void*)bc, lb, kGoneMaxEntries, &n, &total) == 1) ? doorsense::MarkerInList(lb, n, g_armMarker) : 1;   /* unread: wait */
+    }
+    const LONG hit = g_armHitUid;
+    const int step = doorsense::ArmStep(1, el, g_armLimitMs, g_armDone, g_armCount, g_armBasher != 0 ? 1 : 0, live, inList, hit != 0 ? 1 : 0);
+    if (step == doorsense::kArmDisarmCount) { GoneArmOff("count reached"); return; }
+    if (step == doorsense::kArmDisarmTime) { GoneArmOff("time up"); return; }
+    if (step == doorsense::kArmDropBasher) { g_armBasher = 0; return; }   /* it left the bash: the next hit names a basher */
+    if (step != doorsense::kArmRemove) return;
+    /* the held basher's list was rebuilt: it again; a noted hit: the hitter first, then every other basher of this game - the hitter's own
+       list may hold nobody else of this game (the sensing pass lists only characters within the two bodies' reach, decomp_8591a0:84-86) */
+    std::vector<void*> cands;
+    if (g_armBasher != 0) cands.push_back((void*)bc);
+    else
+    {
+        ::InterlockedExchange(&g_armHitUid, 0);
+        ++g_armTakes;
+        GoneBashers((void*)FindSpawned((unsigned int)hit), &cands);
+        if (cands.empty()) ++g_armNotBasher;
+    }
+    char tag[48];
+    _snprintf(tag, 47, " (armed %d of %d)", g_armDone + 1, g_armCount);
+    tag[47] = 0;
+    std::string why = "no NPC run by this game is on the bash-door task";
+    for (size_t i = 0; i < cands.size(); ++i)
+    {
+        std::string line;
+        unsigned int ru = 0;
+        const int rc = GoneRemoveFrom(cands[i], tag, MainFrameCount(), DoorSenseGone(), g_armMarker, &ru, &line, &why);
+        if (rc == 1) { ++g_armDone; g_armBasher = FindSpawnedUid(cands[i]); return; }
+    }
+    if (!cands.empty()) ++g_armNoEntry;
+    g_armBasher = 0;   /* the next hit tries again */
+    /* the take found nothing to remove: said, the first kArmRefusedLines takes in full, then at most one line each kArmRefusedEveryMs */
+    const unsigned long now = GetCurrentTickMs();
+    if (doorsense::ArmRefusedLineDue(g_armRefusedLines, (unsigned long)(now - g_armRefusedLineAt), g_armRefusedLineAt != 0 ? 1 : 0) != 0)
+    {
+        ++g_armRefusedLines; g_armRefusedLineAt = now;
+        char rl[360];
+        _snprintf(rl, 359, "[DOORTEST] gone arm: a hit by uid=%ld, %d basher(s) of this game looked at - nothing removed: %s (takes=%lld notBasher=%lld noEntry=%lld) frame=%ld",
+                  (long)hit, (int)cands.size(), why.c_str(), g_armTakes, g_armNotBasher, g_armNoEntry, MainFrameCount());
+        rl[359] = 0;
+        DebugLog(rl);
+    }
+}
+std::string DoorTestGone(const std::string& arg)
+{
+    if (::GetCurrentThreadId() != g_mainThread) return "error doortest gone: not on the main thread";
+    if (EngineWritesBlocked()) return "error doortest gone: engine writes blocked (a load or a teardown)";
+    if (kUjHandCharRva == 0 || g_base == 0) return "error doortest gone: no Hand_asCharacter row";
+    if (coop::GameWorldPtr() == 0) return "error doortest gone: no world";
+    if (arg.compare(0, 3, "arm") == 0)
+    {
+        int secs = 0, cnt = 0;
+        if (doorsense::ArmParse(arg.c_str(), &secs, &cnt) == 0) return "error doortest gone: usage `doortest gone arm <seconds 1..3600> [count 1..64]`";
+        if (g_armOn != 0) GoneArmOff("re-armed");
+        g_armDone = 0; g_armCount = cnt; g_armLimitMs = (unsigned long)secs * 1000ul; g_armAt = GetCurrentTickMs(); g_armBasher = 0;
+        ::InterlockedExchange64(&g_armHitsSeen, 0); ::InterlockedExchange64(&g_armHitsNoted, 0);
+        g_armTakes = 0; g_armNotBasher = 0; g_armNoEntry = 0; g_armRefusedLines = 0; g_armRefusedLineAt = 0;
+        ::InterlockedExchange(&g_armHitUid, 0);
+        g_armOn = 1;
+        char b[200];
+        _snprintf(b, 199, "[DOORTEST] gone arm: armed for %d s, up to %d removals - the first door hit by an NPC of this game on the bash-door task starts them; frame=%ld senseGoneSkipped=%lld",
+                  secs, cnt, MainFrameCount(), DoorSenseGone());
+        b[199] = 0;
+        DebugLog(b);
+        return std::string("ok ") + b;
+    }
+    std::vector<void*> bashers;
+    if (!arg.empty())
+    {
+        unsigned int want = 0;
+        if (std::sscanf(arg.c_str(), "%u", &want) != 1 || want == 0) return "error doortest gone: usage `doortest gone [uid]`";
+        ::Character* c = FindSpawned(want);
+        if (c != 0 && DoorPlausible(c) != 0) bashers.push_back((void*)c);
+    }
+    else
+    {
+        const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+        if (all.size() <= 20000)
+            for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end() && bashers.size() < 16; ++it)
+            {
+                void* ch = (void*)*it;
+                if (DoorPlausible(ch) == 0) continue;
+                const unsigned int u = FindSpawnedUid(ch);
+                if (u == 0 || !net::IsUidMine(u) || GonePlayerSide(ch) != 0) continue;
+                if (GoneIsBasher(ch) != 0) bashers.push_back(ch);
+            }
+    }
+    const long long before = DoorSenseGone();
+    const long frame = MainFrameCount();
+    std::string why = "no NPC run by this game is bashing a door";
+    int pick = -1;
+    if (bashers.empty()) doorsense::GonePick(0, 0, 0, &pick);   /* kGoneNoBasher: nothing looked at */
+    for (size_t bi = 0; bi < bashers.size(); ++bi)
+    {
+        unsigned char mk[doorsense::kHandLen];
+        unsigned int ru = 0;
+        std::string line;
+        const int rc = GoneRemoveFrom(bashers[bi], "", frame, before, mk, &ru, &line, &why);
+        if (rc == 1) return "ok " + line;
+        if (!line.empty()) return "error " + line;
+    }
+    char nl[300];
+    _snprintf(nl, 299, "[DOORTEST] gone: %s (%d bashing NPC(s) looked at) - nothing done, frame=%ld senseGoneSkipped=%lld", why.c_str(), (int)bashers.size(), frame, before);
+    nl[299] = 0;
+    DebugLog(nl);
+    return std::string("error ") + nl;
+}
+#endif
+
 std::string DoorTestCommand(const std::string& argIn)
 {
     std::string op, target;
@@ -5358,6 +5845,9 @@ std::string DoorTestCommand(const std::string& argIn)
         target = (sp == std::string::npos) ? std::string() : argIn.substr(sp + 1);
         while (!target.empty() && target[0] == ' ') target.erase(0, 1);
     }
+#ifdef SW_DEV_BUILD
+    if (op == "gone") return DoorTestGone(target);   /* DEV lever: a gone character in a bashing NPC's sensing list */
+#endif
     if (op == "dropall")
     {   /* T-1400 TEST-ONLY: `doortest dropall <x,y>` - every door entry of area square x,y is dropped through the apply site's own
            road (DropRowKeepWord, site apply), as T2507's drops were, then the area is left and laid again at once (DoorsRecAreaLeft,

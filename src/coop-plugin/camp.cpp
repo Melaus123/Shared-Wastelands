@@ -43,6 +43,7 @@
 #include "config.h"      /* RoleIsSingle - ANY THREAD */
 #include "coop_log.h"
 #include "zones.h"       /* ZoneKeepSectorTri / SectorOf: is a camp's area loaded here (the pass's own test) */
+#include "../common/grounddiff.h"   /* LaidAreas: the areas a camp step's loose items can land in */
 #include "hooks.h"       /* coop::AddHook (own MinHook) */
 #include "game/GameWorld.h"
 #include "game/GameData.h"
@@ -73,6 +74,7 @@ namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); std
 namespace coop { int ObjectPositionKey(void* obj, char* out, int cap, const char* suffix, int countIt, int podPos); }   /* items.cpp (items.h): the one position-key builder - a nest building's key (T-1429 design b) */
 namespace coop { std::string GroundAroundSay(float x, float z, float r, int sx, int sy, int maxKeys, int* n); }
 namespace coop { void GroundDiffDue(int sx, int sy, int reason); }   /* items.cpp (items.h): the holder's shared-ground compare asked for an area (any thread) */
+namespace coop { void GroundCampLaid(int sx, int sy, const int* townWords, int noFile); void GroundCampLaidEnd(int sx, int sy); int GroundNestHere(int sx, int sy); }   /* items.cpp (items.h): a camp step of this load made its town's loose items in the area / the area was unloaded (MAIN THREAD) */
 namespace coop { int BdBuildingSetTownPod(void* b, void* t, int* cycle); int BdBuildingTopLevelPod(void* b); std::string BdTownName(void* t); int CampPiecePlayerOwned(void* b); int BdBuildingTownHandPod(void* b, int* hand); int BdTownOfWordsPod(const int* hand, void** town); int BdTownReadPod(void* t, float* pos, int* hand, void** faction); }   /* build.cpp (namespace coop): the engine's set-town road for a standing building (town words, floor store, inside pieces, power), its top level, a town's name, a piece's own stored town words (+0x1D8), the town those words name, a town's own words - T-1429 F1648 re-link, F1659 B1 (never the engine's nearest-town name lookup) */
 namespace coop { void* CampPieceMake(const std::string& sid, const float* pos, const float* rot, void* town, void* nest, int fact, int* why, int* inside); int CampPieceOrientPod(void* b, float* q); void CampPieceMakeCounts(long long* oldGuess, long long* oldGuessInside, long long* nestUnread); void* LayoutOuterBuilding(void* piece); }   /* build.cpp: a camp piece made as the camp maker makes one; a piece's orientation (T-1429 camp note design) */   /* items.cpp (items.h), T-1429 s15: the ground around a camp, for log lines (MAIN THREAD) */
 
@@ -151,6 +153,7 @@ std::map<std::string, long> g_ciTownStepSeq;
 long long g_ciUnreadRetry = 0;   /* re-check fold LOW: entries left out of the note because their nest building did not read (each try) */
 long long g_ciReadOut = 0, g_ciReadNest = 0, g_ciReadUnknown = 0, g_ciMismatch = 0, g_ciWaitNest = 0, g_ciNestGone = 0, g_ciMismatchSaid = 0;
 long long g_cfLateLayer = 0, g_cfSelfLayer = 0, g_cfNoAnswerOwed = 0, g_cfWaitTown = 0, g_cfOutOfBound = 0, g_cfUnreadZeroed = 0, g_cfHeld = 0, g_cfInside = 0, g_cfNestMissing = 0, g_cfAskCleared = 0;
+long long g_cfLooseHeld = 0, g_cfLooseUnread = 0, g_cfLooseNoted = 0;   /* MAIN THREAD: skipped furniture steps run with the area's first-load byte held at 0 / run without it (the byte did not read); laying steps whose loose items were noted for the shared ground */
 volatile LONG g_cfOffMainZeroed = 0;   /* any thread */
 DWORD g_cpOffTls = TLS_OUT_OF_INDEXES;   /* F1612 item 5: set around a furniture step off the main thread (TlsAlloc, not __declspec(thread): this DLL loads late) */
 /* the camp note of each area (zone.<sx>.<sy> -> keys), the world server's layer answer waiting for the area's load and the layer of the
@@ -166,8 +169,13 @@ std::map<std::string, long> g_cnReadGen;   /* T-1429 F1617 item 1: each area's f
    (town, template record, point as handed to the engine, building), its key, its area and the area read it belongs to - run later through
    the engine's own step at the event that makes this game the area's camp layer (the world server's HELD, a late answer naming this game),
    dropped when its key arrives (the note, the record), its town is destroyed or the area is read again. MAIN THREAD. */
-struct CkStep { void* town; void* rec; float pt[4]; unsigned long long hand; std::string key, zone, id; long readGen; long useq; };   /* F1627 item 3: useq = the area's unload count when kept */
+struct CkStep { void* town; void* rec; float pt[4]; unsigned long long hand; std::string key, zone, id; long readGen; long useq; int loose; DWORD askedAt; };   /* F1627 item 3: useq = the area's unload count when kept */
 std::map<std::string, std::vector<CkStep> > g_ckKept;   /* zone -> kept steps */
+/* CkStep.loose 1 = kept for its loose items only (camplaid.h CampLooseKeep): its key is in the area's camp pieces record, so its pieces come
+   from there; askedAt = when CampLooseDecide last had to wait (0 = not yet). g_ckLooseMade: zone -> the keys whose loose items a step of this
+   load made here; ended at the area's unload. MAIN THREAD */
+std::map<std::string, std::set<std::string> > g_ckLooseMade;
+long long g_ckLooseKept = 0, g_ckLooseRun = 0, g_ckLooseEnded = 0;
 /* F1617 item 3: the pieces an unbuilt step laid - the keep leaves them out of the save (MAIN THREAD). F1622 item 3: an address can be
    reused by a later piece, so each entry carries its area, record and position: dropped at its area's unload (the objects go with it)
    and, at the needs-saving check, when the object there is not the same record within 1 of the same spot */
@@ -693,6 +701,28 @@ int CpRegStill(void* town, const std::string& key)
     return campg::CampRemoveStill(1, it->second.kind == k ? 1 : 0, p[0] - it->second.x, p[2] - it->second.z);
 }
 
+/* MAIN THREAD, at a furniture step: a saved camp's step can run before this game's camps are matched to the list (CpMatch). A town no list
+   key names yet is given the key the match would give it (campgame.h CampMatchOne: the kind, and the spot rounded or within
+   kCampMatchDist), so its step has the camp's one key and its list spot. Not when another town here still reads as that camp. The groups
+   owed the camp as their home get it at the match, not inside the engine's step. */
+long long g_cpRegStep = 0;
+void CpRegAtStep(void* town)
+{
+    if (g_cpList.empty()) return;
+    const std::map<void*, std::string>::const_iterator had = g_cpKeyOfTown.find(town);
+    if (had != g_cpKeyOfTown.end() && CpRegStill(town, had->second)) return;
+    void* gd = 0; float p[3] = { 0, 0, 0 }; char kind[campl::kCampStrMax + 1];
+    if (!CpKindPod(town, &gd) || !CpSidPod(gd, kind, (int)sizeof kind) || !CpPosPod(town, p)) return;
+    campg::LiveCamp c; c.kind = kind; c.x = p[0]; c.z = p[2];
+    const std::string key = campg::CampMatchOne(g_cpList, c);
+    if (key.empty()) return;
+    const std::map<std::string, void*>::const_iterator other = g_cpTownOfKey.find(key);
+    if (other != g_cpTownOfKey.end() && CpRegStill(other->second, key)) return;
+    CpRegDropKey(key); CpRegDropTown(town);
+    g_cpTownOfKey[key] = town; g_cpKeyOfTown[town] = key; ++g_cpRegStep;
+    if (g_cpRegStep <= 40) DebugLog("[CAMP] camp '" + key + "' named at its furniture step, before this game's camps are matched to the list (regStep=" + CpN(g_cpRegStep) + ", first 40 logged)");
+}
+
 /* ---- T-1429 design b (camplaid.h): the step's key, the spawn queue, the mark ---- */
 std::string CpZoneId(int x, int y) { return "zone." + CpN((long long)x) + "." + CpN((long long)y); }
 /* one nest entry's key: <town>|<template id>|<building position key or centre> (camplaid.h CampLaidKey); "" = a part did not read.
@@ -742,16 +772,18 @@ int CiNestGoneNow(const std::string& bk, const std::string& tp)
         const std::map<std::string, long>::const_iterator rs = g_cnReadStepSeq.find(zone);
         if (rs != g_cnReadStepSeq.end()) readStep = rs->second;
     }
-    const std::map<std::string, long>::const_iterator t = g_ciTownStepSeq.find(tp);
-    return camplaid::CampNestGone(0, loaded, readThis, t == g_ciTownStepSeq.end() ? 0L : t->second, readStep);
+    long townStep = 0;   /* the camp's last step, whichever form of its key that step had */
+    for (std::map<std::string, long>::const_iterator t = g_ciTownStepSeq.begin(); t != g_ciTownStepSeq.end(); ++t)
+        if (t->second > townStep && camplaid::CampTownSame(t->first, tp)) townStep = t->second;
+    return camplaid::CampNestGone(0, loaded, readThis, townStep, readStep);
 }
-/* F1753: the REPORT token " campF1753[readOut,readNest,readUnknown,mismatch,waitNest,nestGone,oldGuess,oldGuessInside,nestUnread,unreadRetry]=..",
+/* F1753: the REPORT token " campRead[readOut,readNest,readUnknown,mismatch,waitNest,nestGone,oldGuess,oldGuessInside,nestUnread,unreadRetry]=..",
    built in parts (VC2010's compiler fails on one very long join, F1746) */
 std::string CiCountsToken()
 {
     long long og = 0, ogi = 0, nu = 0;
     coop::CampPieceMakeCounts(&og, &ogi, &nu);
-    std::string t = " campF1753[readOut,readNest,readUnknown,mismatch,waitNest,nestGone,oldGuess,oldGuessInside,nestUnread,unreadRetry]=";
+    std::string t = " campRead[readOut,readNest,readUnknown,mismatch,waitNest,nestGone,oldGuess,oldGuessInside,nestUnread,unreadRetry]=";
     t += CpN(g_ciReadOut) + "," + CpN(g_ciReadNest) + "," + CpN(g_ciReadUnknown) + "," + CpN(g_ciMismatch);
     t += "," + CpN(g_ciWaitNest) + "," + CpN(g_ciNestGone) + "," + CpN(og) + "," + CpN(ogi) + "," + CpN(nu) + "," + CpN(g_ciUnreadRetry);
     return t;
@@ -760,7 +792,7 @@ std::string CiCountsToken()
    itself - top level = outdoors (0); inside a building that IS the step's nest building `nest` (items.cpp LayoutOuterBuilding: its
    layout's owner or its own inside hand at Building+0x80) = inside (1); inside any other building, or a parent that does not read = not
    known (2), a mismatch logged (first 8) and counted - never guessed (camplaid.h CampPieceInsideFact). 0 = a part did not read. countIt:
-   1 for a laid step's pieces (the record's) - the campF1753 read counters and mismatch lines; 0 for an unbuilt step's (review fold NIT) */
+   1 for a laid step's pieces (the record's) - the campRead read counters and mismatch lines; 0 for an unbuilt step's (review fold NIT) */
 int CpPieceReadPod(void* b, camplaid::CampPiece* pc, void* nest, int countIt)
 {
     void* gd = 0; char sid[camplaid::kClSidMax + 1]; float p[3] = { 0, 0, 0 }; float q[4] = { 1, 0, 0, 0 };
@@ -783,7 +815,7 @@ int CpPieceReadPod(void* b, camplaid::CampPiece* pc, void* nest, int countIt)
             CpKeepSay(std::string("camp piece ") + sid + " at " + CpN((long long)p[0]) + "," + CpN((long long)p[2]) + ": its parent "
                       + (top < 0 ? std::string("did not read") : parent == 0 ? std::string("is a building no road names") : "is '" + std::string(pk[0] ? pk : "(no key)") + "'")
                       + ", the step's nest building is " + (nest == 0 ? std::string("none") : "'" + std::string(nk[0] ? nk : "(no key)") + "'")
-                      + " - recorded inside=2 (not known), not guessed (F1753; mismatch=" + CpN(g_ciMismatch) + ", first 8 said)");
+                      + " - recorded inside=2 (not known), not guessed (mismatch=" + CpN(g_ciMismatch) + ", first 8 said)");
         }
     }
     return camplaid::CampPieceValid(*pc) ? 1 : 0;
@@ -799,15 +831,32 @@ std::string CnAnswerText(int x, int y, int layer)
 }
 /* the area's note gains a key (a step laid it here, or its record entry was applied here) */
 /* F1617 item 1: kept steps of `zone` whose key is `key` (or every key, key empty) end - the key arrived here */
+int CkLooseMadeHas(const std::string& zone, const std::string& key)
+{
+    const std::map<std::string, std::set<std::string> >::const_iterator z = g_ckLooseMade.find(zone);
+    return (z != g_ckLooseMade.end() && camplaid::CampNoteHas(z->second, key) != 0) ? 1 : 0;
+}
+/* a step with the first-load byte set (firstLoad, read before the call; -1 unread counts) made the loose items of `key` here */
+void CkLooseMadeNote(const std::string& zone, const std::string& key, int firstLoad) { if (firstLoad != 0 && !key.empty()) g_ckLooseMade[zone].insert(key); }
+/* A key arrives by the record or its apply without the loose items: an owed step stays kept for those only. Ended when this load made them. */
 void CkDropKey(const std::string& zone, const std::string& key, const char* why)
 {
     std::map<std::string, std::vector<CkStep> >::iterator z = g_ckKept.find(zone);
     if (z == g_ckKept.end()) return;
     for (size_t i = 0; i < z->second.size(); )
     {
-        if (!key.empty() && z->second[i].key != key) { ++i; continue; }
+        if (!key.empty() && camplaid::CampLaidKeySame(z->second[i].key, key) == 0) { ++i; continue; }
+        if (CkLooseMadeHas(zone, z->second[i].key) == 0)
+        {
+            if (z->second[i].loose == 0)
+            {
+                z->second[i].loose = 1; ++g_ckLooseKept;
+                CpKeepSay("kept step key=" + z->second[i].key + " area " + zone + " KEPT for its loose items only - " + why + " (looseKept=" + CpN(g_ckLooseKept) + ")");
+            }
+            ++i; continue;
+        }
         ++g_ckDropKey;
-        CpKeepSay("kept step key=" + z->second[i].key + " area " + zone + " DROPPED - " + why + " (F1617 item 1; dropKey=" + CpN(g_ckDropKey) + ")");
+        CpKeepSay("kept step key=" + z->second[i].key + " area " + zone + " DROPPED - " + why + " (dropKey=" + CpN(g_ckDropKey) + ")");
         z->second.erase(z->second.begin() + i);
     }
     if (z->second.empty()) g_ckKept.erase(z);
@@ -847,7 +896,7 @@ void* CpTownOfPosKeyAll(const std::string& tp)
     if (n < 0)
     {
         if (n == -2) ++g_caOverCap; else ++g_caFault;
-        CaSay("!" + tp, "every-town lookup key=" + tp + " found NO town: the every-town list " + (n == -2 ? std::string("holds more live towns than the walk's room") : std::string("did not read")) + " (F1688 D1)");
+        CaSay("!" + tp, "every-town lookup key=" + tp + " found NO town: the every-town list " + (n == -2 ? std::string("holds more live towns than the walk's room") : std::string("did not read")));
         return 0;
     }
     std::string townSid;
@@ -864,7 +913,7 @@ void* CpTownOfPosKeyAll(const std::string& tp)
     if (r == camplaid::kAllTownTwins)
     {
         ++g_caTwins;
-        CaSay("2" + tp, "every-town lookup key=" + tp + " REFUSED: " + CpN((long long)f.matches) + " live towns of record " + townSid + " give this exact key - none is taken (F1688 D1)");
+        CaSay("2" + tp, "every-town lookup key=" + tp + " REFUSED: " + CpN((long long)f.matches) + " live towns of record " + townSid + " give this exact key - none is taken");
         return 0;
     }
     if (r < 0) { ++g_caNone; return 0; }
@@ -873,7 +922,7 @@ void* CpTownOfPosKeyAll(const std::string& tp)
     if (CpListedPod(t) == 0)
     {
         ++g_caNotCamp;
-        CaSay("1" + tp, "every-town lookup key=" + tp + " FOUND town of record " + townSid + " in the every-town list; it is not on the camp array (the road the old lookup never saw; F1688 D1; notOnCampList=" + CpN(g_caNotCamp) + ")");
+        CaSay("1" + tp, "every-town lookup key=" + tp + " FOUND town of record " + townSid + " in the every-town list; it is not on the camp array (the road the old lookup never saw; notOnCampList=" + CpN(g_caNotCamp) + ")");
     }
     return t;
 }
@@ -884,6 +933,10 @@ void* CpTownOfKeyPart(const std::string& tp)
     const int form = camplaid::CampTownKeyForm(tp);   /* F1645 (3): both forms hold '@' - told apart by their real shape */
     if (form == camplaid::kTownKeyList) return coop::CampTownOfListKey(tp);
     if (form != camplaid::kTownKeyPosition) return 0;
+    std::string lk;   /* a list camp keyed by its position (its step ran before the list was here): this game's camp of that list key */
+    for (std::map<std::string, void*>::const_iterator i = g_cpTownOfKey.begin(); i != g_cpTownOfKey.end() && lk.empty(); ++i) if (camplaid::CampTownSame(i->first, tp)) lk = i->first;
+    void* const listTown = lk.empty() ? 0 : coop::CampTownOfListKey(lk);
+    if (listTown != 0) return listTown;
     return CpTownOfPosKeyAll(tp);   /* F1688 D1: over the engine's every-town list (an ordinary town is on no camp array) */
 }
 /* T-1429 review fold F1612 item 6: the nest building a key's building part names (its position key), over the buildings loaded in the
@@ -1128,7 +1181,7 @@ void RlArea(const std::string& id, const char* why)
     if (aMoved != 0 || aRight != 0 || aLeft != 0) ++g_rlPasses;
     if (!said) return;
     RlSay("camp re-link area " + zone + " at " + why + " (holder now " + (holds == 1 ? "this game" : holds == 0 ? "another game" : "not known") + "): " + CpN((long long)keysDone) + " keys settled, " + CpN((long long)keysWait) + " waiting -"
-          + per + " totals moved " + CpN(aMoved) + " / already right " + CpN(aRight) + " / not found " + CpN(aNf) + " / left in another town " + CpN(aLeft) + " / town words not read " + CpN(aUnread) + " (F1648 design B, F1654, F1659: each piece judged by its stored town words; " + RlCounts() + ")");
+          + per + " totals moved " + CpN(aMoved) + " / already right " + CpN(aRight) + " / not found " + CpN(aNf) + " / left in another town " + CpN(aLeft) + " / town words not read " + CpN(aUnread) + " (design B, each piece judged by its stored town words; " + RlCounts() + ")");
 }
 /* the keys waiting for their town or their pieces are tried again (an event: this game's camp town built, its camps matched to the list, a camp step ran) */
 void RlWaitRetry(const char* why)
@@ -1210,7 +1263,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
                 if (g_clWaitTownSaid.insert(id + "|" + key).second)
                     CpKeepSay("pieces apply square " + zone + " key=" + key + " (record " + *r + ") WAITS for "
                               + (rd == camplaid::kSqWaitOwn ? std::string("the record's own square (its town and nest building stand there; not loaded here)") : std::string("its town (not here yet)"))
-                              + " - applied at the next furniture step or square applied here (F1612 item 7: no piece without its town; F1671)");
+                              + " - applied at the next furniture step or square applied here (no piece without its town)");
                 continue;
             }
             ClSqItem it; it.rid = *r; it.entry = pick[i]; it.town = town; it.cx = cx; it.cy = cy; it.here = camplaid::CampLaidPiecesInSquare(acc.laid[pick[i]], sq);
@@ -1242,7 +1295,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
             ++nestWaiting; ++g_ciWaitNest;
             if (g_clWaitTownSaid.insert(id + "|" + e.key + "|nest").second)
                 CpKeepSay("pieces apply square " + zone + " key=" + e.key + " (record " + it.rid + ") WAITS for its nest building '" + bk + "': " + CpN((long long)plan.wait)
-                          + " of its pieces here were made inside it on the camp's game and it is not standing here yet - applied at the next camp step, area file read or square settled here (F1753; waitNest="
+                          + " of its pieces here were made inside it on the camp's game and it is not standing here yet - applied at the next camp step, area file read or square settled here (waitNest="
                           + CpN(g_ciWaitNest) + ")");
             continue;
         }
@@ -1275,7 +1328,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
             g_ciNestGone += gone;
             if (g_ciGoneSaid.insert(e.key).second)
                 CpKeepSay("pieces apply square " + zone + " key=" + e.key + ": its nest building '" + bk + "' is GONE (its square is loaded here, read this load, the town ran a camp step after that read, and it is not found) - "
-                          + CpN((long long)gone) + " pieces the camp's game made inside it are NOT made (they lived in a building that no longer exists); its outdoor pieces are made (F1753 review fold; nestGone="
+                          + CpN((long long)gone) + " pieces the camp's game made inside it are NOT made (they lived in a building that no longer exists); its outdoor pieces are made (nestGone="
                           + CpN(g_ciNestGone) + ", said once a camp)");
         }
         if (!camplaid::CampEntryNoteAfterMake(nestUnread))
@@ -1285,7 +1338,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
             ++unreadWaiting; ++g_ciUnreadRetry;   /* re-check fold LOW: its own counter - not an applied / noted entry */
             if (g_clWaitTownSaid.insert(id + "|" + e.key + "|unread").second)
                 CpKeepSay("pieces apply square " + zone + " key=" + e.key + " (record " + it.rid + "): " + CpN((long long)nestUnread) + " inside pieces not made - its nest building '" + bk
-                          + "' did not read (why 5); the key is NOT noted - tried again at the next camp step, area file read or square settled here (F1753 review fold; nestUnread counted in campF1753)");
+                          + "' did not read (why 5); the key is NOT noted - tried again at the next camp step, area file read or square settled here (nestUnread counted in campRead)");
         }
         else CnNoteAdd(zone, e.key);
         touched.insert(it.rid);
@@ -1298,16 +1351,16 @@ int ClApplySquare(const std::string& id, int* settledHere)
                   + (oldN > 0 ? ", " + CpN((long long)oldN) + " from an old record (inside not known) placed by the point lookup" : std::string()) + ")"
                   + (fail ? " (first why " + CpN((long long)why1) + ": 1 no row / factory, 2 not a building record, 3 a fault, 4 null, 5 its nest building did not read"
                             + (out ? "; " + CpN((long long)out) + " outside the record's square and the squares beside it - not made" : std::string()) + ")" : std::string())
-                  + (nestUnread ? std::string(" - the key is NOT in this square's note (its nest building did not read: tried again at the next event)") : std::string(" - the key is in this square's note (F1671: each piece belongs to the square that holds it)")));
+                  + (nestUnread ? std::string(" - the key is NOT in this square's note (its nest building did not read: tried again at the next event)") : std::string(" - the key is in this square's note (each piece belongs to the square that holds it)")));
     }
     if (nestWaiting > 0 || unreadWaiting > 0) { g_clWaitNest.insert(id); *settledHere = 0; }   /* F1753: this square waits for a nest building (or its read) - not settled */
     const int more = take < (int)ready.size() ? 1 : 0;
     if (take > 0) ++g_csApplied;
-    for (std::set<std::string>::const_iterator t = touched.begin(); t != touched.end(); ++t) RlArea(*t, "a square of its pieces applied here (F1671)");
+    for (std::set<std::string>::const_iterator t = touched.begin(); t != touched.end(); ++t) RlArea(*t, "a square of its pieces applied here");
     if (take > 0 || skipped > 0 || waiting > 0 || nestWaiting > 0 || unreadWaiting > 0)
         CpKeepSay("pieces apply square " + zone + ": entries applied " + CpN((long long)(take - nestWaiting - unreadWaiting)) + ", made=" + CpN(madeAll) + " already standing=" + CpN(dupAll) + " failed=" + CpN(failAll)
                   + ", skipped=" + CpN(skipped) + " (this square's note had them" + (skipped ? ": " + skippedKeys + (skipped > 4 ? ", +" + CpN(skipped - 4) + " more" : std::string()) : std::string()) + ")"
-                  + (nestWaiting ? ", " + CpN((long long)nestWaiting) + " waiting for their nest building (F1753)" : std::string())
+                  + (nestWaiting ? ", " + CpN((long long)nestWaiting) + " waiting for their nest building" : std::string())
                   + (unreadWaiting ? ", " + CpN((long long)unreadWaiting) + " not noted - their nest building did not read (tried again at the next event)" : std::string())
                   + (waiting ? ", " + CpN((long long)waiting) + " waiting" + (waitOwn ? " (" + CpN((long long)waitOwn) + " for the record's own square)" : std::string()) : std::string())
                   + (more ? ", " + CpN((long long)ready.size() - (long long)take) + " more next tick (" + CpN((long long)camplaid::kClApplyTickPieces) + " pieces a tick)" : std::string()));
@@ -1316,7 +1369,7 @@ int ClApplySquare(const std::string& id, int* settledHere)
 
 /* the pieces a step made around `at` (camp pieces within the keep's reach not there before); *unread = those that did not read. nest: the
    step's nest building (its building hand; 0 for the town's own entry) - each piece's inside fact is read against it (F1753); countIt: a
-   laid step's pieces are counted in campF1753, an unbuilt step's not (review fold NIT) */
+   laid step's pieces are counted in campRead, an unbuilt step's not (review fold NIT) */
 void CpMadeSince(const float* at, const std::set<void*>& before, std::vector<camplaid::CampPiece>* made, std::vector<void*>* objs, long long* unread, void* nest, int countIt)
 {
     std::set<void*> after;
@@ -1342,7 +1395,7 @@ std::string CpLaidAfter(const float* at, const std::set<void*>& before, const st
     camplaid::CampPiecesSquares(made, &sqs);
     int others = 0;
     for (std::set<int>::const_iterator q = sqs.begin(); q != sqs.end(); ++q) { const std::string qz = CpZoneId(*q / 64, *q % 64); if (qz != zone) { CnNoteAdd(qz, key); ++others; } }
-    const std::string sqText = others ? " (and the notes of " + CpN((long long)others) + " more squares its pieces stand in - F1671)" : std::string();
+    const std::string sqText = others ? " (and the notes of " + CpN((long long)others) + " more squares its pieces stand in)" : std::string();
     if (!single && link && !id.empty()) { g_clToWrite[id][key] = made; ClWriteNow(id); t += "; the key is in the note" + sqText + " and goes into " + id; }
     else t += "; the key is in the note" + sqText;
     return t;
@@ -1361,7 +1414,7 @@ std::string CpUnbuiltAfter(const float* at, const std::set<void*>& before, const
         g_cpUnsaved[objs[i]] = u;
     }
     g_cfUnbuiltPieces += (long long)objs.size();
-    return ": UNBUILT key (a part did not read) - the engine laid it, pieces " + CpN((long long)objs.size()) + " left out of the save (F1617 item 3: nothing doubles, nobody is left without a camp; unbuilt="
+    return ": UNBUILT key (a part did not read) - the engine laid it, pieces " + CpN((long long)objs.size()) + " left out of the save (nothing doubles, nobody is left without a camp; unbuilt="
            + CpN(g_cfUnbuilt) + " unbuiltPieces=" + CpN(g_cfUnbuiltPieces) + ")";
 }
 /* F1617 item 1: the step's 4th point word (the queue item's +0x3C) - copied with the point; 0 = a fault */
@@ -1374,14 +1427,83 @@ long CnReadGenOf(const std::string& zone)
     return g != g_cnReadGen.end() ? g->second : 0;
 }
 /* F1617 item 1: an owed step KEPT with its exact arguments (the point as it was handed to the engine) */
-std::string CkKeep(void* town, void* rec, const float* xyz, const float* pt, unsigned long long hand, const std::string& key, const std::string& zone, const std::string& id)
+std::string CkKeep(void* town, void* rec, const float* xyz, const float* pt, unsigned long long hand, const std::string& key, const std::string& zone, const std::string& id, int loose = 0)
 {
     std::vector<CkStep>& v = g_ckKept[zone];
-    for (size_t i = 0; i < v.size(); ++i) if (v[i].key == key) return " - KEPT already (its key once)";
-    CkStep s; s.town = town; s.rec = rec; s.pt[0] = xyz[0]; s.pt[1] = xyz[1]; s.pt[2] = xyz[2]; CpPt4Pod(pt, &s.pt[3]); s.hand = hand; s.key = key; s.zone = zone; s.id = id; s.readGen = CnReadGenOf(zone);
+    if (loose != 0) for (size_t i = 0; i < v.size(); ++i) if (camplaid::CampLaidKeySame(v[i].key, key)) v[i].loose = 1;
+    for (size_t i = 0; i < v.size(); ++i) if (camplaid::CampLaidKeySame(v[i].key, key)) return " - KEPT already (its key once)";
+    CkStep s; s.town = town; s.rec = rec; s.pt[0] = xyz[0]; s.pt[1] = xyz[1]; s.pt[2] = xyz[2]; CpPt4Pod(pt, &s.pt[3]); s.hand = hand; s.key = key; s.zone = zone; s.id = id; s.readGen = CnReadGenOf(zone); s.loose = loose; s.askedAt = 0;
     { int kx = -1, ky = -1; s.useq = CpZoneXY(zone, &kx, &ky) ? CuSeqOf(kx, ky) : 0; }   /* F1627 item 3: ends at the area's next unload */
     v.push_back(s); ++g_ckKeptN;
-    return " - KEPT: run through the engine's own step if this game becomes the area's camp layer (the world server's HELD, an answer naming it), dropped when the key arrives (kept=" + CpN(g_ckKeptN) + ")";
+    if (loose != 0) { ++g_ckLooseKept; return " - KEPT for its loose items only: made when this game is the area's holder and knows of none there (looseKept=" + CpN(g_ckLooseKept) + ")"; }
+    return " - KEPT: run through the engine's own step if this game becomes the area's camp layer (the world server's HELD, an answer naming it), for its loose items only once the key arrives (kept=" + CpN(g_ckKeptN) + ")";
+}
+/* The area's FIRST-LOAD byte as the engine's furniture step reads it (decomp_937570: the town's vtable slot 0xC8 answers the map square's
+   place, whose first field is the area's content; the content's byte +0xA8 is set by the area loader when no saved area file was read).
+   The step makes its loose items ('debris' items and 'loot spawn' items) only when it is not 0, and reads it once, at its start.
+   *at = the byte's address, *was = its value; 0 = a part did not read. MAIN THREAD (the loader writes the byte there). */
+const size_t kCpVtMapPlace = 0xC8, kCpContentFirstLoad = 0xA8;
+typedef void** (*CpMapPlaceFn)(void* self);
+int CpFirstLoadPod(void* town, unsigned char** at, int* was)
+{
+    if (town == 0) return 0;
+    __try
+    {
+        void** vt = *(void***)town;
+        void** place = ((CpMapPlaceFn)vt[kCpVtMapPlace / 8])(town);
+        if (place == 0 || *place == 0) return 0;
+        unsigned char* b = (unsigned char*)*place + kCpContentFirstLoad;
+        *was = (int)*b; *at = b;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* A step that makes nothing here: the engine's own furniture step once, with the area's first-load byte held at 0 for the call, so the
+   engine leaves the loose items out itself (its ground meshes are still made). The byte's own value goes back on the same content, and
+   the skipped-step mark ends, whatever the call does (__finally; no object with a destructor here, C2712). *was = the byte's value,
+   -1 = it did not read: the step runs with the byte untouched. 1 = held. MAIN THREAD. */
+int CpStepNoLoose(void* town, void* rec, float* pt, unsigned long long hand, int* was)
+{
+    unsigned char* at = 0; int v = 0;
+    const int have = CpFirstLoadPod(town, &at, &v);
+    *was = have != 0 ? v : -1;
+    __try
+    {
+        if (have != 0) *at = 0;
+        orig_cpDebris(town, rec, pt, hand);
+    }
+    __finally { if (have != 0) *at = (unsigned char)v; g_cpStepSkipping = 0; }
+    return have;
+}
+std::string CpLooseSay(int was)
+{
+    if (was < 0) return "; the area's first-load byte did not read: not held, the engine's step may make its loose items here (looseUnread=" + CpN(g_cfLooseUnread) + ")";
+    return "; the area's first-load byte was " + CpN((long long)was) + ", held at 0 for the engine's call and put back: no loose items made here (looseHeld=" + CpN(g_cfLooseHeld) + ")";
+}
+/* After a step that laid here with the area's first-load byte set (firstLoad, read before the call): its loose items carry the town's own
+   words as their link, so the shared ground is told which town they belong to - for the step's own area and every area around it that is
+   loaded here, as an item can land across the border (the engine decides all of a step's items from the one byte, the town's own
+   area's). Each area's note ends at that area's own unload. MAIN THREAD. */
+void CpLooseNote(void* town, const float* at, int firstLoad)
+{
+    if (firstLoad <= 0) return;
+    float tp[3] = { 0, 0, 0 }; int tw[5] = { 0, 0, 0, 0, 0 }; void* tf = 0;
+    if (coop::BdTownReadPod(town, tp, tw, &tf) == 0) return;
+    const coop::Sector ps = coop::SectorOf(at[0], at[2]), ts = coop::SectorOf(tp[0], tp[2]);
+    unsigned char near9[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    for (int k = 0; k < 9; ++k) near9[k] = (unsigned char)(coop::ZoneLoadedSectorTri(ps.x + k / 3 - 1, ps.y + k % 3 - 1) == 1 ? 1 : 0);
+    int areas[9];
+    const int n = coopgdiff::LaidAreas(ps.x, ps.y, near9, areas);
+    if (n > 0) ++g_cfLooseNoted;
+    for (int k = 0; k < n; ++k) coop::GroundCampLaid(areas[k] / 64, areas[k] % 64, tw, areas[k] == ts.x * 64 + ts.y ? 1 : 0);
+}
+/* 1 = a kept step of `zone` is to be decided at this tick: one that lays, or a loose-only one not asked in the last second */
+int CkDue(const std::string& zone)
+{
+    const std::map<std::string, std::vector<CkStep> >::const_iterator z = g_ckKept.find(zone);
+    const DWORD now = ::GetTickCount();
+    if (z != g_ckKept.end()) for (size_t i = 0; i < z->second.size(); ++i) if (z->second[i].loose == 0 || z->second[i].askedAt == 0 || now - z->second[i].askedAt >= 1000) return 1;
+    return 0;
 }
 /* F1617 item 1: the event that makes this game the area's camp layer - every kept step of `zone` is decided (camplaid.h CampKeptDecide) and
    run through the engine's own step with its kept arguments when its key is neither in the note nor in the record and its town and
@@ -1397,11 +1519,12 @@ void CkRunArea(const std::string& zone, const char* why, int needHold)
         if (!CpZoneXY(zone, &hx, &hy) || CpHoldsNow(hx, hy) != 1)
         {
             ++g_cfNotHolderKept;
-            CpKeepSay("kept steps of area " + zone + " at " + why + ": this game is not the area's holder now (its live area map) - they stay kept (F1627 item 2; notHolderKept=" + CpN(g_cfNotHolderKept) + ")");
+            CpKeepSay("kept steps of area " + zone + " at " + why + ": this game is not the area's holder now (its live area map) - they stay kept (notHolderKept=" + CpN(g_cfNotHolderKept) + ")");
             return;
         }
     }
     std::vector<CkStep> v; v.swap(z->second); g_ckKept.erase(z);
+    std::vector<CkStep> waits;   /* loose-only steps that stay kept */
     std::set<std::string> note;
     if (g_cnLockReady != 0) { CnLocked l; const std::map<std::string, std::set<std::string> >::const_iterator nt = g_cnNote.find(zone); if (nt != g_cnNote.end()) note = nt->second; }
     const int single = coop::RoleIsSingle() ? 1 : 0, link = coop::StoreCampLinkUp() ? 1 : 0;
@@ -1411,24 +1534,57 @@ void CkRunArea(const std::string& zone, const char* why, int needHold)
         const std::map<std::string, ClKeep>::const_iterator m = g_clMark.find(s.id);
         const int inRec = (m != g_clMark.end() && m->second.haveAcc && camplaid::CampLaidFind(m->second.acc, s.key) >= 0) ? 1 : 0;
         int sx = -1, sy = -1; camplaid::CampLaidIdParse(s.id, &sx, &sy);
-        const int townSame = CpTownOfKeyPart(camplaid::CampLaidKeyTown(s.key)) == s.town ? 1 : 0;
+        void* const townNow = CpTownOfKeyPart(camplaid::CampLaidKeyTown(s.key));
+        const int townSame = townNow == s.town ? 1 : 0;
         const std::string bk = camplaid::CampLaidKeyBuilding(s.key);
         const int bldSame = (s.hand == 0 && bk.empty()) ? 1 : (s.hand != 0 && !bk.empty() && CpNestOfKeyPart(bk, sx, sy) == (void*)(uintptr_t)s.hand) ? 1 : 0;
-        const int d = camplaid::CampKeptDecide(note.count(s.key) != 0 ? 1 : 0, inRec, townSame, bldSame);
-        if (d != camplaid::kKeptRun)
+        const int d = camplaid::CampKeptDecide(camplaid::CampNoteHas(note, s.key), inRec, townSame, bldSame);
+        unsigned char* firstAt = 0; int firstLoad = -1;   /* read only: a kept step runs on the area's real first-load byte */
+        if (townSame == 0 || CpFirstLoadPod(s.town, &firstAt, &firstLoad) == 0) firstLoad = -1;
+        const int loose = (s.loose != 0 || d == camplaid::kKeptDropKeyHere) ? 1 : 0;   /* the key is here: only its loose items are left to decide */
+        if (loose != 0)
         {
-            if (d == camplaid::kKeptDropKeyHere) ++g_ckDropKey; else ++g_ckDropGone;
+            const int place = (townSame != 0 && bldSame != 0) ? 1 : ((townNow != 0 && townSame == 0) || (s.hand != 0 && bldSame == 0 && CpNestOfKeyPart(bk, sx, sy) != 0)) ? -1 : 0;
+            const int ld = camplaid::CampLooseDecide(CkLooseMadeHas(zone, s.key), place, firstLoad, coop::GroundNestHere(sx, sy));
+            if (ld == camplaid::kLooseWait)
+            {
+                if (s.askedAt == 0) CpKeepSay("kept step key=" + s.key + " area " + zone + " (loose items only) at " + why + ": " + camplaid::CampLooseName(ld));
+                CkStep w = s; w.loose = 1; w.askedAt = ::GetTickCount(); if (w.askedAt == 0) w.askedAt = 1;
+                waits.push_back(w);
+                continue;
+            }
+            if (ld != camplaid::kLooseRun)
+            {
+                ++g_ckLooseEnded;
+                CpKeepSay("kept step key=" + s.key + " area " + zone + " (loose items only) at " + why + ": " + camplaid::CampLooseName(ld) + " (looseEnded=" + CpN(g_ckLooseEnded) + ")");
+                continue;
+            }
+        }
+        else if (d != camplaid::kKeptRun)
+        {
+            ++g_ckDropGone;
             CpKeepSay("kept step key=" + s.key + " area " + zone + " at " + why + ": " + camplaid::CampKeptName(d) + " (town same " + CpN((long long)townSame) + ", building same " + CpN((long long)bldSame) + ")");
             continue;
         }
         std::set<void*> before;
         CpPiecesNear(s.pt[0], s.pt[2], 0, &before);
         float pt[4] = { s.pt[0], s.pt[1], s.pt[2], s.pt[3] };
-        g_cpStepSkipping = 0;
+        g_cpStepSkipping = loose;   /* loose items only: the camp maker's count is 0 */
         orig_cpDebris(s.town, s.rec, pt, s.hand);   /* the engine's own step, the kept arguments */
+        g_cpStepSkipping = 0;
+        CpLooseNote(s.town, s.pt, firstLoad);
+        CkLooseMadeNote(zone, s.key, firstLoad);
+        coop::GroundDiffDue(sx, sy, 3);   /* the area is compared at the next scan: no drop hook sees these items */
+        if (loose != 0)
+        {
+            ++g_ckLooseRun;
+            CpKeepSay("kept step key=" + s.key + " area " + zone + " RUN for its loose items only at " + why + " - the ground record lists nothing here and no other game told of an item; no pieces made (looseRun=" + CpN(g_ckLooseRun) + ")");
+            continue;
+        }
         ++g_ckRun; ++g_clLaid; ++g_cpStepsRan;
         CpKeepSay("kept step key=" + s.key + " area " + zone + " RUN at " + why + " (the deferred step: the engine's own furniture step with its kept town, record, point and building)" + CpLaidAfter(s.pt, before, s.key, zone, s.id, single, link, (void*)(uintptr_t)s.hand) + " (run=" + CpN(g_ckRun) + ")");
     }
+    if (!waits.empty()) { std::vector<CkStep>& k = g_ckKept[zone]; k.insert(k.end(), waits.begin(), waits.end()); }
 }
 /* T-1429 re-check fold F1627 item 3: area x, y was unloaded (its unload count reached seq): what belongs to a load before that unload ends -
    the read in force (unless a read came after it), an answer waiting for a read (unless asked after it - F1627 NIT), the kept steps and
@@ -1436,6 +1592,8 @@ void CkRunArea(const std::string& zone, const char* why, int needHold)
 void CuUnloaded(int x, int y, long seq)
 {
     const std::string zone = CpZoneId(x, y);
+    coop::GroundCampLaidEnd(x, y);   /* the loose items its camp steps made belong to the load that ended */
+    g_ckLooseMade.erase(zone);
     int hadRead = 0, answerDropped = 0;
     {
         CnLocked l;
@@ -1453,7 +1611,7 @@ void CuUnloaded(int x, int y, long seq)
         {
             if (z->second[i].useq >= seq) { ++i; continue; }
             ++kept; ++g_ckDropUnload;
-            CpKeepSay("kept step key=" + z->second[i].key + " area " + zone + " DROPPED - the area was unloaded here (F1627 item 3: the engine's unload hook; dropUnload=" + CpN(g_ckDropUnload) + ")");
+            CpKeepSay("kept step key=" + z->second[i].key + " area " + zone + " DROPPED - the area was unloaded here (the engine's unload hook; dropUnload=" + CpN(g_ckDropUnload) + ")");
             z->second.erase(z->second.begin() + i);
         }
         if (z->second.empty()) g_ckKept.erase(z);
@@ -1463,7 +1621,7 @@ void CuUnloaded(int x, int y, long seq)
     g_rlDone.erase(zone); g_rlWait.erase(camplaid::MakeCampLaidId(x, y)); RlForgetSaid(zone);   /* T-1429 F1648: the re-link belongs to the load */
     if (hadRead || kept || unsaved || answerDropped)
         CpKeepSay("area " + zone + " UNLOADED here (the engine's unload hook) - its load ends (read in force " + CpN((long long)hadRead) + ", kept steps dropped " + CpN(kept) + ", unsaved pieces forgotten "
-                  + CpN(unsaved) + ", waiting answer dropped " + CpN((long long)answerDropped) + "; F1627 item 3; unloadsTaken=" + CpN(g_cuApplied) + ")");
+                  + CpN(unsaved) + ", waiting answer dropped " + CpN((long long)answerDropped) + "; item 3; unloadsTaken=" + CpN(g_cuApplied) + ")");
 }
 /* F1627 item 3: every area unload the hook counted since the last drain is taken (MAIN THREAD - the tick, and before each decision that
    reads a load: a furniture step, an answer, a HELD) */
@@ -1478,7 +1636,7 @@ void CuDrain()
         CuUnloaded(k / 64, k % 64, (long)s);
     }
     const LONG un = g_cuUnnamed;
-    if (un != g_cuUnnamedSaid) { g_cuUnnamedSaid = un; CpKeepSay("an area unload whose area did not read (the unload hook's content) - counted, unnamed=" + CpN((long long)un) + " (F1627 item 3)"); }
+    if (un != g_cuUnnamedSaid) { g_cuUnnamedSaid = un; CpKeepSay("an area unload whose area did not read (the unload hook's content) - counted, unnamed=" + CpN((long long)un) + ""); }
 }
 
 /* ---- the hooks ---- */
@@ -1640,8 +1798,10 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
         ++g_cpDebrisUnread;
         if (g_cpKeepOn != 0)
         {   /* F1612 item 5: a step that did not read has no key to note - the camp maker makes nothing while the keep is on */
-            ++g_cfUnreadZeroed; g_cpStepSkipping = 1; orig_cpDebris(town, rec, pt, hand); g_cpStepSkipping = 0;
-            CpKeepSay("step unread (town / point did not read): the camp maker made nothing - no key to note (F1612 item 5; unreadZeroed=" + CpN(g_cfUnreadZeroed) + ")");
+            int was = -1;
+            ++g_cfUnreadZeroed; g_cpStepSkipping = 1;
+            if (CpStepNoLoose(town, rec, pt, hand, &was) != 0) ++g_cfLooseHeld; else ++g_cfLooseUnread;
+            CpKeepSay("step unread (town / point did not read): the camp maker made nothing - no key to note (unreadZeroed=" + CpN(g_cfUnreadZeroed) + ")" + CpLooseSay(was));
             return;
         }
         orig_cpDebris(town, rec, pt, hand); return;
@@ -1649,6 +1809,7 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
     ++g_cpDebrisSteps;
     CuDrain();   /* F1627 item 3: an unload before this step ends its load first */
     CpDrainDestroyed();
+    if (onMain) CpRegAtStep(town);
     int listCamp = 0; float lx = 0.0f, lz = 0.0f;
     const std::map<void*, std::string>::const_iterator it = g_cpKeyOfTown.find(town);
     if (it != g_cpKeyOfTown.end() && CpRegStill(town, it->second))
@@ -1679,7 +1840,7 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
        this step - camplaid.h) and this load's camp layer decide - note-had (the copy loaded here carries this camp: make nothing), laid
        (this game lays: the engine's step runs, the key goes into the note and, online, into the area's camp pieces record) or owed (the
        world server named another game the layer: make nothing - that game's record brings the pieces) */
-    int clStep = camplaid::kStepKeepOff, clKeyOk = 0, clInNote = 0, clNoteKnown = 0, clLayer = camplaid::kLayerUnknown, clSingle = 0, clLink = 0, clAsked = 0, clHolds = -1, clLoadLayer = camplaid::kLayerUnknown, clLive = 0, clAfter = 0;
+    int clStep = camplaid::kStepKeepOff, clKeyOk = 0, clInNote = 0, clNoteKnown = 0, clLayer = camplaid::kLayerUnknown, clSingle = 0, clLink = 0, clAsked = 0, clHolds = -1, clLoadLayer = camplaid::kLayerUnknown, clLive = 0, clAfter = 0, clInRec = 0, clGround = 1;
     std::string clKey, clZone, clId;
     std::set<void*> keepBefore;
     const float* clAt = forced ? use : eng;
@@ -1693,7 +1854,7 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
         {
             CnLocked l;
             const std::map<std::string, std::set<std::string> >::const_iterator nt = g_cnNote.find(clZone);
-            if (nt != g_cnNote.end()) { clNoteKnown = 1; clInNote = (clKeyOk && nt->second.count(clKey) != 0) ? 1 : 0; }
+            if (nt != g_cnNote.end()) { clNoteKnown = 1; clInNote = (clKeyOk && camplaid::CampNoteHas(nt->second, clKey) != 0) ? 1 : 0; }
             const std::map<std::string, int>::const_iterator la = g_cnLayerAtLoad.find(clZone);
             if (la != g_cnLayerAtLoad.end()) clLayer = la->second;
             clAsked = CnAskedThisLoad(clZone, asec.x, asec.y);
@@ -1713,18 +1874,41 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
             if (clLayer == camplaid::kLayerYou && clLoadLayer != camplaid::kLayerYou) ++g_cfStepSelfLay;
             else if (clLayer != camplaid::kLayerYou && clLoadLayer == camplaid::kLayerYou) ++g_cfStepHoldKept;
         }
-        clStep = camplaid::CampNoteStepDecide(1, onMain, clKeyOk, clInNote, clSingle, clLink, clLayer);
+        const std::map<std::string, ClKeep>::const_iterator clRec = g_clMark.find(clId);   /* the area's stored camp pieces record, when it is known here */
+        clInRec = (clKeyOk && clRec != g_clMark.end() && clRec->second.haveAcc && camplaid::CampLaidFind(clRec->second.acc, clKey) >= 0) ? 1 : 0;
+        clStep = camplaid::CampNoteStepDecide(1, onMain, clKeyOk, clInNote, clSingle, clLink, clLayer, clInRec);
+        if (clStep == camplaid::kStepRecordHad)
+        {   /* the record's pieces are made by its own apply once this town stands (the next tick), which also notes the key; the layer looks
+               whether the ground record lists anything here: if not, the step's loose items were never recorded and it makes them */
+            std::set<int> sqs;
+            camplaid::CampLaidSquaresOf(clRec->second.acc, &sqs);
+            for (std::set<int>::const_iterator q = sqs.begin(); q != sqs.end(); ++q) { const std::string qid = camplaid::MakeCampLaidId(*q / 64, *q % 64); if (!qid.empty()) g_clApplyDue.insert(qid); }
+            if (clLayer == camplaid::kLayerYou) clGround = coop::GroundNestHere(asec.x, asec.y);
+            if (CkLooseMadeHas(clZone, clKey) != 0) clGround = 1;   /* a step of this load made them already */
+        }
         if (!camplaid::CampLaidStepMakes(clStep)) g_cpStepSkipping = 1;
-        if (clStep == camplaid::kStepNoteHad) { ++g_clNoteHad; ++g_cpStepsSkipped; } else if (clStep == camplaid::kStepLaid) { ++g_clLaid; ++g_cpStepsRan; } else if (clStep == camplaid::kStepOwed) { ++g_clOwed; ++g_cpStepsSkipped; if (clLayer != camplaid::kLayerOther) ++g_cfNoAnswerOwed; }
+        if (clStep == camplaid::kStepNoteHad || clStep == camplaid::kStepRecordHad) { ++g_clNoteHad; ++g_cpStepsSkipped; } else if (clStep == camplaid::kStepLaid) { ++g_clLaid; ++g_cpStepsRan; } else if (clStep == camplaid::kStepOwed) { ++g_clOwed; ++g_cpStepsSkipped; if (clLayer != camplaid::kLayerOther) ++g_cfNoAnswerOwed; }
         else if (clStep == camplaid::kStepNoKey) ++g_cpStepsSkipped;
         else if (clStep == camplaid::kStepUnbuilt) { ++g_cfUnbuilt; ++g_cpStepsRan; }
         if (!clKeyOk) ++g_clNoKey;
         if (clStep == camplaid::kStepLaid || clStep == camplaid::kStepUnbuilt) CpPiecesNear(clAt[0], clAt[2], 0, &keepBefore);
     }
     const long long zeroed0 = g_cpMakesZeroed;
-    if (!forced) orig_cpDebris(town, rec, pt, hand);
+    const int noLoose = camplaid::CampStepMakesLoose(clStep, clGround == 0 ? 1 : 0) ? 0 : 1;   /* a skipped step: the engine leaves its loose items out too */
+    int firstLoad = -1;                                                 /* the area's first-load byte at this step, -1 = it did not read */
+    if (noLoose == 0) { unsigned char* firstAt = 0; if (CpFirstLoadPod(town, &firstAt, &firstLoad) == 0) firstLoad = -1; }   /* read only: a laying step runs on the real byte */
+    if (noLoose != 0)
+    {
+        if (forced) ++g_cpDebrisForced;
+        if (CpStepNoLoose(town, rec, forced ? use : pt, hand, &firstLoad) != 0) ++g_cfLooseHeld; else ++g_cfLooseUnread;
+    }
+    else if (!forced) orig_cpDebris(town, rec, pt, hand);
     else { ++g_cpDebrisForced; orig_cpDebris(town, rec, use, hand); }
     g_cpStepSkipping = 0;
+    const int clLoose = camplaid::CampLooseKeep(clStep, clInRec, clSingle, clLink, noLoose, firstLoad, CkLooseMadeHas(clZone, clKey),
+                                                (clStep == camplaid::kStepRecordHad && clLayer == camplaid::kLayerYou) ? clGround : -1);
+    if (noLoose == 0) CpLooseNote(town, clAt, firstLoad);
+    if (noLoose == 0 && clKeyOk) CkLooseMadeNote(clZone, clKey, firstLoad);
     if (g_cpKeepOn != 0 && clStep != camplaid::kStepKeepOff)
     {
         std::ostringstream k; k.setf(std::ios::fixed); k.precision(1);
@@ -1733,18 +1917,23 @@ void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)
           << (clSingle ? ", single player" : "") << (clLink ? "" : ", link down");
         if (clLive) k << "; this load's answer " << CnLayerName(clLoadLayer) << (clAsked ? " (asked)" : " (not asked)") << ", holder now " << (clHolds == 1 ? "this game" : clHolds == 0 ? "another game" : "not known")
                       << (clHolds == 1 ? (clAfter ? " (a map after this read)" : " (its map came before this read: the next map decides)") : "")
-                      << " - F1627 items 2 / 5: selfLay=" << g_cfStepSelfLay << " holdKept=" << g_cfStepHoldKept << " mapBeforeRead=" << g_cfMapBeforeRead;
+                      << " - items 2 / 5: selfLay=" << g_cfStepSelfLay << " holdKept=" << g_cfStepHoldKept << " mapBeforeRead=" << g_cfMapBeforeRead;
         k << ")";
+        if (noLoose != 0) k << CpLooseSay(firstLoad);
+        else k << "; the area's first-load byte " << firstLoad << (firstLoad < 0 ? " (did not read)" : "") << ", untouched";
         if (clStep == camplaid::kStepLaid) k << CpLaidAfter(clAt, keepBefore, clKey, clZone, clId, clSingle, clLink, (void*)(uintptr_t)hand);
         else if (clStep == camplaid::kStepUnbuilt) k << CpUnbuiltAfter(clAt, keepBefore, clZone, (void*)(uintptr_t)hand);
         else
         {
             k << ": camp maker calls zeroed " << (g_cpMakesZeroed - zeroed0);
             if (clStep == camplaid::kStepOwed && clLayer == camplaid::kLayerOther) k << " - owed: the world server named another game this area's camp layer; its camp pieces record brings the pieces";
-            else if (clStep == camplaid::kStepOwed) k << " - owed: NO layer answer for this load while the link is up (F1612 item 1: never two layers) - the layer's record, or the world server's HELD, decides";
+            else if (clStep == camplaid::kStepOwed) k << " - owed: NO layer answer for this load while the link is up (never two layers) - the layer's record, or the world server's HELD, decides";
             if (clStep == camplaid::kStepOwed) k << CkKeep(town, rec, clAt, pt, hand, clKey, clZone, clId);   /* F1617 item 1 (BLOCKER): never zero layers */
-            else if (clStep == camplaid::kStepNoKey) k << " - off the main thread: nothing made (F1612 item 5: a piece with no note entry is never saved)";
+            else if (clStep == camplaid::kStepNoKey) k << " - off the main thread: nothing made (a piece with no note entry is never saved)";
+            else if (clStep == camplaid::kStepRecordHad) k << " - the area's stored camp pieces record has the key: its pieces come from the record; its loose items: "
+                << (clLayer != camplaid::kLayerYou ? "this game is not the area's holder now - not made" : clGround == 0 ? "the ground record lists nothing here - made by this step" : clGround > 0 ? "the ground record has them" : "the ground record is not all here - not made");
             else k << " - note had it: the copy loaded here carries this camp";
+            if (clLoose != 0) k << CkKeep(town, rec, clAt, pt, hand, clKey, clZone, clId, 1);
         }
         CpKeepSay(k.str());
     }
@@ -2160,7 +2349,7 @@ void CampLayerAnswer(int x, int y, int layer, int kind)
         ++g_cfLateLayer;
         { CnLocked l; g_cnLayerWaiting.erase(zone); if (layer == camplaid::kLayerYou) g_cnLayerAtLoad[zone] = layer; }
         if (g_cnLineBudget > 0) { --g_cnLineBudget; DebugLog("[CAMP] layer answer area=" + zone + " kind=" + CpN((long long)kind) + " layer=" + ansText + " LATE - the area is loaded here already: not kept for its next load"
-                                                            + (layer == camplaid::kLayerYou ? std::string("; it names this game - this load's kept steps run now (F1617 item 1)") : std::string()) + " (lateLayer=" + CpN(g_cfLateLayer) + ")"); }
+                                                            + (layer == camplaid::kLayerYou ? std::string("; it names this game - this load's kept steps run now") : std::string()) + " (lateLayer=" + CpN(g_cfLateLayer) + ")"); }
         if (layer == camplaid::kLayerYou) CkRunArea(zone, "a late answer naming this game", 1);
         return;
     }
@@ -2175,7 +2364,7 @@ void CampLayerAnswer(int x, int y, int layer, int kind)
     {
         ++g_cfReadNowLayer;
         if (g_cnLineBudget > 0) { --g_cnLineBudget; DebugLog("[CAMP] layer answer area=" + zone + " kind=" + CpN((long long)kind) + " layer=" + ansText + " for the read already made (not yet flagged loaded) - taken by this read"
-                                                            + (layer == camplaid::kLayerYou ? std::string("; it names this game - this read's kept steps run now") : std::string()) + " (F1622 NIT; readNowLayer=" + CpN(g_cfReadNowLayer) + ")"); }
+                                                            + (layer == camplaid::kLayerYou ? std::string("; it names this game - this read's kept steps run now") : std::string()) + " (NIT; readNowLayer=" + CpN(g_cfReadNowLayer) + ")"); }
         if (layer == camplaid::kLayerYou) CkRunArea(zone, "an answer naming this game for this read", 1);
         return;
     }
@@ -2216,7 +2405,7 @@ void CampAreaLoadStart(int x, int y)
         g_cnStartUseq[zone] = CuSeqOf(x, y); g_cnStartMapSeq[zone] = seq;
     }
     ++g_cfLoadStarts;
-    if (const int sw_qd = QuietLogDecide(&s_rlCfLoadStarts, "[CAMP] load start area", LogKeyOf(zone), LogKeyText(zone))) { RateLogOut(sw_qd, "[CAMP] load start area=" + zone + " layer=" + CnLayerName(layer) + " map#" + CpN((long long)seq) + " - this load is in force from now, file read or not (F1634; the first 150 logged, its own cap; loadStarts=" + CpN(g_cfLoadStarts) + ")"); }
+    if (const int sw_qd = QuietLogDecide(&s_rlCfLoadStarts, "[CAMP] load start area", LogKeyOf(zone), LogKeyText(zone))) { RateLogOut(sw_qd, "[CAMP] load start area=" + zone + " layer=" + CnLayerName(layer) + " map#" + CpN((long long)seq) + " - this load is in force from now, file read or not (the first 150 logged, its own cap; loadStarts=" + CpN(g_cfLoadStarts) + ")"); }
 }
 /* T-1429 re-check fold F1617 items 1 / 4: the world server's HELD - this game holds the area (its own holder change, or this game listed it
    again) and no other game is its camp layer; the area's stored camp pieces record came just before it on the same line. This load of the
@@ -2235,7 +2424,7 @@ void CampAreaHeld(int x, int y)
     std::map<std::string, ClKeep>::iterator m = g_clMark.find(id);
     const int waited = (m != g_clMark.end() && m->second.waitHolder) ? 1 : 0;
     CpKeepSay("HELD area " + zone + " - the world server: this game holds the area and no other game is its camp layer" + (loadedHere ? std::string(" (this load lays from now)") : std::string(" (the area is not loaded here - nothing for a load)"))
-              + "; kept steps " + CpN((long long)kept) + (waited ? std::string("; the camp pieces write kept after a 'not the holder' refusal goes now (write-now, F1617 item 4)") : std::string()) + " (heldIn=" + CpN(g_ckHeldIn) + ")");
+              + "; kept steps " + CpN((long long)kept) + (waited ? std::string("; the camp pieces write kept after a 'not the holder' refusal goes now (write-now, item 4)") : std::string()) + " (heldIn=" + CpN(g_ckHeldIn) + ")");
     if (m != g_clMark.end()) m->second.waitHolder = 0;
     if (loadedHere) CkRunArea(zone, "the world server's HELD", 0);
     if (g_clToWrite.count(id) != 0) ClWriteNow(id);
@@ -2355,7 +2544,7 @@ void CampInstall()
         CpHook(kCpMakeRva, (void*)&detour_cpMake, (void**)&orig_cpMake, "the camp maker 0x92F250 (camp keep)", &keepOk);
         if (keepOk) CpHook(kCpNeedsSaveRva, (void*)&detour_cpNeedsSave, (void**)&orig_cpNeedsSave, "the buildings' needs-saving check 0x54F690 (camp keep)", &keepOk);
     }
-    if (keepOk) { g_cpOffTls = ::TlsAlloc(); if (g_cpOffTls == TLS_OUT_OF_INDEXES) { DebugLog("[CAMP] camp keep is off (no thread slot for a step off the main thread - F1612 item 5)"); keepOk = 0; } }
+    if (keepOk) { g_cpOffTls = ::TlsAlloc(); if (g_cpOffTls == TLS_OUT_OF_INDEXES) { DebugLog("[CAMP] camp keep is off (no thread slot for a step off the main thread - item 5)"); keepOk = 0; } }
     if (keepOk && orig_cpMake != 0 && orig_cpNeedsSave != 0) ::InterlockedExchange(&g_cpKeepOn, 1);
     DebugLog(std::string("[CAMP] camp keep is ") + (g_cpKeepOn ? "ON (camp pieces go into the area save; each furniture step is decided by its key, the area's camp note and the camp layer - the camp note design)" : "OFF (the engine saves and lays camp pieces as itself)"));
     DebugLog(std::string("[CAMP] the world's camp list rule is ") + (g_cpReady ? "ON (one road: draw -> propose -> the list -> build)" : "OFF (a hook or row is missing - the engine's camp pass runs as itself)"));
@@ -2453,7 +2642,7 @@ void CampWorldTeardown()
     g_cpRemoveQ.clear(); g_cpMatchBuilds.clear();   /* ... and so do the removals and the builds a match queued */
     g_clMark.clear(); g_clToWrite.clear(); g_clApplyDue.clear(); g_clSqIdx.clear(); g_clWaitTown.clear(); g_clWaitTownSaid.clear(); g_clWaitNest.clear(); g_ciGoneSaid.clear(); g_ciTownStepSeq.clear();
     g_rlDone.clear(); g_rlWait.clear(); g_rlLastSaid.clear(); g_rlRetryDue = 0; g_rlFaultTries.clear(); g_rlGaveUpSaid.clear(); g_rlWaitSq.clear();   /* F1659 N1 / S1: the retry bound and the square index are the world's */   /* F1654 NIT: the line cap starts again with each world */   /* T-1429 F1648: the re-link is the world's */   /* T-1429 camp note design: the camp pieces records and notes are the world's */
-    g_ckKept.clear(); g_cpUnsaved.clear();   /* F1617: the kept steps and the unsaved pieces name the world that is going */
+    g_ckKept.clear(); g_ckLooseMade.clear(); g_cpUnsaved.clear();   /* F1617: the kept steps and the unsaved pieces name the world that is going */
     if (g_cnLockReady != 0) { CnLocked n; g_cnNote.clear(); g_cnLayerWaiting.clear(); g_cnLayerAtLoad.clear(); g_cnReadSince.clear(); g_cnReadGen.clear(); }
     CpLocked l; g_cpDestroyedQ.clear(); g_cpDestroyedOver = 0;
 }
@@ -2496,7 +2685,7 @@ void CampTick()
                     if ((wl > 5 && w->compare(wl - 5, 5, "|nest") == 0) || (wl > 7 && w->compare(wl - 7, 7, "|unread") == 0)) ++endedNest; else ++ended;
                     g_clWaitTownSaid.erase(w++);
                 }
-                if (endedNest != 0) CpKeepSay("pieces apply " + cid + ": " + CpN((long long)endedNest) + " entries waiting for their nest building (or its read) - tried again for this read (the area was read again; F1753)");
+                if (endedNest != 0) CpKeepSay("pieces apply " + cid + ": " + CpN((long long)endedNest) + " entries waiting for their nest building (or its read) - tried again for this read (the area was read again)");
                 if (ended != 0) { g_cfWaitEnded += ended; CpKeepSay("pieces apply " + cid + ": " + CpN((long long)ended) + " entries waiting for their town - the wait ENDS, the area was read again (its apply runs again for this read; waitEnded=" + CpN(g_cfWaitEnded) + ")"); }
             }
         }
@@ -2533,8 +2722,9 @@ void CampTick()
                 const int holds = CpHoldsNow(zx, zy, &mapSeq);   /* F1630 item 1: with the arrival number of its map */
                 { CnLocked l; const std::map<std::string, int>::const_iterator la = g_cnLayerAtLoad.find(zs[i]); if (la != g_cnLayerAtLoad.end()) { have = 1; layerLoad = la->second; } asked = CnAskedThisLoad(zs[i], zx, zy); after = CnMapAfterLoad(zs[i], zx, zy, mapSeq, 0); }
                 if (!have || camplaid::CampLayerAtStep(layerLoad, holds, asked, after) != camplaid::kLayerYou) continue;
+                if (CkDue(zs[i]) == 0) continue;
                 ++g_cfTickRun;
-                CkRunArea(zs[i], "the live area map naming this game the holder (F1627 items 2 / 5)", 0);
+                CkRunArea(zs[i], "the live area map naming this game the holder (items 2 / 5)", 0);
             }
         }
     }
@@ -2701,12 +2891,14 @@ std::string CampReportToken()
              + "," + CpN(g_cfNoAnswerOwed) + "," + CpN(g_cfWaitTown) + "," + CpN(g_cfOutOfBound) + "," + CpN(g_cfInside) + "," + CpN(g_cfNestMissing) + "," + CpN(g_cfUnreadZeroed) + "," + CpN((long long)g_cfOffMainZeroed) + "," + CpN(g_cfHeld)
            + " campRecheck[kept,run,dropKey,dropGone,dropRead,heldIn,unbuilt,unbuiltPieces,dup,waitEnded,keptNow]=" + CpN(g_ckKeptN) + "," + CpN(g_ckRun) + "," + CpN(g_ckDropKey) + "," + CpN(g_ckDropGone) + "," + CpN(g_ckDropRead)
              + "," + CpN(g_ckHeldIn) + "," + CpN(g_cfUnbuilt) + "," + CpN(g_cfUnbuiltPieces) + "," + CpN(g_cfDup) + "," + CpN(g_cfWaitEnded) + "," + CpN((long long)g_ckKept.size())
-           + " campF1622[dropUnload,unsavedUnload,unsavedStale,readNowLayer,writePiped]=" + CpN(g_ckDropUnload) + "," + CpN(g_cfUnsavedUnload) + "," + CpN(g_cfUnsavedStale) + "," + CpN(g_cfReadNowLayer) + "," + CpN(g_cfWritePiped)
-           + " campF1627[selfLay,holdKept,tickRun,notHolderKept,outDropped,unloadsTaken,unloadUnnamed]=" + CpN(g_cfStepSelfLay) + "," + CpN(g_cfStepHoldKept) + "," + CpN(g_cfTickRun) + "," + CpN(g_cfNotHolderKept)
+           + " campUnload[dropUnload,unsavedUnload,unsavedStale,readNowLayer,writePiped]=" + CpN(g_ckDropUnload) + "," + CpN(g_cfUnsavedUnload) + "," + CpN(g_cfUnsavedStale) + "," + CpN(g_cfReadNowLayer) + "," + CpN(g_cfWritePiped)
+           + " campSelfLay[selfLay,holdKept,tickRun,notHolderKept,outDropped,unloadsTaken,unloadUnnamed]=" + CpN(g_cfStepSelfLay) + "," + CpN(g_cfStepHoldKept) + "," + CpN(g_cfTickRun) + "," + CpN(g_cfNotHolderKept)
              + "," + CpN(g_cfOutDropped) + "," + CpN(g_cuApplied) + "," + CpN((long long)g_cuUnnamed)
-           + " campF1630[mapBeforeRead]=" + CpN(g_cfMapBeforeRead)
-           + " campF1634[loadStarts,markStart,markUnload,heldNoRead]=" + CpN(g_cfLoadStarts) + "," + CpN(g_cfMarkStart) + "," + CpN(g_cfMarkUnload) + "," + CpN(g_cfHeldNoRead)
-           + " campF1638[markNever]=" + CpN(g_cfMarkNever) + " " + RlCounts()
+           + " campMapRead[mapBeforeRead]=" + CpN(g_cfMapBeforeRead)
+           + " campLoose[held,unread,offMain,noted]=" + CpN(g_cfLooseHeld) + "," + CpN(g_cfLooseUnread) + "," + CpN((long long)g_cfOffMainZeroed) + "," + CpN(g_cfLooseNoted)
+           + " campLooseOnly[kept,run,ended]=" + CpN(g_ckLooseKept) + "," + CpN(g_ckLooseRun) + "," + CpN(g_ckLooseEnded)
+           + " campLoadMark[loadStarts,markStart,markUnload,heldNoRead]=" + CpN(g_cfLoadStarts) + "," + CpN(g_cfMarkStart) + "," + CpN(g_cfMarkUnload) + "," + CpN(g_cfHeldNoRead)
+           + " campMarkNever[markNever]=" + CpN(g_cfMarkNever) + " " + RlCounts()
            + " campAllTown[found,notOnCampList,twins,none,fault,overCap,linesCut]=" + CpN(g_caFound) + "," + CpN(g_caNotCamp) + "," + CpN(g_caTwins) + "," + CpN(g_caNone)
              + "," + CpN(g_caFault) + "," + CpN(g_caOverCap) + "," + CpN(g_caLinesCut)
            + " campSquare[applied,noted,made,madeAway,already,failed,skipNote,waitOwn]=" + CpN(g_csApplied) + "," + CpN(g_csNoted) + "," + CpN(g_csMade) + "," + CpN(g_csMadeAway) + "," + CpN(g_csDup)

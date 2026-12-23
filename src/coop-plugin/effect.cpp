@@ -333,7 +333,7 @@ void EatOnRequest(const cooffect::EffectMsg& m, unsigned int fromKey, bool viaRe
                      + " (mine) eater uid=" + EffN(m.actorUid) + " (copy of the sender's) rate=" + EffF3(m.rate)
                      + ((m.flags & cooffect::kEatFlagTargetDead) != 0 ? " corpse on the eater's game" : " alive on the eater's game")
                      + " dist=" + EffF3(std::sqrt(dsq)) + " units via " + (viaRelay ? "the notebook (LIVE SLOT)" : "the session link")
-                     + " - applied through the engine's own gettingEaten at the K2 safe point");
+                     + " - applied through the engine's own gettingEaten at the safe point");
     }
     OwnPair& o = g_own[(size_t)i];
     o.key = fromKey; o.viaRelay = viaRelay; o.reqId = m.reqId; o.rate = m.rate; o.lastReq = now; ++o.reqs;
@@ -1481,7 +1481,7 @@ void InstallEffectHook()
     const HookStatus st = AddHook((void*)(uintptr_t)fn, (void*)&detour_eat, (void**)&orig_eat);
     if (st == SUCCESS) { g_eatEntry = (EatFn)(uintptr_t)fn; g_eqInstalled = true; }
     DebugLog(std::string("[EFFECT] Character::gettingEaten AddHook ") + (st == SUCCESS ? "SUCCESS" : "FAILED")
-             + " - T-327: a copy eaten by our eater is a MSG_EFFECT request to its owner (protocol 111)");
+             + " - a copy eaten by our eater is a MSG_EFFECT request to its owner (protocol 111)");
 }
 
 void EffectTick()
@@ -1844,7 +1844,7 @@ std::string EatBiteLever(const std::string& eaterArg, unsigned int victimUid, fl
     ++g_ebRuns;
     const std::string line = "eater uid=" + EffN(eater) + " (" + how + ", " + (net::IsUidMine(eater) ? "mine" : "a copy") + ") victim uid="
         + EffN(victimUid) + " (" + (net::IsUidMine(victimUid) ? "mine" : "a copy") + ") seconds=" + EffF3(seconds)
-        + " rate=1.000 - victim->gettingEaten(1.0, eater) THROUGH the hooked entry once a frame at the K2 safe point";
+        + " rate=1.000 - victim->gettingEaten(1.0, eater) THROUGH the hooked entry once a frame at the safe point";
     DebugLog("[EFFECT] eatbite ARMED (TEST) " + line);
     return "ok eatbite " + line;
 }

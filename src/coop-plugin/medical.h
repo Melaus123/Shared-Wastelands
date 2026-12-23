@@ -22,6 +22,8 @@ bool CopyOwnerSaysKo(unsigned int uid);   // crash1b: the owner's last STATE sai
 void ApplyOwnerHunger(unsigned int uid, int has, float hunger, float fed);
 // par5 TEST-ONLY lever (`hungerset <uid> <value>`): set a character THIS game drives to that hunger and push its STATE.
 std::string HungerSetOwned(unsigned int uid, float value);
+// T-1569 (T3330) TEST-ONLY lever, read only: `hungershow <uid | name:..>` - one [MED] hungershow line per member of that character's squad. MAIN THREAD.
+std::string HungerShowLever(const std::string& arg);
 void CopyNoteOwnerKo(unsigned int uid, bool ko);   // crash1c (R3a): write the owner's word to that table. MAIN THREAD (T-540 fold 1 R4: it claims a slot and may end a knockout hold - a log line).
 // T-540 D1: the owner's latest STATE prone for this copy - a copy plays dead while its owner does ('safe to get up'). MAIN THREAD.
 void CopyNoteOwnerProne(unsigned int uid, int prone);
@@ -58,6 +60,7 @@ void MedicalDrainMissedDeaths();
 // par6 TEST-ONLY lever (`kill <uid>`): the engine's death steps on a loaded replicated character. Owned: dies, STATE pushed.
 // A copy: the copy gate must refuse it, and the lever puts the flag (= hasDied's byte) back (par6b).
 std::string KillLever(unsigned int uid);
+std::string KillOwnUidLever(unsigned int uid);   /* T-1557 TEST-ONLY: `kill uid:<n>` - that exact character at any distance, refused unless this game's own */
 // T-306 TEST-ONLY lever (`destroybody <uid>`): a DEAD character THIS game owns (not a copy of another game's) has its
 // body destroyed through GameWorld::destroy 0x798F50 with justUnloaded=false and reason "eaten" - the exact call
 // MedicalSystem 0x64F8E0 makes when an animal has eaten a body - so the mod's destroy hook sees what it sees then.
@@ -65,7 +68,7 @@ std::string KillLever(unsigned int uid);
 std::string DestroyBodyLever(unsigned int uid);
 // A copy's dead body never rots on its own. For each DEAD copy of another game's character in the copy-control list, the game's corpse rot start (Character+0xD0) is held so the body is never more than 11.75 of the game's 12
 // in-game hours into its rot (src/common/corpsedecay.h): the owner's DESPAWN (or the owner's departure) is what removes it. Every frame, skipped while EngineWritesBlocked().
-// [DECAY] pin lines (the first 20), decay[pinned,uids,unread] on the [P014] REPORT line. MAIN THREAD.
+// [DECAY] pin lines (the first 20), decay[pinned,uids,unread] on the [MEDICAL] REPORT line. MAIN THREAD.
 void CorpseDecayTick();
 // TEST-ONLY lever (`decaysoon <uid> <hours>`): a DEAD body on this game (own or a copy) has its rot start set so the
 // game rots it after `hours` in-game hours (0 <= hours < 12); logs the start before and after. A copy's start is held again
@@ -98,6 +101,7 @@ float KnockClockRenewOwned(unsigned int uid, float below, float to, float* befor
 // the K2 safe point.
 enum { kAdminMedic = 0, kAdminHeal = 1, kAdminRestore = 2 };
 int AdminHealOwned(unsigned int uid, int level, int* stillOut, int* grown, int* robot);
+std::string MedicalBodyReportText();   /* owner 2038: report.txt's body-part block (selected characters, else this game's own); MAIN THREAD */
 
 // PROBE P017 (H011 / F134) - DIAGNOSTIC ONLY, changes nothing.
 //
@@ -209,6 +213,14 @@ private:
 // untouched - it must not change a value, or the drift rate it exists to measure would be
 // the drift rate of our own interference. Installed once at startup.
 void InstallMedicalProbe();
+
+// T-1569 (F2423, design D3): the join clock jump's medical re-base (src/common/medrebase.h). MAIN THREAD, from store.cpp
+// ClockJoinJumpIfOwed: Arm just before the clock write (the clock's +0xA0 before, and the value the write is to set), Landed
+// just after it (the value read back), Off when the write failed or the world goes. The detour of the medical update then
+// sets each stale fed-check stamp to now, for every character in this game, copies included (counted apart).
+void MedJoinRebaseArm(double before, double after);
+void MedJoinRebaseLanded(double before, double after);
+void MedJoinRebaseOff();
 
 // M4 step 3 (F126): push the authority's full state for one owned character per call,
 // round-robin, from the main-thread pump. Periodic rather than on-change so that ANY

@@ -40,11 +40,13 @@ const char* const kKeptFile = "kept-pieces.txt";             /* in the reset wor
 const char* const kKeptHeader = "kept-pieces";               /* the file's first field; the second is kKeptFormat */
 const int kKeptFormat = 3;   /* S / F / C lines (the piece's own state), items' uniform and crafter, J lines at any depth, doors' hardness and
                                 broken; lists of format 1 (no J or D lines) and 2 (J lines one level deep, D lines of 7 fields) are read too */
-const int kMaxPackDepth = 4; /* pack levels kept under a box item (a box item is depth 0; an item at this depth keeps no list of its own:
+const int kMaxPackDepth = 16; /* pack levels kept under a box item (a box item is depth 0; an item at this depth keeps no list of its own:
                                 the items below it are kept beside it, FlattenItemsOf) */
-const int kMaxPackItems = 256;   /* items one pack carries in a KEPT row (keptwire.h kMaxInner) */
-const int kMaxBoxItems = 512;    /* box items one KEPT row carries (keptwire.h kMaxItems) */
-const int kMaxText = 128;    /* a kept name, layout name, uniform or crafter longer than this, or holding a control character, is left out */
+const int kMaxPackItems = 65535;   /* items one pack carries in a KEPT row (keptwire.h kMaxInner): a box record's pack (boxrec.h kBrBagMaxRows) */
+const int kMaxBoxItems = 65535;   /* box items one KEPT row carries (keptwire.h kMaxItems): every item a chest's own record can hold
+                                     (boxrec.h kBrMaxRows; keptbox.h asserts it), so neither copy of a chest is cut */
+const int kMaxText = 255;    /* a kept name, layout name, uniform or crafter longer than this, or holding a control character, is left out:
+                                the bound a box record's names have (boxrec.h kBrTextMax; keptbox.h asserts it) */
 const int kMaxInputs = 16;   /* input stocks kept per piece ('consumption amount-N', N below this) */
 /* the parts of a piece's own state its state record held (KeptPiece::has): only these are laid back */
 const int kHasName = 1, kHasLayout = 2, kHasPause = 4, kHasPower = 8, kHasProduction = 16, kHasFarm = 32, kHasOwnLock = 64;
@@ -489,6 +491,25 @@ inline void FitItemTree(KeptItem* it, std::vector<KeptItem>* moved, KeepStats* s
     }
     for (size_t k = 0; k < it->inner.size(); ++k) FitItemTree(&it->inner[k], moved, st);
 }
+/* a box's items fitted to the KEPT row (FitPiece's item part; keptbox.h fits the contents a chest's own record gave the same way) */
+inline void FitItems(std::vector<KeptItem>* items, KeepStats* st)
+{
+    FitDropBadTemplates(items, st);
+    size_t from = 0;
+    while (from < items->size())   /* the items moved out of a pack are fitted in turn at the box level */
+    {
+        std::vector<KeptItem> moved;
+        const size_t to = items->size();
+        for (size_t i = from; i < to; ++i) FitItemTree(&(*items)[i], &moved, st);
+        from = to;
+        for (size_t k = 0; k < moved.size(); ++k) items->push_back(moved[k]);
+    }
+    if (items->size() > (size_t)kMaxBoxItems)
+    {
+        st->itemsOverCap += (int)(items->size() - (size_t)kMaxBoxItems);
+        items->resize((size_t)kMaxBoxItems);
+    }
+}
 inline void FitPiece(KeptPiece* p, KeepStats* st)
 {
     for (size_t j = 0; j < p->doors.size(); ++j)
@@ -503,21 +524,7 @@ inline void FitPiece(KeptPiece* p, KeepStats* st)
     }
     if (!ZkFloatOk(p->progress)) { p->progress = 0.0f; ++st->fieldsFixed; }
     for (size_t j = 0; j < p->mats.size(); ++j) if (!ZkFloatOk(p->mats[j].count)) { p->mats[j].count = 0.0f; ++st->fieldsFixed; }
-    FitDropBadTemplates(&p->items, st);
-    size_t from = 0;
-    while (from < p->items.size())   /* the items moved out of a pack are fitted in turn at the box level */
-    {
-        std::vector<KeptItem> moved;
-        const size_t to = p->items.size();
-        for (size_t i = from; i < to; ++i) FitItemTree(&p->items[i], &moved, st);
-        from = to;
-        for (size_t k = 0; k < moved.size(); ++k) p->items.push_back(moved[k]);
-    }
-    if (p->items.size() > (size_t)kMaxBoxItems)
-    {
-        st->itemsOverCap += (int)(p->items.size() - (size_t)kMaxBoxItems);
-        p->items.resize((size_t)kMaxBoxItems);
-    }
+    FitItems(&p->items, st);
 }
 /* THE PIECE'S OWN STATE from its state record - the keys the saves write: 'name' (0x551890), 'interior layout name' / 'exterior layout
    name' / 'pause' (0x553D60), 'gets battery' / 'power on' / 'batterycharge' and the piece's own lock 'lock lvl' / 'hardness' / 'locked'

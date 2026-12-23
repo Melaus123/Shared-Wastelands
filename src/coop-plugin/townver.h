@@ -25,19 +25,29 @@ void TownVerTick();                                     // MAIN THREAD, every fr
 #ifdef SW_DEV_BUILD
 std::string TownVerRaidCheck(const std::string& factionSid);   // T-1498 class fix, TEST-ONLY `raidcheck <faction id>`, MAIN THREAD: each raid kind's finder / score / start answers and its special leaders' world and own values ([TOWNOV] raidcheck lines); read only
 #endif
-std::string TownVerReportToken();                       // townOv[...] for the [P032] REPORT line
+std::string TownVerReportToken();                       // townOv[...] for the [WORLDGEN] REPORT line
 // T-640 D1, MAIN THREAD (the towns2 walk): the engine's own version test, read-only, for each other version of a loaded town -
 // coopt2::kVaApplies (one would apply now) / kVaNone / kVaUnread (*why says why). *tested / *would: versions tested / that hold.
 int TownVerAskOthers(void* town, int* tested, int* would, const char** why);
 // THE "BUILT WITH" NOTE inside each area file (store.cpp TownNote*, townverwire.h kTvNoteId)
-int TownVerNoteTowns(int sx, int sy, std::vector<std::pair<std::string, std::string> >* out);   // MAIN THREAD: the towns the area's next write notes, each with the version its buildings in that area are built with; -1 = no area
+int TownVerNoteTowns(int sx, int sy, std::vector<std::pair<std::string, std::string> >* out, std::vector<int>* resets = 0);   // MAIN THREAD: the towns the area's next write notes, each with the version its buildings in that area are built with; -1 = no area
 void TownVerNoteWritten(const std::string& zoneId, int ok, int reused, const std::vector<std::pair<std::string, std::string> >& towns);   // MAIN THREAD: a note was added to an area write
 void TownVerNoteFailed(const std::string& zoneId, const char* why);                     // MAIN THREAD: an area write on the main thread got no note
 void TownVerNoteOffThread();                                                            // ANY THREAD: an area write off the main thread (no note)
 void TownVerNoteOffThreadRead(int sx, int sy);                                         // ANY THREAD: an area file read off the main thread - its notes are forgotten
-void TownVerNoteRead(int sx, int sy, const std::string& zoneId, int loaded, int source, int unreadable, const std::vector<std::pair<std::string, std::string> >& notes, const std::string& path);   // MAIN THREAD: an area file was read - its notes replace that area's
+void TownVerNoteRead(int sx, int sy, const std::string& zoneId, int loaded, int source, int unreadable, const std::vector<std::pair<std::string, std::string> >& notes, const std::string& path,
+                     const std::vector<int>* resets = 0);   // resets: per note, its reset count ("c<i>", cooptv::TvNoteResetsParse: kTvNoCount = none)   // MAIN THREAD: an area file was read - its notes replace that area's
 // T-1391 fold (F1754, the own-work check's town note), MAIN THREAD: placed town key's TOWN_VER record as this game knows it - *held / *heldVer
 // the world server's record held here; *waits / *waitVer this game's own write the world server has not been seen to hold yet
 void TownVerRecordOf(const std::string& key, int* held, std::string* heldVer, int* waits, std::string* waitVer);
+// T-1575 G4, MAIN THREAD: the placed town's reset count as this game knows it now (a change held here counts over the stored record,
+// cooptv::TvResetsFor). 0 = no record of the town here.
+int TownVerResetsNow(const std::string& key, unsigned int* n);
+// T-1575 G4, MAIN THREAD: the reset count the town's buildings in area (sx, sy) are built with in this game's live copy (the note book,
+// cooptv::TvBuiltResets, read by cooptv::TvBuiltResolve; may be -1 = built before any count known, the next visit rebuilds). 0 = not known.
+int TownVerBuiltResets(int sx, int sy, const std::string& townKey, int* builtWith);
+// T-1575 G4, MAIN THREAD: the placed town a building belongs to by its own town hand (Building +0x1D0; none = 0xB) - never the engine's
+// nearest-town fallback. 0 = no town.
+int TownVerTownOfBuilding(void* building, std::string* townKey);
 
 }

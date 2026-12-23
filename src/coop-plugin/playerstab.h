@@ -52,6 +52,13 @@ void PlayersTabOwedWhileAway(int box, const std::string& teamName);
 void ReportPlayersTab();
 // The PLAYERS tab's item in the management window's tab control (a MyGUI::TabItem*), 0 while it is not in.
 void* PlayersTabItemPtr();
+// The PLAYERS tab's table (a MyGUI::MultiListBox*), 0 while it is not made or after MyGUI destroyed it. MAIN THREAD (fontguard.cpp:
+// its column headers are set to their font again after each font rebuild).
+void* PlayersTabListPtr();
+// PROBE-START: P381 - log only, MAIN THREAD: the [PROBE] FONTSTALE lines for a tab page (a MyGUI::TabItem*) just opened - its texts
+// whose drawn texture is not their font's current one (playerstab.cpp P381Probe). `tab` names the page in the lines.
+void PlayersTabFontStaleProbe(void* tabItem, const char* tab, long long open);
+// PROBE-END: P381
 // p47d - the TEST-ONLY UI driver's `uipick players slot <n>` (ui.cpp UiDrivePick): the table's row showing player slot `slot` as the
 // table was last filled, or -1 (no table, or no row for that slot). MAIN THREAD.
 int PlayersTabRowOfSlot(int slot);
@@ -67,5 +74,9 @@ void MgmtTabsFitTick(void* tabControl);
 long long PlayersTabOpened();
 long long PlayersTabStanceSet();
 long long PlayersTabHostileConfirmed();
+// T-1580 piece 2 (relations.cpp's player block, MAIN THREAD): 1 = this game's PlayerInterface names its player faction back and,
+// for a faction (a ::Faction*; 0 = only that asked), the engine's own encounterFaction (makeKnown) put it in the known set;
+// 0 = no address or no such interface; -1 = a fault.
+int PlayersTabMakeKnown(void* faction);
 
 }

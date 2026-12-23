@@ -12,7 +12,12 @@
  *   GsStoredWait     - wait for the stored record the world server named, or give the area up after a bounded wait (fold 1, L1)
  *   GsKnownAfterRefuse, GsStaleHolderTake, GsHolderStep, GsChangedAfter - T-1100 (a hand-over's changes on the previous holder)
  *   GsApplyPlan      - per record row: keep / take over / build; per local item no row lists: remove (only after a whole walk of a
- *                      record that lists every item; never a guarded item)
+ *                      record that lists every item, or a map item a gone row names; never a guarded item)
+ *   GsGoneCarry, GsGoneFold - T-1587 (protocol 218): the gone lists' union (game and world server) and the world server's fold of a
+ *                      reported gone row (GROUND_GONE); GsGoneUnfold its END
+ *   GsRowSeesAgain   - the only row that ends a gone row: a MADE row of its name (a map row is an area file's copy)
+ *   GsGoneTake       - the world server's take of a holder's write: its held gone rows kept, their map rows taken out
+ *   GsGoneOnlyChange - the record the take sent back to its writer is an entry merge, not a lost write
  *
  * Pure: no engine memory, no Windows, no globals. C++03 (VS2010 v100).
  */
@@ -85,6 +90,14 @@ inline int GsStoredWait(int knownHave, unsigned int knownGen, int haveMine, unsi
     if (knownHave == 0 || knownGen <= (haveMine != 0 ? mineGen : 0u)) return kGsWaitNo;
     if (srvHave != 0 && srvGen >= knownGen) return kGsWaitNo;
     return waitedMs >= kGsStoredWaitMs ? kGsWaitGiveUp : kGsWaitYes;
+}
+/* 1 = the area's stored record is not on this game's ground yet: one is kept here and not applied, or the world server named a newer one
+   than this ground is (still awaited, or given up). An item named and sent before that record is applied never pairs with its row, so the
+   row would be built as a second item, and a gone row would leave it as just added */
+inline int GsStoredPending(int knownHave, unsigned int knownGen, int srvHave, unsigned int srvGen, int haveMine, unsigned int mineGen)
+{
+    if (GsApplyNeeded(srvHave, srvGen, haveMine, mineGen) != 0) return 1;
+    return (knownHave != 0 && knownGen > (haveMine != 0 ? mineGen : 0u)) ? 1 : 0;
 }
 /* T-1100: a write raises the known generation to the written one before the world server answers. When the answer refuses this game's
    LATEST write, the world server never held that generation: the known generation goes back to what it was just before the write
@@ -182,7 +195,8 @@ const int kGsGuardRecent = 4;   /* fold 1 (M6): added to (fold 2: or changed on)
                                    ~10 s (T-1100 fold 1: GsRecentGuard - either rule; a record from around a holder change can be older than it):
                                    never removed, its quantity never set (it may still be kept or taken over) */
 const int kGsGuardSpot = 8;     /* T-1129: an item a shop spot holds here - the area file is its source: never removed, its quantity never
-                                   set (it may still be kept or taken over, so a record row of it builds nothing beside it) */
+                                   set (it may still be kept or taken over, so a record row of it builds nothing beside it). T-1587: the one
+                                   exception - a gone entry names it (GsSpotGoneYield): it was taken after the area file was saved */
 struct GsLocal
 {
     std::string name;   /* the name the item carries here, "" = none */
@@ -190,7 +204,12 @@ struct GsLocal
     int qty, q100, guard;
     int made;           /* T-1429 s16 (F1796 design b): 1 = made during play (groundrec.h GrMadeRule), 0 = a MAP item - removed only by a
                            gone row. Default 1 = the rule before s16 (an unlisted item is removed); the game sets it from the item's read */
-    GsLocal() : qty(1), q100(0), guard(0), made(1) {}
+    long long fileStamp;   /* T-1587: a spot item - the stamp of the area file loaded here (unix s, its writer's clock), 0 = not known */
+    int fileWriter;        /* T-1587: that file's writer slot, -1 = not known */
+    int keptLoaded;        /* T-1587 review fold 2: this game kept the area loaded since before the applied record arrived (GsLoadedBefore) */
+    unsigned long long recId;   /* T-1561: an item carrying no name: the id this game knows for it (read back from its own saved record, or
+                                   kept apart by a record write - items.cpp g_grRecId), 0 = none */
+    GsLocal() : qty(1), q100(0), guard(0), made(1), fileStamp(0), fileWriter(-1), keptLoaded(0), recId(0) {}
 };
 struct GsRow
 {
@@ -198,14 +217,33 @@ struct GsRow
     std::string key;    /* the key the row's item has at the row's position (the caller composes it), "" = none */
     int qty, q100;
     int gone;           /* fold 1 (M6): the row's name left this ground recently (the removed-name memory): never built */
-    int made;           /* the row's item was made during play (groundrec.h kGrMade): not built back when it is missing here */
-    GsRow() : qty(1), q100(0), gone(0), made(0) {}
+    int made;           /* the row's item was made during play (groundrec.h kGrMade): built back when it is missing here, unless a gone entry names it (T-1587) */
+    int closed;         /* T-1587 fold 3: this game's own area close dropped this record's made rows unwritten (GsClosedDropsGone) - a made row is not built */
+    int taken;          /* units of the row's item this game's own pickup took off the ground (GsTakenRows: a TAKE still out, or one this game's
+                           holding just ended) - 0 = none. The row stands for qty - taken here: not built when nothing is left */
+    GsRow() : qty(1), q100(0), gone(0), made(0), closed(0), taken(0) {}
 };
 const int kGsKeep = 1, kGsTakeOver = 2, kGsBuild = 3, kGsSkipGone = 4;   /* kGsSkipGone: no item here, and its name left recently - not built */
-const int kGsSkipMade = 5;   /* no item here, and the row's item was made during play - the game's own area close dropped it: not built */
+const int kGsSkipMade = 5;   /* T-1587: no item here, the row's item was made during play and a gone entry names it - it left this ground: not built */
+const int kGsSkipTaken = 6;  /* no item here, and this game's own pickup took the whole row (GsRow.taken) - it is in that picker's inventory: not built */
+/* the units a row stands for on this game's ground: its quantity less what this game's own pickup took (never below 0) */
+inline int GsRowWant(const GsRow& row) { return (row.taken > 0) ? (row.taken >= row.qty ? 0 : row.qty - row.taken) : row.qty; }
+/* T-1533 D1 fix (T3320): WHERE THE CARRY-OVER PUTS A ROW'S CARRIED ID on this game's live item (items.cpp, the record apply's
+   carry-over). act / local: the plan's for the row; liveName: the name the live item carries here ("" = none). An item taken over
+   binds the row's name (the apply binds it there anyway); an item kept that carries a name binds it (a name K takes K^id - NameBind's
+   carry-over - or the id name it already has); an item kept that carries NO name (world loot never announced) keeps the id apart from
+   the name table (RecIdPut, as the keep path and the record write do) - naming is not publishing. A row with no live item: none. */
+const int kGsCarryNone = 0, kGsCarryBind = 1, kGsCarryRecId = 2;
+inline int GsCarryHow(int act, int local, const std::string& liveName)
+{
+    if (local < 0) return kGsCarryNone;
+    if (act == kGsTakeOver) return kGsCarryBind;
+    if (act != kGsKeep) return kGsCarryNone;
+    return liveName.empty() ? kGsCarryRecId : kGsCarryBind;
+}
 struct GsPlan
 {
-    std::vector<int> act;            /* per row: kGsKeep / kGsTakeOver / kGsBuild / kGsSkipGone / kGsSkipMade */
+    std::vector<int> act;            /* per row: kGsKeep / kGsTakeOver / kGsBuild / kGsSkipGone / kGsSkipMade / kGsSkipTaken */
     std::vector<int> local;          /* per row: the local item it keeps or takes over, -1 = built or skipped */
     std::vector<int> fixQty;         /* fold 1 (M5): per row, 1 = the kept / taken-over item's quantity is not the row's - set it to the row's */
     std::vector<size_t> remove;      /* local items no row lists, to remove */
@@ -213,15 +251,52 @@ struct GsPlan
     std::vector<size_t> keptMap;     /* T-1429 s16: unlisted MAP items kept - no gone row names them */
     int kept, taken, built, removeHeld, guarded, skippedGone, skippedMade, qtyFixes, qtyGuarded;   /* removeHeld: unlisted items left alone because the walk or the record was not whole; qtyGuarded: quantity fixes left out on a guarded item */
     int mapKept, goneRemoved;        /* T-1429 s16: keptMap.size(); map items removed by a gone row */
-    GsPlan() : kept(0), taken(0), built(0), removeHeld(0), guarded(0), skippedGone(0), skippedMade(0), qtyFixes(0), qtyGuarded(0), mapKept(0), goneRemoved(0) {}
+    std::vector<int> removeSpot;     /* T-1587: per remove entry, 1 = a spot item removed by its gone entry (GsSpotGoneYield) */
+    int spotGoneRemoved;             /* T-1587: removeSpot entries that are 1 */
+    int spotKeptNewer, spotKeptClock, spotKeptUsed;   /* T-1587: spot items a gone entry names but kept - the file is newer; not one clock; the entry removed another */
+    int liveMadeKept;                /* T-1587 review fold 2: unlisted made items kept - this game kept the area loaded the whole time (GsUnlistedMadeKept) */
+    int skippedTaken, takenPart;     /* rows this game's own pickup took whole (kGsSkipTaken); rows it took part of - built or kept at qty - taken */
+    int byRecId, byKey, byKeyIdRow;  /* T-1561: rows matched to an unnamed item by the id it knows (GsPick mode 0); rows matched by the key
+                                        (modes 1 and 2 - the position fallback); of those, rows that carry an id */
+    GsPlan() : kept(0), taken(0), built(0), removeHeld(0), guarded(0), skippedGone(0), skippedMade(0), qtyFixes(0), qtyGuarded(0), mapKept(0), goneRemoved(0), spotGoneRemoved(0),
+               spotKeptNewer(0), spotKeptClock(0), spotKeptUsed(0), liveMadeKept(0), skippedTaken(0), takenPart(0), byRecId(0), byKey(0), byKeyIdRow(0) {}
 };
+/* T-1533 D1: one item's name on both sides - the same id, or (a name from before ids on one side) the same key part */
+inline int GsSameName(const std::string& a, const std::string& b) { return coopground::GroundNameSame(a.c_str(), b.c_str()); }
+/* T-1533 D1 re-check 2026-12-05 (LOW 5): THE GONE LIST'S MATCH. The key bindings this game knows (a name with no id, K, that took
+   the id x here: groundname.h NameKeyBindNote) - key[i] was bound to id[i]. GsSameNameB: two names with ids - the same id; two with
+   none - the same key; one with none (K) and one with an id (K^x) - only when K was bound to x here (two items in one tenth, one with
+   an id and one without, are never one item by their key text alone). */
+struct GsBinds { std::vector<std::string> key; std::vector<unsigned long long> id; };
+inline int GsKeyBoundTo(const GsBinds* b, const std::string& plain, unsigned long long id)
+{
+    if (b == 0 || id == 0) return 0;
+    const int n = coopground::GroundNameBaseLen(plain.c_str());
+    for (size_t i = 0; i < b->key.size() && i < b->id.size(); ++i)
+        if (b->id[i] == id && b->key[i].size() == (size_t)n && plain.compare(0, (size_t)n, b->key[i]) == 0) return 1;
+    return 0;
+}
+inline int GsSameNameB(const std::string& a, const std::string& b, const GsBinds* binds)
+{
+    const unsigned long long ia = coopground::GroundNameIdOf(a.c_str()), ib = coopground::GroundNameIdOf(b.c_str());
+    if (ia != 0 && ib != 0) return ia == ib ? 1 : 0;
+    if (GsSameName(a, b) == 0) return 0;   /* the key parts differ */
+    if (ia == 0 && ib == 0) return 1;
+    return ia == 0 ? GsKeyBoundTo(binds, a, ib) : GsKeyBoundTo(binds, b, ia);
+}
+/* a name (with or without its id tail) is this unnamed item's key: its key part is the key */
+inline int GsNameIsKey(const std::string& name, const std::string& key)
+{
+    const int b = coopground::GroundNameBaseLen(name.c_str());
+    return (!key.empty() && (size_t)b == key.size() && name.compare(0, (size_t)b, key) == 0) ? 1 : 0;
+}
 /* T-1429 s16 (F1796 design b): the gone row naming local item l - its name, else its current key - or -1 */
-inline int GsGoneFind(const std::vector<coopgrec::GroundGone>& gone, const GsLocal& l)
+inline int GsGoneFind(const std::vector<coopgrec::GroundGone>& gone, const GsLocal& l, const GsBinds* binds = 0)
 {
     for (size_t i = 0; i < gone.size(); ++i)
     {
-        if (!l.name.empty() && gone[i].name == l.name) return (int)i;
-        if (!l.key.empty() && gone[i].name == l.key) return (int)i;
+        if (!l.name.empty() && GsSameNameB(gone[i].name, l.name, binds) != 0) return (int)i;   /* re-check 2026-12-05 (LOW 5) */
+        if (!l.key.empty() && GsNameIsKey(gone[i].name, l.key) != 0) return (int)i;
     }
     return -1;
 }
@@ -230,38 +305,335 @@ inline int GsGoneFind(const std::vector<coopgrec::GroundGone>& gone, const GsLoc
 /* T-1429 s16 fold (review of ab86b2b6b): THE GONE LIST'S RULES. GsGoneNoteAdd: a name that left the ground is noted unless the record
    apply itself removed it (applying 1), the item was made during play (madeHint 1: its mark as it lay, read before the pickup; or
    srvRowMade 1: the kept record's row of that name says made) - an unlisted made item is removed anyway, so its note would only fill
-   the cap - or it is noted already (the first note stands); at kGrMaxGone the OLDEST note is dropped (*capDropped += 1).
-   GsGoneEnd: an ADD of the name here ends its note. GsGoneEndListed: a note whose name is written as a row again ends (counted). */
-const int kGsNoteAdded = 1, kGsNoteSkipApply = 2, kGsNoteSkipMade = 3, kGsNoteDup = 4, kGsNoteBadName = 5;
+   the cap - or it is noted already (the first note stands). T-1587 (protocol 218): a note never ages out and no note is dropped to
+   make room - at kGrMaxGone (the hard bound, groundrec.h) the NEW note is refused (kGsNoteFull, *refused += 1; the caller logs it).
+   flags: groundrec.h kGrGoneSpot for a spot item.
+   GsGoneEnd: an ADD of the name here ends its note. GsGoneEndListed: a note whose name is written as a MADE row again ends (counted;
+   T-1587 review fold 2: a map row of that name ends nothing - GsRowSeesAgain). Those two - the item seen on the ground again - and a
+   spot row's upload echo (GsSpotGoneEnds) are the only ends of a note. */
+const int kGsNoteAdded = 1, kGsNoteSkipApply = 2, kGsNoteSkipMade = 3, kGsNoteDup = 4, kGsNoteBadName = 5, kGsNoteFull = 6;
+/* T-1636 (F2637): WHICH REMOVAL WRITES A GONE ROW. The road an item left this game's ground by:
+   - kGsRoadPick: this game's own pick-up or destroy (a real pickup) - a row;
+   - kGsRoadServedTake: a TAKE this game served as the area's holder - a row;
+   - kGsRoadStaleHolder: this game, the holder now, taking the previous holder's pick-up (GsStaleHolderTake) - a row;
+   - kGsRoadHolderApply: a removal APPLIED FROM THE HOLDER'S MESSAGE (its GROUND GONE, its answer to this game's ground compare) on a
+     game that does not hold the area - NO row: the holder writes its own row when the removal is its own (its pick, a TAKE it
+     served), and a compare answer is a correction of this game's ground, never an item leaving the world (T3754: 27 such rows
+     named the holder's own eggs, and its gone-only pass deleted them);
+   - kGsRoadRecordApply: a record apply's own removals - NO row (the record already decided them).
+   Only kGsRoadHolderApply is ever set (items.cpp, around the holder-GONE apply's notes); a record apply is kept out by
+   g_grcApplyingRemovals in GrcGoneRowNote, not by a road value. 1 = the road writes a gone row, 0 = it does not; an unknown road writes one (as before). */
+const int kGsRoadPick = 0, kGsRoadServedTake = 1, kGsRoadStaleHolder = 2, kGsRoadHolderApply = 3, kGsRoadRecordApply = 4;
+inline int GsRoadWritesGone(int road) { return (road == kGsRoadHolderApply || road == kGsRoadRecordApply) ? 0 : 1; }
 inline int GsGoneNoteAdd(std::vector<coopgrec::GroundGone>* list, const std::string& name, unsigned int slot, unsigned int stamp, int applying,
-                         int madeHint, int srvRowMade, unsigned int* capDropped)
+                         int madeHint, int srvRowMade, unsigned int* refused, const GsBinds* binds = 0, unsigned int flags = 0)
 {
     if (applying != 0) return kGsNoteSkipApply;
     if (!coopgrec::GrNameOk(name)) return kGsNoteBadName;
     if (madeHint == 1 || srvRowMade != 0) return kGsNoteSkipMade;
-    for (size_t i = 0; i < list->size(); ++i) if ((*list)[i].name == name) return kGsNoteDup;
-    if (list->size() >= (size_t)coopgrec::kGrMaxGone) { list->erase(list->begin()); if (capDropped) ++*capDropped; }
-    coopgrec::GroundGone g; g.name = name; g.slot = slot; g.stamp = stamp;
+    for (size_t i = 0; i < list->size(); ++i) if (GsSameNameB((*list)[i].name, name, binds) != 0) return kGsNoteDup;   /* review 2026-12-04 (item 5): key part + id, as GsGoneFind */
+    if (list->size() >= (size_t)coopgrec::kGrMaxGone) { if (refused) ++*refused; return kGsNoteFull; }   /* T-1587: the hard bound refuses the new note; no older note is dropped */
+    coopgrec::GroundGone g; g.name = name; g.slot = slot; g.stamp = stamp; g.flags = flags & coopgrec::kGrGoneSpot;
     list->push_back(g);
     return kGsNoteAdded;
 }
-inline int GsGoneEnd(std::vector<coopgrec::GroundGone>* list, const std::string& name)
+/* T-1587 (protocol 218): THE GONE LISTS' UNION. GsGoneCarry adds to *dst every row of src that *dst does not hold already and that no
+   row of `rows` (0 = none) lists - a listed name lies on the ground again, so its row has ended. loose 0: names compared as the game
+   compares them (GsSameNameB with the key bindings it knows); loose 1 (the world server, which knows no binding): an id, or a key part
+   when one side carries no id (GsSameName) - the looser compare, so the world server never re-adds a row the game ended. skipSpot 1:
+   rows flagged kGrGoneSpot are not carried (they keep the spot rule). Past kGrMaxGone a row is refused (*refused += 1), never one
+   already held dropped. Returns the rows added. Used where a list meets another: an apply (the kept record's rows and this game's),
+   a write (the kept record's rows the game's own list lacks), this game's own echoed write (the kept record's rows it lacked), and
+   the world server's take of a write (its stored rows the write lacks). */
+inline int GsGoneHeld(const std::vector<coopgrec::GroundGone>& list, const std::string& name, const GsBinds* binds, int loose)
 {
-    for (size_t i = 0; i < list->size(); ++i) if ((*list)[i].name == name) { list->erase(list->begin() + (long)i); return 1; }
+    for (size_t i = 0; i < list.size(); ++i) if ((loose != 0 ? GsSameName(list[i].name, name) : GsSameNameB(list[i].name, name, binds)) != 0) return 1;
     return 0;
 }
-inline unsigned int GsGoneEndListed(std::vector<coopgrec::GroundGone>* list, const std::vector<coopgrec::GroundRow>& rows)
+/* SEEN AGAIN (review fold 2): a row ends a gone row only when it is a MADE row of that name - the engine marks any item picked up into
+   an inventory made during play and keeps the mark after a drop (F2567, Confirmed in the 1.0.68 instructions), so a picked-up item
+   that is back on the ground is always a made row. A MAP row of that name is the area file's own copy (an older file loaded, a holder
+   that has not yet taken another game's GONE): it never ends the gone row. The other end is the noting game's own ADD (GROUND_GONE
+   with kGrGoneEnd: a drop-back, an undone pick, a partial pick's rest). */
+inline int GsRowSeesAgain(const coopgrec::GroundRow& r, const std::string& name, const GsBinds* binds, int loose)
+{
+    if (r.made == 0) return 0;
+    return (loose != 0 ? GsSameName(r.name, name) : GsSameNameB(r.name, name, binds)) != 0 ? 1 : 0;
+}
+inline int GsGoneListedBy(const std::vector<coopgrec::GroundRow>* rows, const std::string& name, const GsBinds* binds, int loose)
+{
+    if (rows == 0) return 0;
+    for (size_t r = 0; r < rows->size(); ++r) if (GsRowSeesAgain((*rows)[r], name, binds, loose) != 0) return 1;
+    return 0;
+}
+inline int GsGoneCarry(std::vector<coopgrec::GroundGone>* dst, const std::vector<coopgrec::GroundGone>& src, const std::vector<coopgrec::GroundRow>* rows,
+                       const GsBinds* binds, int loose, int skipSpot, unsigned int* refused)
+{
+    int added = 0;
+    for (size_t i = 0; i < src.size(); ++i)
+    {
+        const coopgrec::GroundGone& g = src[i];
+        if (skipSpot != 0 && (g.flags & coopgrec::kGrGoneSpot) != 0) continue;
+        if (GsGoneHeld(*dst, g.name, binds, loose) != 0 || GsGoneListedBy(rows, g.name, binds, loose) != 0) continue;
+        if (dst->size() >= (size_t)coopgrec::kGrMaxGone) { if (refused) ++*refused; continue; }
+        dst->push_back(g);
+        ++added;
+    }
+    return added;
+}
+/* T-1587 (protocol 218): THE WORLD SERVER FOLDS A REPORTED GONE ROW (GROUND_GONE) INTO A STORED RECORD. A game that picked up an item
+   reports its gone row at once, so a holder cut off before its next write cannot lose it. The fold: every row of the record carrying
+   that exact name (GsSameNameB with no binding: the same id, or the same key when neither carries one) leaves the rows (the record
+   was written before the pick), and the gone row joins the list unless it holds that name already. kGsFoldAdded: the record changed
+   (*rowsOut counts the rows taken out); kGsFoldHave: nothing to change (the name is held and no row lists it); kGsFoldFull: the list is
+   at kGrMaxGone - refused (the caller logs it), the record unchanged. */
+const int kGsFoldAdded = 1, kGsFoldHave = 2, kGsFoldFull = 3, kGsFoldMadeRow = 4;
+/* review fold 7: an END (GROUND_GONE kGrGoneEnd) takes the gone row of that exact name out of a list. 1 = one was taken out. */
+inline int GsGoneUnfold(std::vector<coopgrec::GroundGone>* gone, const std::string& name)
+{
+    for (size_t i = 0; i < gone->size(); ++i) if (GsSameNameB((*gone)[i].name, name, 0) != 0) { gone->erase(gone->begin() + (long)i); return 1; }
+    return 0;
+}
+/* ---- T-1587 review fold C: THE WORLD SERVER'S ENDS, in its own order ----
+   An END (GROUND_GONE kGrGoneEnd) leaves a mark of its exact name (the item's id with it) stamped with the world server's own
+   arrival count. Every gone row of that name that reaches the world server after it - a pick report, a row a holder's write carries
+   - is late (the pick it reports came before the END: a game that applied the picker's GONE after the picker put the item back) and
+   is refused, until a write lists the item as a row (it lies on the holder's ground again: a pick after that is a new pick and is
+   taken). One mark per name; at kGrMaxGone the oldest goes (the caller counts and logs it). No PC clock is read. */
+struct GsTomb { std::string name; unsigned long long seq; GsTomb() : seq(0) {} };
+inline int GsTombHas(const std::vector<GsTomb>& t, const std::string& name)
+{
+    for (size_t i = 0; i < t.size(); ++i) if (GsSameNameB(t[i].name, name, 0) != 0) return 1;
+    return 0;
+}
+/* 1 = the oldest mark went to make room */
+inline int GsTombAdd(std::vector<GsTomb>* t, const std::string& name, unsigned long long seq)
+{
+    for (size_t i = 0; i < t->size(); ++i) if (GsSameNameB((*t)[i].name, name, 0) != 0) { if (seq > (*t)[i].seq) (*t)[i].seq = seq; return 0; }
+    int dropped = 0;
+    if (t->size() >= (size_t)coopgrec::kGrMaxGone)
+    {
+        size_t o = 0;
+        for (size_t i = 1; i < t->size(); ++i) if ((*t)[i].seq < (*t)[o].seq) o = i;
+        t->erase(t->begin() + (long)o);
+        dropped = 1;
+    }
+    GsTomb m; m.name = name; m.seq = seq;
+    t->push_back(m);
+    return dropped;
+}
+/* the marks a write's rows name (any row, made or the map's) are lifted. Out: how many. */
+inline unsigned int GsTombLift(std::vector<GsTomb>* t, const std::vector<coopgrec::GroundRow>& rows)
+{
+    unsigned int n = 0;
+    for (size_t i = 0; i < t->size();)
+    {
+        int listed = 0;
+        for (size_t r = 0; r < rows.size() && listed == 0; ++r) if (GsSameNameB(rows[r].name, (*t)[i].name, 0) != 0) listed = 1;
+        if (listed != 0) { t->erase(t->begin() + (long)i); ++n; } else ++i;
+    }
+    return n;
+}
+/* GROUND_GONE's arrival at the world server: `g` (a pick report, or an END) joins the rows waiting for the area (pend) in arrival
+   order. An END takes the waiting reports of its name out, marks the name (seq: the world server's arrival count) and waits itself
+   (one per name). A report of a marked name is late (refused). Results: kGsArriveAdded / Have (already waiting) / Late / End (taken)
+   / Full (the waiting rows are at kGrMaxGone: refused, nothing dropped - an END refused is not answered, so its game sends it again). */
+const int kGsArriveAdded = 1, kGsArriveHave = 2, kGsArriveLate = 3, kGsArriveEnd = 4, kGsArriveFull = 5;
+inline int GsGoneArrive(std::vector<coopgrec::GroundGone>* pend, std::vector<GsTomb>* tombs, const coopgrec::GroundGone& g, unsigned long long seq, unsigned int* tombDropped)
+{
+    const int isEnd = (g.flags & coopgrec::kGrGoneEnd) != 0 ? 1 : 0;
+    if (isEnd == 0 && GsTombHas(*tombs, g.name) != 0) return kGsArriveLate;
+    int haveSame = 0;
+    for (size_t i = 0; i < pend->size();)
+    {
+        const int same = GsSameNameB((*pend)[i].name, g.name, 0);
+        const int iEnd = ((*pend)[i].flags & coopgrec::kGrGoneEnd) != 0 ? 1 : 0;
+        if (same != 0 && isEnd != 0 && iEnd == 0) { pend->erase(pend->begin() + (long)i); continue; }
+        if (same != 0 && iEnd == isEnd) haveSame = 1;
+        ++i;
+    }
+    if (haveSame == 0 && pend->size() >= (size_t)coopgrec::kGrMaxGone) return kGsArriveFull;
+    if (isEnd != 0) { if (GsTombAdd(tombs, g.name, seq) != 0 && tombDropped) ++*tombDropped; }
+    if (haveSame != 0) return isEnd != 0 ? kGsArriveEnd : kGsArriveHave;
+    pend->push_back(g);
+    return isEnd != 0 ? kGsArriveEnd : kGsArriveAdded;
+}
+/* ---- T-1587 review fold B: A GAME'S ENDS ARE SENT UNTIL THE WORLD SERVER ANSWERS ----
+   Each END this game sends is owed until the world server sends the same GROUND_GONE back (it has kept it on disk); while owed it
+   is sent again every kGsEndAgainMs (and at once when the link comes back). At kGrMaxGone a new END is refused (the caller counts
+   and logs it; the made row of the item's next write is the other end). */
+const unsigned int kGsEndAgainMs = 5000u;
+struct GsEndOwed { std::string id; coopgrec::GroundGone g; unsigned int sentAt; int sent; GsEndOwed() : sentAt(0), sent(0) {} };
+/* 1 owed now, 0 owed already, -1 refused (the bound) */
+inline int GsEndOwe(std::vector<GsEndOwed>* o, const std::string& id, const coopgrec::GroundGone& g)
+{
+    for (size_t i = 0; i < o->size(); ++i) if ((*o)[i].id == id && GsSameNameB((*o)[i].g.name, g.name, 0) != 0) return 0;
+    if (o->size() >= (size_t)coopgrec::kGrMaxGone) return -1;
+    GsEndOwed e; e.id = id; e.g = g; e.g.flags |= coopgrec::kGrGoneEnd;
+    o->push_back(e);
+    return 1;
+}
+/* the world server's answer: 1 = that END is no longer owed */
+inline int GsEndAcked(std::vector<GsEndOwed>* o, const std::string& id, const coopgrec::GroundGone& g)
+{
+    if ((g.flags & coopgrec::kGrGoneEnd) == 0) return 0;
+    for (size_t i = 0; i < o->size(); ++i) if ((*o)[i].id == id && GsSameNameB((*o)[i].g.name, g.name, 0) != 0) { o->erase(o->begin() + (long)i); return 1; }
+    return 0;
+}
+/* the owed ENDs to send now (never sent, or sent kGsEndAgainMs ago or more; tick counts wrap) */
+inline std::vector<size_t> GsEndDue(const std::vector<GsEndOwed>& o, unsigned int now)
+{
+    std::vector<size_t> d;
+    for (size_t i = 0; i < o.size(); ++i) if (o[i].sent == 0 || (unsigned int)(now - o[i].sentAt) >= kGsEndAgainMs) d.push_back(i);
+    return d;
+}
+/* review folds 1 and 2: THE WORLD SERVER'S TAKE OF A WRITE. `held` is every gone row the world server holds for the area (the stored
+   record's, not a spot row, and the reported rows waiting for a write, ENDs already taken out). Each row of held and of the write's
+   own gone list: a MADE row of the write naming it (loose compare) ends it - the item is back; otherwise every MAP row naming it is
+   taken out of the write's rows (an area file's copy of a picked-up item: an older file, or a holder that had not yet taken the
+   GONE) and the row joins the write's list if it is not there (past kGrMaxGone refused, counted). The writer's own spot rows are
+   kept as written. Out: rows taken out, rows ended, rows added. */
+struct GsTakeCounts { unsigned int rowsOut, ended, added, refused, late, lifted; GsTakeCounts() : rowsOut(0), ended(0), added(0), refused(0), late(0), lifted(0) {} };
+/* review fold C: tombs (0 = none) - a gone row of a marked name (late: before its END) is left out first; then the marks the write's
+   rows name are lifted (counted in late / lifted). */
+inline int GsGoneTake(std::vector<coopgrec::GroundRow>* rows, std::vector<coopgrec::GroundGone>* gone, const std::vector<coopgrec::GroundGone>& held, GsTakeCounts* c,
+                      std::vector<GsTomb>* tombs = 0)
+{
+    GsTakeCounts n;
+    std::vector<coopgrec::GroundGone> all(*gone);
+    all.insert(all.end(), held.begin(), held.end());
+    std::vector<coopgrec::GroundGone> keep;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        const coopgrec::GroundGone& g = all[i];
+        if (GsGoneHeld(keep, g.name, 0, 1) != 0) continue;   /* one row per item */
+        if (tombs != 0 && GsTombHas(*tombs, g.name) != 0) { ++n.late; continue; }   /* review fold C: older than its END */
+        if (i < gone->size() && (g.flags & coopgrec::kGrGoneSpot) != 0) { keep.push_back(g); continue; }   /* the writer's spot row: the spot rule ends it (GsSpotGoneEnds), kept as written */
+        if (GsGoneListedBy(rows, g.name, 0, 1) != 0) { ++n.ended; continue; }
+        std::vector<coopgrec::GroundRow> rk;
+        for (size_t r = 0; r < rows->size(); ++r) { if ((*rows)[r].made == 0 && GsSameName((*rows)[r].name, g.name) != 0) ++n.rowsOut; else rk.push_back((*rows)[r]); }
+        rows->swap(rk);
+        if (keep.size() >= (size_t)coopgrec::kGrMaxGone) { ++n.refused; continue; }
+        keep.push_back(g);
+        if (i >= gone->size()) ++n.added;
+    }
+    gone->swap(keep);
+    if (tombs != 0) n.lifted = GsTombLift(tombs, *rows);
+    if (c) *c = n;
+    return (n.rowsOut != 0 || n.ended != 0 || n.added != 0 || n.late != 0) ? 1 : 0;
+}
+/* review fold 4: THE RECORD SENT BACK TO ITS WRITER BY THE WORLD SERVER'S TAKE. 1 = the arriving record of this game's own ground
+   generation (another tail than this game wrote) holds exactly this game's written rows (`lastRows`, as decoded from its write) less
+   the map rows its gone rows name - the take only added gone rows and took their area-file rows out: an entry merge (the new gone
+   rows are taken as removals by name), never a lost write to apply again. Rows are compared as they encode (header `h`, no gone block). */
+inline int GsGoneOnlyChange(int haveMine, unsigned int mineGen, const coopgrec::GroundHeader& h, const std::vector<char>& lastTail, const std::vector<char>& newTail,
+                            const std::vector<coopgrec::GroundRow>& lastRows, const std::vector<coopgrec::GroundRow>& newRows, const std::vector<coopgrec::GroundGone>& newGone)
+{
+    if (haveMine == 0 || h.generation != mineGen || lastTail.empty() || newTail == lastTail) return 0;
+    std::vector<coopgrec::GroundRow> want;
+    for (size_t r = 0; r < lastRows.size(); ++r)
+    {
+        int named = 0;
+        if (lastRows[r].made == 0) for (size_t g = 0; g < newGone.size() && named == 0; ++g) if (GsSameName(lastRows[r].name, newGone[g].name) != 0) named = 1;
+        if (named == 0) want.push_back(lastRows[r]);
+    }
+    const std::vector<coopgrec::GroundGone> none;
+    std::vector<char> a, b;
+    coopgrec::GrEncodeStats sa, sb;
+    if (!coopgrec::EncodeGroundRecord(&a, h, want, none, &sa) || !coopgrec::EncodeGroundRecord(&b, h, newRows, none, &sb)) return 0;
+    return a == b ? 1 : 0;
+}
+inline int GsGoneFold(std::vector<coopgrec::GroundRow>* rows, std::vector<coopgrec::GroundGone>* gone, const coopgrec::GroundGone& g, unsigned int* rowsOut)
+{
+    std::vector<coopgrec::GroundRow> keep;
+    unsigned int out = 0;
+    for (size_t r = 0; r < rows->size(); ++r)
+    {
+        if (GsSameNameB((*rows)[r].name, g.name, 0) == 0) { keep.push_back((*rows)[r]); continue; }
+        if ((*rows)[r].made != 0) return kGsFoldMadeRow;   /* review fold C: the item is back on the ground (a made row) - the report is older than that, nothing changes */
+        ++out;
+    }
+    const int held = GsGoneHeld(*gone, g.name, 0, 0);
+    if (held == 0 && gone->size() >= (size_t)coopgrec::kGrMaxGone) return kGsFoldFull;
+    if (held != 0 && out == 0) return kGsFoldHave;
+    rows->swap(keep);
+    if (held == 0) gone->push_back(g);
+    if (rowsOut) *rowsOut = out;
+    return kGsFoldAdded;
+}
+inline int GsGoneEnd(std::vector<coopgrec::GroundGone>* list, const std::string& name, const GsBinds* binds = 0)
+{
+    for (size_t i = 0; i < list->size(); ++i) if (GsSameNameB((*list)[i].name, name, binds) != 0) { list->erase(list->begin() + (long)i); return 1; }
+    return 0;
+}
+inline unsigned int GsGoneEndListed(std::vector<coopgrec::GroundGone>* list, const std::vector<coopgrec::GroundRow>& rows, const GsBinds* binds = 0)
 {
     std::vector<coopgrec::GroundGone> keep;
     unsigned int ended = 0;
     for (size_t g = 0; g < list->size(); ++g)
     {
         int listed = 0;
-        for (size_t r = 0; r < rows.size() && listed == 0; ++r) if (rows[r].name == (*list)[g].name) listed = 1;
+        for (size_t r = 0; r < rows.size() && listed == 0; ++r) if (GsRowSeesAgain(rows[r], (*list)[g].name, binds, 0) != 0) listed = 1;   /* review fold 2: a made row only */
         if (listed != 0) ++ended; else keep.push_back((*list)[g]);
     }
     list->swap(keep);
     return ended;
+}
+/* A RECORD WRITE KEEPS THE ROWS OF ITEMS THE RECORD'S APPLY JUST BUILT HERE: the engine puts a built item on its ground list a little later,
+   so a write right after the apply would list only the first few and a crash before the next write would lose the rest. Only built items:
+   any other name the walk lacks may be an item that moved and is listed under a new name, and its old row beside that one would double it.
+   GsBuilt: the row as built (its quantity: the units the apply put down), the item's address (compared only) and when. GsBuiltAdd: a row of
+   the same name is replaced. GsBuiltTook: `units` of it were picked up (0 = it left this ground) - a rest keeps its row with less. */
+struct GsBuilt { coopgrec::GroundRow row; const void* addr; unsigned int at; GsBuilt() : addr(0), at(0) {} };
+inline void GsBuiltAdd(std::vector<GsBuilt>* built, const coopgrec::GroundRow& row, const void* addr, unsigned int now)
+{
+    GsBuilt b; b.row = row; b.addr = addr; b.at = now;
+    for (size_t i = 0; i < built->size(); ++i) if ((*built)[i].row.name == row.name) { (*built)[i] = b; return; }
+    built->push_back(b);
+}
+inline void GsBuiltTook(std::vector<GsBuilt>* built, const std::string& name, unsigned int units)
+{
+    for (size_t i = 0; i < built->size(); ++i)
+    {
+        if ((*built)[i].row.name != name) continue;
+        if (units != 0 && units < (*built)[i].row.qty) (*built)[i].row.qty -= units;
+        else built->erase(built->begin() + (long)i);
+        return;
+    }
+}
+/* the write: seen = the addresses on a walk of every loaded ground item (the item may have rolled into the next area). An item seen, or
+   built keepMs ago, is forgotten for good; each other one not listed yet joins *rows (leaveMade 1 = not a made-in-play one). Returns how many. */
+inline unsigned int GsCarryBuilt(std::vector<GsBuilt>* built, const std::vector<const void*>& seen, unsigned int now, unsigned int keepMs, int leaveMade, std::vector<coopgrec::GroundRow>* rows)
+{
+    unsigned int n = 0;
+    std::vector<GsBuilt> keep;
+    for (size_t i = 0; i < built->size(); ++i)
+    {
+        const GsBuilt& b = (*built)[i];
+        int want = ((unsigned int)(now - b.at) < keepMs) ? 1 : 0;
+        for (size_t k = 0; k < seen.size() && want != 0; ++k) if (seen[k] == b.addr) want = 0;
+        if (want == 0) continue;
+        keep.push_back(b);
+        if (leaveMade != 0 && b.row.made != 0) continue;
+        for (size_t r = 0; r < rows->size() && want != 0; ++r) if ((*rows)[r].name == b.row.name) want = 0;
+        if (want != 0) { rows->push_back(b.row); ++n; }
+    }
+    built->swap(keep);
+    return n;
+}
+/* review 2026-12-04 (HIGH 1): THE GROUND CATCH-UP NEVER OFFERS AN ITEM THIS GAME HAS NOT PUBLISHED - the holder sends GONE for a
+   listed item it lacks. listed: the catch-up's listable items (addresses, compared only); own: this game's drops not published yet
+   (pending, in the event ring, in its overflow list). Each listed item that is one of them is marked in *leaveOut (sized as listed).
+   Returns the items newly marked. */
+inline int GsLeaveOutOwn(const std::vector<const void*>& listed, const std::vector<const void*>& own, std::vector<unsigned char>* leaveOut)
+{
+    int n = 0;
+    for (size_t j = 0; j < listed.size() && j < leaveOut->size(); ++j)
+    {
+        if ((*leaveOut)[j] != 0 || listed[j] == 0) continue;
+        for (size_t k = 0; k < own.size(); ++k) if (own[k] == listed[j]) { (*leaveOut)[j] = 1; ++n; break; }
+    }
+    return n;
 }
 const int kGsUnlistedRemove = 1, kGsUnlistedKeepMap = 2;
 inline int GsUnlistedRule(int made, int goneIdx)
@@ -269,18 +641,197 @@ inline int GsUnlistedRule(int made, int goneIdx)
     if (made == 0 && goneIdx < 0) return kGsUnlistedKeepMap;
     return kGsUnlistedRemove;
 }
+/* T-1587 (protocol 218): a MAP item a gone row names is removed by the apply even when the walk or the record is cut - the gone row
+   says it left this ground; only a made row of its name ends a gone row (GsRowSeesAgain), so a map row of it in a cut part is an area
+   file's copy, never the item back. A made item (and a map item no gone row names) keeps the cut hold. */
+inline int GsGoneNamedMapRemoves(int made, int goneIdx) { return (made == 0 && goneIdx >= 0) ? 1 : 0; }
+/* ---- T-1587 (F2515, design D + E): A SPOT ITEM A GONE ENTRY NAMES IS REMOVED AT THE APPLY ----
+   A spot item lies in no record row (the area file is its only source - T-1129), so after a crash the last area file brings back
+   every spot item taken since it was saved, while the taker still carries it (T3379). The pick's gone entry reaches the world
+   server with the ground record; the apply's spot guard now yields to it.
+   GsGoneFindSpot: the gone entry naming spot item l - an item that carries a name only by that name (its id: a spot rolls a new
+   item at the same place under a new id, and the key alone would name it too); an item with no name (the area file restored it -
+   restored items carry none, T3379 log-A.txt:5972) by its key, the name's key part. -1 = none.
+   THE STAMP RULE (review of the first attempt): a key names a template and a place, so a LATER roll of the same template on the same
+   spot, saved in a later area file, has the old entry's key too. A gone entry therefore removes a restored spot item only when the
+   entry is not older than the area file the item was restored from. GsSpotGoneJudge: the entry's stamp (unix s, the noting game's
+   clock - GrcGoneRowNote's std::time(0)) against the loaded file's stamp (unix s, its WRITER's clock - the save's ZoneStampFor), read
+   only when one game's clock made both (the entry's slot is the file's writer); otherwise the item is kept, as before this fix. The
+   file counts as newer only when it was saved more than kGsSpotFileNewerS after the pick (the spot lets a taken item go at its next
+   update, not at the pick).
+   GsSpotGoneYield: 1 = the guard yields - the ONLY guard reason is the spot's (a spill, this game's own unconfirmed item, an item
+   held for a TAKE or a just-changed one still skip), a gone entry names it, the stamp rule says remove, and that entry has not
+   already removed another item in this apply (at most one item per entry). A spot item made during play is removed as a map item
+   is: GsUnlistedRule keeps only a MAP item that NO gone entry names ('untouched', never 'gone'), and that reason is unchanged. */
+inline int GsGoneFindSpot(const std::vector<coopgrec::GroundGone>& gone, const GsLocal& l, const GsBinds* binds = 0)
+{
+    for (size_t i = 0; i < gone.size(); ++i)
+    {
+        if (!l.name.empty()) { if (GsSameNameB(gone[i].name, l.name, binds) != 0) return (int)i; continue; }
+        if (!l.key.empty() && GsNameIsKey(gone[i].name, l.key) != 0) return (int)i;
+    }
+    return -1;
+}
+const long long kGsSpotFileNewerS = 5;
+const int kGsSpotRemove = 1, kGsSpotNewerFile = 2, kGsSpotOtherClock = 3;
+inline int GsSpotGoneJudge(unsigned int goneStamp, unsigned int goneSlot, long long fileStamp, int fileWriter)
+{
+    if (fileStamp <= 0 || fileWriter < 0 || goneStamp == 0u || goneSlot != (unsigned int)fileWriter) return kGsSpotOtherClock;
+    return fileStamp > (long long)goneStamp + kGsSpotFileNewerS ? kGsSpotNewerFile : kGsSpotRemove;
+}
+inline int GsSpotGoneYield(int guard, int goneIdx, int judge, int entryUsed)
+{
+    return (guard == kGsGuardSpot && goneIdx >= 0 && judge == kGsSpotRemove && entryUsed == 0) ? 1 : 0;
+}
+/* THE HOLDER'S OWN SPOT ROWS (this life only - hygiene and the held-at-save case; the stamp rule above decides what is removed).
+   At each main-thread area save that is sent (stamp fileStamp, this game's clock - the rows are this game's notes):
+   GsSpotGoneAtSave: a row whose spot still holds the taken item (its hand words unchanged since the pick) moves its stamp up to the
+   file's (*stamp) - that file holds the item, so it must not count as newer than the row (returns kGsSpotSaveHeld); a released
+   row is covered by the upload when the file is newer than it by the stamp rule (kGsSpotSaveCovered, *cover = fileStamp); else
+   kGsSpotSaveWait. GsSpotGoneEnds: the world server's echo of this game's upload with stamp echoStamp ends a row that upload
+   covers (only that one) - the row leaves the gone lists and the next record write; a crash first leaves it in the record, where
+   the stamp rule keeps it from removing anything the newer file holds. */
+const int kGsSpotSaveWait = 0, kGsSpotSaveHeld = 1, kGsSpotSaveCovered = 2;
+inline int GsSpotGoneAtSave(int stillHeld, unsigned int* stamp, long long fileStamp, long long* cover)
+{
+    if (fileStamp <= 0) return kGsSpotSaveWait;
+    if (stillHeld != 0) { if ((long long)*stamp < fileStamp) *stamp = (unsigned int)fileStamp; return kGsSpotSaveHeld; }
+    if (fileStamp > (long long)*stamp + kGsSpotFileNewerS) { *cover = fileStamp; return kGsSpotSaveCovered; }
+    return kGsSpotSaveWait;
+}
+inline int GsSpotGoneEnds(long long cover, long long echoStamp) { return (cover != 0 && echoStamp == cover) ? 1 : 0; }
+/* ---- T-1587 rule 12 (F2567 design B): THE SERVER'S GROUND IS LOADED BACK ----
+   B. GsCloseLeavesMade: the holder's ground record written just before the engine's AREA CLOSE save (saveLevelData flag 0 - the save
+      that leaves made-in-play items out of the area file and then destroys the area's ground) leaves the made-in-play rows out too,
+      as the plain game drops them - only when the live area map says no other game has the area loaded (otherLoaded 0; 1 = another
+      game still shows them; -1 = no fresh map: kept, the safe direction - nothing the server holds is dropped on a doubt).
+      GsMadeRowBuilds: a listed made row that is missing here is built (the world server holds it - a crash or quit before the area
+      closed), unless a gone entry names it (it left this ground). A map row is unchanged (built when missing). GsGoneNamesRow: 1 = a
+      gone entry names the row's name (an id, or a key and the id it was bound to - GsSameNameB).
+      GsClosedDropsGone (fold 3): this game's own area close wrote no record (it did not hold the area then, or the write was put off)
+      while no other game had the area loaded - noted with the stored record's generation then (noteGen); an apply of that same
+      generation (recGen) builds none of its made rows: the close dropped them, as the plain game's does. GsMadeRowBuilds' closedHere. */
+inline int GsCloseLeavesMade(int areaClose, int otherLoaded) { return (areaClose != 0 && otherLoaded == 0) ? 1 : 0; }
+inline int GsMadeRowBuilds(int made, int goneNames, int closedHere = 0) { return (made != 0 && (goneNames != 0 || closedHere != 0)) ? 0 : 1; }
+inline int GsClosedDropsGone(int noted, unsigned int noteGen, unsigned int recGen) { return (noted != 0 && noteGen == recGen) ? 1 : 0; }
+/* T-1587 (F2577): the world server marked the stored record closed (groundrec.h kGrFlagClosed, areaaway.h: the last game with the area
+   open was cut off and not back within the reconnect window) - like GsClosedDropsGone, its made rows are not built (closedHere) */
+inline int GsRecordClosed(unsigned int flags) { return (flags & coopgrec::kGrFlagClosed) != 0 ? 1 : 0; }
+/* T-1587 (T3453): THE CLOSE RECORD IS WRITTEN AT THE LEAVE. A game's area report names only the areas the engine keeps (decision 1556,
+   zones.cpp), so the world server ends this game's holding the moment the engine starts the area's close countdown - seconds before
+   the engine's close save, where the holder-only write can no longer go. The holder therefore writes the close record at the report
+   that first leaves the area out, BEFORE that report is sent (same ordered channel: the world server takes the record while this game
+   still holds the area), with the same rule as the close (GsCloseLeavesMade on the live area map). GsLeaveWriteDue: 1 = write now -
+   the area is left out as leaving, not written at this leave yet, and this game holds it loaded and settled. GsLeaveBack: 1 = the area
+   is named again after a leave write (the countdown renewed: it did not close) - it is owed a write, so its drops are listed again. */
+inline int GsLeaveWriteDue(int leaving, int written, int holder) { return (leaving != 0 && written == 0 && holder != 0) ? 1 : 0; }
+inline int GsLeaveBack(int leaving, int written) { return (leaving == 0 && written != 0) ? 1 : 0; }
+/* the leave-written mark after a ground write: the engine's close (areaClose 1, not at the leave) or the area's unload ends it whatever
+   happened; a leave write that went sets it; anything else keeps it. */
+inline int GsLeaveWrittenAfter(int areaClose, int atLeave, int wroteNow, int flag)
+{
+    if (areaClose != 0 && atLeave == 0) return 0;
+    if (atLeave != 0 && wroteNow != 0) return 1;
+    return flag;
+}
+/* T-1587 (review fold 2): ANOTHER GAME'S CLOSE COUNTDOWN. A game whose engine counts an area down leaves it out of its report, so the
+   holder's leave write reads 'no other game' and leaves the drops out - while that game still shows them, and may turn back and take
+   the hold. A game that kept the area loaded since before the stored record arrived here (keptLoaded: its loaded stretch began before
+   the record's arrival - the engine's zone-loaded state, groundsync's caller g_grSecLoadedAt) has been simulating that ground the whole
+   time: an apply of that record removes no made-in-play item lying here that no gone entry names (it is this ground's live truth, and
+   the next write lists it again). Rows are still built and map items still removed as before, so a normal hand-over (its live ground
+   already matches the record) is unchanged. GsLoadedBefore: wrap-safe tick compare, 0 when either is not known. */
+inline int GsLoadedBefore(unsigned int loadedAt, unsigned int recordAt) { return (loadedAt != 0u && recordAt != 0u && (int)(recordAt - loadedAt) > 0) ? 1 : 0; }
+inline int GsUnlistedMadeKept(int made, int keptLoaded, int goneIdx) { return (made != 0 && keptLoaded != 0 && goneIdx < 0) ? 1 : 0; }
+/* T-1587 (T3463): THIS GAME'S OWN WRITE BECOMES ITS KEPT RECORD, AND AN UNLOAD ENDS "MY GROUND IS THAT RECORD". The world server sends
+   a record to the games that did not write it; the writer gets only an echo (RECORD_SEQ). So the kept record stayed the last one
+   ANOTHER game wrote, while the engine reloads the area from its own area file - which may be older than this game's last write (its
+   close save refused as stale) - and the ground state survived the unload, so the reload applied nothing. Mirrors the box records
+   (an echoed write is the box's record; an unload drops the mark).
+   GsOwnEchoKeeps: 1 = the echo answers the write in flight (stamp match - an echo with no stamp keeps nothing) and that write is not
+   older than the kept record (GsKeepArrived) - it becomes the kept record.
+   GsUnloadForget: at the unload, this game's ground is no longer any record (haveMine / mineGen / lastTail cleared), so the next load
+   applies the kept record (GsApplyNeeded with haveMine 0); a load before the echo waits for it (GsStoredWait: the known generation is
+   the written one). Returns 1 when the area had a ground generation here. */
+inline int GsOwnEchoKeeps(int hasStamp, long long stamp, long long flightStamp, int srvHave, unsigned int srvGen, unsigned int flightGen)
+{
+    if (hasStamp == 0 || stamp != flightStamp) return 0;
+    return GsKeepArrived(srvHave, srvGen, flightGen);
+}
+inline int GsUnloadForget(int* haveMine, unsigned int* mineGen, std::vector<char>* lastTail)
+{
+    const int had = (*haveMine != 0) ? 1 : 0;
+    *haveMine = 0; *mineGen = 0u; lastTail->clear();
+    return had;
+}
+/* T-1587 (T3463 review fold 1): EVERY SENT WRITE IS PENDING UNTIL ITS OWN ANSWER. A send raises the known generation to the written
+   one; only the world server's answer to THAT write says whether it is stored - its echo (kept: GsOwnEchoKeeps) or its refusal (the
+   known generation goes back to what it was before that write - GsKnownAfterRefuse with the entry's sentKnown). The write in flight
+   alone is not enough: a timed-out write's late echo, or a first write's echo after a leave / close write was sent past it, must still
+   be kept, else the known generation stays raised with nothing kept and a reload waits for a record this game never receives.
+   The world server answers one game's writes in order on one ordered channel, and a stamp is whole seconds (two writes may share
+   one), so an answer is matched to the OLDEST pending write with its stamp (echo) or generation (refusal): GsPendEcho / GsPendRefuse
+   return its index (-1 = none) and GsPendDrop drops it with every older one (answered before it). Bounded: kGsPendMax, oldest dropped. */
+struct GsPendWrite
+{
+    unsigned int gen;
+    long long stamp;
+    int sentKnownHave; unsigned int sentKnownGen;   /* the known generation just before this write */
+    std::vector<char> bytes;                        /* the record sent - exactly what the world server stores */
+    GsPendWrite() : gen(0), stamp(0), sentKnownHave(0), sentKnownGen(0) {}
+};
+const size_t kGsPendMax = 8;
+inline void GsPendAdd(std::vector<GsPendWrite>* l, const GsPendWrite& w)
+{
+    l->push_back(w);
+    while (l->size() > kGsPendMax) l->erase(l->begin());
+}
+inline int GsPendEcho(const std::vector<GsPendWrite>& l, int hasStamp, long long stamp)
+{
+    if (hasStamp == 0) return -1;
+    for (size_t i = 0; i < l.size(); ++i) if (l[i].stamp == stamp) return (int)i;
+    return -1;
+}
+inline int GsPendRefuse(const std::vector<GsPendWrite>& l, unsigned int sentGen)
+{
+    for (size_t i = 0; i < l.size(); ++i) if (l[i].gen == sentGen) return (int)i;
+    return -1;
+}
+inline void GsPendDrop(std::vector<GsPendWrite>* l, int i)
+{
+    if (i >= 0 && (size_t)i < l->size()) l->erase(l->begin(), l->begin() + i + 1);
+}
+/* the refusal of a pending write after an unload cleared this game's ground generation (haveMine 0): when it is the newest generation
+   known, the known generation goes back to before it (else the reload waits for it) */
+inline int GsPendRefuseLowers(int pendIdx, int haveMine, unsigned int sentGen, unsigned int knownGen)
+{
+    return (pendIdx >= 0 && haveMine == 0 && sentGen == knownGen) ? 1 : 0;
+}
+inline int GsGoneNamesRow(const std::vector<coopgrec::GroundGone>& gone, const std::string& rowName, const GsBinds* binds = 0)
+{
+    for (size_t i = 0; i < gone.size(); ++i) if (GsSameNameB(gone[i].name, rowName, binds) != 0) return 1;
+    return 0;
+}
 /* the candidate among locals[] (not used, matching `want`) best for the row: same quantity and quality, then same quantity, then the
-   first. -1 = none. mode 0: carries the row's name; 1: carries no name and its key is the row's name; 2: carries no name, its key is
-   the row's key, and it is not guarded. A spill is never a candidate. */
+   first. -1 = none. mode 0: carries the row's name, or (T-1561) carries no name and knows the row's id (recId); 1: carries no name
+   and its key is the row's name; 2: carries no name, its key is the row's key, and it is not guarded. A spill is never a candidate.
+   T-1561: modes 1 and 2 are the position fallback for items with no id - an item that knows another id than the row's is never
+   that row by its key. */
 inline int GsPick(const std::vector<GsLocal>& locals, const std::vector<int>& used, const GsRow& row, int mode)
 {
     int best = -1, bestRank = -1;
+    const unsigned long long rowId = coopground::GroundNameIdOf(row.name.c_str());
     for (size_t i = 0; i < locals.size(); ++i)
     {
         const GsLocal& l = locals[i];
         if (used[i] != 0 || (l.guard & kGsGuardSpill) != 0) continue;
-        if (mode == 0) { if (l.name.empty() || l.name != row.name) continue; }
-        else if (mode == 1) { if (!l.name.empty() || l.key != row.name) continue; }
+        if (mode == 0)
+        {   /* T-1533 D1: by the id (the quantity rank below only weighs names with no id) */
+            if (l.name.empty()) { if (rowId == 0 || l.recId != rowId) continue; }
+            else if (GsSameName(l.name, row.name) == 0) continue;
+        }
+        else if (rowId != 0 && l.recId != 0 && l.recId != rowId) continue;
+        else if (mode == 1) { if (!l.name.empty() || GsNameIsKey(row.name, l.key) == 0) continue; }
         else { if (!l.name.empty() || (l.guard & kGsGuardOwn) != 0 || row.key.empty() || l.key != row.key) continue; }
         const int rank = (l.qty == row.qty) ? ((l.q100 == row.q100) ? 2 : 1) : 0;
         if (rank > bestRank) { best = (int)i; bestRank = rank; }
@@ -290,19 +841,59 @@ inline int GsPick(const std::vector<GsLocal>& locals, const std::vector<int>& us
 /* The plan for `rows` (one record) over `locals` (every keyed ground item of the area here). wholeWalk: the walk of this game's ground
    was not cut; recordCut: the record's header says rows were left out. Names win over keys: every row first keeps an item carrying
    its name, then an unnamed item whose key is its name, then takes over an unnamed item of its key; the rest are built, except a row
-   whose name just left this ground (skipped) and a row whose item was made during play (skipped: the game's own area close drops
-   such an item, so it stays gone, as in the normal game). A kept or taken-over item whose quantity is not the row's is marked to be set to the
+   whose name just left this ground (skipped) and a row whose item was made during play that a gone entry names or this game's own
+   unwritten area close dropped (skipped - T-1587:
+   any other listed made row is built: the world server holds it, and the holder's last write at the engine's area close leaves made
+   rows out, as the plain game drops them - GsCloseLeavesMade). A kept or taken-over item whose quantity is not the row's is marked to be set to the
    row's. An item no row used is removed only when the walk and the record are whole, and never when guarded (counted in `guarded`).
    T-1429 s16 (F1796 design b): and a MAP item (locals[i].made 0) only when a row of `gone` (0 = none) names it (GsUnlistedRule) - else it
    is kept (keptMap, counted before the whole / cut hold). */
+/* THIS GAME'S OWN PICKUPS AGAINST A RECORD IT APPLIES. A non-holder's pickup puts the item in the picker's inventory at once and asks
+   the holder (a shown TAKE); when this game takes the area over (the holder crashed or left) before that TAKE is answered, the record it
+   applies still lists the item. takes: name and units of each such pickup (a TAKE still out, or one ended because this game holds the
+   area now). Each take marks at most one row's `taken`: first a row of its very name (GsSameNameB - an id, or a key bound to it), then
+   a row whose key part is the take's (a bare-key pickup of an item the record names with an id) - among those, a row no live item here
+   matched first (noLocal[r] 1, from a plan made before; 0 = not known): its item is the one that left this ground. Takes of one name
+   are one pickup of that stack (their units summed). A row is marked by one pickup only. Returns the rows marked. */
+struct GsTake { std::string name; int took; GsTake() : took(0) {} };
+inline int GsTakenRows(std::vector<GsRow>* rows, const std::vector<GsTake>& takesIn, const GsBinds* binds = 0, const std::vector<int>* noLocal = 0)
+{
+    std::vector<GsTake> takes;
+    for (size_t i = 0; i < takesIn.size(); ++i)
+    {
+        if (takesIn[i].took <= 0 || takesIn[i].name.empty()) continue;
+        size_t k = 0;
+        while (k < takes.size() && takes[k].name != takesIn[i].name) ++k;
+        if (k < takes.size()) takes[k].took += takesIn[i].took; else takes.push_back(takesIn[i]);
+    }
+    std::vector<int> claimed(rows->size(), 0), done(takes.size(), 0);
+    int marked = 0;
+    for (int pass = 0; pass < 3; ++pass)
+        for (size_t t = 0; t < takes.size(); ++t)
+        {
+            if (done[t] != 0 || takes[t].took <= 0 || takes[t].name.empty()) continue;
+            for (size_t r = 0; r < rows->size(); ++r)
+            {
+                if (claimed[r] != 0) continue;
+                const std::string& rn = (*rows)[r].name;
+                if (pass == 0) { if (GsSameNameB(takes[t].name, rn, binds) == 0) continue; }
+                else if (GsSameName(takes[t].name, rn) == 0) continue;
+                if (pass == 1 && (noLocal == 0 || r >= noLocal->size() || (*noLocal)[r] == 0)) continue;
+                (*rows)[r].taken = takes[t].took; claimed[r] = 1; done[t] = 1; ++marked;
+                break;
+            }
+        }
+    return marked;
+}
 inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLocal>& locals, int wholeWalk, unsigned int recordCut,
-                        const std::vector<coopgrec::GroundGone>* gone, GsPlan* out)
+                        const std::vector<coopgrec::GroundGone>* gone, GsPlan* out, const GsBinds* binds = 0)
 {
     GsPlan p;
     p.act.assign(rows.size(), kGsBuild);
     p.local.assign(rows.size(), -1);
     p.fixQty.assign(rows.size(), 0);
     std::vector<int> used(locals.size(), 0);
+    std::vector<int> goneUsed(gone != 0 ? gone->size() : 0, 0);   /* T-1587: a gone entry removes at most one spot item */
     for (int mode = 0; mode < 3; ++mode)
         for (size_t r = 0; r < rows.size(); ++r)
         {
@@ -312,17 +903,23 @@ inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLoca
             used[(size_t)k] = 1;
             p.local[r] = k;
             p.act[r] = (mode == 2) ? kGsTakeOver : kGsKeep;
+            if (mode == 0) { if (locals[(size_t)k].name.empty()) ++p.byRecId; }
+            else { ++p.byKey; if (coopground::GroundNameIdOf(rows[r].name.c_str()) != 0) ++p.byKeyIdRow; }
         }
     for (size_t r = 0; r < rows.size(); ++r)
     {
         if (p.act[r] == kGsBuild && rows[r].gone != 0) p.act[r] = kGsSkipGone;   /* M6: never rebuild a name that just left this ground */
-        else if (p.act[r] == kGsBuild && rows[r].made != 0) p.act[r] = kGsSkipMade;   /* made during play and not here: the area close dropped it */
+        else if (p.act[r] == kGsBuild && GsMadeRowBuilds(rows[r].made, gone != 0 ? GsGoneNamesRow(*gone, rows[r].name, binds) : 0, rows[r].closed) == 0) p.act[r] = kGsSkipMade;   /* T-1587 */
+        else if (p.act[r] == kGsBuild && rows[r].taken > 0 && GsRowWant(rows[r]) == 0) p.act[r] = kGsSkipTaken;   /* this game's own pickup holds it: never built back */
+        if (rows[r].taken > 0 && GsRowWant(rows[r]) > 0) ++p.takenPart;
         if (p.act[r] == kGsKeep) ++p.kept;
         else if (p.act[r] == kGsTakeOver) ++p.taken;
         else if (p.act[r] == kGsSkipGone) ++p.skippedGone;
         else if (p.act[r] == kGsSkipMade) ++p.skippedMade;
+        else if (p.act[r] == kGsSkipTaken) ++p.skippedTaken;
         else ++p.built;
-        if (p.local[r] >= 0 && locals[(size_t)p.local[r]].qty != rows[r].qty && rows[r].qty > 0)
+        /* a kept or taken-over item is set to the units the row stands for here (GsRowWant): the units this game's pickup took are never put back */
+        if (p.local[r] >= 0 && locals[(size_t)p.local[r]].qty != GsRowWant(rows[r]) && GsRowWant(rows[r]) > 0)
         {   /* M5; fold 2 (item 1): never for a guarded item - one held for a TAKE or a pick in flight, this game's own unconfirmed drop, or
                one added or changed here in the last seconds (a record older than that change would put picked units back) */
             if (locals[(size_t)p.local[r]].guard != 0) ++p.qtyGuarded;
@@ -332,12 +929,31 @@ inline void GsApplyPlan(const std::vector<GsRow>& rows, const std::vector<GsLoca
     for (size_t i = 0; i < locals.size(); ++i)
     {
         if (used[i] != 0) continue;
-        if (locals[i].guard != 0) { ++p.guarded; continue; }
-        const int gi = (gone != 0) ? GsGoneFind(*gone, locals[i]) : -1;
+        if (locals[i].guard != 0)
+        {   /* T-1587: a spot item a gone entry newer than its area file names is removed - not held by a cut walk or record (no row ever
+               lists a spot item) */
+            const int gs = (gone != 0 && locals[i].guard == kGsGuardSpot) ? GsGoneFindSpot(*gone, locals[i], binds) : -1;
+            const int judge = (gs >= 0) ? GsSpotGoneJudge((*gone)[(size_t)gs].stamp, (*gone)[(size_t)gs].slot, locals[i].fileStamp, locals[i].fileWriter) : 0;
+            const int used = (gs >= 0 && (size_t)gs < goneUsed.size()) ? goneUsed[(size_t)gs] : 0;
+            if (GsSpotGoneYield(locals[i].guard, gs, judge, used) == 0)
+            {
+                if (judge == kGsSpotNewerFile) ++p.spotKeptNewer;
+                else if (judge == kGsSpotOtherClock) ++p.spotKeptClock;
+                else if (judge == kGsSpotRemove && used != 0) ++p.spotKeptUsed;
+                ++p.guarded;
+                continue;
+            }
+            goneUsed[(size_t)gs] = 1;
+            p.remove.push_back(i); p.removeGone.push_back(gs); p.removeSpot.push_back(1); ++p.spotGoneRemoved;
+            continue;
+        }
+        const int gi = (gone != 0) ? GsGoneFind(*gone, locals[i], binds) : -1;
         if (GsUnlistedRule(locals[i].made, gi) == kGsUnlistedKeepMap) { p.keptMap.push_back(i); ++p.mapKept; continue; }   /* T-1429 s16 */
-        if (wholeWalk == 0 || recordCut != 0) { ++p.removeHeld; continue; }
+        if (GsUnlistedMadeKept(locals[i].made, locals[i].keptLoaded, gi) != 0) { ++p.liveMadeKept; continue; }   /* T-1587 review fold 2: this ground's live drop */
+        if ((wholeWalk == 0 || recordCut != 0) && GsGoneNamedMapRemoves(locals[i].made, gi) == 0) { ++p.removeHeld; continue; }   /* T-1587: a gone row's map item is removed even so */
         p.remove.push_back(i);
         p.removeGone.push_back(locals[i].made == 0 ? gi : -1);
+        p.removeSpot.push_back(0);
         if (locals[i].made == 0) ++p.goneRemoved;
     }
     if (out) *out = p;
@@ -359,8 +975,8 @@ inline int GsRemoveWhy(const std::vector<GsRow>& rows, const GsLocal& l)
     if (rows.empty()) return kGsWhyRecordEmpty;
     for (size_t r = 0; r < rows.size(); ++r)
     {
-        if (!l.name.empty() && rows[r].name == l.name) return kGsWhyRowNotMatched;
-        if (!l.key.empty() && (rows[r].name == l.key || rows[r].key == l.key)) return kGsWhyRowNotMatched;
+        if (!l.name.empty() && GsSameName(rows[r].name, l.name) != 0) return kGsWhyRowNotMatched;
+        if (!l.key.empty() && (GsNameIsKey(rows[r].name, l.key) != 0 || rows[r].key == l.key)) return kGsWhyRowNotMatched;
     }
     return kGsWhyNoRowNamesIt;
 }
@@ -387,7 +1003,7 @@ inline long long GsSinceMs(unsigned int now, unsigned int at) { return at == 0u 
    (no spot, a stale +0x188 - the spot's hand is none or names another item), -1 a read faulted (callers handle it as 0, counted).
    SpotRowDecide is what the ground road does with an item at each site: a held item is never sent by the holder's catch-up answer
    (ADD, world-loot ADD or pairing), never listed by the asker, never a row of the ground record, and never removed by a record
-   apply (it may still be kept or taken over by a row); a GONE still matches it, so a live pick-up on the holder removes the other
+   apply unless a gone entry names it (T-1587, GsSpotGoneYield; it may still be kept or taken over by a row); a GONE still matches it, so a live pick-up on the holder removes the other
    game's restored copy. An item not held (or unreadable) is handled as any ground item. */
 const unsigned int kSpotHandNone = 0xBu;   /* the hand type of an empty hand */
 const int kSpotSiteServe = 0, kSpotSiteList = 1, kSpotSiteWrite = 2, kSpotSiteApply = 3, kSpotSiteGone = 4;

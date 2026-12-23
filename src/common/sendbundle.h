@@ -16,8 +16,8 @@
  *   - THE SIZE BUDGET is ENet's own one-command limit: a packet larger than the link's MTU less ENet's datagram header and
  *     its fragment command is split into fragments. Split, an UNRELIABLE packet is sent as RELIABLE fragments
  *     (enet_peer_send, peer.c - neither program sets ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT): it would join the guaranteed
- *     stream and could be held up behind it. So no bundle is ever larger than Budget(mtu) - 1364 bytes on ENet's default
- *     MTU of 1392 that both ends use - and each bundle is one command that fits one datagram.
+ *     stream and could be held up behind it. So no bundle is ever larger than Budget(mtu) - 1172 bytes at the link MTU of
+ *     1200 (kLinkMtu, T-1572; 1364 at ENet's default 1392) - and each bundle is one command that fits one datagram.
  *   - A message too large to share a packet within that budget goes ALONE, as its own frame, exactly as before; the
  *     lane's open bundle goes first, so the order on the guaranteed lane holds.
  *   - The HANDSHAKE (STORE_HELLO, STORE_WELCOME, STORE_REFUSE) always goes alone, so a game or world server of another
@@ -53,6 +53,15 @@ const size_t kEntryHeader = 3;   /* u8 type | u16 payload length - one message i
 const size_t kEnetProtocolHeader = 4, kEnetSendFragment = 24, kEnetChecksum = 4;
 const size_t kEnetSendReliable = 6, kEnetSendUnsequenced = 8, kEnetAcknowledge = 8;
 const unsigned int kEnetMinimumMtu = 576, kEnetMaximumMtu = 4096;
+/* T-1572 (F2427, run T3748): THE LINK'S PACKET SIZE LIMIT (MTU) - the largest UDP datagram ENet sends - on EVERY ENet host the game
+   and the world server create, set right after enet_host_create (enet_transport.cpp Host / Join, store_main.cpp main). ENet's default
+   is 1392 (enet.h ENET_HOST_DEFAULT_MTU); a VPN / virtual-LAN path that drops datagrams over 1280 bytes then loses every full one,
+   and ENet resends a lost one at the same size, so the reliable channel stalls until the link times out (T3748: the joiner held under
+   the loading screen). 1200 is QUIC's floor (RFC 9000 s14): it fits IPv6's 1280 minimum with the IP and UDP headers. Not a wire
+   change: ENet's connect / verify-connect already carry each end's MTU and each end keeps the smaller (protocol.c 380-389, 981-990),
+   so an older build at 1392 on the other end also runs at 1200 - no protocol number moves. The bundle budget follows: Budget(1200). */
+const unsigned int kLinkMtu = 1200;
+typedef char LinkMtuInEnetRange[(kLinkMtu >= kEnetMinimumMtu && kLinkMtu <= kEnetMaximumMtu) ? 1 : -1];   /* a compile error here = outside ENet's 576..4096 */
 
 enum { kLaneReliable = 0, kLaneUnreliable = 1, kLanes = 2 };
 enum { kPlaceAppend = 0, kPlaceSealFirst = 1, kPlaceAlone = 2 };   /* Place's answers */

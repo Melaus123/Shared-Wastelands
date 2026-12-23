@@ -65,6 +65,23 @@ inline int RemovalIsUnload(int justUnloaded, int reasonClass, int deadState)
 /* T-1262: 1 = the engine burned the body in a corpse furnace ('incinerated or cooked'), 0 = any other reason or none. */
 inline int RemovalIsBurn(const char* r) { return EngineRemovalReasonClass(r) == kReasonFinal ? 1 : 0; }
 
+/* The squad walk 0x79BA60's two reasons for a member it DELETES (decomp_79ba60.txt:146,157): the walk skips the removal for a squad the
+   game keeps (:120-121), and for one it does not keep it ends the body for good - GameWorld::destroy 0x798F50 erases the handle from its
+   per-type list (0x2ACC00) and puts the body on the free list; no world data keeps the person. While people of his squad stay awake here,
+   such a person is settled GONE, as single player loses him - never held with his squad, never offered (handoff.cpp RelGoneSplit /
+   RelGoneOffThread); a whole squad deleted keeps the put-away road. */
+static const char* const kWanderedOutOfZone = "wandered out of zone";
+static const char* const kLeaderWanderedOutOfZone = "leader wandered out of zone";
+
+/* 1 = the engine deleted the person for wandering out of zone: its own flag says not unloaded (justUnloaded 0) and the reason is one of the
+   squad walk's two; 0 = any other removal (the flag set, another reason, or none). The class and RemovalIsUnload above are unchanged: the
+   other games are still told UNLOAD for it, not a death. */
+inline int RemovalIsWanderGone(int justUnloaded, const char* r)
+{
+    if (justUnloaded != 0) return 0;
+    return (ReasonIs(r, kWanderedOutOfZone) || ReasonIs(r, kLeaderWanderedOutOfZone)) ? 1 : 0;
+}
+
 }   /* namespace coopremoval */
 
 #endif

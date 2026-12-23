@@ -203,6 +203,7 @@ public:
             state_ = LINK_FAILED;
             return false;
         }
+        host_->mtu = coopbundle::kLinkMtu;   /* T-1572 (F2427): 1200, not ENet's 1392 - a VPN path that drops larger datagrams stalled the link (sendbundle.h kLinkMtu) */
         BenchCap();
         state_    = LINK_LISTENING;
         hosting_  = true;
@@ -223,6 +224,7 @@ public:
             state_ = LINK_FAILED;
             return false;
         }
+        host_->mtu = coopbundle::kLinkMtu;   /* T-1572 (F2427): 1200, not ENet's 1392 - a VPN path that drops larger datagrams stalled the link (sendbundle.h kLinkMtu) */
         BenchCap();
 
         ENetAddress addr;
@@ -361,13 +363,13 @@ public:
                 ev.peer->data = hosting_ ? (void*)(size_t)(nextPeerId_++)
                                          : (void*)(size_t)0;
                 DebugLog("[net] peer connected (link UP), remote peer id "
-                         + N((long long)(size_t)ev.peer->data));
+                         + N((long long)(size_t)ev.peer->data) + ", MTU " + N((long long)ev.peer->mtu));   /* T-1572: the MTU both ends agreed (the smaller of the two) */
                 if (tLimit_ != 0 || tMinMs_ != 0 || tMaxMs_ != 0)
                 {
                     /* link1 (T416): the game link outlasts a world load - see src/common/gamelink.h */
                     enet_peer_timeout(ev.peer, tLimit_, tMinMs_, tMaxMs_);
                     DebugLog("[net] link1: peer timeouts set - limit " + N(tLimit_) + ", minimum " + N(tMinMs_)
-                             + " ms, maximum " + N(tMaxMs_) + " ms (a world load stalls this socket; ENet's 5 s default dropped T416's link)");
+                             + " ms, maximum " + N(tMaxMs_) + " ms (a world load stalls this socket; ENet's 5 s default dropped a test run's link)");
                 }
                 lfRate_.ForgetRoundTrip();   /* T-1168 (c): the lowest round trip is this connection's own */
                 if (::InterlockedCompareExchange(&s_ntOff, 0, 0) != 0)   /* T-1168 (c): the shipped terms, set now the connection is complete (never before: protocol.c 960-962) */
@@ -494,7 +496,7 @@ public:
         // PROBE-END: P199
         bnSendFailed_ += (long long)entries;
         if (coopsbLogThis(bnSendFailed_))
-            ErrorLog("[net] M13: ENet REFUSED a bundle of " + N((long long)entries) + " message(s), " + N((long long)frame.size()) + " bytes, on the "
+            ErrorLog("[net] ENet REFUSED a bundle of " + N((long long)entries) + " message(s), " + N((long long)frame.size()) + " bytes, on the "
                      + std::string(ch == CH_RELIABLE ? "guaranteed" : "unreliable") + " lane of the " + SbLinkName() + " - they are lost (counted bundle[sendFailed])");
     }
     /* M13: both lanes' open bundles to ENet, guaranteed lane first. */
@@ -602,7 +604,7 @@ public:
         std::memcpy(&total, &x.bytes[livefirst::kFrameHeader], 4);
         std::memcpy(&at, &x.bytes[livefirst::kFrameHeader + 4], 4);
         if (at != 0 || !coopsbLogThis(++lfCutLines_)) return;
-        DebugLog("[net] T-1118: a " + N((long long)total) + "-byte message (type " + N((long long)(unsigned char)x.bytes[livefirst::kFrameHeader + livefirst::kChunkHeader])
+        DebugLog("[net] a " + N((long long)total) + "-byte message (type " + N((long long)(unsigned char)x.bytes[livefirst::kFrameHeader + livefirst::kChunkHeader])
                  + ") goes to the world server in at least " + N((long long)livefirst::ChunkCount(total)) + " pieces of up to " + N((long long)livefirst::kChunkBytes)
                  + " bytes, each at most the room left under the budget; live messages go before its pieces, which go while ENet holds under " + N(box_.Budget()) + " bytes (measured drain "
                  + N((long long)(lfRate_.BytesPerSec() / 1024.0)) + " KB/s; cut message " + N(lfCutLines_) + "; the first 5 and every 100th are logged; liveFirst[...] on the REPORT line)");
@@ -654,14 +656,14 @@ public:
             const std::string held = (netq_.count == 1 && netq_.bytes > coopsb::kNetBytesMax)
                 ? "one large message (" + N(netq_.bytes) + " bytes) is going out in ENet"
                 : N(netq_.count) + " packet(s) / " + N(netq_.bytes) + " bytes wait in ENet";
-            DebugLog(std::string("[net] M16: the ") + SbLinkName() + " is CONGESTED - " + held + " (full at "
+            DebugLog(std::string("[net] the ") + SbLinkName() + " is CONGESTED - " + held + " (full at "
                      + N(coopsb::kNetCountMax) + " / " + N(coopsb::kNetBytesMax) + "). Reliable messages WAIT in order; an unreliable MOVE or STATE passes them and waits only while ENet's"
                      " queue is full, newest per character; nothing reliable is dropped (episode " + N(sbEpisodes_) + "; the first 5 and every 100th are logged)");
         }
         else if (e < 0 && coopsbLogThis(sbEpisodes_))
-            DebugLog(std::string("[net] M16: the ") + SbLinkName() + " is no longer congested - every waiting message has gone to ENet (episode " + N(sbEpisodes_) + ")");
+            DebugLog(std::string("[net] the ") + SbLinkName() + " is no longer congested - every waiting message has gone to ENet (episode " + N(sbEpisodes_) + ")");
         if (box_.GrowthMark())
-            DebugLog("[net] M16: " + N(box_.Count()) + " message(s), " + N(box_.Bytes()) + " bytes WAIT on the " + SbLinkName() + " and it is still growing - none is dropped");
+            DebugLog("[net] " + N(box_.Count()) + " message(s), " + N(box_.Bytes()) + " bytes WAIT on the " + SbLinkName() + " and it is still growing - none is dropped");
     }
     /* T742: which link a line is about - liveDir_ is kDirUp only on the world-server link (SetStoreLink) */
     const char* SbLinkName() const { return liveDir_ == coopsb::kDirUp ? "world-server link" : "session link"; }
@@ -676,10 +678,10 @@ public:
         lfHandOnUp_.Reset();
         const long long n = box_.Clear() + col_.Clear();   /* M13: the open bundles' messages were waiting to go too */
         if (box_.Edge() < 0 && coopsbLogThis(sbEpisodes_))   /* T742: an episode still open when the link goes ends here, logged */
-            DebugLog(std::string("[net] M16: the ") + SbLinkName() + "'s congestion episode " + N(sbEpisodes_) + " ended with the link (" + why + ")");
+            DebugLog(std::string("[net] the ") + SbLinkName() + "'s congestion episode " + N(sbEpisodes_) + " ended with the link (" + why + ")");
         if (n <= 0) return;
         sbDropped_ += n;
-        DebugLog(std::string("[net] M16: ") + why + " - " + N(n) + " waiting message(s) on the " + SbLinkName() + " went with it (ENet drops its own queue the same way); counted sendBound[droppedAtClose]");
+        DebugLog(std::string("[net] ") + why + " - " + N(n) + " waiting message(s) on the " + SbLinkName() + " went with it (ENet drops its own queue the same way); counted sendBound[droppedAtClose]");
     }
     /* M13: see transport.h. Only the world-server link bundles; turning it off sends what is open first. */
     void SetBundling(bool on)
@@ -690,7 +692,7 @@ public:
         if (bundle_) return;
         bundle_ = true;
         if (coopsbLogThis(++bnLinksOn_))
-            DebugLog("[net] M13: the " + std::string(SbLinkName()) + " now sends the messages of each pass as one packet per lane - bundles of at most "
+            DebugLog("[net] the " + std::string(SbLinkName()) + " now sends the messages of each pass as one packet per lane - bundles of at most "
                      + N((long long)coopbundle::Budget(peer_->mtu, host_->checksum != 0)) + " bytes (ENet's one-command limit at this link's MTU of "
                      + N((long long)peer_->mtu) + "); larger messages and the handshake go alone (link " + N(bnLinksOn_) + "; the first 5 and every 100th are logged)");
     }
@@ -901,12 +903,12 @@ public:
         if (keepThread_ == 0)
         {
             ks_->wake = ::CreateEventW(0, TRUE, FALSE, 0);
-            if (ks_->wake == 0) { ErrorLog("[net] T-1118: could not make the link helper's event - this link is not kept serviced during saves"); return false; }
+            if (ks_->wake == 0) { ErrorLog("[net] could not make the link helper's event - this link is not kept serviced during saves"); return false; }
             keepThread_ = ::CreateThread(0, 0, &KeepThreadMain, ks_, 0, 0);   /* the helper is handed the block, not the transport */
             if (keepThread_ == 0)
             {
                 ::CloseHandle(ks_->wake); ks_->wake = 0;
-                ErrorLog("[net] T-1118: could not start the link helper thread - this link is not kept serviced during saves");
+                ErrorLog("[net] could not start the link helper thread - this link is not kept serviced during saves");
                 return false;
             }
         }
@@ -943,7 +945,7 @@ private:
                     ::InterlockedExchange(&ks->on, 0);
                     ::ResetEvent(ks->wake);
                     ks->owner->keepPass_.noFrameEndMs = (long long)stillMs;
-                    DebugLog("[AREAS] T-1547: keep ended - the game's main thread made no frame for " + N((long long)(stillMs / 1000u))
+                    DebugLog("[AREAS] keep ended - the game's main thread made no frame for " + N((long long)(stillMs / 1000u))
                              + " s (bound " + N((long long)(linkkeep::kKeepNoFrameEndMs / 1000u)) + " s); this link is no longer serviced, so it times out"
                              " and the world server judges this player gone");
                 }
@@ -993,7 +995,7 @@ private:
         if (w != WAIT_OBJECT_0)
         {
             keepLeaked_ = true;
-            ErrorLog("[net] T-1118: the link helper thread did not end within 2 s (wait result " + N((long long)w) + ") - it is left"
+            ErrorLog("[net] the link helper thread did not end within 2 s (wait result " + N((long long)w) + ") - it is left"
                      " running; its lock and wake event are kept, never freed, and it no longer reaches this link, which closes without it");
             return;
         }
@@ -1072,7 +1074,7 @@ private:
         {
             ++lfJoinFault_;
             if (coopsbLogThis(lfJoinFault_))
-                ErrorLog("[net] T-1118: a piece of a big message from the world server was refused - " + std::string(livefirst::JoinWord(v))
+                ErrorLog("[net] a piece of a big message from the world server was refused - " + std::string(livefirst::JoinWord(v))
                          + " (" + N((long long)n) + " bytes; counted liveFirst[joinFault]; the first 5 and every 100th are logged)");
         }
         if (v != livefirst::kJoinDone) return;
@@ -1081,12 +1083,12 @@ private:
         {
             ++lfJoinFault_;
             if (coopsbLogThis(lfJoinFault_))
-                ErrorLog("[net] T-1118: a big message joined from " + N((long long)whole.size()) + " bytes of pieces has a bad header - dropped (counted liveFirst[joinFault])");
+                ErrorLog("[net] a big message joined from " + N((long long)whole.size()) + " bytes of pieces has a bad header - dropped (counted liveFirst[joinFault])");
             return;
         }
         ++lfJoinedIn_;
         if (coopsbLogThis(lfJoinedIn_))
-            DebugLog("[net] T-1118: a " + N((long long)whole.size()) + "-byte message (type " + N((long long)type) + ") from the world server was joined from "
+            DebugLog("[net] a " + N((long long)whole.size()) + "-byte message (type " + N((long long)type) + ") from the world server was joined from "
                      + N((long long)lfJoin_.LastPieces()) + " pieces (joined message " + N(lfJoinedIn_) + "; the first 5 and every 100th are logged)");
         DeliverFrame(&whole[0], whole.size(), from, lane, out);
     }
@@ -1106,7 +1108,7 @@ private:
             {
                 ++bnRecvBad_;
                 if (coopsbLogThis(bnRecvBad_))
-                    ErrorLog("[net] M13: dropped a malformed bundle of " + N((long long)declared) + " bytes from the world server - none of its messages"
+                    ErrorLog("[net] dropped a malformed bundle of " + N((long long)declared) + " bytes from the world server - none of its messages"
                              " is read (counted bundle[recvBad]; the first 5 and every 100th are logged)");
                 return;
             }
@@ -1304,7 +1306,6 @@ const char* MsgTypeName(MsgType t)
     case MSG_MOVESTOP: return "MOVESTOP";
     case MSG_NOT_SHOWN: return "NOT_SHOWN";   /* T-354 */
     case MSG_RESEND: return "RESEND";
-    case MSG_TOWN_PRICES: return "TOWN_PRICES";   /* T-619 */
     case MSG_KEEPER_RESTOCK: return "KEEPER_RESTOCK";   /* T-799 D4 */
     case MSG_MELEE_DECIDED: return "MELEE_DECIDED";
     case MSG_ITEM_HANDOVER: return "ITEM_HANDOVER";   /* T-889 step 2 */
@@ -1317,6 +1318,8 @@ const char* MsgTypeName(MsgType t)
     case MSG_RAID_LEND: return "RAID_LEND";   /* T-1122 build */
     case MSG_RAID_END: return "RAID_END";   /* T-1122 redesign (b) */
     case MSG_RESEARCH_BOOK: return "RESEARCH_BOOK";   /* T-1242 */
+    case MSG_TAKEN: return "TAKEN";   /* T-1586 */
+    case MSG_TAKEN_REFUSED: return "TAKEN_REFUSED";   /* T-1586 variant 2 */
     case MSG_SESSION_CLOSING: return "SESSION_CLOSING";   /* mmo5 */
     case MSG_SQUAD_LEAD: return "SQUAD_LEAD";   /* T-1 B1 restructure */
     /* 58 (KEEPER) retired by protocol 89 - T-1 B3 restructure */

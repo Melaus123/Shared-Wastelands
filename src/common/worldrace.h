@@ -31,20 +31,20 @@ inline std::string Races(int n) { return Num(n) + (n == 1 ? " race" : " races");
 
 /* ---- the window lines (build/mockups-t1209.md section 1) ---- */
 inline std::string SetLine(int races) { return "Race rules: " + Races(races) + " set by kenshi_api.cfg."; }
-inline std::string NoRacesLine() { return "Race rules: kenshi_api.cfg sets no races, so there are no race rules."; }
-inline std::string NoneSetLine() { return "Race rules: none of the races in kenshi_api.cfg could be set, so there are no race rules."; }
+inline std::string NoRacesLine() { return "Race rules: none (kenshi_api.cfg sets no races)."; }
+inline std::string NoneSetLine() { return "Race rules: none (no race in kenshi_api.cfg could be set)."; }
 inline std::string NoFileLine(const std::string& dir)
 {
-    return "Race rules: no kenshi_api.cfg in this world's folder (" + dir + "), so there are no race rules.";
+    return "Race rules: none (no kenshi_api.cfg in " + dir + ").";
 }
-inline std::string UnreadableLine() { return "Race rules: kenshi_api.cfg couldn't be read, so the race rules from before are kept. Trying again in a moment."; }
+inline std::string UnreadableLine() { return "Race rules: kenshi_api.cfg couldn't be read; the old rules stay. Trying again shortly."; }
 inline std::string CopiedLine(const std::string& dir, int races)
 {
-    return "Race rules: kenshi_api.cfg was copied from the hosting game into this world's folder (" + dir + "). " + Races(races) + " set by it.";
+    return "Race rules: kenshi_api.cfg copied from the hosting game to " + dir + ". " + Races(races) + " set.";
 }
 inline std::string CopiedNoneLine(const std::string& dir)
 {
-    return "Race rules: kenshi_api.cfg was copied from the hosting game into this world's folder (" + dir + "). It sets no races, so there are no race rules.";
+    return "Race rules: none (kenshi_api.cfg copied from the hosting game to " + dir + " sets no races).";
 }
 /* skipped: how many lines did not parse (a race left out is not a line: it has its own line); reasons: one sentence each, already ending in '.' */
 inline std::string SkippedLine(int skipped, const std::vector<std::string>& reasons)
@@ -56,15 +56,15 @@ inline std::string SkippedLine(int skipped, const std::vector<std::string>& reas
 /* a race's id as an option key holds it ("race.7100001-ocs-100.mod" -> "7100001-ocs-100.mod") */
 inline std::string IdOf(const std::string& key) { return kapi::IsOptionKey(key) ? key.substr(5) : key; }
 /* the reasons a race is left out (each a sentence, after the line reasons) */
-inline std::string TooLongReason(const std::string& id) { return "Race \"" + id + "\" has more rules than one world rule can hold, so it was left out."; }
+inline std::string TooLongReason(const std::string& id) { return "Race \"" + id + "\" left out: too many rules for one world rule."; }
 inline std::string TooManyReason(const std::string& id) { return "Race \"" + id + "\" was left out: a world holds the rules of " + Num(kapi::kMaxRaceKeys) + " races at most."; }
 /* decision 1416 a: the race rows a 0.4.0 world holds (pushed earlier by a player's game) are dropped - said once, naming them by id */
 inline std::string DroppedLine(const std::vector<std::string>& keys, const std::string& dir)
 {
     std::string names;
     for (size_t i = 0; i < keys.size(); ++i) names += (i > 0 ? ", " : "") + IdOf(keys[i]);
-    return "Race rules: this world had rules for " + Races((int)keys.size()) + " that came from a player's game (" + names
-           + "). They are no longer used. To set race rules, put a race mod's kenshi_api.cfg in " + dir + ".";
+    return "Race rules: rules for " + Races((int)keys.size()) + " from a player's game (" + names
+           + ") are no longer used. To set race rules, put a race mod's kenshi_api.cfg in " + dir + ".";
 }
 
 /* ---- the file's text -> its rows, and what was skipped ---- */

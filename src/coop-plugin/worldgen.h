@@ -100,7 +100,7 @@ void InstallWorldGen();
 // off cannot be measured against its own absence.
 void SetWorldGenMode(int mode);
 
-// Counters into the [M6]/[P032] report line. Read-only.
+// Counters into the [COMBAT]/[WORLDGEN] report line. Read-only.
 void ReportWorldGen();
 
 // P18 fold 2 - TEST LEVER `townrepop on|off|show`: while on, every town the engine asks about is rebuilt by its own path (any thread).

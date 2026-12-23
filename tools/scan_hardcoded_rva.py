@@ -21,7 +21,7 @@ A HIT is any of:
   H2  an image-base expression plus (or minus, or a pointer's distance from it compared with) an integer literal
       >= 0x1000. Image-base expressions: GetModuleHandle[A|W](0 / NULL / nullptr), Base(), and every variable that file
       assigns from one of those (found by the tool, to a fixed point - not a hand list).
-  H3  an image-base expression plus an identifier that is defined somewhere in the scanned code with an integer literal
+  H3  an image-base expression (a name after '.' or '->' is a member, never an image base) plus an identifier that is defined somewhere in the scanned code with an integer literal
       initialiser >= 0x1000 and is not a table-bound name (the `&name` of an AddrReg). The hit is reported at the
       identifier's definition, where the literal is.
   H4  ANY integer literal (hex or decimal, any context) equal to the RVA of a row in any address table. Overrides every
@@ -46,6 +46,7 @@ and use coop::AddrAbs(kX) (or the file's image base + kX). A row that is not in 
 Usage: python tools/scan_hardcoded_rva.py              exit 0 = no hits, 1 = hits (each printed) or a failed self-test.
        Every run first scans a built-in sample holding one of each hit form (the self-test) and fails if any is missed.
 """
+import bisect
 import os
 import re
 import sys
@@ -65,6 +66,7 @@ BS = chr(92)
 LIT = re.compile(r'(?<![\w.])(0[xX][0-9A-Fa-f]+|[1-9][0-9]*|0)([uUlL]*)(?![\w.])')
 IDENT = r'[A-Za-z_]\w*'
 CAST = r'(?:\(\s*(?:const\s+)?[A-Za-z_][\w:]*(?:\s+[A-Za-z_][\w:]*)*(?:\s*\*)*\s*\)\s*)*'   # (T), (unsigned long long), (const char*)
+PLAIN = re.compile(r'[^/"\'#]+')
 BASE_CALL = r'(?:::\s*)?GetModuleHandle[AW]?\s*\(\s*(?:0|NULL|nullptr)\s*\)|\bBase\s*\(\s*\)'
 
 
@@ -73,6 +75,11 @@ def strip_code(s):
     out = []
     i, n = 0, len(s)
     while i < n:
+        plain = PLAIN.match(s, i)                         # a run with nothing to blank is taken whole
+        if plain:
+            out.append(plain.group())
+            i = plain.end()
+            continue
         c = s[i]
         if s.startswith('//', i):
             j = s.find('\n', i)
@@ -105,6 +112,15 @@ def strip_code(s):
             out.append(c)
             i += 1
     return ''.join(out)
+
+
+class Lines(object):
+    """line numbers of one text by position, from the list of its newlines"""
+    def __init__(self, s):
+        self.at = [m.start() for m in re.finditer(r'\n', s)]
+
+    def of(self, pos):
+        return bisect.bisect_left(self.at, pos) + 1
 
 
 def read_tables():
@@ -153,6 +169,8 @@ def scan(sample=None):
         raw = open(p, encoding='utf-8', errors='replace').read() if sample is None else sample[p]
         src[p] = (raw.split('\n'), strip_code(raw))
 
+    lines = dict((p, Lines(code)) for p, (raw, code) in src.items())
+
     # table-bound names (the `&name` of an AddrReg) and literal-initialised names, across all files
     bound = set()
     defs = {}   # name -> [(path, line, literal text, value)]
@@ -162,13 +180,13 @@ def scan(sample=None):
         for m in re.finditer(r'\b(' + IDENT + r')\s*(?:\[\s*\w*\s*\])?\s*=\s*\{?\s*' + CAST + r'(0[xX][0-9A-Fa-f]+|[1-9][0-9]*)[uUlL]*\s*[;,}]', code):
             v = int(m.group(2), 0)
             if v >= CONTEXT_FLOOR:
-                ln = code.count('\n', 0, m.start(2)) + 1
+                ln = lines[p].of(m.start(2))
                 defs.setdefault(m.group(1), []).append((p, ln, m.group(2), v))
 
     # g_-prefixed globals assigned an image base in ANY file (a global may be set in one file and used in another)
     global_bases = set()
     while True:
-        alt = BASE_CALL + ('|\\b(?:' + '|'.join(sorted(global_bases)) + ')\\b' if global_bases else '')
+        alt = BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(global_bases)) + ')\\b' if global_bases else '')
         new = set()
         for p, (raw, code) in src.items():
             new |= set(m.group(1) for m in re.finditer(r'\b(g_\w+)\s*=\s*' + CAST + r'(?:' + alt + r')\s*[;,)]', code))
@@ -186,7 +204,7 @@ def scan(sample=None):
         for m in LIT.finditer(code):
             text = m.group(1)
             v = int(text, 16) if text[:2] in ('0x', '0X') else int(text)
-            ln = code.count('\n', 0, m.start()) + 1
+            ln = lines[p].of(m.start())
             if v in table_rvas:
                 hit(p, ln, text, 'H4 a table row\'s RVA')
                 continue
@@ -200,20 +218,22 @@ def scan(sample=None):
         # image-base variables of this file (plus every g_-prefixed global any file assigns one), to a fixed point
         bases = set(global_bases)
         while True:
-            alt = BASE_CALL + ('|\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '')
+            alt = BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '')
             new = set(m.group(1) for m in re.finditer(r'\b(' + IDENT + r')\s*=\s*' + CAST + r'(?:' + alt + r')\s*[;,)]', code))
             if new <= bases:
                 break
             bases |= new
-        base = r'(?:' + BASE_CALL + ('|\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '') + r')'
+        base = r'(?:' + BASE_CALL + ('|(?<!\\.)(?<!->)\\b(?:' + '|'.join(sorted(bases)) + ')\\b' if bases else '') + r')'
         operand = r'(0[xX][0-9A-Fa-f]+|[1-9][0-9]*|(?:' + IDENT + r'\s*::\s*)*' + IDENT + r')'   # ns::name counts as name
         pats = [base + r'\s*\)*\s*\+\s*\(*\s*' + CAST + operand,
                 operand + r'[uUlL]*\s*\)*\s*\+\s*' + CAST + base,
                 r'-\s*' + base + r'\s*\)*\s*(?:[!=]=|<=?|>=?)\s*' + CAST + operand]
+        if not re.search(r'\+\s*' + CAST + base, code):    # the second form ends in this: a file without it holds none (the slowest search by far)
+            del pats[1]
         for pat in pats:
             for m in re.finditer(pat, code):
                 tok = m.group(1).split('::')[-1].strip()
-                ln = code.count('\n', 0, m.start(1)) + 1
+                ln = lines[p].of(m.start(1))
                 if tok[0].isdigit():
                     v = int(tok, 0) if tok[:2] in ('0x', '0X') else int(tok)
                     if v in table_rvas:
@@ -249,7 +269,9 @@ SELFTEST = {   # one of each hit form: every literal in SELFTEST_WANT must be re
         'void f() { unsigned long long g_xb = (unsigned long long)::GetModuleHandleA(0);\n'
         '  void* p = (void*)(g_xb + ns::kFoo); void* q = (void*)(Base() + kBar);\n'
         '  void* r = (void*)(g_xb + 0x3000); if ((unsigned long long)p - g_xb != 0x5000) {}\n'   # H2, H2
-        '  /* 0x5C9BF1 */ const char* t = "0x5C9BF1"; unsigned w = 0x4000000; }\n'),             # none: comment, string, 2^n
+        '  /* 0x5C9BF1 */ const char* t = "0x5C9BF1"; unsigned w = 0x4000000; }\n'             # none: comment, string, 2^n
+        'struct Hv { unsigned g_xb; unsigned n; }; static unsigned hFnv = 2166136261u;\n'                 # none: a member named like a base
+        'void g(Hv h, Hv* q) { unsigned a = h.g_xb + hFnv; unsigned b = q->g_xb + hFnv; }\n'),          # is that member, not the base
 }
 SELFTEST_WANT = set(['0x2345', '0x1234', '0x16AB000', '0x3000', '0x5000'])
 

@@ -307,6 +307,7 @@ void ComputeFingerprint()
     {
         canon += "unreadable";
         g_fp.facts.pluginsUnreadable = 1;
+        g_fp.pluginRows.push_back(coopmods::kModPluginsUnreadRow);   /* T-1634: the list says its DLLs are unread, never that there are none */
         g_fp.detail.push_back("[MODS] detail: GameWorld+0x568 available list unreadable - plugins=-1");
     }
     else
@@ -1276,7 +1277,7 @@ void HostRowsOwedSettle(const char* at)
     std::vector<std::pair<std::string, int> > dropped;
     stewardrules::OwedRowsSettle(&g_hcOwed, StoreIndexWorld(), g_worldVals, &dropped);
     for (size_t k = 0; k < dropped.size(); ++k)
-        DebugLog("[SETTINGS] T-1399: the HOST screen's row '" + dropped[k].first + "' is no longer owed to the world - " + stewardrules::OwedStepName(dropped[k].second) + " (at=" + at + ")");
+        DebugLog("[SETTINGS] the HOST screen's row '" + dropped[k].first + "' is no longer owed to the world - " + stewardrules::OwedStepName(dropped[k].second) + " (at=" + at + ")");
 }
 /* T-1399 fold (re-check LOW 1, re-check 2 M1): the HOST screen's rows sent as the owner's change on an earlier link and not seen stored -
    the link went before the world server stored them - are owed again on this link, once: only to the world they were sent to, and only
@@ -1308,7 +1309,7 @@ void HostChoicesSend(const char* at)
         if (ok) { { RecLock l; g_hostChoices.clear(); } ++g_hcSends; g_hcSentGen = StoreLinkGen(); if (fresh) stewardrules::OwedRowsAdd(&g_hcOwed, ch, StoreIndexWorld(), g_worldVals); }
         std::string what;
         for (size_t k = 0; k < ch.size(); ++k) what += " " + ch[k].first + "=" + ch[k].second;
-        DebugLog(std::string("[SETTINGS] Game options from the HOST screen while this game sets the rules") + (fresh ? ": " : " (T-1399: sent on an earlier link, not yet stored - owed again): ") + (ok ? "sent " : "could NOT send (no world server link) ")
+        DebugLog(std::string("[SETTINGS] Game options from the HOST screen while this game sets the rules") + (fresh ? ": " : " (sent on an earlier link, not yet stored - owed again): ") + (ok ? "sent " : "could NOT send (no world server link) ")
                  + I((long long)ch.size()) + " change(s) to the world record at=" + at + ":" + what + (ok ? std::string() : std::string(" - kept; sent at the next OPTIONS arrival")));
         return;
     }
@@ -1467,33 +1468,33 @@ void InstallSettings()
     ::InitializeCriticalSection(&g_recCs);
     ::InterlockedExchange(&g_recCsInit, 1);
     /* settings3 S3: the character-creation lock (design 3.3) - the two halves do not depend on each other's rows. */
-    if (kNgToggleRva == 0 || kNgSetOptRva == 0 || kDpNumLinesRva == 0 || kDpLineByNumRva == 0 || kDplSetEnabledRva == 0 || kSetAdvancedRva == 0) { g_ngHook = -2; ErrorLog("[SETTINGS] S3: a New Game Advanced window row is not in the address table - the window is NOT locked (the commit backstop still applies)"); }
+    if (kNgToggleRva == 0 || kNgSetOptRva == 0 || kDpNumLinesRva == 0 || kDpLineByNumRva == 0 || kDplSetEnabledRva == 0 || kSetAdvancedRva == 0) { g_ngHook = -2; ErrorLog("[SETTINGS] a New Game Advanced window row is not in the address table - the window is NOT locked (the commit backstop still applies)"); }
     else
     {
         g_ngHook = (coop::AddHook((void*)(Base() + (uintptr_t)kNgToggleRva), (void*)&detour_ngToggle, (void**)&orig_ngToggle) == coop::SUCCESS) ? 1 : -1;
-        if (g_ngHook == 1) DebugLog("[SETTINGS] S3: NewGameWindow::toggleAdvancedOptions post-hook installed - a joiner's Advanced window shows the world's values, locked");
-        else ErrorLog("[SETTINGS] S3: NewGameWindow::toggleAdvancedOptions post-hook NOT installed - the window is NOT locked (the commit backstop still applies)");
+        if (g_ngHook == 1) DebugLog("[SETTINGS] NewGameWindow::toggleAdvancedOptions post-hook installed - a joiner's Advanced window shows the world's values, locked");
+        else ErrorLog("[SETTINGS] NewGameWindow::toggleAdvancedOptions post-hook NOT installed - the window is NOT locked (the commit backstop still applies)");
     }
-    if (kSmNewGameRva == 0 || kSetAdvancedRva == 0) { g_smHook = -2; ErrorLog("[SETTINGS] S3: SaveManagerNewGame is not in the address table - a joiner's New Game commit is NOT rewritten from the world"); }
+    if (kSmNewGameRva == 0 || kSetAdvancedRva == 0) { g_smHook = -2; ErrorLog("[SETTINGS] SaveManagerNewGame is not in the address table - a joiner's New Game commit is NOT rewritten from the world"); }
     else
     {
         g_smHook = (coop::AddHook((void*)(Base() + (uintptr_t)kSmNewGameRva), (void*)&detour_smNewGame, (void**)&orig_smNewGame) == coop::SUCCESS) ? 1 : -1;
-        if (g_smHook == 1) DebugLog("[SETTINGS] S3: SaveManager::newGame pre-hook installed - a joiner's new game starts with the world's advanced options");
-        else ErrorLog("[SETTINGS] S3: SaveManager::newGame pre-hook NOT installed - a joiner's New Game commit is NOT rewritten from the world");
+        if (g_smHook == 1) DebugLog("[SETTINGS] SaveManager::newGame pre-hook installed - a joiner's new game starts with the world's advanced options");
+        else ErrorLog("[SETTINGS] SaveManager::newGame pre-hook NOT installed - a joiner's New Game commit is NOT rewritten from the world");
     }
     /* settings4 S4: the settings.cfg write wrapper (design 3.5). First, because it does not depend on the S2 rows;
        without it this game never follows the world's gameplay-tab values (GtFollow). */
-    if (kOptSaveRva == 0 || kSetOptionsRva == 0) { g_optHook = -2; ErrorLog("[SETTINGS] S4: OptionsWindowSaveOptions or OptionsHolderGlobal is not in the address table - the world's gameplay-tab settings are NOT followed"); }
+    if (kOptSaveRva == 0 || kSetOptionsRva == 0) { g_optHook = -2; ErrorLog("[SETTINGS] OptionsWindowSaveOptions or OptionsHolderGlobal is not in the address table - the world's gameplay-tab settings are NOT followed"); }
     else
     {
         g_optHook = (coop::AddHook((void*)(Base() + (uintptr_t)kOptSaveRva), (void*)&detour_optSave, (void**)&orig_optSave) == coop::SUCCESS) ? 1 : -1;
-        if (g_optHook == 1) DebugLog("[SETTINGS] S4: OptionsWindow::saveOptions wrapper installed - settings.cfg only ever receives this player's own gameplay values");
-        else ErrorLog("[SETTINGS] S4: OptionsWindow::saveOptions wrapper NOT installed - the world's gameplay-tab settings are NOT followed on this game");
+        if (g_optHook == 1) DebugLog("[SETTINGS] OptionsWindow::saveOptions wrapper installed - settings.cfg only ever receives this player's own gameplay values");
+        else ErrorLog("[SETTINGS] OptionsWindow::saveOptions wrapper NOT installed - the world's gameplay-tab settings are NOT followed on this game");
     }
-    if (kGpLoadRva == 0 || kSetAdvancedRva == 0) { g_gpHook = -2; ErrorLog("[SETTINGS] S2: GameplayOptionsLoad or GameplayOptionsGlobal is not in the address table - the world's advanced options are NOT applied at load"); return; }
+    if (kGpLoadRva == 0 || kSetAdvancedRva == 0) { g_gpHook = -2; ErrorLog("[SETTINGS] GameplayOptionsLoad or GameplayOptionsGlobal is not in the address table - the world's advanced options are NOT applied at load"); return; }
     g_gpHook = (coop::AddHook((void*)(Base() + (uintptr_t)kGpLoadRva), (void*)&detour_gpLoad, (void**)&orig_gpLoad) == coop::SUCCESS) ? 1 : -1;
-    if (g_gpHook == 1) DebugLog("[SETTINGS] S2: GameplayOptions::load post-hook installed - every load applies the world's advanced options over the save's");
-    else ErrorLog("[SETTINGS] S2: GameplayOptions::load post-hook NOT installed - the world's advanced options are applied only on OPTIONS arrival and the world-live edge");
+    if (g_gpHook == 1) DebugLog("[SETTINGS] GameplayOptions::load post-hook installed - every load applies the world's advanced options over the save's");
+    else ErrorLog("[SETTINGS] GameplayOptions::load post-hook NOT installed - the world's advanced options are applied only on OPTIONS arrival and the world-live edge");
 }
 
 void SettingsWorldOptionsBegin() { g_recPending.clear(); g_worldValsReading.clear(); }
@@ -1692,7 +1693,7 @@ int SettingsHostRowsStored(const std::string& worldFolder, std::vector<std::pair
 }
 void SettingsLeftWorld()   /* T-1399 fold (re-check 2 M1): store.cpp StoreLeftAtTitle - the owed rows belong to the world just left */
 {
-    if (!g_hcOwed.empty()) DebugLog("[SETTINGS] T-1399: " + I((long long)g_hcOwed.size()) + " HOST-screen row(s) owed to world '" + g_hcOwed[0].world + "' are dropped - the game left the world");
+    if (!g_hcOwed.empty()) DebugLog("[SETTINGS] " + I((long long)g_hcOwed.size()) + " HOST-screen row(s) owed to world '" + g_hcOwed[0].world + "' are dropped - the game left the world");
     g_hcOwed.clear(); g_hcSentGen = -1;
 }
 int SettingsHostRowsAwaiting(std::vector<std::pair<std::string, std::string> >* out, int* refused, int* rulesAuthority, int* standingKnown)   /* T-1399: store.cpp's import commitment waits on its import rows */
@@ -1813,7 +1814,7 @@ bool OrderWriteAtomic(const std::string& path, const std::string& body, std::str
 /* backups = "" when nothing was written; else the backups already made (the list files themselves are unchanged or put back) */
 int OrderRefuse(const std::string& why, const std::string& backups = std::string())
 {
-    ErrorLog("[MODS] T-1375: PUT MY MODS IN THE WORLD'S ORDER refused - " + (backups.empty() ? std::string("nothing was written: ")
+    ErrorLog("[MODS] PUT MY MODS IN THE WORLD'S ORDER refused - " + (backups.empty() ? std::string("nothing was written: ")
              : "the mod list files were not changed, but backups were made (" + backups.substr(0, 300) + "): ") + why.substr(0, 400));
     return 0;
 }
@@ -1883,7 +1884,7 @@ int SettingsModsPutInWorldOrder(const coopmods::ModList& world)
         : lv == coopmods::kMoChanged
         ? " written in the world's order - " + I((long long)lf.modLines) + " mod lines before, " + I((long long)lf.modLinesAfter) + " after, " + I((long long)lf.moved) + " moved; backup " + listBak
         : std::string(" already in the world's order - not written");
-    DebugLog("[MODS] T-1375: " + cfgPath + cfgSaid + ". " + listPath + listSaid);
+    DebugLog("[MODS] " + cfgPath + cfgSaid + ". " + listPath + listSaid);
     DebugLog(coopmods::ModsOrderDoneLogLine((unsigned)names.size()));
     return 1;
 }

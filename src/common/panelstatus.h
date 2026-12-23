@@ -134,7 +134,7 @@ inline int PanelJoinGaveUp(const PanelLinkFacts& f)
     return (PanelLinkStateOf(f) == kPanelWaitingHost && f.dialCap > 0 && f.dials >= f.dialCap) ? 1 : 0;
 }
 
-/* For the [P005] verdict token: a state a run can grep for without parsing a sentence. */
+/* For the [TITLE] verdict token: a state a run can grep for without parsing a sentence. */
 inline const char* PanelLinkStateName(int state)
 {
     switch (state)
@@ -269,18 +269,18 @@ inline std::string PanelNotebookText(int state, int port, long exitCode)
         case kNbStoppedEarly:
             if (exitCode == swformat::kServerExitFormatRefused) return swformat::FormatHostRefusedText();   /* its folder was written by a newer build */
             if (exitCode == swformat::kServerExitSlotsShrunk)   /* slots.txt is shorter than its .1 backup: the world server will not start on it */
-                return "Couldn't host: this world's list of players is shorter than its last backup."
-                       " Starting it could give some players' characters to the wrong player. Nothing was changed.";
+                return "Couldn't host: this world's player list is shorter than its backup."
+                       " Starting could give characters to the wrong players. Nothing was changed.";
             if (exitCode == swformat::kServerExitWorldAside)    /* an unfinished import left the world folder missing */
-                return "Couldn't host: moving this world to this computer didn't finish."
-                       " Starting it now would make a new, empty world in its place. Nothing was changed.";
+                return "Couldn't host: moving this world here didn't finish."
+                       " Starting now would replace it with an empty world. Nothing was changed.";
             if (exitCode == swformat::kServerExitWorldLocked)   /* the world's lock is held: another world server runs this world */
-                return "Couldn't host: this world is already running in another program on this computer (another Kenshi, or one left"
-                       " over after a crash).";
+                return "Couldn't host: this world is already running on this computer (another Kenshi, or one left"
+                       " from a crash).";
             if (exitCode == swformat::kServerExitSlotsUnreadable)   /* T-1280: its slots.txt is held by another program */
-                return "The world couldn't start: its list of players (slots.txt) could not be read. Close any program that has it open and try again.";
+                return "The world couldn't start: its player list (slots.txt) couldn't be read. Close any program using it and try again.";
             if (exitCode == kServerExitRulesUnreadable)   /* T-1254 D (owner 1512 a): its rules.txt could not be read */
-                return "The world couldn't start: its rules.txt could not be read. Close any program that has it open and try again.";
+                return "The world couldn't start: rules.txt couldn't be read. Close any program using it and try again.";
             return "The world couldn't start (error " + PanelNum((long long)exitCode)
                  + "). Port " + PanelNum((long long)port) + " may be in use.";
         case kNbNoExe:
@@ -294,9 +294,13 @@ inline std::string PanelNotebookText(int state, int port, long exitCode)
 
 /* mp1 (design-mpmenu1 section 7) - WHY THE SHARED WORLD SAID NO, in the Join screen's words. `reason` is
    coopstore::StoreRefuseReason (src/common/storelink.h: 0 versions, 1 no player id, 2 already in, 3 full, 4 lifetime
-   full, 5 mods, 8-14 the password and the access list, 15 removed by an admin, 16 banned) - a pure header may not include it, so the offline suite ties the numbers. -1 = not refused. The mods
-   sentence is store.cpp's own (it names what differs) and is passed in; empty falls back to the design's words. */
-inline std::string PanelRefusalText(int reason, const std::string& modsText, int hostMode = 0)   /* T-201 N1b: hostMode 1 = under CAN'T HOST */
+   full, 5 mods, 8-14 the password and the access list, 15 removed by an admin, 16 banned, 17 another mod version) - a pure header may not include it, so the offline suite ties the numbers. -1 = not refused. The mods
+   sentence is store.cpp's own (it names what differs) and is passed in; empty falls back to the design's words.
+   T-1578 (owner decisions 2095 / 2099): the mod-version sentence is store.cpp's too (StoreModVersionRefusal: storelink.h
+   RefuseModVersionSentence - reason 17, or the protocol refusal 0 of a world server that names a different mod version), passed in as
+   versionText and shown as it is under CAN'T JOIN; empty falls back to the version sentence. Under CAN'T HOST (hostMode 1) it is never
+   shown - the version sentence is (review fold 2: the owner's sentence says "Could not join"). */
+inline std::string PanelRefusalText(int reason, const std::string& modsText, int hostMode = 0, const std::string& versionText = std::string())   /* T-201 N1b: hostMode 1 = under CAN'T HOST */
 {
     switch (reason)
     {
@@ -311,7 +315,7 @@ inline std::string PanelRefusalText(int reason, const std::string& modsText, int
                        : hostMode != 0 ? std::string("Couldn't host: no profile is available.")   /* T-201 N1b (owner 165) */
                        : std::string("Couldn't join: no profile is available.");   /* prof1 fold: this game's own profile dead end; store.cpp's sentence */
         case 5:  return !modsText.empty() ? modsText
-                      : std::string("This world only accepts players whose mods match the world's, and yours don't.");
+                      : std::string("This world only accepts players with its mods. Yours differ.");
         /* T-290: the password and the access list - the same sentence under CAN'T JOIN and CAN'T HOST.  A JOIN refused with 8 or 9
            shows PASSWORD REQUIRED instead (PressPasswordAsk); these two are its lines. */
         case 8:  return kPwNeededLine;
@@ -323,7 +327,9 @@ inline std::string PanelRefusalText(int reason, const std::string& modsText, int
         case 14: return kAccessFileBadText;
         case 15: return "An admin removed you from the world.";   /* kRefuseKicked (mock-up t1159 screen 13) */
         case 16: return "You are banned from this world.";        /* kRefuseBanned: the JOIN status line too (screen 13) */
-        default: return "Version mismatch: this multiplayer mod is a different version from the one running the world.";   /* words1b: host-neutral - the host's own game can see it too */
+        case 0:
+        case 17: if (hostMode == 0 && !versionText.empty()) return versionText;   /* T-1578 kRefuseModVersion / a protocol refusal naming another mod version: the owner's sentence with both versions (owner 2099), a join only; else on to the version sentence */
+        default: return "Version mismatch: your mod version differs from the world's.";   /* words1b: host-neutral - the host's own game can see it too */
     }
 }
 
@@ -360,6 +366,7 @@ struct PressFacts
     unsigned  stillMs;          /* HOST (T-1403): since the world server's start-up progress last moved - since the press when none was read yet */
     int       wrongWorld;       /* a WELCOME was refused since the last leave (StoreWrongWorldRefusal): a kWrongWorld* kind, 0 = none */
     std::string openedWorld, theirWorld;   /* ... the world this game already opened, and the one the WELCOME named */
+    std::string versionText;   /* T-1578: refusal 17's sentence (StoreModVersionRefusal), "" when the refusal is another */
     long      lobbyGen;         /* T552: the store link generation the world's profile LOBBY list arrived on (StoreLobbyAnswerGen), -1 none */
     long      linkGen;          /* T552: the store link's current generation (StoreLinkGen) - a lobby list counts only when the two agree */
     PressFacts() : mode(0), armed(0), nbState(kNbNotOurs), nbExit(0), nbPort(27016), port(7777),
@@ -400,7 +407,7 @@ inline int PressVerdictOf(const PressFacts& f, const std::string& modsText, std:
        gets no WELCOME until it picks - and the pick comes after the press. So the lobby list on THIS link counts as the world
        having answered, exactly as a WELCOME does; a list from an older link generation never counts. */
     const int lobbyAnswered = (f.armed != 0 && f.lobbyGen >= 1 && f.lobbyGen == f.linkGen) ? 1 : 0;
-    if (f.refusal >= 0) b = PanelRefusalText(f.refusal, modsText, f.mode == 0 ? 1 : 0);   /* T-201 N1b: a HOST press's refusal says host */
+    if (f.refusal >= 0) b = PanelRefusalText(f.refusal, modsText, f.mode == 0 ? 1 : 0, f.versionText);   /* T-201 N1b: a HOST press's refusal says host; T-1578: 17 says the versions */
     else if (f.armed != 0 && f.wrongWorld != 0) b = PressWrongWorldBox(f.wrongWorld, f.mode, f.openedWorld, f.theirWorld);   /* T-201 N1 fold: at once, not after 60 s */
     else if (f.mode == 0)
     {
@@ -898,7 +905,7 @@ inline std::string NoticeTitle(const std::string& text)
     /* ui5 (panel-mockups.md section 10): two texts that stop a join but carry neither start take CAN'T JOIN by name - the
        name-taken box (PP6b builds its check) and this game's own unreadable mod list (modlist.h ModUnreadableText). */
     if (NoticeIsNameTaken(text)) return "CAN'T JOIN";   /* T-201 N1: double quotes; N1b: one test */   /* T-201 N1: double quotes */
-    if (text.compare(0, 42, "Your game could not read its own mod list,") == 0) return "CAN'T JOIN";
+    if (text.compare(0, 41, "Your game couldn't read its own mod list,") == 0) return "CAN'T JOIN";
     /* ui5b: the two profile-save texts that stop a load (kSaveNotHereText, kSaveNoBackupText below) take CAN'T LOAD by name. */
     { const std::string gone("This profile's save couldn't be found on this computer."); if (text.compare(0, gone.size(), gone) == 0) return "CAN'T LOAD"; }   /* T-201 PP6' (owner 176 B) */
     /* T-201 PP6' (owner 176 A, C, D): the one press's boxes (LoadFail names the title too). */
@@ -911,8 +918,9 @@ inline std::string NoticeTitle(const std::string& text)
     { const std::string autoLoad("In multiplayer your game loads automatically."); if (text.compare(0, autoLoad.size(), autoLoad) == 0) return "CAN'T LOAD"; }
     std::string low(text);
     for (size_t i = 0; i < low.size(); ++i) if (low[i] >= 'A' && low[i] <= 'Z') low[i] = (char)(low[i] - 'A' + 'a');
-    { const std::string w1("Your mods don't match the world's"), w2("Your mods are the same as the world's"), w3("This world only accepts players whose mods match");   /* T-246 (owner 200): coopmods::ModWarnText; T-247: the world's, and the Rejected box */
-      if (text.compare(0, w1.size(), w1) == 0 || text.compare(0, w2.size(), w2) == 0 || text.compare(0, w3.size(), w3) == 0) return "MODS DON'T MATCH"; }
+    { const std::string w1("Your mods don't match the world's"), w2("Your mods are the same as the world's"), w3("This world only accepts players whose mods match"), w4("This world only accepts players with its mods");   /* T-246 (owner 200): coopmods::ModWarnText; T-247: the world's, and the Rejected box */
+      if (text.compare(0, w1.size(), w1) == 0 || text.compare(0, w2.size(), w2) == 0 || text.compare(0, w3.size(), w3) == 0
+          || text.compare(0, w4.size(), w4) == 0) return "MODS DON'T MATCH"; }   /* T-1631: w4 the Rejected box's shortened words */
     if (low.compare(0, 12, "mod mismatch") == 0 || low.find("mods") != std::string::npos) return "MOD MISMATCH";   /* the refusal's words (T-247 path) */
     return "MULTIPLAYER";
 }
@@ -942,48 +950,49 @@ inline int NoticeLinesFor(const std::string& text, int perLine)
     }
     return lines;
 }
-/* ui6 (panel-mockups.md sections 10-11; T491 at 1920x1080 showed the buttons straight under the text) - THE BOX'S INSIDE,
-   one rule for the error box and both identity boxes: the text kNoticePadPx from the top and as tall as its text (ui7:
-   measured; the estimated lines only as the fallback), ONE BLANK LINE (ui7: one MEASURED line height; kNoticeLineH in the fallback), the button row (kNoticeBtnH, a fixed height - ui5's H / 5 in 26..40 grew with the box),
-   kNoticePadPx under it.  The frame is Kenshi_WindowCX's 45 (read in panelfit.h; Kenshi_WindowC's own was not read -
-   Inferred alike). */
+/* ui6 (panel-mockups.md sections 10-11) - THE BOX'S INSIDE, one rule for the error box, both identity boxes and the boxes that copy
+   their recipe (FACTION INVITATION, REPORT A BUG's): the text, the button row, and padding.  T-1631 (owner 2156 / 2160, the
+   tight-menus page: "only the buttons and gaps change"): the button row is a panel row - 2.25 of the font's lines
+   (coopui::PanelRowHOfLine) - and the text, its gap to the buttons and the padding above and below use the panel's SMALL gap
+   (coopui::PanelGapOf of that row), the text and its button being one group.  `lineH` is the MEASURED line height (ui.cpp
+   BoxFitToText); 0 or less = kNoticeLineH, the fallback.  The frame is Kenshi_WindowCX's 45 (read in panelfit.h; Kenshi_WindowC's
+   own was not read - Inferred alike). */
 const int kNoticeFramePx = 45;
-const int kNoticePadPx   = 6;
-const int kNoticeBtnH    = 30;
 const int kNoticeSparePx = 9;    /* review-ui6 #2: the 9 px wrap guard of the FALLBACK estimate (ui7: a measured box needs none) */
+inline int NoticeBtnHOf(int lineH) { return PanelRowHOfLine(lineH > 0 ? lineH : kNoticeLineH); }
+inline int NoticeGapOf(int lineH)  { return PanelGapOf(NoticeBtnHOf(lineH)); }
 struct NoticeLayout { int textY, textH, btnY, btnH; };
 /* For a client area `clientH` tall (the Window's client, not the whole box). A box cut short by a small screen shrinks its
-   text area first and keeps the blank line until only one line of text is left (review-ui6 #3: the comment said the reverse). */
-/* ui7: `blankH` = the blank line's height - the MEASURED line height (ui.cpp BoxFitToText); 0 or less = kNoticeLineH. */
-inline NoticeLayout NoticeLayoutFor(int clientH, int blankH)
+   text area first, to one line. */
+inline NoticeLayout NoticeLayoutFor(int clientH, int lineH)
 {
-    if (blankH <= 0) blankH = kNoticeLineH;
+    if (lineH <= 0) lineH = kNoticeLineH;
+    const int gap = NoticeGapOf(lineH);
     NoticeLayout lay;
-    lay.btnH  = kNoticeBtnH;
-    lay.textY = kNoticePadPx;
-    lay.btnY  = clientH - kNoticePadPx - kNoticeBtnH;
+    lay.btnH  = NoticeBtnHOf(lineH);
+    lay.textY = gap;
+    lay.btnY  = clientH - gap - lay.btnH;
     if (lay.btnY < lay.textY) lay.btnY = lay.textY;
-    lay.textH = lay.btnY - blankH - lay.textY;
-    if (lay.textH < blankH) lay.textH = blankH;
+    lay.textH = lay.btnY - gap - lay.textY;
+    if (lay.textH < lineH) lay.textH = lineH;
     return lay;
 }
-inline NoticeLayout NoticeLayoutIn(int clientH) { return NoticeLayoutFor(clientH, kNoticeLineH); }   /* the fallback's blank line */
-/* ui7 - THE CLIENT HEIGHT FOR A MEASURED TEXT: padding, the text area (`textH` = MyGUI's wrapped text height plus the edit
-   box's skin inset; at least one line), ONE BLANK LINE (`lineH`, measured), the button row, padding.  No wrap guard: nothing
-   here is estimated.  The builders add the window's own frame (measured: the box's height minus its client's). */
+inline NoticeLayout NoticeLayoutIn(int clientH) { return NoticeLayoutFor(clientH, kNoticeLineH); }   /* the fallback's line */
+/* ui7 - THE CLIENT HEIGHT FOR A MEASURED TEXT: the gap, the text area (`textH` = MyGUI's wrapped text height plus the edit box's
+   skin inset; at least one line), the gap, the button row, the gap.  No wrap guard: nothing here is estimated.  The builders add
+   the window's own frame (measured: the box's height minus its client's). */
 inline int NoticeClientHFor(int textH, int lineH)
 {
     if (lineH <= 0) lineH = kNoticeLineH;
     if (textH < lineH) textH = lineH;
-    return kNoticePadPx + textH + lineH + kNoticeBtnH + kNoticePadPx;
+    return NoticeGapOf(lineH) * 3 + textH + NoticeBtnHOf(lineH);
 }
-/* The whole box for a window `boxW` wide: frame, padding, the text's lines, one blank line, the button row, padding.
-   ui7: the box is BUILT at this estimate and re-fitted to its measured text (it stays so only when the measurement fails).
-   ui6: no spare LINE any more (ui5b kept one, and the text sat centred in it); review-ui6 #2: a 9 px wrap guard instead. */
+/* The whole box for a window `boxW` wide: frame, and the client above for the text's estimated lines (plus the wrap guard).
+   ui7: the box is BUILT at this estimate and re-fitted to its measured text (it stays so only when the measurement fails). */
 inline int NoticeBoxH(const std::string& text, int boxW)
 {
     const int lines = NoticeLinesFor(text, (boxW - 6 - 16) / kNoticeCharW);
-    return kNoticeFramePx + kNoticePadPx + lines * kNoticeLineH + kNoticeSparePx + kNoticeLineH + kNoticeBtnH + kNoticePadPx;
+    return kNoticeFramePx + NoticeClientHFor(lines * kNoticeLineH + kNoticeSparePx, kNoticeLineH);
 }
 
 /* ui6 (decision 42) - THE FOUR STRIPS THAT BLOCK THE TITLE MENU AROUND A BOX.  A parent pw x ph and the box's rectangle
@@ -1085,16 +1094,16 @@ inline std::string WorldDeleteFailText(const std::string& world)
 inline std::string ResetWorldDlgHead(const std::string& world)
 {
     return "Reset \"" + world + "\" for every player? Towns, people, loot and the time of day start over.\n\n"
-           "Every player keeps their characters, gear, money, research, map and their own faction's standings.";
+           "Every player keeps their characters, gear, money, research and map.";
 }
 const char* const kResetKeepLabel = "Keep players' buildings and stored items";
 const char* const kResetKeepDeadLabel = "Keep named characters who died";
 const char* const kResetKeepRelLabel = "Keep how the factions feel about each other";
-const char* const kResetHoverDead = "Named characters who are dead in this world stay dead after the reset.";
-const char* const kResetHoverRel = "Factions keep the standings they have with each other now.";
+const char* const kResetHoverDead = "Dead named characters stay dead after the reset.";
+const char* const kResetHoverRel = "Factions keep today's standings, with each other and every player.";   /* T-1592 (decision 2081, the approved mock-up): the box mirrors the import's - unticked, every player's own standings start over too */
 inline std::string ResetWorldDlgTail(const std::string& oldName)
 {
-    return "The old world is saved as \"" + oldName + "\". Players who aren't here join the reset world the next time they connect.";
+    return "The old world is saved as \"" + oldName + "\". Absent players join the reset world when they next connect.";
 }
 inline std::string ResetWorldBusyText(const std::string& world)  { return "Resetting \"" + world + "\"..."; }
 inline std::string ResetWorldDoneText(const std::string& world)  { return "\"" + world + "\" was reset."; }
@@ -1172,8 +1181,8 @@ const char* const kSaveDamagedCancel = "CANCEL";
 const char* const kSaveDamagedLoad   = "LOAD BACKUP";
 inline std::string SaveDamagedText(const std::string& whenWords)
 {
-    return "This profile's save is damaged and can't be loaded. Load the backup from " + whenWords
-           + " instead? Progress the world has kept since then is added back after loading.";
+    return "This profile's save is damaged. Load the backup from " + whenWords
+           + "? Progress the world kept since then is added back.";
 }
 const char* const kSaveNoBackupText = "This profile's save is damaged and there is no backup.";
 /* ui4 - the PLAYERS window (Escape menu). */
@@ -1262,8 +1271,9 @@ inline const OptDef* OptDefs()
         { kOptTabCoop, "spimport", "IMPORT FROM SINGLE PLAYER", kOptKindPick, "all" },
         { kOptTabCoop, "spimportmoney", "IMPORT INCLUDES MONEY", kOptKindPick, "yes" },
         { kOptTabCoop, "spimportresearch", "IMPORT INCLUDES RESEARCH", kOptKindPick, "yes" },
-        /* T-247 (owner 1679, the approved page): the MODS tab's one row - the world server keeps it (modlist.h kModsRuleKey) */
-        { kOptTabMods, "modcheck", "DIFFERENT MODS", kOptKindPick, "accepted" } };
+        /* T-247 (owner 1679, the approved page): the MODS tab's one row - the world server keeps it (modlist.h kModsRuleKey); the default
+           is what ModsPolicyOfRule makes of no stored row (owner 2162) - the suite checks the two agree */
+        { kOptTabMods, "modcheck", "DIFFERENT MODS", kOptKindPick, "rejected" } };
     return d;
 }
 struct OptChoice { const char* key; const char* wire; const char* shown; };
@@ -1498,28 +1508,15 @@ inline std::string OptHoverText(int i, const std::string* vals)
     if (!OptHasHoverNote(i)) return std::string();
     const std::string k = OptDefs()[i].key;
     const std::string v = vals[i];
-    if (k == "gp.gdm") return "How hard every hit lands, yours and enemies'.";
+    if (k == "gp.gdm") return "Damage from every hit, both sides.";
     if (k == "gp.cod") return "Chance a knocked-out character dies, your squad too.";
     if (k == "gp.ht") return "How long food lasts. Higher means less hunger.";
-    if (k == "gp.bs") return "How fast buildings go up.";
-    if (k == "gp.rs") return "How fast research finishes.";
-    if (k == "gp.ps") return "How fast benches and machines make things.";
-    if (k == "gp.nnm") return "How many animal nests and bandit camps.\nOnly changes areas nobody has visited yet.";
-    if (k == "gp.bl") return "Bandits strip the characters they knock out.";
-    if (k == "gp.ep") return "Good resource spots are easier to find.";
-    if (k == "gt.pop") return "How many people roam the world.\nOnly new arrivals - people already out stay.";
-    if (k == "gt.squad") return "How many people travel in each roaming squad.\nOnly new squads change.";
-    if (k == "gt.raidsize") return "How many attackers come in a raid.";
-    if (k == "gt.raidfreq") return "How often raids come.";
-    if (k == "gt.attacks") return "How often factions attack player bases.";
-    if (k == "gt.limbloss") return "How easily a bad wound costs an arm or a leg.";
-    if (k == "modcheck") return "What happens when a joining player's mods are not exactly\nthe world's. Accepted: they join with a warning.\nRejected: they are turned away.";   /* T-247 (the approved page's words, three lines of at most 60: they do not fit in two) */
+    if (k == "gp.nnm") return "How many animal nests and bandit camps.\nOnly in areas nobody has visited.";
+    if (k == "gt.pop") return "How many people roam the world.\nNew arrivals only.";
+    if (k == "gt.squad") return "People per roaming squad.\nNew squads only.";
+    if (k == "modcheck") return "When a joining player's mods differ from the world's.\nAccepted: they join with a warning.\nRejected: they are turned away.";   /* T-247 (the approved page's words, three lines of at most 60: they do not fit in two) */
     if (k == "recruitmult")
     {
-        if (v == "1") return "Bars offer the usual recruits.";
-        if (v == "2") return "Bars offer twice the usual recruits.";
-        if (v == "3") return "Bars offer three times the usual recruits.";
-        if (v == "4") return "Bars offer four times the usual recruits.";
         if (v == "auto") return "Bars offer one set of recruits per player, up to 4.";
         return std::string();
     }
@@ -1536,23 +1533,22 @@ inline std::string OptHoverText(int i, const std::string* vals)
         if (v == "fixed") return "An admin sets the speed. No admin online: normal speed.";
         if (v == "consensus") return "The slowest player's choice is used.\nOne player pausing pauses everyone.";
         if (v == "vote") return "The speed changes only when every player picks it.";
-        if (v == "latest") return "Any player can set the speed for everyone.\nThe latest choice is used.";   /* T-1499 (owner 1927) */
+        if (v == "latest") return "Any player can set the speed for everyone.";   /* T-1499 (owner 1927) */
         if (v == "locked") return "Always normal speed. Nobody can pause.";
         return std::string();
     }
     if (k == "menupause")   /* T-1392 (the approved page's words) */
     {
-        if (v == "run") return "A player's open menu or build mode pauses nobody.\nThe world keeps running for everyone.";
-        if (v == "pause") return "A player's open menu or build mode pauses everyone,\nas if they had pressed pause.";
+        if (v == "run") return "A player's open menu or build mode pauses nobody.";
+        if (v == "pause") return "A player's open menu or build mode pauses everyone.";
         return std::string();
     }
     if (k == "loadpause")   /* T-1550 (the approved page's words) */
     {
-        if (v == "run") return "A player's game loading new ground pauses nobody else.\nThe world keeps running for everyone.";
-        if (v == "pause") return "A player's game loading new ground pauses everyone,\nuntil it has finished loading.";
+        if (v == "run") return "A player loading new ground pauses nobody else.";
+        if (v == "pause") return "A player loading new ground pauses everyone until done.";
         return std::string();
     }
-    if (k == "profilecap") return "Most profiles one player can have here.";
     if (k == swfee::kKeyOn) return "Fallen characters can be brought back (FALLEN tab).\nThey return without their gear.";
     if (k == swfee::kKeyAmount || k == swfee::kKeyGrowth)
     {
@@ -1564,9 +1560,7 @@ inline std::string OptHoverText(int i, const std::string* vals)
         if (on < 0 || gr < 0) return std::string();
         return OptFeeNoteText(vals[on], v, vals[gr]);
     }
-    if (k == "spimport") return "Start a profile with a single-player save's squad.\nOnly the squad comes - no buildings.";
-    if (k == "spimportmoney") return "Whether an imported squad keeps its save's money.";
-    if (k == "spimportresearch") return "Whether an imported squad keeps its finished research.";
+    if (k == "spimport") return "Start a profile with a single-player save's squad.\nNo buildings.";
     return std::string();
 }
 /* The notebook's float text: the same %.9g of a float that settings.cpp writes, so the texts compare equal. */
@@ -1674,7 +1668,7 @@ inline std::string OptShown(int i, const std::string& cur)
    stays closed. */
 inline std::string PanelRulesUnreadableText()
 {
-    return "This world's rules file can't be read right now. Close any program that has rules.txt open, then try again.";
+    return "This world's rules.txt can't be read. Close any program using it and try again.";
 }
 /* The notebook's options.txt (`v1<TAB>key<TAB>value` per line, store_main.cpp OptionsParseInto) as a map. */
 inline void OptParseFile(const std::string& text, std::map<std::string, std::string>* out)
@@ -1895,6 +1889,16 @@ inline LoadPanelBox LoadPanelLayout(int vw, int vh, int textW, int lineH)
     b.tx = kLoadPanelPadX; b.ty = kLoadPanelPadY; b.tw = b.w - 2 * kLoadPanelPadX; b.th = lh;
     b.bx = kLoadPanelPadX; b.by = kLoadPanelPadY + lh + kLoadPanelGap; b.bw = b.w - 2 * kLoadPanelPadX; b.bh = kLoadPanelBarH;
     return b;
+}
+/* a second line of words (lineH high) below the bar: the panel grows upwards by it and a gap, its bottom stays; the answer is the
+   line's top inside the panel */
+inline int LoadPanelAddLine(LoadPanelBox* b, int lineH)
+{
+    const int more = kLoadPanelGap + (lineH > 0 ? lineH : 0);
+    const int top = b->by + b->bh + kLoadPanelGap;
+    b->h += more;
+    b->y = b->y > more ? b->y - more : 0;
+    return top;
 }
 /* THE BAR: a fill of 0-100 (a / b), or one of these */
 const int kLoadFillSliding = -1;   /* the size is not known yet: a short piece slides back and forth */

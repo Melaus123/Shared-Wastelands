@@ -20,6 +20,9 @@
  *   cause          how the engine's death call was reached (kCause*)
  *   handIndex, handSerial   the engine handle of the dead body (RootObjectBase::getHandle)
  *   place          the record name of the town nearest the death (the engine's TownList, NearestTown below); "" none read
+ *   recSeq         T-1578 (owner 2078): the own-record write number at the death (OwnSeqNow - the number the left note written beside it
+ *                  carries): every own record handed out before the death has a number at or below it. 0 = unknown (a row kept before
+ *                  form 5, or a game with no records store)
  *
  * THE LIST is newest first and holds at most kFallenKeep (40, owner 510). It is a plain vector of Fallen, and each entry has a byte form
  * (EncodeFallen / DecodeFallen, a version byte then length-checked fields). The world server keeps each profile's list and a
@@ -48,7 +51,8 @@ const int kStatsCount = 44;              /* statswire.h kStatsCount */
 /* compile-time: the snapshot's stats are exactly the statswire.h block (44 values, 176 bytes) */
 typedef char StatsCountMatchesStatswire[(kStatsCount == coopstats::kStatsCount
                                          && (size_t)kStatsCount * 4 == coopstats::kStatsBlockBytes) ? 1 : -1];
-const unsigned char kFallenVersion = 4;  /* the byte form's first byte: 4 carries the place, the in-game day and how the death came */
+const unsigned char kFallenVersion = 5;  /* the byte form's first byte: 5 carries the death's own-record write number (recSeq) after how the death came */
+const unsigned char kFallenVersionNoSeq = 4;     /* the form before the write number (rows a world server kept then): read, recSeq 0 (unknown) */
 const unsigned char kFallenVersionNoDay = 3;     /* the form before the day (rows a world server kept then): read, day -1, how unknown */
 const unsigned char kFallenVersionNoPlace = 2;   /* the form before the place: read, place "", day -1, how unknown */
 const size_t kNameMax = 64;              /* namewire.h: a name is at most 64 bytes */
@@ -108,8 +112,9 @@ struct Fallen
     std::string place;   /* the nearest town's record name at the death ("" none read) */
     int day;             /* the in-game day of the death, as the game's clock counts it (-1 not read) */
     int why;             /* how the death came (kWhy*) */
+    unsigned long long recSeq;   /* the own-record write number at the death (0 unknown) */
     Fallen() : uid(0), unique(0), animal(0), age(0.0f), statsHave(0), x(0.0f), y(0.0f), z(0.0f), diedUnix(0), cause(0),
-               handIndex(0), handSerial(0), day(-1), why(kWhyUnknown) { std::memset(stats, 0, sizeof(stats)); }
+               handIndex(0), handSerial(0), day(-1), why(kWhyUnknown), recSeq(0) { std::memset(stats, 0, sizeof(stats)); }
 };
 /* the name a row goes by (the FALLEN tab's NAME, /revive's name): its own name, else its template's */
 inline std::string FallenName(const Fallen& f) { return f.name.empty() ? f.templateName : f.name; }
@@ -158,19 +163,20 @@ inline void EncodeFallen(const Fallen& f, std::vector<char>* out)
     PutText8(out, f.place, kTextMax);
     PutU32(out, (unsigned int)f.day);
     PutU8(out, (unsigned int)(f.why & 0xFF));
+    PutU64(out, f.recSeq);
     const size_t lk = f.look.size() <= kLookMax ? f.look.size() : 0;   /* a record over kLookMax is not kept at all */
     PutU32(out, (unsigned int)lk);
     out->insert(out->end(), f.look.begin(), f.look.begin() + lk);
 }
 
-/* false = a version other than kFallenVersion, kFallenVersionNoDay or kFallenVersionNoPlace, a truncated block, trailing bytes,
-   a template name that is empty, or a record over kLookMax. An earlier form reads with what it did not carry unset: place "",
-   day -1, how kWhyUnknown. */
+/* false = a version other than kFallenVersion, kFallenVersionNoSeq, kFallenVersionNoDay or kFallenVersionNoPlace, a truncated block,
+   trailing bytes, a template name that is empty, or a record over kLookMax. An earlier form reads with what it did not carry unset:
+   recSeq 0, place "", day -1, how kWhyUnknown. */
 inline bool DecodeFallen(const char* p, size_t n, Fallen* f)
 {
     Reader r(p, n);
     const unsigned int ver = r.U8();
-    if (r.bad || (ver != kFallenVersion && ver != kFallenVersionNoDay && ver != kFallenVersionNoPlace)) return false;
+    if (r.bad || (ver != kFallenVersion && ver != kFallenVersionNoSeq && ver != kFallenVersionNoDay && ver != kFallenVersionNoPlace)) return false;
     Fallen o;
     o.uid = r.U32();
     o.templateName = r.Text8();
@@ -186,7 +192,8 @@ inline bool DecodeFallen(const char* p, size_t n, Fallen* f)
     o.cause = (int)r.U8();
     o.handIndex = r.U32(); o.handSerial = r.U32();
     if (ver != kFallenVersionNoPlace) o.place = r.Text8();
-    if (ver == kFallenVersion) { o.day = (int)r.U32(); o.why = (int)r.U8(); }
+    if (ver == kFallenVersion || ver == kFallenVersionNoSeq) { o.day = (int)r.U32(); o.why = (int)r.U8(); }
+    if (ver == kFallenVersion) o.recSeq = r.U64();
     const unsigned int lk = r.U32();
     if (r.bad || lk > kLookMax || !r.Need(lk)) return false;
     o.look.assign(p + r.at, p + r.at + lk); r.at += lk;
@@ -257,7 +264,7 @@ inline const char* BackTemplateWord(int c)
     {
     case kBackOwnExact:    return "own (its race list is exactly this race)";
     case kBackLookalike:   return "race look-alike of its own";
-    case kBackOwnNoId:     return "own by shown name (no template id kept - a row from before T-1021)";
+    case kBackOwnNoId:     return "own by shown name (no template id kept - a row saved by an older version)";
     case kBackOwnNoRace:   return "own (no race in the saved look)";
     case kBackOwnNoSex:    return "own (no sex in the saved look)";
     case kBackOwnNoCopyId: return "own (no race look-alike id can be made from these ids)";
@@ -564,6 +571,17 @@ inline bool GetBlob(Reader* r, std::vector<char>* out)
 
 struct Up { int kind; unsigned int uid, newSerial; unsigned long long takenUnix; std::vector<unsigned int> uids; Fallen snap; Up() : kind(0), uid(0), newSerial(0), takenUnix(0) {} };
 inline void EncodeAdd(std::vector<char>* b, const Fallen& f) { std::vector<char> s; EncodeFallen(f, &s); b->clear(); PutU8(b, kUpAdd); PutBlob(b, s); }
+/* Form 4, the byte form a 0.4.6 game sent (no write number): form 5's bytes with the version byte 4 and the 8-byte write number, which
+   sits before the look's length and the look, taken out. The DEV test lever `resurrect old046` sends it (resurrect.cpp). */
+inline void EncodeFallenNoSeq(const Fallen& f, std::vector<char>* out)
+{
+    EncodeFallen(f, out);
+    const size_t lk = f.look.size() <= kLookMax ? f.look.size() : 0;
+    const size_t at = out->size() - lk - 4 - 8;
+    out->erase(out->begin() + (long)at, out->begin() + (long)at + 8);
+    (*out)[0] = (char)kFallenVersionNoSeq;
+}
+inline void EncodeAddNoSeq(std::vector<char>* b, const Fallen& f) { std::vector<char> s; EncodeFallenNoSeq(f, &s); b->clear(); PutU8(b, kUpAdd); PutBlob(b, s); }
 inline void EncodeTake(std::vector<char>* b, unsigned int uid, unsigned int newSerial, unsigned long long takenUnix = 0) { b->clear(); PutU8(b, kUpTake); PutU32(b, uid); PutU32(b, newSerial); PutU64(b, takenUnix); }
 inline void EncodeAsk(std::vector<char>* b) { b->clear(); PutU8(b, kUpAsk); }
 inline void EncodeAlive(std::vector<char>* b, unsigned int uid) { b->clear(); PutU8(b, kUpAlive); PutU32(b, uid); }
@@ -1211,6 +1229,63 @@ inline bool TakenStillTrue(const Taken& t, const std::vector<LiveChar>& live)
     if (want == 0) return false;
     for (size_t k = 0; k < live.size(); ++k) if (live[k].serial == want) return true;
     return false;
+}
+
+/* T-1578 (owner 2078: the server always wins; the save is a backup only): THE LOAD RULE for a listed row whose character is alive in
+   the loaded world (Reconcile's alive), by the death's own-record write number (recSeq, form 5):
+     recSeq 0 (a row kept before form 5 - every row of a 0.4.6 world): THE ROW WITH NO WRITE NUMBER (T-1578; owner 2078 / 2091: the
+     server always wins, a save is a backup). The death stands unless a copy THE WORLD SERVER holds, saved after the death, lists him:
+     `laid` is then ownrec.h LaidServerAfterJudge's answer (store.cpp OwnLaidServerAfterWith) - each laid squad copy whose bytes are
+     the world server's (its write number is the last clean take's index row for its key) with its stored write time (ownrecw::Held::at,
+     the record's own write time) set against the row's diedUnix (the death's wall time, resurrect.cpp's snapshot) - both player-side
+     clocks, possibly of two PCs: a copy within ownrec.h kDeathClockMargin (120 s) of the death waits. noteHolds (this game's left note says he died after the loaded save) keeps the road
+     before this rule exactly: kLoadToday, which then withholds the ALIVE.
+       noteHolds 1                                                              kLoadToday (the left note's road, unchanged)
+       uidState -1                                                              kLoadToday
+       uidState 0, or laid < 0 (records unknown, or a copy that could list him cannot be timed against the death)   kLoadWait
+       laid 1 (a world server copy saved after the death lists him)             kLoadToday - ALIVE, the row leaves the list
+       laid 0 (no world server copy saved after the death lists him)            kLoadKill - the death stands: killed, no ALIVE, the row stays
+     The save mark (markSeq) is a write number and is not asked for such a row.
+     A NUMBERED ROW (recSeq above 0):
+     uidState -1 (the row's uid names a character here that is not this person: another hand serial, dead, or not this player's)
+                                                                                kLoadToday
+     uidState 0 (the row's uid names no character here yet, or its read faulted)   kLoadWait
+     laid -1 (this load's own records are unknown: no clean take of its store on its link before the load, or the overlay's window open)
+                                                                                kLoadWait
+     laid -2 / -3 / -4 (a copy numbered after the death that could list him was not laid, was a squad rebuilt at this load, or has a
+     person whose hand did not read: ownrec.h LaidNewestJudge)                  kLoadWait
+     laid -5 (a record of this player's refused at this load whose people did not read: it could list him, whatever its number)
+                                                                                kLoadWait
+     laid 1 and newest > recSeq (a record handed out AFTER the death lists him)   kLoadToday
+     markSeq >= recSeq, markSeq not 0 (the loaded save's mark was requested after the death, or at the death's own number, and he is
+     alive in the world: the manager's ruling - it spares him from the kill, and the row is never sent ALIVE on that basis)   kLoadWait
+     Equal numbers wait: both are the own-record counter read without moving it - the death's by its snapshot (resurrect.cpp
+     s.recSeq = OwnSeqNow()), the mark's at the save request (store.cpp seq = g_ownSeq, or a still-waiting mark's earlier number) - so
+     equal means no record was handed out between the two, and which came first is unknown.
+     otherwise (no laid record lists him, or the newest that does was handed out before the death)
+                                                                                kLoadKill - killed through the engine's death call,
+                                                                                no ALIVE, the row stays
+   Never on absence: only a positive uid match and the write-number test (for a row with no write number: the world server's copies,
+   every one timed before the death) kill; anything unknown waits (no ALIVE, no kill). Pure. */
+enum { kLoadToday = 0, kLoadKill = 1, kLoadWait = 2 };
+/* the `laid` answers (store.cpp OwnLaidNewestWith; ownrec.h LaidNewestJudge's codes, held equal there): unknown, and the waits - a copy
+   numbered after the death not laid, a squad rebuilt from one, a laid one with a person whose hand did not read, a refused record whose
+   people did not read */
+const int kLaidUnknown = -1, kLaidWaitNotLaid = -2, kLaidWaitRebuilt = -3, kLaidWaitNoHand = -4, kLaidWaitUnread = -5;
+const int kLaidWaitTime = -6;   /* T-1578: a row with no write number - a copy that could list him cannot be timed against the death (ownrec.h kLaidWaitTime) */
+inline int LoadDeathVerdict(unsigned long long recSeq, int uidState, int laid, unsigned long long newest, unsigned long long markSeq = 0, int noteHolds = 0)
+{
+    if (recSeq == 0)   /* T-1578: the row with no write number - `laid` is the world server's copies saved after the death (LaidServerAfterJudge) */
+    {
+        if (noteHolds != 0 || uidState < 0) return kLoadToday;
+        if (uidState == 0 || laid < 0) return kLoadWait;
+        return laid > 0 ? kLoadToday : kLoadKill;
+    }
+    if (uidState < 0) return kLoadToday;
+    if (uidState == 0 || laid < 0) return kLoadWait;
+    if (laid > 0 && newest > recSeq) return kLoadToday;
+    if (markSeq != 0 && markSeq >= recSeq) return kLoadWait;   /* equal: the order of the save request and the death is unknown */
+    return kLoadKill;
 }
 
 /* ---- A: how many of this player's brought-back characters are alive now (the price's count, resurrectfee.h) ----

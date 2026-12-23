@@ -34,10 +34,13 @@
 #include "../common/leadmark.h"   /* T-1442 step 6: the squad-leader change's note list, mark skip and backstop classification - offline-tested */
 #include "hooks.h"   /* T-1442 step 6: coop::AddHook - set-leader 0x790C00 and remove-member 0x794C00 */
 #include "../common/orphanpurge.h"   /* T-1268: AnnounceArea - the sweep's own area answer, so a re-woken squad is judged as the sweep judges it */
+#include "../common/removalreason.h"   /* RemovalIsWanderGone: a put-away the engine's squad walk deleted for good */
+#include "../common/uidkeep.h"   /* GoneRoute: a gone person's road - this game writes the squad's record, or another game does */
 
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include <intrin.h>   /* T-1623: _ReturnAddress - the engine code that puts a carried body down */
 static swlogbudget::Gate s_rlIdxDiscardDropped;   /* [RELEASE] squad id */
 static swlogbudget::Gate s_rlPassHeldLogged;   /* [XFER] */
 static swlogbudget::Gate s_rlPuppetNoBodyLogged;   /* [RELEASE] */
@@ -240,7 +243,7 @@ struct RelWalk { RelWalk() { ++g_relWalkDepth; } ~RelWalk() { --g_relWalkDepth; 
 /* 2.5 the release records. A record has a stable id (its END line names it once) and ONE candidate at a time; the gen offered to the k-th
    candidate is baseGen + 1 + k, so the tried list says which gen a late adopter holds. Dropped members of a record whose other members
    were deferred move to a NEW record (split). */
-struct RelMember { net::XferMember m; HoKey key; int hasKey; unsigned int baseGen; std::string hand; /* T-1046 fold 2: the person's hand (cooplo::HandKey), "" unread */ RelMember() : hasKey(0), baseGen(0) { std::memset(&m, 0, sizeof(m)); } };
+struct RelMember { net::XferMember m; HoKey key; int hasKey; unsigned int baseGen; std::string hand; /* T-1046 fold 2: the person's hand (cooplo::HandKey), "" unread */ int wander; std::string wid, why; /* wander: the engine deleted him for wandering out of zone (removalreason.h RemovalIsWanderGone); wid: his squad's record name read at the put-away while the body was whole ("" unread); why: the engine's reason */ int facts, lchars, lknown; unsigned int keyCand; float bx, bz; /* facts 1: the batch facts his put-away read (key person candidate, squad spot, engine list counts) - a split takes them again from a remaining member */ RelMember() : hasKey(0), baseGen(0), wander(0), facts(0), lchars(-1), lknown(-1), keyCand(0), bx(0.0f), bz(0.0f) { std::memset(&m, 0, sizeof(m)); } };
 struct ReleaseRec
 {
     unsigned int id, keyUid, awakeKey; Sector sector; std::vector<RelMember> mem; std::vector<int> tried;   /* awakeKey (T-1122 re-check fold 2): the key its raid's AWAKE block goes under (0: keyUid) */
@@ -281,6 +284,17 @@ static long long g_relGivenNotOffered = 0;   /* T-1318 fold 2: put-aways of a sq
    4 site 3) is gone: NotifyDespawn never runs for a body with no mirror / index row, so it never saw one. */
 struct RelBatch { unsigned int keyUid, awakeKey; int flight; Sector sector; std::vector<RelMember> mem; float px, pz; std::set<const void*> unaccAwake; std::set<std::string> handsAcc; void* ap; int over64, chars, known; RelBatch() : keyUid(0), awakeKey(0), flight(0), px(0.0f), pz(0.0f), ap(0), over64(0), chars(-1), known(-1) { sector.x = -1; sector.y = -1; } };
 std::map<void*, RelBatch> g_relBatch;
+/* this frame's own people the engine DELETED for wandering out of zone (removalreason.h RemovalIsWanderGone) whose removal came OFF the main
+   thread or before its body could be read whole, per squad: platoon - the Platoon address the hook's verified squad reader gave while the
+   body was whole, kept ONLY as a value to compare (never read through: the squad may be freed by the drain); 0 = unread. ReleaseFlush decides
+   them (RelGoneDeferred); they were kept here at the removal, as before. The main-thread road that reads the body whole carries the same
+   facts on its RelMember in the put-away batch instead (RelGoneSplit). heldGone[settled,people,noId,wholeKept,notWriter,undecided] on the
+   REPORT: squads settled gone, people in them, people not on a gone list (no record name, or the list full), wander-deleted people left on
+   today's road because nobody of their squad was awake here, people filed in a record this game does not write (uidkeep::kGoneNotWriter),
+   wander-deleted people kept with no squad address to decide them by. */
+struct RelGone { std::string reason; std::vector<unsigned int> uids; };
+std::map<void*, RelGone> g_relGone;
+long long g_heldGoneSettled = 0, g_heldGonePeople = 0, g_heldGoneNoId = 0, g_heldGoneWholeKept = 0, g_heldGoneNotWriter = 0, g_heldGoneUndecided = 0;
 /* T-1318 a4 fold 1 (review MEDIUM-1): per squad key, the hands of its corpses seen in its engine list at a put-away - a corpse's sleeping
    record counts as neither given nor kept (cooplo::SleepersTakenSlot, RelRecordsKept). Bounded; cleared at the world teardown. */
 static std::map<HoKey, std::set<std::string> > g_deadHandsOf;
@@ -339,6 +353,7 @@ static const size_t kSameIdWdCap = 512;
 static long long g_relSkipYield = 0, g_relSkipReload = 0, g_relFlightSameId = 0, g_sameIdWdMarked = 0, g_sameIdWdFull = 0;
 /* the TEST-ONLY clearnear lever's marks (kSameIdClearNear): its removed squads' put-aways not offered to another game */
 static long long g_relSkipClearNear = 0;
+static long long g_relSkipSecondBody = 0;   /* T-1552 F2451 (kSameIdSecondBody): a stale build's body removed for a newer record's body, not offered */
 /* the receiver side: offers read and each member's verdict; REVOKEs read and what they did */
 long long g_relInOffers = 0, g_relInAdopted = 0, g_relInDup = 0, g_relInDropped = 0, g_relInStale = 0, g_relInDeferred = 0;
 long long g_relInRevokes = 0, g_relInPuppeted = 0, g_relInRemoved = 0, g_relInRevokeIgnored = 0;
@@ -743,6 +758,28 @@ void* SquadActivePlatoonOf(::Character* c)
     SquadView sv;
     return ReadSquadOf(c, &sv) == 1 ? sv.ap : 0;
 }
+/* T-1552 TEST-ONLY platoonnudge hold (store.cpp NpcHoldTick): 1 when c's squad reads, with *platoon / *ap / *isLeader filled; else 0 */
+/* T-1627 (T3716): c's squad read live - 1 = it reads awake (a platoon and its active platoon) and lists c among its members (*platoon its
+   platoon; a squad past the read cap whose stored part lacks c counts as listing it); 0 = no squad, asleep, or c not listed; -1 = the
+   read faulted. MAIN THREAD */
+int SquadMemberLive(::Character* c, void** platoon)
+{
+    *platoon = 0;
+    SquadView sv;
+    const int r = ReadSquadOf(c, &sv);
+    if (r < 0) return -1;
+    if (r != 1 || sv.platoon == 0 || sv.ap == 0) return 0;
+    *platoon = sv.platoon;
+    for (int i = 0; i < sv.stored; ++i) if (sv.members[i] == c) return 1;
+    return sv.stored < sv.count ? 1 : 0;
+}
+int SquadOfForHold(::Character* c, void** platoon, void** ap, int* isLeader)
+{
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) != 1 || sv.platoon == 0 || sv.ap == 0) return 0;
+    *platoon = sv.platoon; *ap = sv.ap; *isLeader = sv.leader == c ? 1 : 0;
+    return 1;
+}
 /* T-1122 awake hand (store.h): the awake squad of uid when this game runs uid (*mine 1), else 0 */
 void* HandoffMySquadApOf(unsigned int uid, int* mine)
 {
@@ -797,7 +834,7 @@ static void OtherHandNote(const HoKey& k, const std::string& hand, unsigned int 
     {
         if (g_otherHandsOf.size() >= kOtherHandsSquadCap)
         {
-            if (g_wwOtherHandsCapHit++ == 0) DebugLog("[RELEASE] another game's copies' hands: the " + N((long long)kOtherHandsSquadCap) + "-squad cap is reached - squad id='" + k.second + "' and later ones are not noted (T-1318 a5 fold 1; worldWhole8 otherHandsCapHit, logged once)");
+            if (g_wwOtherHandsCapHit++ == 0) DebugLog("[RELEASE] another game's copies' hands: the " + N((long long)kOtherHandsSquadCap) + "-squad cap is reached - squad id='" + k.second + "' and later ones are not noted (worldWhole8 otherHandsCapHit, logged once)");
             return;
         }
         o = g_otherHandsOf.insert(std::make_pair(k, std::map<std::string, unsigned int>())).first;
@@ -857,7 +894,7 @@ static void IdxDiscardDrop(const HoKey& k)
     ++g_idxDiscardDropped;
     if (const int sw_qd = QuietLogDecide(&s_rlIdxDiscardDropped, "[RELEASE] squad id", 0, 0))
         RateLogOut(sw_qd, "[RELEASE] squad id='" + k.second + "' - the engine discarded it here: its kept part leaves the squad index (kept " + N(kept) + ", asleep here " + N(asleep) + ", not yet indexed " + N(recent)
-                 + "; given " + N(given) + " stay) - a later squad under this id starts with nothing kept (T-1046 attempt 2; idxDiscard dropped " + N(g_idxDiscardDropped) + ", deferred " + N(g_idxDiscardDeferred) + ")");
+                 + "; given " + N(given) + " stay) - a later squad under this id starts with nothing kept (idxDiscard dropped " + N(g_idxDiscardDropped) + ", deferred " + N(g_idxDiscardDeferred) + ")");
 }
 /* one discarded squad key: dropped now, or under a live walk at the next drain (the key waits in g_idxDiscardReq) */
 static void IdxDiscardKey(const HoKey& k)
@@ -931,7 +968,7 @@ static void ReleaseForgetDrain()
                 if (cooplo::RewakeWaitNeeded(w.kind, (int)w.late.size()) == 0) w.seq = AreaMapApplySeqTS() - 1u;   /* due at the next tick */
             }
         g_relRewakeWaitPlayerGone += nr;
-        if (nr > 0) DebugLog("[RELEASE] a player gone: " + N(nr) + " adopter row(s) of members waiting for their area's naming dropped (T-1268)");
+        if (nr > 0) DebugLog("[RELEASE] a player gone: " + N(nr) + " adopter row(s) of members waiting for their area's naming dropped");
         g_relRevokeWaitPlayerGone += nw; g_relRevokeOwedPlayerGone += no;
         if (nw + no > 0) DebugLog("[RELEASE] a player gone: REVOKEs dropped - waiting from it " + N(nw) + ", owed to it " + N(no));
     }
@@ -940,10 +977,10 @@ static void ReleaseForgetDrain()
     for (std::map<unsigned int, ReleaseRec>::const_iterator it = g_release.begin(); it != g_release.end(); ++it)
         DebugLog("[RELEASE] id=" + N((long long)it->first) + " END cleared by the world teardown (" + N((long long)it->second.mem.size()) + " member(s) open)");
     g_relRewakeWaitWorldCleared += (long long)g_relRewakeWait.size(); g_relRewakeWait.clear();   /* T-1268 fold 1: they name uids of the world being freed */
-    if (!g_relHeldSq.empty()) DebugLog("[RELEASE] the world teardown cleared " + N((long long)g_relHeldSq.size()) + " squad(s) held until the squad sleeps (T-1318 attempt 3c)");
+    if (!g_relHeldSq.empty()) DebugLog("[RELEASE] the world teardown cleared " + N((long long)g_relHeldSq.size()) + " squad(s) held until the squad sleeps");
     g_relHeldSq.clear();   /* T-1318 attempt 3c: no hold outlives its world */
     g_deadHandsOf.clear(); g_wokeWithGiven.clear(); g_otherHandsOf.clear(); g_keptHandOf.clear(); g_keptStayAp.clear();   /* T-1318 a4 fold 1: they name squads of the world being freed; attempt 5: and these */
-    g_release.clear(); g_relBatch.clear(); g_relLate.clear(); IdxDropAll(); g_keptRecent.clear(); g_keyCache.clear(); g_keepNoted.clear(); g_niwNoted.clear(); g_forcedTry.clear();   /* [a1b2f1-hd3]; T-650 fold 1: the forced hand-over's notes and back-offs */
+    g_release.clear(); g_relBatch.clear(); g_relGone.clear(); g_relLate.clear(); IdxDropAll(); g_keptRecent.clear(); g_keyCache.clear(); g_keepNoted.clear(); g_niwNoted.clear(); g_forcedTry.clear();   /* [a1b2f1-hd3]; T-650 fold 1: the forced hand-over's notes and back-offs */
     g_sameIdWd.clear();   /* the same-id retire's marks name uids of the world being freed */
     /* [a1b2f2-hd3] [review G2]: the REVOKEs waiting to be applied and owed to be sent name uids of the world being freed - never applied in the next */
     const long long rw = (long long)g_relRevokeWait.size(), ro = (long long)g_relRevokeOwed.size();
@@ -972,6 +1009,16 @@ bool SquadKeyOf(::Character* c, void** faction, std::string* id)
     if (s.empty()) return false;
     *faction = fc; id->swap(s);
     return true;
+}
+/* T-1557 review F2: the id every game names c's squad by - its record id (store.cpp StoreRecordIdOf: the bound id first, else the
+   engine's). The engine's own id (SquadKeyOf) is not shared: a copy squad is bound to the PEER's id from CONTEXT while its engine
+   id is this game's own (store.cpp StoreBindPlatoon). "" no squad / unreadable. MAIN THREAD. */
+std::string SquadRecordIdOf(::Character* c)
+{
+    if (!Plaus(c)) return std::string();
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) != 1 || !Plaus(sv.platoon)) return std::string();
+    return StoreRecordIdOf(sv.platoon);
 }
 /* M7a A1 build 2 [a1b2-hd1] (design 2.3) - THE SQUAD INDEX. A person enters `given` when it leaves this game alive (an XFER ACK naming it,
    an accepted RELEASE adoption), keyed by the squad key read while its body was whole; `asleepHere` when its release settles asleep. It
@@ -1191,7 +1238,7 @@ static void PartGivenDrain()
         ++g_wwPartGiven; if ((pg & cooplo::kPgAwake) != 0) ++g_wwPartGivenAwake;
         if (g_wwPartGiven > 20) continue;
         DebugLog(std::string("[RELEASE] PART-GIVEN squad id='") + d->first.second + "' at " + d->second + ": given " + N((long long)s->second.given.size()) + ", asleep here " + N((long long)s->second.asleepHere.size())
-                 + ", kept here " + N((long long)s->second.keptHere.size()) + ", awake here " + N((long long)awakeHere) + " - whole or none was not kept (T-1318 D3 tripwire; partGiven=" + N(g_wwPartGiven)
+                 + ", kept here " + N((long long)s->second.keptHere.size()) + ", awake here " + N((long long)awakeHere) + " - whole or none was not kept (tripwire; partGiven=" + N(g_wwPartGiven)
                  + " partGivenAwake=" + N(g_wwPartGivenAwake) + "; the first 20)");
     }
 }
@@ -1428,6 +1475,35 @@ static void PassHoldElsewhere(unsigned int key, std::vector<net::XferMember>* me
    area LOADED, one at a time - the area's holder first when it is one of them, then the lower slot (T-650 fold 1, owner decision 580); the
    first that adopts at the CURRENT offer's gen runs them; nobody -> they sleep in this game's world data (their UNLOAD goes then). A late
    adopter is revoked (it becomes the winner's puppet). MAIN THREAD, all of it. ==== */
+/* T-1586 T3438: THE KEEP TEST WRITTEN OUT, for the lease's and the PLAYER_GONE take's deciding-spot lines - each row of the area's map
+   as the order reads it: the slot asked for or passed over (left out), area not loaded, not in world, kept, or skipped at the side that
+   puts the squad away there (cooplo::EngineKeepsWhy - the neighbour that game has not loaded and the spot's distance to that side). */
+static std::string KeepRowsText(const Sector& s, float px, float pz, int fresh, int holder, int n, const std::vector<int>& sl, const std::vector<int>& bit,
+                                const std::vector<int>& side, const std::vector<int>& inWorld, int askSlot, const std::vector<int>& tried)
+{
+    static const char* const kSide[4] = { "W", "E", "S", "N" };
+    const int ndx[4] = { -1, 1, 0, 0 }, ndz[4] = { 0, 0, -1, 1 };
+    std::string t = std::string(fresh == 1 ? "map fresh" : "map NOT fresh") + ", holder slot " + N((long long)holder) + ", strip " + F1(cooplo::kEngineEdgeStrip + cooplo::kKeepMarginUnits) + ":";
+    if (n <= 0) t += " no game lists the area";
+    for (int i = 0; i < n; ++i)
+    {
+        const size_t q = (size_t)i * 4;
+        t += std::string(i == 0 ? " slot " : "; slot ") + N((long long)sl[(size_t)i]) + " ";
+        if (sl[(size_t)i] == askSlot) { t += "asked for (left out)"; continue; }
+        if (std::find(tried.begin(), tried.end(), sl[(size_t)i]) != tried.end()) { t += "passed over before (left out)"; continue; }
+        if (bit[(size_t)i] < 0) { t += "area bit unread"; continue; }
+        if (bit[(size_t)i] == 0) { t += "area not loaded"; continue; }
+        if (inWorld[(size_t)i] == 0) { t += "not in world"; continue; }
+        int e = -1;
+        float d = 0.0f;
+        const int keeps = cooplo::EngineKeepsWhy(px, pz, cooplo::AreaMinUnits(s.x), cooplo::AreaMinUnits(s.y), cooplo::kAreaSizeUnits, bit[(size_t)i],
+                                                 side[q], side[q + 1], side[q + 2], side[q + 3], cooplo::kKeepMarginUnits, &e, &d);
+        if (keeps > 0 || e < 0) { t += keeps > 0 ? "kept" : "unknown"; continue; }
+        t += std::string(keeps == 0 ? "skipped: edge " : "unknown: edge ") + kSide[e] + " neighbour " + N((long long)(s.x + ndx[e])) + "," + N((long long)(s.y + ndz[e]))
+           + (keeps == 0 ? " not loaded" : " bit unread") + ", distance " + F1(d);
+    }
+    return t;
+}
 /* the receivers of sector s for this game's next offer, in offer order (cooplo::AreaReceiverOrder over ONE locked read of the area map,
    AreaSquadViewTS - review L1). k >= 1 = order holds k slots; 0 = no other in-world game has the area loaded; -1 = no road to decide on
    (this game's notebook link down, the area map not fresh, or this game has no slot yet: no hand-over without the world server).
@@ -1438,9 +1514,38 @@ static void PassHoldElsewhere(unsigned int key, std::vector<net::XferMember>* me
    loaded: their engine would put it away 4 s after the take). */
 /* asSlot >= 0: the order asked in that slot's place (a final leaver's - HandoffGoneFirstReceiver): that slot is left out and this game
    is one of the candidates, counted in world through this link's roster like every other game. */
-static int ReceiversFor(const Sector& s, float px, float pz, const std::vector<int>& tried, std::vector<int>* order, int* holderOut, int* notInWorldOut, int* notKeepOut, int asSlot = -1)
+/* T-1586 gap 1 (F2563): THE ORDER FROM ONE AREA'S ROWS - the half of ReceiversFor that the lease's lapse shares (HandoffLeaseFirstReceiver):
+   fresh / holder / n / sl / bit / side as AreaSquadViewTS (or its frozen copy) gave them, inWorld[i] = 1 when sl[i] is IN_WORLD in the
+   roster read with them; askSlot = the game the order is asked for (left out of it). k as ReceiversFor. */
+static int ReceiversFromView(const Sector& s, float px, float pz, const std::vector<int>& tried, std::vector<int>* order, int fresh, int holder, int n,
+                             const std::vector<int>& sl, const std::vector<int>& bit, const std::vector<int>& side, const std::vector<int>& inWorld, int askSlot,
+                             int* notInWorldOut, int* notKeepOut, std::string* keepOut = 0)
 {
     order->clear();
+    if (keepOut != 0) *keepOut = KeepRowsText(s, px, pz, fresh, holder, n, sl, bit, side, inWorld, askSlot, tried);   /* T-1586 T3438: the rows as this order reads them */
+    std::vector<cooplo::AreaRow> rows;
+    for (int i = 0; i < n; ++i)
+    {
+        cooplo::AreaRow r; r.slot = sl[(size_t)i]; r.loaded = bit[(size_t)i]; r.inWorld = inWorld[(size_t)i];
+        const size_t q = (size_t)i * 4;
+        r.keeps = cooplo::EngineKeepsAt(px, pz, cooplo::AreaMinUnits(s.x), cooplo::AreaMinUnits(s.y), cooplo::kAreaSizeUnits, r.loaded,
+                                        side[q], side[q + 1], side[q + 2], side[q + 3], cooplo::kKeepMarginUnits);
+        rows.push_back(r);
+    }
+    std::vector<int> ord(rows.size() + 1);
+    int niw = 0, nkp = 0;
+    const int k = cooplo::AreaReceiverOrder(rows.empty() ? 0 : &rows[0], (int)rows.size(), fresh == 1 ? 1 : 0, holder, askSlot,
+                                            tried.empty() ? 0 : &tried[0], (int)tried.size(), &ord[0], (int)ord.size(), &niw, &nkp);
+    if (notInWorldOut != 0) *notInWorldOut = niw;
+    if (notKeepOut != 0) *notKeepOut = nkp;
+    if (k < 0) return -1;
+    for (int i = 0; i < k; ++i) order->push_back(ord[(size_t)i]);
+    return k;
+}
+static int ReceiversFor(const Sector& s, float px, float pz, const std::vector<int>& tried, std::vector<int>* order, int* holderOut, int* notInWorldOut, int* notKeepOut, int asSlot = -1, std::string* keepOut = 0)
+{
+    order->clear();
+    if (keepOut != 0) *keepOut = "no rows read (no live link to the world server, no area, or no slot of this game's own in the roster)";
     if (holderOut != 0) *holderOut = -1;
     if (notInWorldOut != 0) *notInWorldOut = 0;
     if (notKeepOut != 0) *notKeepOut = 0;
@@ -1450,24 +1555,9 @@ static int ReceiversFor(const Sector& s, float px, float pz, const std::vector<i
     int holder = -1, n = 0;
     const int fresh = AreaSquadViewTS(s, &holder, &sl[0], &bit[0], (int)sl.size(), &n, &side[0]);
     if (holderOut != 0) *holderOut = holder;
-    std::vector<cooplo::AreaRow> rows;
-    for (int i = 0; i < n; ++i)
-    {
-        cooplo::AreaRow r; r.slot = sl[(size_t)i]; r.loaded = bit[(size_t)i]; r.inWorld = StoreRosterSlotInWorld(sl[(size_t)i]) == 1 ? 1 : 0;
-        const size_t q = (size_t)i * 4;
-        r.keeps = cooplo::EngineKeepsAt(px, pz, cooplo::AreaMinUnits(s.x), cooplo::AreaMinUnits(s.y), cooplo::kAreaSizeUnits, r.loaded,
-                                        side[q], side[q + 1], side[q + 2], side[q + 3], cooplo::kKeepMarginUnits);
-        rows.push_back(r);
-    }
-    std::vector<int> ord(rows.size() + 1);
-    int niw = 0, nkp = 0;
-    const int k = cooplo::AreaReceiverOrder(rows.empty() ? 0 : &rows[0], (int)rows.size(), fresh == 1 ? 1 : 0, holder, asSlot >= 0 ? asSlot : StoreMySlot(),
-                                            tried.empty() ? 0 : &tried[0], (int)tried.size(), &ord[0], (int)ord.size(), &niw, &nkp);
-    if (notInWorldOut != 0) *notInWorldOut = niw;
-    if (notKeepOut != 0) *notKeepOut = nkp;
-    if (k < 0) return -1;
-    for (int i = 0; i < k; ++i) order->push_back(ord[(size_t)i]);
-    return k;
+    std::vector<int> inWorld((size_t)(n > 0 ? n : 0));
+    for (int i = 0; i < n; ++i) inWorld[(size_t)i] = StoreRosterSlotInWorld(sl[(size_t)i]) == 1 ? 1 : 0;
+    return ReceiversFromView(s, px, pz, tried, order, fresh, holder, n, sl, bit, side, inWorld, asSlot >= 0 ? asSlot : StoreMySlot(), notInWorldOut, notKeepOut, keepOut);
 }
 /* the receiver's take test - this game's engine keeps the squad (or the member) at that spot, read live at the take;
    unreadable = not taken (counted) - the giver's release moves on or ends asleep, never a take its engine puts away */
@@ -1726,7 +1816,7 @@ static int RelAsleep(const RelMember& rm, int cancelled, unsigned int settleGen)
         RelRewakeWait w; w.kind = 1; w.rm = rm; w.from = -1; w.fromPeer = 0; w.gen = 0; w.settleGen = settleGen; w.seq = AreaMapApplySeqTS(); w.late = late;
         g_relRewakeWait.push_back(w); ++g_relRewakeWaitPut;
         RelLog("[RELEASE] uid=" + N((long long)uid) + " - re-woken here and " + N((long long)late.size()) + " late adopter(s), but nobody holds its area yet: WAITS for the area map"
-               " that names a holder (T-1268; rewakeWait put " + N(g_relRewakeWaitPut) + ")");
+               " that names a holder (rewakeWait put " + N(g_relRewakeWaitPut) + ")");
         return 3;
     }
     const int lateOk = cancelled == 0 ? 1 : (cooplo::AdoptAfterRewake(1, heldByOther) == cooplo::kSettleAccept ? 1 : 0);
@@ -1786,7 +1876,7 @@ static void RelLentAsleep(ReleaseRec& r)
 {
     r.candidate = -1;
     RaidLentWholeNote(raidsq::kLwRelHeld);
-    RelSettleAll(r, 0, "ASLEEP - a lent raid squad is not offered one by one (whole or none, T-1122): its people stay asleep here and its own ending gives it back (key=" + N((long long)r.keyUid) + ")", 1);
+    RelSettleAll(r, 0, "ASLEEP - a lent raid squad is not offered one by one (whole or none): its people stay asleep here and its own ending gives it back (key=" + N((long long)r.keyUid) + ")", 1);
 }
 /* one open record's next step (cooplo::ReleaseStep). false = the record ended (the caller erases it). */
 static bool RelAdvance(ReleaseRec& r, double now)
@@ -1918,7 +2008,7 @@ static void RelHeldRecheck(const HoKey& wk)
     {
         ReleaseRec r; r.id = RelNewId(); r.keyUid = last.keyUid; r.sector = last.sector; r.px = last.px; r.pz = last.pz; r.mem = woken; r.awakeKey = last.awakeKey; r.flight = last.flight;
         g_relSent += (long long)woken.size(); g_wwDroppedOnWake += (long long)woken.size();
-        RelSettleAll(r, 1, "CANCELLED - held until the squad sleeps, but this game's engine runs the person(s) again (T-1318 attempt 3c; worldWhole4 droppedOnWake=" + N(g_wwDroppedOnWake) + ")", 1);
+        RelSettleAll(r, 1, "CANCELLED - held until the squad sleeps, but this game's engine runs the person(s) again (worldWhole4 droppedOnWake=" + N(g_wwDroppedOnWake) + ")", 1);
     }
 }
 /* T-1318 a4 fold 1 (review HIGH-1): the RELEASE's KEPT people of squad wk from its OWN SLEEPING RECORDS (the faction's sleeping platoon of
@@ -2024,7 +2114,7 @@ static int RelHeldDecide(const HoKey& wk, const RelBatch* cur, RelBatch* out)
             ++g_unaccLines;
             RateLogOut(sw_qe9, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)all.keyUid) + (recStep == cooplo::kRuHold ? " NOT OFFERED yet - held: no awake list and its own sleeping records not read; the 1 Hz re-decide reads them again"
                      : recStep == cooplo::kRuKeptGone ? " NOT OFFERED - settled asleep here, whole: its records never read and the squad gone (no sleeping platoon)" : " NOT OFFERED - settled asleep here, whole: its records not read in the tries allowed")
-                     + " (T-1318 a4 fold 2; " + N((long long)all.mem.size()) + " numbered put-away people; tries=" + N((long long)prevRecTries) + " sleeping=" + N((long long)recSleeping)
+                     + " (" + N((long long)all.mem.size()) + " numbered put-away people; tries=" + N((long long)prevRecTries) + " sleeping=" + N((long long)recSleeping)
                      + "; worldWhole7 recUnreadHeld=" + N(g_wwRecHold) + " recUnreadGone=" + N(g_wwRecHoldGone) + " recUnreadCap=" + N(g_wwRecHoldCap) + ")");
         }
     }
@@ -2037,8 +2127,8 @@ static int RelHeldDecide(const HoKey& wk, const RelBatch* cur, RelBatch* out)
         {
             ++g_unaccLines;
             RateLogOut(sw_qe8, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)all.keyUid) + (hd == cooplo::kHdKeptOut ? " NOT OFFERED - settled asleep here, whole" : " NOT OFFERED yet - held")
-                     + " (T-1318 attempt 4, the engine's member list): chars=" + N((long long)listChars) + " known=" + N((long long)listKnown) + " - " + N((long long)unaccPut) + " person(s) of it kept asleep here "
-                     + (fromRecords != 0 ? "by its own sleeping records (" + N((long long)records) + " records; a4 fold 1)" : std::string("seen listed outside the numbered people (its records not read)"))
+                     + " (the engine's member list): chars=" + N((long long)listChars) + " known=" + N((long long)listKnown) + " - " + N((long long)unaccPut) + " person(s) of it kept asleep here "
+                     + (fromRecords != 0 ? "by its own sleeping records (" + N((long long)records) + " records)" : std::string("seen listed outside the numbered people (its records not read)"))
                      + (all.over64 != 0 ? " (its list held over 64)" : "") + ", " + N((long long)unaccAwake) + " living member(s) outside the numbered people still listed; " + N((long long)all.mem.size())
                      + " numbered put-away people (worldWhole6 relUnaccKeptOut=" + N(g_wwRelUnaccKeptOut) + " relUnaccHeld=" + N(g_wwRelUnaccHeld) + ")");
         }
@@ -2055,8 +2145,8 @@ static int RelHeldDecide(const HoKey& wk, const RelBatch* cur, RelBatch* out)
             if ((sw_qe7 = QuietLogDecide(&s_rlWwLines, "[RELEASE] squad id", (unsigned long long)(cur->keyUid), SW_UIDKEY)) != kLogGateDrop && recStep != cooplo::kRuHold)
             {
                 ++g_wwLines;
-                RateLogOut(sw_qe7, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)cur->keyUid) + " NOT OFFERED yet - held until the squad sleeps (T-1318 attempt 3c): awake here " + N((long long)awake)
-                         + " person(s) of it (run by this game)" + (open > 0 ? ", " + N((long long)open) + " in an offer / XFER of it still open (T-1318 fold 2: never a second offer; worldWhole5 heldOpen=" + N(g_wwHeldOpen) + ")" : std::string()) + "; its " + N((long long)cur->mem.size()) + " put-away people wait undecided with " + N((long long)(all.mem.size() - cur->mem.size()))
+                RateLogOut(sw_qe7, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)cur->keyUid) + " NOT OFFERED yet - held until the squad sleeps: awake here " + N((long long)awake)
+                         + " person(s) of it (run by this game)" + (open > 0 ? ", " + N((long long)open) + " in an offer / XFER of it still open (never a second offer; worldWhole5 heldOpen=" + N(g_wwHeldOpen) + ")" : std::string()) + "; its " + N((long long)cur->mem.size()) + " put-away people wait undecided with " + N((long long)(all.mem.size() - cur->mem.size()))
                          + " held before (" + N((long long)H.batches) + " batch(es); worldWhole4 heldBatches=" + N(g_wwHeldBatches) + " heldPeople=" + N(g_wwHeldPeople) + ")");
             }
         }
@@ -2070,7 +2160,7 @@ static int RelHeldDecide(const HoKey& wk, const RelBatch* cur, RelBatch* out)
         {
             ++g_wwOfferedTogether;
             RelLog("[RELEASE] squad id='" + wk.second + "' - nobody of it awake here any more: its " + N((long long)heldBatches) + " held batch(es)" + std::string(cur != 0 ? " and this put-away" : "")
-                   + " go as ONE whole offer of " + N((long long)all.mem.size()) + " people (T-1318 attempt 3c; worldWhole4 offeredTogether=" + N(g_wwOfferedTogether) + ")");
+                   + " go as ONE whole offer of " + N((long long)all.mem.size()) + " people (worldWhole4 offeredTogether=" + N(g_wwOfferedTogether) + ")");
         }
         *out = all;
         return hd;
@@ -2079,24 +2169,170 @@ static int RelHeldDecide(const HoKey& wk, const RelBatch* cur, RelBatch* out)
     ReleaseRec r; r.id = RelNewId(); r.keyUid = all.keyUid; r.sector = all.sector; r.px = all.px; r.pz = all.pz; r.mem = all.mem; r.awakeKey = all.awakeKey; r.flight = all.flight;
     g_relSent += (long long)r.mem.size();
     if (hd == cooplo::kHdKeptOut) ++g_wwRelKeptOut; else if (hd == cooplo::kHdGiven) ++g_wwHeldGivenSettled; else ++g_wwRelOver64;
-    const std::string why = recStep == cooplo::kRuKeptGone || recStep == cooplo::kRuKeptCap ? std::string("its own sleeping records never read (the squad gone, or the tries allowed spent) - never offered as whole without them (T-1318 a4 fold 2)")
+    const std::string why = recStep == cooplo::kRuKeptGone || recStep == cooplo::kRuKeptCap ? std::string("its own sleeping records never read (the squad gone, or the tries allowed spent) - never offered as whole without them")
                           : hd == cooplo::kHdKeptOut ? "this game keeps " + N((long long)(kept + unaccPut)) + " person(s) of it asleep un-offered (kept or asleep here; " + N((long long)unaccPut) + " of them by the engine's own list / records)"
-                          : hd == cooplo::kHdGiven ? "another game took the squad whole while these waited for that offer's answer - never a second offer (T-1318 fold 2; worldWhole5 heldGivenSettled=" + N(g_wwHeldGivenSettled) + ")"
+                          : hd == cooplo::kHdGiven ? "another game took the squad whole while these waited for that offer's answer - never a second offer (worldWhole5 heldGivenSettled=" + N(g_wwHeldGivenSettled) + ")"
                           : std::string("it holds over 64 people (one message holds 64)");
     if (const int sw_qd = QuietLogDecide(&s_rlWwLines, "[RELEASE] squad id", (unsigned long long)(all.keyUid), SW_UIDKEY))
     {
         ++g_wwLines;
-        RateLogOut(sw_qd, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)all.keyUid) + " NOT OFFERED (whole or none, T-1318 D3): " + why + " - its " + N((long long)all.mem.size())
+        RateLogOut(sw_qd, "[RELEASE] squad id='" + wk.second + "' key=" + N((long long)all.keyUid) + " NOT OFFERED (whole or none): " + why + " - its " + N((long long)all.mem.size())
                  + " put-away people (" + N((long long)heldBatches) + " batch(es) held before) stay asleep here, whole (worldWhole relKeptOut=" + N(g_wwRelKeptOut) + " relOver64=" + N(g_wwRelOver64)
                  + "; worldWhole4 settledAfterHold=" + N(g_wwSettledAfterHold) + ")");
     }
-    RelSettleAll(r, 0, "ASLEEP - NOT OFFERED, whole or none (T-1318 D3): " + why + " (key=" + N((long long)r.keyUid) + ")", 1);
-    if (hd == cooplo::kHdGiven) PartGivenNote(wk, "held put-aways of a squad another game took while they waited (T-1318 fold 2)");   /* the tripwire judges it */
+    RelSettleAll(r, 0, "ASLEEP - NOT OFFERED, whole or none: " + why + " (key=" + N((long long)r.keyUid) + ")", 1);
+    if (hd == cooplo::kHdGiven) PartGivenNote(wk, "held put-aways of a squad another game took while they waited");   /* the tripwire judges it */
     return hd;
+}
+/* this game's LIVE people of the squad whose Platoon address is platoon - the hold's awake rule (SquadBodyAwake), the squad matched by each
+   live body's own verified squad view (ReadSquadOf) compared with the address; platoon itself is never read. *livePlatoon: that view's
+   Platoon from the first such body (the squad is alive while a live member's view names it), 0 none. MAIN THREAD. */
+static int AwakeOfPlatoonHere(const void* platoon, void** livePlatoon)
+{
+    *livePlatoon = 0;
+    if (platoon == 0) return 0;
+    int n = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int uid = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &uid, &c) || !Plaus(c)) continue;
+        const int mine = net::IsUidMine(uid) ? 1 : 0;
+        if (mine == 0) continue;
+        SquadView sv;
+        const int same = (ReadSquadOf(c, &sv) == 1 && sv.platoon == platoon) ? 1 : 0;
+        const int awake = SquadBodyAwake(uid, c, mine, 0, same);
+        if (awake != 0 && *livePlatoon == 0) *livePlatoon = sv.platoon;
+        n += awake;
+    }
+    return n;
+}
+/* a person kept here at his put-away (IdxKeep) who is settled gone after all: out of the squad index's kept people and the not-yet-indexed
+   kept list, his kept hand forgotten - nothing of him stays in this game's world data */
+static void IdxUnkeep(unsigned int uid)
+{
+    for (std::map<HoKey, SquadIdx>::iterator s = g_squadIdx.begin(); s != g_squadIdx.end(); ++s) s->second.keptHere.erase(uid);
+    for (std::map<HoKey, KeptRecent>::iterator r = g_keptRecent.begin(); r != g_keptRecent.end(); )
+    {
+        r->second.uids.erase(uid);
+        if (r->second.uids.empty()) g_keptRecent.erase(r++); else ++r;
+    }
+    g_keptHandOf.erase(uid);
+}
+/* one line per squad settled gone; the people go on its gone list (wid: its record name), each by its road (uidkeep::GoneRoute) */
+static void RelGoneSettle(const std::string& wid, const std::vector<unsigned int>& uids, const std::string& why, int awake, int unloadsHeld)
+{
+    int noId = 0, notWriter = 0;
+    for (size_t k = 0; k < uids.size(); ++k)
+    {
+        const int road = wid.empty() ? (int)uidkeep::kGoneRefused : StoreSetGoneNote(wid, uids[k]);
+        if (road == uidkeep::kGoneRefused) ++noId; else if (road == uidkeep::kGoneNotWriter) ++notWriter;
+    }
+    ++g_heldGoneSettled; g_heldGonePeople += (long long)uids.size(); g_heldGoneNoId += (long long)noId; g_heldGoneNotWriter += (long long)notWriter;
+    RelLog("[RELEASE] squad id='" + (wid.empty() ? std::string("(record name unread)") : wid) + "' - " + N((long long)uids.size()) + " person(s) of it DELETED by this game's engine (reason '" + why
+           + "', engine flag false) while " + N((long long)awake) + " of it stay awake here: settled GONE now - never held or offered; " + N((long long)((int)uids.size() - noId))
+           + " on its gone list (" + N((long long)notWriter) + " of them in a record this game does not write: its writer's next write lists only its members, the world server books them orphans), their UNLOADs "
+           + (unloadsHeld != 0 ? "sent now" : "sent at the removal")
+           + " (heldGone[settled,people,noId,wholeKept,notWriter,undecided]=" + N(g_heldGoneSettled) + "," + N(g_heldGonePeople) + "," + N(g_heldGoneNoId) + "," + N(g_heldGoneWholeKept) + "," + N(g_heldGoneNotWriter) + "," + N(g_heldGoneUndecided) + ")");
+}
+/* a put-away batch's wander-deleted people (RelMember.wander), decided after the engine's squad walk has ended: people of their squad still
+   awake here (AwakeOfSquadHere - the count the hold uses, read now from the mirror; the batch and the squad's held people left out) -> they
+   leave the batch and settle GONE (cooplo::GoneSplitPlan): their gone list by record name, their held UNLOADs, the squad's held delete; never
+   joined to the held set; the batch's key person, spot and list counts are taken again from a remaining member. Nobody awake (the whole
+   squad deleted or put away) -> they stay in the batch: today's road, decided whole with it. Returns the people settled gone. Inside a
+   RelWalk. */
+static int RelGoneSplit(RelBatch& b)
+{
+    int haveWk = 0, anyWander = 0; HoKey wk;
+    std::vector<int> wander; std::vector<unsigned int> uids, held; std::vector<std::string> wids;
+    for (size_t k = 0; k < b.mem.size(); ++k)
+    {
+        wander.push_back(b.mem[k].wander); uids.push_back(b.mem[k].m.uid); wids.push_back(b.mem[k].wid);
+        if (b.mem[k].wander != 0) anyWander = 1;
+        if (haveWk == 0 && b.mem[k].hasKey != 0) { wk = b.mem[k].key; haveWk = 1; }
+    }
+    if (anyWander == 0 || haveWk == 0) return 0;
+    { const std::map<HoKey, RelHeld>::const_iterator h = g_relHeldSq.find(wk); if (h != g_relHeldSq.end()) for (size_t k = 0; k < h->second.b.mem.size(); ++k) held.push_back(h->second.b.mem[k].m.uid); }
+    const int awake = AwakeOfSquadHere(wk, cooplo::GoneAwakeExcept(uids, held));
+    std::vector<size_t> keepIdx; std::vector<cooplo::GoneGroup> groups;
+    const int nw = cooplo::GoneSplitPlan(wander, uids, wids, awake, &keepIdx, &groups);
+    if (nw == 0)
+    {
+        for (size_t k = 0; k < wander.size(); ++k) if (wander[k] != 0) ++g_heldGoneWholeKept;
+        return 0;
+    }
+    std::vector<RelMember> keep;
+    for (size_t k = 0; k < keepIdx.size(); ++k) keep.push_back(b.mem[keepIdx[k]]);
+    std::string why;
+    for (size_t k = 0; k < b.mem.size() && why.empty(); ++k) if (b.mem[k].wander != 0) why = b.mem[k].why;
+    std::vector<unsigned int> goneUids;
+    for (size_t k = 0; k < b.mem.size(); ++k)
+    {
+        int stays = 0;
+        for (size_t j = 0; j < keep.size(); ++j) if (keep[j].m.uid == b.mem[k].m.uid) { stays = 1; break; }
+        if (stays == 0) goneUids.push_back(b.mem[k].m.uid);
+    }
+    b.mem = keep;   /* first: out of every hold before each UNLOAD goes (the batch was swapped out of g_relBatch) */
+    {   /* the batch's own facts from a remaining member (a gone person may have given them) */
+        std::vector<int> has;
+        for (size_t k = 0; k < b.mem.size(); ++k) has.push_back(b.mem[k].facts);
+        const int fi = cooplo::GoneFactsFrom(has);
+        if (fi >= 0)
+        {
+            const RelMember& f = b.mem[(size_t)fi];
+            b.keyUid = cooplo::GoneKeyUid(f.keyCand, f.m.uid, goneUids); b.sector = SectorOf(f.bx, f.bz); b.px = f.bx; b.pz = f.bz;
+            b.chars = -1; b.known = -1;
+            for (size_t k = 0; k < b.mem.size(); ++k)
+                if (b.mem[k].facts != 0 && b.mem[k].lchars >= 0 && b.mem[k].lchars > b.chars) { b.chars = b.mem[k].lchars; b.known = b.mem[k].lknown + 1; }
+        }
+    }
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+        RelGoneSettle(groups[g].wid, groups[g].uids, why, awake, 1);
+        for (size_t k = 0; k < groups[g].uids.size(); ++k)
+        {
+            if (net::IsUidMine(groups[g].uids[k])) WithdrawHeldUnload(groups[g].uids[k]);   /* the UNLOAD held since the put-away */
+            StoreRunHeldSettle(groups[g].uids[k]);   /* ended with nobody taking it: a delete held for its squad is decided now */
+        }
+    }
+    return nw;
+}
+/* a wander-deleted person who could not join a put-away batch (the off-thread road; on the main thread an unread body, an unread spot, no
+   squad key, or never announced): kept here at once, exactly as before (IdxKeep, by the caller), and filed by the squad address read at his
+   removal - a value to compare, never read through - for the flush to decide. No address: undecided, counted. */
+static void RelGoneDefer(unsigned int uid, void* platoon, const char* reason)
+{
+    if (platoon == 0) { ++g_heldGoneUndecided; return; }
+    RelGone& g = g_relGone[platoon];
+    if (g.uids.empty()) g.reason = reason != 0 ? std::string(reason) : std::string("(none)");
+    g.uids.push_back(uid);
+}
+/* the deferred wander-deleted people: people of their squad awake here (AwakeOfPlatoonHere, by the address read at the removal) -> taken
+   out of the kept people again (IdxUnkeep) and settled GONE, filed under the record name read through a LIVE member's verified squad view;
+   nobody awake -> they stay kept, as before. Their UNLOADs went at the removal (never batched). */
+static void RelGoneDeferred()
+{
+    if (g_relGone.empty()) return;
+    std::map<void*, RelGone> gone;
+    gone.swap(g_relGone);
+    for (std::map<void*, RelGone>::const_iterator g = gone.begin(); g != gone.end(); ++g)
+    {
+        if (g->second.uids.empty()) continue;
+        void* live = 0;
+        const int awake = AwakeOfPlatoonHere(g->first, &live);
+        if (live != 0 && cooplo::HeldReleaseDecide((int)g->second.uids.size(), 0, awake, 0, 0, 1) == cooplo::kHdGone)
+        {
+            for (size_t k = 0; k < g->second.uids.size(); ++k) IdxUnkeep(g->second.uids[k]);
+            RelGoneSettle(StoreRecordIdOf(live), g->second.uids, g->second.reason, awake, 0);
+            continue;
+        }
+        g_heldGoneWholeKept += (long long)g->second.uids.size();   /* kept at the removal, as before */
+    }
 }
 /* every frame (HandoffTick, before the 1 Hz gate): the last frame's put-aways become records - at most 64 people each - and are offered */
 static void ReleaseFlush(double now)
 {
+    RelGoneDeferred();
     if (g_relBatch.empty()) return;
     RelWalk walk;   /* [a1b2f1-hd10] [review F1] */
     std::map<void*, RelBatch> batch;
@@ -2130,12 +2366,13 @@ static void ReleaseFlush(double now)
                 if (from.flight != 0) to.flight = 1;
                 ++g_relBatchesMerged;
                 RelLog("[RELEASE] squad id='" + (from.mem.empty() ? std::string() : from.mem[0].key.second) + "' - " + N((long long)from.mem.size()) + " put-away(s) of a second batch of it this frame join its batch (now "
-                       + N((long long)to.mem.size()) + "): one squad, one decision (T-1318 fold 2; worldWhole5 batchesMerged=" + N(g_relBatchesMerged) + ")");
+                       + N((long long)to.mem.size()) + "): one squad, one decision (worldWhole5 batchesMerged=" + N(g_relBatchesMerged) + ")");
                 batch.erase(its[i]);
             }
     }
     for (std::map<void*, RelBatch>::iterator it = batch.begin(); it != batch.end(); ++it)
     {
+        if (RelGoneSplit(it->second) > 0 && it->second.mem.empty()) continue;   /* wander-deleted people settled gone; nothing else of the squad put away */
         const RelBatch& b = it->second;
         /* T-1318 fold 2 (re-check B1): a squad another game took at an accepted ACK and still wholly given (cooplo::GivenSquadNotOffered over
            the squad index; the batch is one engine squad, read by its first keyed member) is never offered again - these people are bodies
@@ -2170,7 +2407,7 @@ static void ReleaseFlush(double now)
             {   /* no squad key (never batched today - ReleaseOnPutAway keeps a keyless person): over 64, settled whole */
                 ReleaseRec r; r.id = RelNewId(); r.keyUid = b.keyUid; r.sector = b.sector; r.px = b.px; r.pz = b.pz; r.mem = b.mem; r.awakeKey = b.awakeKey; r.flight = b.flight;
                 g_relSent += (long long)r.mem.size(); ++g_wwRelOver64;
-                RelSettleAll(r, 0, "ASLEEP - NOT OFFERED, whole or none (T-1318 D3): it holds over 64 people (key=" + N((long long)r.keyUid) + ")", 1);
+                RelSettleAll(r, 0, "ASLEEP - NOT OFFERED, whole or none: it holds over 64 people (key=" + N((long long)r.keyUid) + ")", 1);
                 continue;
             }
         }
@@ -2187,10 +2424,10 @@ static void ReleaseFlush(double now)
                 {
                     static swlogbudget::Gate s_qRelNotOffered;   /* each squad's lines: about 5 a minute */
                     SW_RATELOG(s_qRelNotOffered, "[RELEASE] NOT OFFERED", swlogbudget::KeyOf(notOfferId.c_str()), notOfferId.c_str(), "[RELEASE] squad id='" + notOfferId + "' NOT OFFERED - " + SlotText(toSlot) + " took it at an accepted ACK and it is still wholly given; these " + N((long long)r.mem.size())
-                             + " people are bodies this game made of it again (key=" + N((long long)r.keyUid) + "): kept asleep here (T-1318 fold 2; givenNotOffered=" + N(g_relGivenNotOffered) + "; the first 20)");
+                             + " people are bodies this game made of it again (key=" + N((long long)r.keyUid) + "): kept asleep here (givenNotOffered=" + N(g_relGivenNotOffered) + "; the first 20)");
                 }
                 const std::vector<RelMember> settled(r.mem);
-                RelSettleAll(r, 0, "ASLEEP - NOT OFFERED: its squad is still wholly given to " + SlotText(toSlot) + " (T-1318 fold 2; key=" + N((long long)r.keyUid) + ")", 1);
+                RelSettleAll(r, 0, "ASLEEP - NOT OFFERED: its squad is still wholly given to " + SlotText(toSlot) + " (key=" + N((long long)r.keyUid) + ")", 1);
                 /* T-1318 attempt 2: these bodies are this game's copies of people another game runs - they do not join the squad's asleepHere
                    (their UNLOADs went at the settle). Indexed asleep they made the squad part-given: its next wake was not refused, the
                    sweep's re-wake drop took the whole entry and the given people were adopted and offered again (T2315's road). */
@@ -2218,7 +2455,7 @@ static void ReleaseFlush(double now)
                 if (ownKept > 0 && (sw_qe6 = QuietLogDecide(&s_rlWwOwnKeptLogged, "[RELEASE] squad id", 0, 0)) != kLogGateDrop)
                 {
                     ++g_wwOwnKeptLogged;
-                    RateLogOut(sw_qe6, "[RELEASE] squad id='" + notOfferId + "' NOT OFFERED, " + N(ownKept) + " of its " + N((long long)settled.size()) + " put-away people are NOT bodies of given people (hand not given, or not read) - kept asleep here, indexed (T-1318 D3 fold 1; worldWhole2 ownKeptAsleep="
+                    RateLogOut(sw_qe6, "[RELEASE] squad id='" + notOfferId + "' NOT OFFERED, " + N(ownKept) + " of its " + N((long long)settled.size()) + " put-away people are NOT bodies of given people (hand not given, or not read) - kept asleep here, indexed (worldWhole2 ownKeptAsleep="
                              + N(g_wwOwnKeptAsleep) + " ownKeptHandUnread=" + N(g_wwOwnKeptHandUnread) + ")");
                 }
                 continue;
@@ -2286,21 +2523,21 @@ static void RelRewakeWaitTick()
         {   /* the settle, decided by RelAsleep's own rule now that the area answers (no adopter left: cancelled, kept here) */
             const int r = RelAsleep(w.rm, 1, w.settleGen);
             RelLog("[RELEASE] uid=" + N((long long)uid) + " - the area map now answers for its re-woken squad: settled " + std::string(r == 1 ? "(a late adopter accepted)" : r == 2 ? "(cancelled, kept here)" : r == 3 ? "(waits again)" : "(asleep)")
-                   + " (T-1268; rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
+                   + " (rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
             continue;
         }
         if (cooplo::AdoptAfterRewake(awake, area) == cooplo::kSettleRevoke)
         {
             ++g_relRewokeAtAck;
             RelLog("[RELEASE] uid=" + N((long long)uid) + " adopted by " + SlotText(w.from) + " after this game's engine re-woke its squad; the area map now names THIS game - REVOKED, cancelled here"
-                   " (T-1268; rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
+                   " (rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
             RelSendRevoke(w.from, uid, -1, w.settleGen, w.gen);
             RelAsleep(w.rm, 1, w.settleGen);
             continue;
         }
         ++g_relRewokeAcceptAtAck; if (area < 0) ++g_relRewokeHolderUnknown;
         RelLog("[RELEASE] uid=" + N((long long)uid) + " adopted by " + SlotText(w.from) + " after this game's engine re-woke its squad; the area map now answers "
-               + std::string(awake == 0 ? "(asleep again here)" : area < 0 ? "(no fresh map)" : "(another game holds it)") + " - ACCEPTED (T-1268; rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
+               + std::string(awake == 0 ? "(asleep again here)" : area < 0 ? "(no fresh map)" : "(another game holds it)") + " - ACCEPTED (rewakeWait decided " + N(g_relRewakeWaitDecided) + ")");
         RelAccept(w.rm, w.from, w.fromPeer, w.gen);
     }
 }
@@ -2384,7 +2621,7 @@ static void ReleaseOpenFromFlight(unsigned int leader, const Pending& p, const s
         b.mem.insert(b.mem.end(), g->second.begin(), g->second.end());
         g_relFlightBatched += (long long)g->second.size();
         RelLog("[RELEASE] squad id='" + g->first.second + "' - " + N((long long)g->second.size()) + " member(s) of XFER leader=" + N((long long)leader) + (abandoned != 0 ? std::string(" (abandoned, no ACK)") : std::string(" (not taken)"))
-               + " whose body this game's engine put away while it flew join its put-away batch (now " + N((long long)b.mem.size()) + "), decided as a put-away: held while people of it are awake here, else whole or none (T-1318 attempt 3 fold 1; relFlightBatched " + N(g_relFlightBatched) + ")");
+               + " whose body this game's engine put away while it flew join its put-away batch (now " + N((long long)b.mem.size()) + "), decided as a put-away: held while people of it are awake here, else whole or none (relFlightBatched " + N(g_relFlightBatched) + ")");
     }
 }
 /* an adoption that is not the current offer's (design 2.5 items 4, 6): a late adopter of an open record waits for the settle (accepted then
@@ -2416,7 +2653,7 @@ static void RelLateAdopted(unsigned int uid, int from, unsigned int peer)
         for (size_t i = 0; i < w.late.size(); ++i) if (w.late[i].slot == from) listed = 1;
         if (from < 0 || cooplo::RewakeLateAck(w.from, listed, from) == cooplo::kRwLateDup) { ++g_relDupAck; return; }
         RelLate l; l.slot = from; l.peer = peer; l.gen = 0; w.late.push_back(l); ++g_relRewakeWaitLateAdded;
-        RelLog("[RELEASE] uid=" + N((long long)uid) + " adopted LATE by " + SlotText(from) + " while it waits for its area's naming - answered by the wait's decision (T-1268; rewakeWait lateAdded "
+        RelLog("[RELEASE] uid=" + N((long long)uid) + " adopted LATE by " + SlotText(from) + " while it waits for its area's naming - answered by the wait's decision (rewakeWait lateAdded "
                + N(g_relRewakeWaitLateAdded) + ")");
         return;
     }
@@ -2461,7 +2698,7 @@ void ApplyRemoteReleaseAck(const cooplo::ReleaseAckMsg& a, unsigned int fromPeer
             RelRewakeWait w; w.kind = 0; w.rm = rm; w.from = from; w.fromPeer = fromPeer; w.gen = g; w.settleGen = rm.baseGen + 2u + (unsigned int)r.tried.size();
             w.seq = AreaMapApplySeqTS(); g_relRewakeWait.push_back(w); ++g_relRewakeWaitPut;
             RelLog("[RELEASE] id=" + N((long long)r.id) + " uid=" + N((long long)rm.m.uid) + " adopted by " + SlotText(from) + " after this game's engine re-woke its squad, but nobody"
-                   " holds its area yet: WAITS for the area map that names a holder (T-1268; rewakeWait put " + N(g_relRewakeWaitPut) + ")");
+                   " holds its area yet: WAITS for the area map that names a holder (rewakeWait put " + N(g_relRewakeWaitPut) + ")");
             continue;
         }
         if (cooplo::AdoptAfterRewake(awake, heldByOther) == cooplo::kSettleRevoke)
@@ -2804,7 +3041,7 @@ static void OfferByMemberLine(const char* road, unsigned int key, float sx, floa
     static swlogbudget::Gate s_qOfferByMember;   /* each squad's lines: about 5 a minute */
     SW_RATELOG(s_qOfferByMember, "[XFER] squad asked at a member", (unsigned long long)key, 0, std::string("[XFER] squad key=") + N((long long)key) + " " + road + " - its receivers are asked at a member's LIVE spot " + N((long long)ox) + "," + N((long long)oz) + " (sector " + SectorString(SectorOf(ox, oz))
              + "): no member stands in its stored spot's area " + N((long long)sx) + "," + N((long long)sz) + " (sector " + SectorString(SectorOf(sx, sz)) + ") - a dead squad's stored spot is where it died"
-             " (T-1484 fold; offerByMember " + N(g_sqOfferByMember) + ")");
+             " (offerByMember " + N(g_sqOfferByMember) + ")");
 }
 /* one member this game runs: is its LIVE spot (the character's own position, SafeReadPosition) in an area this game's engine keeps
    (EngineKeepsHere, the very test the stored spot gets) - squadlivekeep::kMember* */
@@ -2847,7 +3084,7 @@ static int SquadLiveKeepAt(unsigned int key, const SquadView& sv, const std::vec
             const size_t f = (size_t)first;
             DebugLog("[XFER] squad leader=" + N((long long)key) + " KEPT HERE by a member's live spot: member uid=" + N((long long)run[f]) + " stands at " + N((long long)mx[f]) + "," + N((long long)mz[f])
                      + " (sector " + SectorString(SectorOf(mx[f], mz[f])) + "), which this game's engine keeps, while the squad's stored spot " + N((long long)lx) + "," + N((long long)lz)
-                     + " (sector " + SectorString(SectorOf(lx, lz)) + ") is not - the game keeps such a squad awake, so it is not handed over (T-1484; squadLiveKeep member " + N(g_sqLiveKeepMember)
+                     + " (sector " + SectorString(SectorOf(lx, lz)) + ") is not - the game keeps such a squad awake, so it is not handed over (squadLiveKeep member " + N(g_sqLiveKeepMember)
                      + " permanent " + N(g_sqLiveKeepPermanent) + " unread " + N(g_sqLiveKeepUnread) + "; once per squad)");
         }
     }
@@ -2867,7 +3104,7 @@ static bool CarriedByOwnCarrier(unsigned int uid, ::Character* c, bool note)
     if (g_carriedHereLogged.insert(uid).second)   /* one line per body */
     {
         DebugLog("[XFER] body uid=" + N((long long)uid) + " left out of the squad pass: carrier uid=" + N((long long)carrier) + ", which this game runs, carries it now - its squad's stored spot"
-                 " does not hand it away while carried (T-1484 D1; carriedHere passes " + N(g_carriedHereOut) + "; once per body)");
+                 " does not hand it away while carried (carriedHere passes " + N(g_carriedHereOut) + "; once per body)");
     }
     return true;
 }
@@ -2957,8 +3194,8 @@ static void XferUnaccLine(int follow, unsigned int key, const SquadView& sv, int
     int sw_qd = kLogGateDrop;   /* T-1546 d */
     if ((sw_qd = QuietLogDecide(&s_rlXferUnaccLines, "[XFER] whole or none", (unsigned long long)(key), SW_UIDKEY)) == kLogGateDrop) return;   /* T-1546 g: per squad leader, no whole-run set */
     ++g_unaccLines;
-    RateLogOut(sw_qd, std::string("[XFER] ") + (follow != 0 ? "follow leader=" : "forced leader=") + N((long long)key) + " squad id='" + StoreWorldIdOf(sv.platoon) + "' NOT SENT (whole or none, T-1318 attempt 4 - the engine's member list): chars="
-             + N((long long)sv.count) + " known=" + N((long long)known) + ", " + N((long long)built) + " people could go, " + N((long long)outside) + " living member(s) outside them (never numbered, or this game's and not sent; another game's people not counted - a4 fold 1)"
+    RateLogOut(sw_qd, std::string("[XFER] ") + (follow != 0 ? "follow leader=" : "forced leader=") + N((long long)key) + " squad id='" + StoreWorldIdOf(sv.platoon) + "' NOT SENT (whole or none, the engine's member list): chars="
+             + N((long long)sv.count) + " known=" + N((long long)known) + ", " + N((long long)built) + " people could go, " + N((long long)outside) + " living member(s) outside them (never numbered, or this game's and not sent; another game's people not counted)"
              + (runHere < 0 ? ", its list over 64" : "") + " - the squad stays here (worldWhole6 xferUnacc=" + N(g_wwXferUnacc) + " followUnacc=" + N(g_wwFollowUnacc) + ")");
 }
 /* ---- T-1442 step 6 (F1480 design a): A SQUAD'S LEADER CHANGE GOES OUT WHEN THE ENGINE MAKES IT ------------------------------------
@@ -3135,7 +3372,7 @@ static void SquadPassOne(void* ap, const std::vector<unsigned int>& run, bool so
                 if ((sw_qe5 = QuietLogDecide(&s_rlWwLines, "[XFER] follow leader", (unsigned long long)(followUid), SW_UIDKEY)) != kLogGateDrop)   /* T-1546 g: no whole-run set */
                 {
                     ++g_wwLines;
-                    RateLogOut(sw_qe5, "[XFER] follow leader=" + N(followUid) + " NOT SENT (whole or none, T-1318 D3): " + N((long long)p.members.size()) + " of " + N((long long)run.size())
+                    RateLogOut(sw_qe5, "[XFER] follow leader=" + N(followUid) + " NOT SENT (whole or none): " + N((long long)p.members.size()) + " of " + N((long long)run.size())
                              + " people could go, kept asleep here " + N((long long)followKept) + " - the squad stays here (worldWhole2 followHeldPart=" + N(g_wwFollowHeldPart)
                              + ", worldWhole3 followKeptAsleep=" + N(g_wwFollowKeptAsleep) + ")");
                 }
@@ -3259,7 +3496,7 @@ static void SquadPassOne(void* ap, const std::vector<unsigned int>& run, bool so
         if (!p.members.empty() && (sw_qe4 = QuietLogDecide(&s_rlWwLines, "[XFER] forced leader", (unsigned long long)(key), SW_UIDKEY)) != kLogGateDrop)   /* T-1546 g: per squad leader, no whole-run set */
         {
             ++g_wwLines;
-            RateLogOut(sw_qe4, "[XFER] forced leader=" + N(key) + " NOT SENT (whole or none, T-1318 D3): " + N((long long)p.members.size()) + " of " + N((long long)run.size())
+            RateLogOut(sw_qe4, "[XFER] forced leader=" + N(key) + " NOT SENT (whole or none): " + N((long long)p.members.size()) + " of " + N((long long)run.size())
                      + " people could go, kept asleep here " + N((long long)forcedKept) + " - the squad stays here (worldWhole xferHeldPart=" + N(g_wwXferHeldPart)
                      + ", worldWhole3 xferKeptAsleep=" + N(g_wwXferKeptAsleep) + ")");
         }
@@ -3429,7 +3666,7 @@ int HandoffCarryOffer(unsigned int body, unsigned int carrier, int byCountdown)
     g_pending[body] = p;
     g_carryHand[body] = carryhand::kHandOpen;
     CarryHandLine("[CARRYHAND] OFFER body uid=" + N(body) + " carrier uid=" + N(carrier) + " -> slot " + N((long long)p.targetSlot) + " at " + N((long long)p.members[0].x) + "," + N((long long)p.members[0].z)
-                  + (byCountdown != 0 ? " - this game's engine started its countdown to put the copy carrier's squad away (T-1467 attempt 2): handed alone to the carrier's game, the countdown held until the answer"
+                  + (byCountdown != 0 ? " - this game's engine started its countdown to put the copy carrier's squad away: handed alone to the carrier's game, the countdown held until the answer"
                                       : " - the carried body's own spot left the areas this game has loaded")
                   + " (its squad stays here; carryHand offered " + N(g_carryOffered) + ")");
     return 1;
@@ -3794,7 +4031,7 @@ void P119Flush()
         const int cheb = p.x < 0 ? -1 : ((s.x > p.x ? s.x - p.x : p.x - s.x) > (s.y > p.y ? s.y - p.y : p.y - s.y) ? (s.x > p.x ? s.x - p.x : p.x - s.x) : (s.y > p.y ? s.y - p.y : p.y - s.y));
         const float pcx = p.x * 4608.0f - 147456.0f + 2304.0f, pcz = p.y * 4608.0f - 147456.0f + 2304.0f;   /* the player SECTOR's centre (zones.cpp kSectorSize / kSectorOrigin) */
         const float pd = sqrtf((r.x - pcx) * (r.x - pcx) + (r.z - pcz) * (r.z - pcz));
-        SW_DEVLOG("[PROBE] P119 putAway key=" + N(r.key) + " n=" + N((long long)r.n) + " reason='" + std::string(r.reason) + "' pos=" + N((long long)r.x) + "," + N((long long)r.z)
+        SW_DEVLOG("[PROBE] PUTAWAY putAway key=" + N(r.key) + " n=" + N((long long)r.n) + " reason='" + std::string(r.reason) + "' pos=" + N((long long)r.x) + "," + N((long long)r.z)
                  + " sector=" + SectorString(s) + " player=" + SectorString(p) + " cheb=" + (cheb < 0 ? std::string("?") : (cheb >= 2 ? std::string("2+") : N((long long)cheb)))
                  + " kind=" + P119KindName(kind) + " edge=" + N((long long)P119EdgeDist(r.x, r.z)) + " playerSecDist=" + N((long long)pd)
                  + " zone='" + P119ZoneText(s.x, s.y) + "' leaderLive=" + N((long long)r.leaderLive));
@@ -3818,8 +4055,8 @@ static void P119KeepSample(const std::map<void*, std::vector<unsigned int> >& sq
         ++k[kind]; ++g_p119Keep[kind];
         const int b = P119EdgeBin(P119EdgeDist(x, z)); ++e[b]; ++g_p119KeepEdge[b];
     }
-    SW_DEVLOG("[PROBE] P119 keep self=" + N(k[0]) + " side=" + N(k[1]) + " corner=" + N(k[2]) + " out=" + N(k[3]) + " edge[<500,<1000,<2000,>=2000]=" + N(e[0]) + "," + N(e[1]) + "," + N(e[2]) + "," + N(e[3])
-             + " P119[putAway self,side,corner,out; keep self,side,corner,out; logged,counted]=" + N(g_p119Put[0]) + "," + N(g_p119Put[1]) + "," + N(g_p119Put[2]) + "," + N(g_p119Put[3])
+    SW_DEVLOG("[PROBE] PUTAWAY keep self=" + N(k[0]) + " side=" + N(k[1]) + " corner=" + N(k[2]) + " out=" + N(k[3]) + " edge[<500,<1000,<2000,>=2000]=" + N(e[0]) + "," + N(e[1]) + "," + N(e[2]) + "," + N(e[3])
+             + "[putAway self,side,corner,out; keep self,side,corner,out; logged,counted]=" + N(g_p119Put[0]) + "," + N(g_p119Put[1]) + "," + N(g_p119Put[2]) + "," + N(g_p119Put[3])
              + ";" + N(g_p119Keep[0]) + "," + N(g_p119Keep[1]) + "," + N(g_p119Keep[2]) + "," + N(g_p119Keep[3]) + ";" + N(g_p119Logged) + "," + N(g_p119Counted));
 }
 // PROBE-END: P119
@@ -3851,7 +4088,7 @@ void SameIdWithdrawDone()
    put-away is unloaded and never offered (the lever calls SameIdWithdrawDone right after) */
 void SameIdWithdrawMarkClearNear(const unsigned int* uids, int n) { SameIdWithdrawMark(uids, n, kSameIdClearNear); }
 long long SameIdClearNearUnoffered() { return g_relSkipClearNear; }
-void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole)
+void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole, int justUnloaded, const char* reason, void* platoon)
 {
     ReleaseForgetDrain();
     if (uid == 0 || !net::IsUidMine(uid)) return;
@@ -3859,28 +4096,35 @@ void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole)
     const int padRoad = cooplo::PutAwayRoad(sw != g_sameIdWd.end() ? 1 : 0, HandoffPendingHas(uid) ? 1 : 0);
     if (padRoad == cooplo::kPadUnloadSameId)
     {   /* a same-id retire withdrew it: the other game runs this person - unloaded, never offered */
-        if (sw->second == kSameIdReload) ++g_relSkipReload; else if (sw->second == kSameIdClearNear) ++g_relSkipClearNear; else ++g_relSkipYield;
+        if (sw->second == kSameIdReload) ++g_relSkipReload; else if (sw->second == kSameIdClearNear) ++g_relSkipClearNear; else if (sw->second == kSameIdSecondBody) ++g_relSkipSecondBody; else ++g_relSkipYield;
         return;
     }
     if (padRoad == cooplo::kPadLeaveToAck) { ++g_relSkipInFlight; return; }
+    /* the engine's squad walk DELETED this person (its squad not kept): whether he settles GONE or takes the put-away road is decided at the
+       flush, once the walk has ended, by whether people of his squad are still awake here. The engine's own flag and reason are read here on
+       both roads. A person who cannot join a put-away batch is kept here at once as before and deferred by the squad address read at his
+       removal (RelGoneDefer: a value, never read through); one who joins it carries the facts on his RelMember (RelGoneSplit). */
+    const int wander = coopremoval::RemovalIsWanderGone(justUnloaded, reason);
     /* [a1b2f1-hd14] [review F5]: a person not offered stays in this game's world data only - kept here (its key from the body when whole,
        else the 1 Hz cache), so a partly given squad is never treated as wholly given */
-    if (objWhole == 0) { ++g_relSkipOffThread; IdxKeep(uid, 0); return; }
+    if (objWhole == 0) { ++g_relSkipOffThread; IdxKeep(uid, 0); if (wander != 0) RelGoneDefer(uid, platoon, reason); return; }
     ::Character* c = (::Character*)obj;
-    if (!Plaus(c)) { ++g_relSkipUnread; IdxKeep(uid, 0); return; }
+    if (!Plaus(c)) { ++g_relSkipUnread; IdxKeep(uid, 0); if (wander != 0) RelGoneDefer(uid, platoon, reason); return; }
     const int player = PutAwayPlayerPod(c);
-    if (player != 0) { if (player == 1) ++g_relSkipPlayer; else { ++g_relSkipUnread; IdxKeep(uid, 0); } return; }
-    if (coopsquad::AnnouncedToOthers(AnnouncedState(uid)) == 0) { ++g_relSkipNotAnnounced; IdxKeep(uid, c); return; }
+    if (player != 0) { if (player == 1) ++g_relSkipPlayer; else { ++g_relSkipUnread; IdxKeep(uid, 0); if (wander != 0) RelGoneDefer(uid, platoon, reason); } return; }
+    if (coopsquad::AnnouncedToOthers(AnnouncedState(uid)) == 0) { ++g_relSkipNotAnnounced; IdxKeep(uid, c); if (wander != 0) RelGoneDefer(uid, platoon, reason); return; }
     RelMember rm; rm.m.uid = uid; rm.baseGen = net::MineGenOf(uid);
+    if (wander != 0) { rm.wander = 1; rm.why = reason != 0 ? std::string(reason) : std::string("(none)"); }
     { void* f = 0; std::string id; if (SquadKeyOf(c, &f, &id)) { rm.key = HoKey(f, id); rm.hasKey = 1; } }
     { ObjId oid; if (CaptureObjId(c, &oid)) rm.hand = cooplo::HandKey(oid.serial, oid.type); }   /* T-1046 fold 2: the hand its sleeping record will carry */   /* read once, while the body is whole (design 2.1) */
-    if (!ReadPos(c, &rm.m.x, &rm.m.y, &rm.m.z) || PutAwayFacingIntentPod(c, &rm.m) != 1) { ++g_relSkipUnread; IdxKeepKey(uid, rm.key, rm.hasKey, rm.hand); return; }
-    if (rm.hasKey == 0) { ++g_relSkipNoKey; IdxKeepKey(uid, rm.key, 0, rm.hand); return; }   /* [a1b2f1-hd15] [review F3]: no squad key - never offered (a re-wake could not cancel it); its UNLOAD goes as before */
+    if (!ReadPos(c, &rm.m.x, &rm.m.y, &rm.m.z) || PutAwayFacingIntentPod(c, &rm.m) != 1) { ++g_relSkipUnread; IdxKeepKey(uid, rm.key, rm.hasKey, rm.hand); if (wander != 0) RelGoneDefer(uid, platoon, reason); return; }
+    if (rm.hasKey == 0) { ++g_relSkipNoKey; IdxKeepKey(uid, rm.key, 0, rm.hand); if (wander != 0) RelGoneDefer(uid, platoon, reason); return; }   /* [a1b2f1-hd15] [review F3]: no squad key - never offered (a re-wake could not cancel it); its UNLOAD goes as before */
     SquadView sv; void* ap = 0; unsigned int leaderUid = 0; float dx = rm.m.x, dz = rm.m.z;
     std::set<const void*> unaccSeen; int over64 = 0, listChars = -1, listKnown = -1; std::set<std::string> deadSeen, otherSeen; std::map<std::string, unsigned int> otherUidSeen;
     if (ReadSquadOf(c, &sv) == 1)
     {
         ap = sv.ap;
+        if (rm.wander != 0) rm.wid = StoreRecordIdOf(sv.platoon);   /* the record name, read on the main thread while the body and its squad are whole */
         if (Plaus(sv.leader)) leaderUid = FindSpawnedUidForDestroy(sv.leader);
         if (sv.posUsable != 0) { dx = sv.x; dz = sv.z; }   /* the squad decision position - the engine sleeps the squad by it */
         float hx = 0, hz = 0; int kind = coopsquad::kDecideNone;
@@ -3915,6 +4159,7 @@ void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole)
         if (sv.count > kSquadViewCap || sv.stored < sv.count) over64 = 1;
     }
     if (ap == 0) ap = (void*)c;
+    rm.facts = 1; rm.keyCand = (leaderUid != 0 && net::IsUidMine(leaderUid)) ? leaderUid : uid; rm.bx = dx; rm.bz = dz; rm.lchars = listChars; rm.lknown = listKnown;   /* the batch facts this put-away read */
     RelBatch& b = g_relBatch[ap];
     if (b.mem.empty()) { b.keyUid = (leaderUid != 0 && net::IsUidMine(leaderUid)) ? leaderUid : uid; b.sector = SectorOf(dx, dz); b.px = dx; b.pz = dz; }
     b.mem.push_back(rm);
@@ -3960,7 +4205,7 @@ static void KeptStayLine(const HoKey& k, const void* wakeAp, const std::string& 
     if ((sw_qe3 = QuietLogDecide(&s_rlWwKeptStayLines, "[RELEASE] squad re-woken here", LogKeyOf(id), LogKeyText(id))) == kLogGateDrop) return;
     ++g_wwKeptStayLines;
     RelLogOr(sw_qe3, "[RELEASE] squad id='" + id + "' re-woken here: kept " + N(stay) + " stay - not re-made by the engine's list (" + N(ghost) + " of them with no hand recorded; " + N(remade) + " re-made, " + N(listed)
-           + " living listed; T-1318 attempt 5; worldWhole8 keptStay " + N(g_wwKeptStay) + ", keptGhost " + N(g_wwKeptGhost) + ", keptRemade " + N(g_wwKeptRemade) + "; one per squad per wake, the first 40)");
+           + " living listed; worldWhole8 keptStay " + N(g_wwKeptStay) + ", keptGhost " + N(g_wwKeptGhost) + ", keptRemade " + N(g_wwKeptRemade) + "; one per squad per wake, the first 40)");
 }
 /* the sweep met a rebuilt person of squad (faction, id) - this game's engine re-created it from its own world data: the squad's asleepHere
    people are live here again (they leave the index), and an OPEN release of its people is CANCELLED (design 2.5 item 7: the engine runs
@@ -4004,7 +4249,7 @@ void HandedOverLeftBehindRebuilt(void* faction, const std::string& id, const voi
             ReleaseRec part; part.id = RelNewId(); part.keyUid = hh->second.b.keyUid; part.sector = hh->second.b.sector; part.px = hh->second.b.px; part.pz = hh->second.b.pz; part.mem = hh->second.b.mem;
             g_relHeldSq.erase(hh);
             g_relSent += (long long)part.mem.size(); g_wwDroppedOnWake += (long long)part.mem.size();
-            cancelledNow += RelSettleAll(part, 1, "CANCELLED - held until the squad sleeps, but this game's engine re-woke the squad (fresh uids) (T-1318 attempt 3c; worldWhole4 droppedOnWake=" + N(g_wwDroppedOnWake) + ")", 1);
+            cancelledNow += RelSettleAll(part, 1, "CANCELLED - held until the squad sleeps, but this game's engine re-woke the squad (fresh uids) (worldWhole4 droppedOnWake=" + N(g_wwDroppedOnWake) + ")", 1);
         }
     }
     /* T-1318 attempt 5 (owner 1626, D1-R1): the re-wake re-made only the people its engine list holds - the woken squad's LIVING members'
@@ -4152,6 +4397,7 @@ std::string HandoffReleaseReportToken()
            + " worldWhole8[keptStay,keptRemade,keptGhost,otherHands,otherHandSquads,otherHandsCapHit,copyJoinGiven,copyJoinCtxGiven,dupKeptGiven]=" + N(g_wwKeptStay) + "," + N(g_wwKeptRemade) + "," + N(g_wwKeptGhost)
            + "," + N(g_wwOtherHandsNoted) + "," + N((long long)g_otherHandsOf.size()) + "," + N(g_wwOtherHandsCapHit) + "," + N(CopyJoinGivenCount()) + "," + N(CopyJoinCtxGivenCount()) + "," + N(WakeDupKeptGivenCount())   /* T-1318 attempt 5 (owner 1626, D1) + fold 1 */
            + " worldWhole9[copyJoinSkippedIgnored]=" + N(CopyJoinSkippedIgnoredCount())   /* owner 1640: ignored repeat SPAWNs, no placement read */
+           + " heldGone[settled,people,noId,wholeKept,notWriter,undecided]=" + N(g_heldGoneSettled) + "," + N(g_heldGonePeople) + "," + N(g_heldGoneNoId) + "," + N(g_heldGoneWholeKept) + "," + N(g_heldGoneNotWriter) + "," + N(g_heldGoneUndecided)   /* wander-deleted own people */
            + " worldWhole2[followHeldPart,partGivenAwake,keptUnknown,ownKeptAsleep,ownKeptHandUnread]=" + N(g_wwFollowHeldPart) + "," + N(g_wwPartGivenAwake) + "," + N(g_idxKeptUnknown)
            + "," + N(g_wwOwnKeptAsleep) + "," + N(g_wwOwnKeptHandUnread);   /* T-1318 attempt 2 fold 1 (review): keptUnknown = indexFold1's keptUnknown (no squad can show those) */
 }
@@ -4352,19 +4598,75 @@ bool HandoffForcedRefusedFor(unsigned int uid)
 /* The order is decided at the squad's decision position (SquadDecisionPos - the leader's squad, as the live hand-over decides), so
    every member of a squad reads one order and gets one verdict; a copy with no readable squad is decided at its own spot. `tried`:
    the receivers already passed over (they did not take it in time) - the order is asked without them. */
-int HandoffGoneFirstReceiver(int goneSlot, unsigned int uid, const std::vector<int>& tried, int* firstOut)
+/* the spot a final leave's order is asked at for uid's body here: its squad's decision position, else its own. 0 = no readable body.
+   The taker's road (HandoffGoneFirstReceiver) and the leaver's lease (HandoffLeaseFirstReceiver) both ask it. */
+static int GoneAskPos(unsigned int uid, float* px, float* pz, std::string* whoOut, std::string* fromOut)
 {
-    if (firstOut != 0) *firstOut = -1;
-    if (goneSlot < 0 || StoreMySlot() < 0) return -1;
+    /* T-1586 T3438: *whoOut / *fromOut name the squad and the spot's source for the deciding-spot lines - the leaver's lease and the
+       taker's take each read their OWN squad object, so the two games' spots for one squad can differ (T3432). Built only when a caller
+       writes a spot line (whoOut / fromOut 0: not built - the taker plan asks once a second per person). */
+    if (whoOut != 0) *whoOut = "uid " + N((long long)uid) + " (no readable squad)";
+    if (fromOut != 0) *fromOut = "no spot: no readable body here";
     ::Character* c = FindSpawned(uid);
     float x = 0.0f, y = 0.0f, z = 0.0f;
-    if (!Plaus(c) || !ReadPos(c, &x, &y, &z)) return -1;
-    float px = x, pz = z;
-    if (SquadDecisionPos(c, &px, &pz) != 1) { px = x; pz = z; }
+    if (!Plaus(c) || !ReadPos(c, &x, &y, &z)) return 0;
+    *px = x; *pz = z;
+    SquadView sv;
+    int kind = coopsquad::kDecideNone;
+    const int squadRead = ReadSquadOf(c, &sv) == 1 ? 1 : 0;
+    if (squadRead == 0 || SquadDecisionPosKindAt(sv, px, pz, &kind) != 1) { *px = x; *pz = z; kind = coopsquad::kDecideNone; }
+    if (squadRead != 0 && whoOut != 0) *whoOut = "squad '" + StoreWorldIdOf(sv.platoon) + "' leader uid=" + N((long long)FindSpawnedUid(sv.leader));
+    if (fromOut != 0) *fromOut = kind == coopsquad::kDecideSquad ? "from the squad's own spot" : (kind == coopsquad::kDecideHome ? "from the trader's home" : "from the person's own spot (no squad position read)");
+    return 1;
+}
+/* T-1586 T3438: one deciding-spot text - the squad, the spot and its area, the spot's source, and each row's keep test */
+static std::string GoneSpotText(const std::string& who, const Sector& s, float px, float pz, const std::string& from, const std::string& keep)
+{
+    return who + " - spot " + F1(px) + "," + F1(pz) + " area " + N((long long)s.x) + "," + N((long long)s.y) + " " + from + "; keep test: " + keep;
+}
+int HandoffGoneFirstReceiver(int goneSlot, unsigned int uid, const std::vector<int>& tried, int* firstOut, std::string* spotOut)
+{
+    if (firstOut != 0) *firstOut = -1;
+    if (spotOut != 0) *spotOut = "uid " + N((long long)uid) + " - no spot: this game or the leaver holds no slot";
+    if (goneSlot < 0 || StoreMySlot() < 0) return -1;
+    float px = 0.0f, pz = 0.0f;
+    std::string who, from, keep;
+    if (GoneAskPos(uid, &px, &pz, spotOut != 0 ? &who : 0, spotOut != 0 ? &from : 0) == 0) { if (spotOut != 0) *spotOut = who + " - " + from; return -1; }
     std::vector<int> order;
     int holder = -1, niw = 0, nkp = 0;
-    const int k = ReceiversFor(SectorOf(px, pz), px, pz, tried, &order, &holder, &niw, &nkp, goneSlot);
+    const Sector s = SectorOf(px, pz);
+    const int k = ReceiversFor(s, px, pz, tried, &order, &holder, &niw, &nkp, goneSlot, spotOut != 0 ? &keep : 0);   /* the rows written out only for a spot line (the taker plan asks this once a second per person) */
     if (k >= 1 && firstOut != 0 && !order.empty()) *firstOut = order[0];
+    if (spotOut != 0) *spotOut = GoneSpotText(who, s, px, pz, from, keep);
+    return k;
+}
+/* T-1586 gap 1 (F2563): THE LEASE'S ASK - the same order for a person this game runs, asked in THIS game's place (it is the leaver)
+   from what the link-down edge froze: the area map (AreaSquadViewFrozen), this game's slot then and the roster's IN_WORLD slots then
+   (rosterKnown 0: no roster on that link - no answer, as ReceiversFor's own hold). k and *firstOut as HandoffGoneFirstReceiver. MAIN
+   THREAD. */
+int HandoffLeaseFirstReceiver(unsigned int uid, int mySlotAtDown, int rosterKnown, const std::vector<int>& inWorldAtDown, int* firstOut, std::string* spotOut, int* notKeepOut)
+{
+    if (firstOut != 0) *firstOut = -1;
+    if (notKeepOut != 0) *notKeepOut = 0;
+    if (spotOut != 0) *spotOut = "uid " + N((long long)uid) + " - no spot: no slot or roster at the link-down edge";
+    if (mySlotAtDown < 0 || rosterKnown == 0) return -1;
+    float px = 0.0f, pz = 0.0f;
+    std::string who, from, keep;
+    if (GoneAskPos(uid, &px, &pz, spotOut != 0 ? &who : 0, spotOut != 0 ? &from : 0) == 0) { if (spotOut != 0) *spotOut = who + " - " + from; return -1; }
+    const Sector s = SectorOf(px, pz);
+    if (s.x < 0 || s.y < 0) { if (spotOut != 0) *spotOut = GoneSpotText(who, s, px, pz, from, "off the area grid"); return -1; }
+    std::vector<int> sl(256), bit(256), side(256 * 4);
+    int holder = -1, n = 0;
+    const int fresh = AreaSquadViewFrozen(s, &holder, &sl[0], &bit[0], (int)sl.size(), &n, &side[0]);
+    std::vector<int> inWorld((size_t)(n > 0 ? n : 0));
+    for (int i = 0; i < n; ++i)
+        inWorld[(size_t)i] = std::find(inWorldAtDown.begin(), inWorldAtDown.end(), sl[(size_t)i]) != inWorldAtDown.end() ? 1 : 0;
+    std::vector<int> order;
+    int niw = 0, nkp = 0;
+    const int k = ReceiversFromView(s, px, pz, std::vector<int>(), &order, fresh, holder, n, sl, bit, side, inWorld, mySlotAtDown, &niw, &nkp, &keep);
+    if (k >= 1 && firstOut != 0 && !order.empty()) *firstOut = order[0];
+    if (notKeepOut != 0) *notKeepOut = nkp;   /* T-1586 T3438: k 0 with games passed over as not keeping it is not "nobody had the area" */
+    if (spotOut != 0) *spotOut = GoneSpotText(who, s, px, pz, from, keep);
     return k;
 }
 void HandoffTakeGone(unsigned int uid)
@@ -4373,6 +4675,15 @@ void HandoffTakeGone(unsigned int uid)
     NoteAnnouncedOnTake(uid);      /* the other games keep their copies: this game's later withdrawal is owed to them */
     ForgetSweepAdopt(uid);
     UnpuppetForOwnership(uid, 1);   /* T-1482: the leaving-player take restores the giver's plan */
+}
+/* T-1586: the PLAYER_GONE take's own keep test - this game's engine keeps uid's squad at the spot a final leave's order is asked at
+   (GoneAskPos): 1 kept, 0 put away (the take still goes ahead and its engine puts it to sleep here), -1 no readable body or unread.
+   MAIN THREAD. */
+int HandoffGoneKeepsHere(unsigned int uid)
+{
+    float px = 0.0f, pz = 0.0f;
+    if (GoneAskPos(uid, &px, &pz, 0, 0) == 0) return -1;
+    return EngineKeepsHere(px, pz);
 }
 
 /* ---- T-1442 step 6: the engine writers' notes and the arrival's ----------------------------------------------------------------------
@@ -4534,6 +4845,7 @@ static unsigned long long detour_lhPose(void* c, unsigned long long pose, unsign
 }
 static unsigned long long detour_lhDropped(void* c, unsigned long long f1, unsigned long long f2)
 {
+    CarryDropMemoNote(c, _ReturnAddress());   /* T-1623: the carrier, its task and this caller, before the engine lets go */
     LeadOutRead b, a; LeadOutReadPod(c, &b);
     const unsigned long long r = orig_lhDropped(c, f1, f2);
     LeadOutReadPod(c, &a); LeadOutNote(b, a);
@@ -4587,7 +4899,7 @@ static void LeadOutHooks()
     g_leadOutHook[8] = LeadOutHookOne(kLhRagdollRva, (void*)&detour_lhRagdoll, (void**)&orig_lhRagdoll);
     std::string w;
     for (int i = 0; i < 9; ++i) w += std::string(i == 0 ? "" : ",") + N((long long)g_leadOutHook[i]);
-    DebugLog("[LEAD] T-1442 step 6 fix attempt 3 hooks [setBedMode 0x32E2B0, setPrisonMode 0x3305C0, setPoseState 0x5C7390, getDropped 0x5CC110, getPickedUp 0x5CE300,"
+    DebugLog("[LEAD] hooks [setBedMode 0x32E2B0, setPrisonMode 0x3305C0, setPoseState 0x5C7390, getDropped 0x5CC110, getPickedUp 0x5CE300,"
              " Task_GetOutOfBed step 0x3455C0, Task_SleepOnFloor 0x347E80 / 0x348010, ragdollModeUT 0x5B8F80]=" + w
              + " (1 installed, -1 failed or no row): a squad's leader going into / out of a bed or cage, down / up, picked up / put down, ragdolled / not is noted at the engine's call");
 }
@@ -4604,7 +4916,7 @@ void InstallLeadHooks()
     if (kApLeaderGetRva != 0)
         g_leadGetterHook = (coop::AddHook((void*)(base + (uintptr_t)kApLeaderGetRva), (void*)&detour_leadGetter, (void**)&orig_leadGetter) == coop::SUCCESS) ? 1 : -1;
     else g_leadGetterHook = -1;
-    DebugLog(std::string("[LEAD] T-1442 step 6 hooks: set-leader 0x790C00 ") + (g_leadSetHook == 1 ? "installed" : (kApSetSquadLeaderRva == 0 ? "NOT IN THE TABLE" : "FAILED"))
+    DebugLog(std::string("[LEAD] hooks: set-leader 0x790C00 ") + (g_leadSetHook == 1 ? "installed" : (kApSetSquadLeaderRva == 0 ? "NOT IN THE TABLE" : "FAILED"))
              + ", remove-member 0x794C00 " + (g_leadRemoveHook == 1 ? "installed" : (kApRemoveMemberRva == 0 ? "NOT IN THE TABLE" : "FAILED"))
              + ", acting-leader getter 0x791FF0 " + (g_leadGetterHook == 1 ? "installed" : (kApLeaderGetRva == 0 ? "NOT IN THE TABLE" : "FAILED"))
              + " (a squad's leader change is announced the frame after the engine makes it; the 1 s look is the backstop)");
@@ -4676,7 +4988,7 @@ void ReportHandoff()
              + " releaseSkip[inFlight,offThread,unread,player,notAnnounced,yield,reloadRetire]=" + N(g_relSkipInFlight) + "," + N(g_relSkipOffThread) + "," + N(g_relSkipUnread) + "," + N(g_relSkipPlayer)
              + "," + N(g_relSkipNotAnnounced) + "," + N(g_relSkipYield) + "," + N(g_relSkipReload)
              + " release[sent,adopted,asleep]=" + N(g_relSent) + "," + N(g_relAdopted) + "," + N(g_relAsleep) + " releaseOpen=" + N((long long)g_release.size())
-             + " releaseClearNear=" + N(g_relSkipClearNear));
+             + " releaseClearNear=" + N(g_relSkipClearNear) + " releaseSecondBody=" + N(g_relSkipSecondBody));
     SW_DEVLOG("[VERDICT] {" + q + "ev" + q + ":" + q + "xfer_report" + q + "," + q + "xferOut" + q + ":" + N(g_xferOut) + "," + q + "ackIn" + q + ":" + N(g_ackIn) + "," + q + "released" + q + ":" + N(g_released)
              + "," + q + "abandoned" + q + ":" + N(g_xferAbandoned) + "," + q + "xferIn" + q + ":" + N(g_xferIn) + "," + q + "taken" + q + ":" + N(g_taken) + "," + q + "ackOut" + q + ":" + N(g_ackOut) + "," + q + "pending" + q + ":" + N((long long)g_pending.size()) + "}");
 }
@@ -4945,6 +5257,45 @@ int CameraReadPod(float* q, float* zoom)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+/* T-1580 piece 9 (F2498): the camera as the engine's own camera save writes it - the target (centre) node +0x58's position and turn
+   (a quaternion, Ogre's order w, x, y, z) and the camera (lens) node +0x70's local z (the zoom), through the same Ogre exports as
+   CameraReadPod. 1 = read; 0 = no PlayerInterface / camera / Ogre export; -1 = a fault. MAIN THREAD */
+int CameraStateReadPod(float* pos, float* q, float* zoom)
+{
+    const int r = CameraReadPod(q, zoom);   /* the turn and the zoom (and the Ogre exports looked up once) */
+    if (r != 1) return r;
+    __try
+    {
+        void* pi = CamPlayerInterface();
+        if (pi == 0) return 0;
+        void* cam = *(void**)((char*)pi + 0x30);
+        if (!Plaus(cam)) return 0;
+        void* target = *(void**)((char*)cam + 0x58);
+        if (!Plaus(target)) return 0;
+        float p[3] = { 0, 0, 0 };
+        g_camGetPos(target, p);
+        pos[0] = p[0]; pos[1] = p[1]; pos[2] = p[2];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* T-1580 piece 9 fold MED 1: the camera's tracking hand type - the hand at camera +0x28, its type word at +0x30 (hand +0x08); 11 =
+   RECORD_NONE, following nothing. The engine's ground step 0x6AF4A0 tests the same word (Read, review g65b). 1 = read; 0 = no
+   PlayerInterface / camera; -1 = a fault. MAIN THREAD */
+int CameraTrackTypePod(unsigned int* type)
+{
+    __try
+    {
+        *type = 0;
+        void* pi = CamPlayerInterface();
+        if (pi == 0) return 0;
+        void* cam = *(void**)((char*)pi + 0x30);
+        if (!Plaus(cam)) return 0;
+        *type = *(const unsigned int*)((const char*)cam + 0x30);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 /* 1 = the engine's setter called; 0 = no PlayerInterface / no FocusCameraOn row; 2 = the setter's first bytes are not the expected
    ones (another exe or another mod) - not called; -1 = a fault */
 int CameraTurnPod(const float* q, float zoom)
@@ -5050,6 +5401,18 @@ int AdminMoveCharacter(::Character* c, float x, float z, bool haveY, float y, bo
     DebugLog("[ADMIN] moved from " + F1(cx) + "," + F1(cy) + "," + F1(cz) + " to " + F1(x) + "," + F1(ty) + "," + F1(z) + " (sector "
              + SectorString(SectorOf(x, z)) + ") height " + (tr == 1 ? "the terrain's" : "the one given") + (focus ? ", camera followed" : ""));
     *yOut = ty;
+    return 1;
+}
+// decision 2034 (store.cpp SbReturnPlaceTick): ONE character this game owns to x, y, z through the engine's own whole-character
+// teleport (Character::teleport, the call AdminMoveCharacter and PlayerTeleport make) at the height given. A knocked-out (downed)
+// character is refused (2): its ragdoll stays behind and pulls it back (T1338 / T1342). 1 moved, 0 refused or faulted, 2 down.
+// MAIN THREAD, engine writes allowed (the K2 safe point).
+int MoveCharacterAt(::Character* c, float x, float y, float z)
+{
+    if (!Plaus(c)) return 0;
+    if (IsDownedCharacter(c)) return 2;
+    if (!Teleport(c, x, y, z)) { ErrorLog("[SLAVEBLOCK] move FAILED: the engine's teleport faulted (to " + F1(x) + "," + F1(y) + "," + F1(z) + ")"); return 0; }
+    ++g_teleports;
     return 1;
 }
 // T-1 B0 (TEST LEVER). `playerteleport peer`: the watched player (GetTarget, the character PlayerTeleport moves) to about 5 m

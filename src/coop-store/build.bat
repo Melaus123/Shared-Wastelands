@@ -39,7 +39,7 @@ if not exist server_version.res (
     exit /b 1
 )
 rem /bigobj: store_main.cpp held more sections than the default object format allows (error C1128).
-cl /nologo /O2 /EHsc /MD /bigobj /D_CRT_SECURE_NO_WARNINGS /DWINVER=0x0501 /D_WIN32_WINNT=0x0501 ^
+cl /nologo /O2 /EHsc /MD /bigobj /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /DWINVER=0x0501 /D_WIN32_WINNT=0x0501 ^
    /I ..\coop-plugin\third_party\enet\include ^
    store_main.cpp ..\common\clockmath.cpp ..\common\storemeta.cpp ..\common\fileprobe.cpp ..\common\cfgtext.cpp ..\coop-plugin\u8file.cpp ^
    ..\coop-plugin\upnp.cpp ..\coop-plugin\net\routerask.cpp ..\coop-plugin\net\homeaddr.cpp server_version.res ^
@@ -51,3 +51,11 @@ if errorlevel 1 (
     exit /b 1
 )
 echo built SharedWastelandsServer.exe
+
+rem THE WORK-NUMBER GATE (T-1583, decision 2111): no internal work number may reach a host. tools\worknum_check.py reads every
+rem text string of the built program; one hit fails the build (the numbers are kept out of the texts; nothing filters a line).
+python -I "%~dp0..\..\tools\worknum_check.py" SharedWastelandsServer.exe
+if errorlevel 1 (
+    echo BUILD FAILED ^(work-number gate: a text in SharedWastelandsServer.exe carries an internal work number - see above^)
+    exit /b 1
+)

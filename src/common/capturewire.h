@@ -32,10 +32,11 @@
 #include <vector>
 #include "ownerwire.h"   /* a taken row's OWN1 block */
 #include "gearwire.h"    /* a taken row's GEM1 block */
+#include "gameid.h"      /* kCapSidMax */
 
 namespace coopcapture {
 
-const size_t kCapSidMax   = 48;
+const size_t kCapSidMax   = gameid::kGameIdMax;   /* an item id (and its maker, material and colour ids) on the wire: all a u8 length carries */
 const size_t kCapSecMax   = 32;
 const size_t kCapStripMax = 32;
 const size_t kCapDressMax = 4;
@@ -46,18 +47,57 @@ enum { kCapApplied = 0, kCapNotMine = 1, kCapAbsent = 2, kCapNotDown = 3, kCapMa
        kCapAlreadySlave = 6, kCapResultMax = 6 };
 enum { kCapRowTaken = 0, kCapRowGone = 1, kCapRowFault = 2, kCapRowRefused = 3, kCapRowMax = 3 };
 
-/* P11 f6: the owner's gate for a victim that is ALREADY a slave whose owner hand names a character. ownerIsSlaver: that character
-   is the asking slaver. chained: the victim's chained byte (0 / 1, -1 unreadable); shackles: worn shackles (0 none, 1 some, -1
-   unreadable). A processing request (182) from its own slaver is processed (P11 f5); a CHAIN (166) from its own slaver is applied
-   unless the victim is known chained AND shackled - the engine's setChainedMode sets the byte whatever it was and creates shackles
-   whenever none are worn (single-player: cuffing your own unshackled slave shackles it). Anything from another slaver: refused. */
+/* P11 f6: the owner's gate for a victim whose owner hand names a character and whose live slave state (slaveNow, the owner's
+   game's read at the ask) is 1 IS_SLAVE or 2 ESCAPING. ownerIsSlaver: that character is the asking slaver. chained: the victim's
+   chained byte (0 / 1, -1 unreadable); shackles: worn shackles (0 none, 1 some, -1 unreadable). A processing request (182) is
+   processed from any slaver - the engine's processing job (0x35A9C0) works on any slave and calls changeSlaveOwner only when the
+   owner hand names nobody (decomp_35a9c0.txt:250-254, Read); the owner's apply keeps a named owner the same way (items.cpp
+   CapApplyRequest step 3). A CHAIN (166) is applied as the engine applies it: setChainedMode sets the chained byte, sets state 1
+   and writes the chaining slaver into the owner hand whatever it held, creating shackles when none are worn (decomp_32e550.txt:30,
+   38-46, 67-69, Read), and the restrain job checks no slave state or shackles (decomp_34aec0.txt:82-145, Read) - so an escaping
+   slave (2) is chained back by any slaver, her named owner included, and a slave (1) of another slaver is chained to the asker's.
+   T-1565: refused only the exact duplicate (P11 f3, M4) - a slave (1) of the asking slaver already chained AND shackled (either
+   unreadable counts as so), where applying changes nothing. */
 enum { kCapGateRefuse = 0, kCapGateProcess = 1, kCapGateRechain = 2 };
-inline int CapSlaveGate(bool isChain, bool ownerIsSlaver, int chained, int shackles)
+inline int CapSlaveGate(bool isChain, bool ownerIsSlaver, int chained, int shackles, int slaveNow)
 {
-    if (!ownerIsSlaver) return kCapGateRefuse;
     if (!isChain) return kCapGateProcess;
-    if (chained == 0 || shackles == 0) return kCapGateRechain;
-    return kCapGateRefuse;
+    if (slaveNow == 1 && ownerIsSlaver && chained != 0 && shackles != 0) return kCapGateRefuse;
+    return kCapGateRechain;
+}
+
+/* T-1565: the owner's gate on a processing request (task 182) or CHAIN (166) for its own character that is not already a slave
+   with an owner. ko: the knocked-out byte; ins: the 'inside something' (cage, pole, carried) word; pose: the character's own
+   lying state (Character +0xE0, the engine's poseState - the value STATE carries as prone; -1 unreadable); slaveNow: the owner's
+   game's own live slave state at the ask (0 free, 1 IS_SLAVE, 2 ESCAPING, 3 EX_SLAVE, -1 unreadable); askerSlaver: the ask names
+   a slaver of the asking game (checked against the asker before the gate). Neither engine job checks the victim's posture: the
+   restrain job (0x34AEC0, chain 0x32E550) and the processing job (0x35A9C0) are gated only by their timer, the object type, the
+   slaver and items (decomp_34aec0.txt:82-120, decomp_35a9c0.txt:49-59/140-142 - Read); T3547 (Confirmed) had B's engine finish
+   both on an escaping slave lying in the engine's playing-dead pose, its knocked-out byte off. Processed: knocked out or inside
+   something; a slave now; an escaping slave asked for by the asking game's own slaver (the engine's jobs take it back, as single
+   player); a free character or an ex-slave lying knocked out or playing dead (pose 4 / 3). Refused (kCapNotDown): a free character standing or
+   in any other pose, its pose unreadable, an escaping slave with no slaver of the asker named, an ex-slave standing, an unreadable state. */
+const int kCapPosePlayingDead = 3;   /* Character +0xE0 PLAYING_DEAD (kohold.h kPronePlayingDead) */
+const int kCapPoseKnockedOut  = 4;   /* POSE_KNOCKED_OUT (game/Enums.h) */
+inline bool CapDownGate(int ko, int ins, int pose, int slaveNow, bool askerSlaver)
+{
+    if (ko != 0 || ins != 0) return true;
+    if (slaveNow == 1) return true;
+    if (slaveNow == 2) return askerSlaver;
+    if (slaveNow == 0 || slaveNow == 3) return pose == kCapPoseKnockedOut || pose == kCapPosePlayingDead;
+    return false;
+}
+
+/* T-1565 review fold 2: whether the owner's apply (items.cpp CapApplyRequest, its gate and step 3) may fill a slave's owner hand,
+   decided from the hand's OWN type - handType the hand's type word (-1 unreadable), emptyType the empty hand's type (slavewire.h
+   kSlaveHandNone) - not from hand::getCharacter, which answers nothing also for an owner that is named but not loaded on this
+   game. kCapOwnerFill: the hand is empty (the engine's changeSlaveOwner case, 0x35B052); kCapOwnerKeep: it names somebody, loaded
+   or not - kept; kCapOwnerLeave: unreadable - nothing written. */
+enum { kCapOwnerKeep = 0, kCapOwnerFill = 1, kCapOwnerLeave = 2 };
+inline int CapOwnerStep(int handType, int emptyType)
+{
+    if (handType < 0) return kCapOwnerLeave;
+    return handType == emptyType ? kCapOwnerFill : kCapOwnerKeep;
 }
 
 /* T-478: the surrender line's count of our own characters setChainedMode chained, each character ONCE - equipping the shackles

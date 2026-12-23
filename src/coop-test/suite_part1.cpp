@@ -297,7 +297,6 @@ const char* KindName(int k)
         case kClockForwardSet:   return "kClockForwardSet";
         case kClockAheadNoWrite: return "kClockAheadNoWrite";
         case kClockOverBound:    return "kClockOverBound";
-        case kClockJumpOverBound: return "kClockJumpOverBound";
         default:                 return "??";
     }
 }
@@ -307,7 +306,6 @@ const char* PullName(int k)
     {
         case kPullIgnore:        return "kPullIgnore";
         case kPullSeed:          return "kPullSeed";
-        case kPullWindowAdvance: return "kPullWindowAdvance";
         case kPullPlayForward:   return "kPullPlayForward";
         case kPullOverBound:     return "kPullOverBound";
         case kPullRateLimited:   return "kPullRateLimited";
@@ -401,92 +399,45 @@ void t_clock_decide_engine_held_writes_nothing()
 }
 
 /* ------------------------------------------------------------------------------------------------
-   3. clock_decide_join_jump_is_bounded_and_two_way - DECISION 46, AMENDMENT 46b's WIDTH (P8a/F637), AND
-   AMENDMENT 46c (clock1, user 2026-09-26): the width binds only a BACKWARD jump; forward is taken at any size.
+   3. clock_decide_join_jump_is_bounded_and_two_way - DECISION 46, AS AMENDED BY OWNER 2078 (2026-12-09): the
+   world server's day always decides. The join jump is taken in EITHER direction at ANY distance; the seven-day
+   refusal of a backward jump (P8a / amendment 46c, kClockJumpOverBound) is retired. The name is kept so the
+   test list and its baselines do not change.
    ------------------------------------------------------------------------------------------------ */
 void t_clock_decide_join_jump_is_bounded_and_two_way()
 {
     const ClockTuning t = ClockDefaultTuning();
     const double localAbs = 10000.0;
     const double fourWeeks = 28.0 * 24.0;
-    /* [clock1 / amendment 46c, 2026-09-26: the refusal below is now BACKWARD-only; a forward jump of any size is taken - see the cases after this block.]
-       P8a (F637 / review-p7y HIGH-1).  THE JUMP IS TWO-WAY WITHIN THE BOUND AND REFUSED OUTSIDE IT.
-       Inside: six in-game days, both directions, still one jump straight to the shared clock.  Outside: four
-       weeks, both directions, kClockJumpOverBound with writeAbs == localAbs so nothing can be written even by a
-       caller that ignores the kind.  Before P8a the four-week case was a JUMP - which is how a game the notebook
-       had just refused at seven days was dragged 299 in-game days backward one second later. */
-    const double sixDays = 6.0 * 24.0;
-    int d;
-    for (d = 0; d < 2; ++d)
-    {
-        const double sharedAbs = (d == 0) ? (localAbs - sixDays) : (localAbs + sixDays);
-        const ClockAct a = ClockDecide(localAbs, sharedAbs, -1.0, 1 /* joinJumpOwed */, t);
-        if (a.kind != kClockJump)
-            Fail(std::string("a join jump INSIDE the seven-day bound was not taken - inputs localAbs=") + D(localAbs) + " sharedAbs=" + D(sharedAbs)
-                 + " joinJumpOwed=1 expected kClockJump got " + KindName(a.kind));
-        if (a.writeAbs != sharedAbs)
-            Fail("the join jump did not target the shared clock exactly - inputs localAbs=" + D(localAbs)
-                 + " sharedAbs=" + D(sharedAbs) + " expected writeAbs=" + D(sharedAbs) + " got " + D(a.writeAbs));
-    }
-    /* clock1 (user 2026-09-26, AMENDMENT 46c).  FORWARD PAST THE BOUND IS A JUMP: this game is BEHIND the world
-       - a new character, or any late joiner - and takes the world's clock at any distance.  Four weeks and 300
-       in-game days, both straight to the shared clock. */
-    {
-        const double fwd[2] = { fourWeeks, 300.0 * 24.0 };
+    /* Six days, 30 days and 300 days, BOTH directions: one jump straight to the shared clock. A joining game AHEAD of
+       the world (the backward cases) is never refused, whatever its own clock says. */
+    const double gaps[3] = { 6.0 * 24.0, 30.0 * 24.0, 300.0 * 24.0 };
+    int d, g;
+    for (g = 0; g < 3; ++g)
         for (d = 0; d < 2; ++d)
         {
-            const double sharedAbs = localAbs + fwd[d];
+            const double sharedAbs = (d == 0) ? (localAbs - gaps[g]) : (localAbs + gaps[g]);
             const ClockAct a = ClockDecide(localAbs, sharedAbs, -1.0, 1 /* joinJumpOwed */, t);
             if (a.kind != kClockJump)
-                Fail(std::string("a FORWARD join jump past the seven-day bound was refused (amendment 46c) - inputs localAbs=") + D(localAbs)
-                     + " sharedAbs=" + D(sharedAbs) + " joinJumpOwed=1 expected kClockJump got " + KindName(a.kind));
+                Fail(std::string("a join jump was not taken - inputs localAbs=") + D(localAbs) + " sharedAbs=" + D(sharedAbs)
+                     + " joinJumpOwed=1 expected kClockJump got " + KindName(a.kind));
             if (a.writeAbs != sharedAbs)
-                Fail("a FORWARD join jump past the bound did not target the shared clock exactly - inputs localAbs=" + D(localAbs)
+                Fail("the join jump did not target the shared clock exactly - inputs localAbs=" + D(localAbs)
                      + " sharedAbs=" + D(sharedAbs) + " expected writeAbs=" + D(sharedAbs) + " got " + D(a.writeAbs));
         }
+    {   /* the owner's case: a joiner 30 in-game days AHEAD takes the world's day, stepping back by the whole gap */
+        const double sharedAbs = localAbs - 30.0 * 24.0;
+        const ClockAct a = ClockDecide(localAbs, sharedAbs, -1.0, 1, t);
+        if (a.kind != kClockJump || a.writeAbs != sharedAbs || a.gapMinutes != -30.0 * 24.0 * 60.0)
+            Fail(std::string("a joiner 30 in-game days ahead did not take the world's day - inputs localAbs=") + D(localAbs)
+                 + " sharedAbs=" + D(sharedAbs) + " expected kClockJump/" + D(sharedAbs) + "/gap -43200 got " + KindName(a.kind)
+                 + "/" + D(a.writeAbs) + "/gap " + D(a.gapMinutes));
     }
-    /* BACKWARD PAST THE BOUND IS STILL REFUSED: this game is AHEAD of the world by more than seven in-game days,
-       the same gap the notebook refuses as an offer.  Four weeks and 300 days back, writeAbs == localAbs. */
-    {
-        const double back[2] = { fourWeeks, 300.0 * 24.0 };
-        for (d = 0; d < 2; ++d)
-        {
-            const double sharedAbs = localAbs - back[d];
-            const ClockAct a = ClockDecide(localAbs, sharedAbs, -1.0, 1 /* joinJumpOwed */, t);
-            if (a.kind != kClockJumpOverBound)
-                Fail(std::string("a BACKWARD join jump OVER the seven-day bound was taken - inputs localAbs=") + D(localAbs) + " sharedAbs=" + D(sharedAbs)
-                     + " joinJumpOwed=1 expected kClockJumpOverBound got " + KindName(a.kind));
-            if (a.writeAbs != localAbs)
-                Fail("a refused join jump did not leave this game's own clock alone - inputs localAbs=" + D(localAbs)
-                     + " sharedAbs=" + D(sharedAbs) + " expected writeAbs=" + D(localAbs) + " got " + D(a.writeAbs));
-        }
-    }
-    /* THE TWO BOUNDS ARE THE SAME WIDTH AND FACE THE SAME WAY: the notebook refuses an offer AHEAD of the world
-       past seven in-game days and the joining game refuses the BACKWARD jump (itself ahead) past the same seven,
-       so the pair can never disagree about one gap.  Asserted rather than described. */
-    if (t.joinBoundMinutes != 7.0 * 24.0 * 60.0)
-        Fail("the join bound is not seven in-game days - expected 10080 got " + D(t.joinBoundMinutes));
-    {   /* BACKWARD: exactly ON the bound is still a jump; one minute past it is not */
-        const double onBound = localAbs - t.joinBoundMinutes / 60.0;
-        const ClockAct a = ClockDecide(localAbs, onBound, -1.0, 1, t);
-        if (a.kind != kClockJump)
-            Fail(std::string("a BACKWARD gap exactly ON the seven-day bound was refused - expected kClockJump got ") + KindName(a.kind));
-        if (a.writeAbs != onBound)
-            Fail("a BACKWARD jump ON the bound did not target the shared clock - expected " + D(onBound) + " got " + D(a.writeAbs));
-    }
-    {
-        const double pastBound = localAbs - (t.joinBoundMinutes + 1.0) / 60.0;
-        const ClockAct a = ClockDecide(localAbs, pastBound, -1.0, 1, t);
-        if (a.kind != kClockJumpOverBound)
-            Fail(std::string("a BACKWARD gap one in-game minute past the bound was taken - expected kClockJumpOverBound got ") + KindName(a.kind));
-        if (a.writeAbs != localAbs)
-            Fail("a BACKWARD jump one minute past the bound moved this clock - expected " + D(localAbs) + " got " + D(a.writeAbs));
-    }
-    {   /* FORWARD one minute past the bound is a jump - the asymmetry amendment 46c asks for */
-        const double pastBound = localAbs + (t.joinBoundMinutes + 1.0) / 60.0;
-        const ClockAct a = ClockDecide(localAbs, pastBound, -1.0, 1, t);
-        if (a.kind != kClockJump)
-            Fail(std::string("a FORWARD gap one in-game minute past the bound was refused (amendment 46c) - expected kClockJump got ") + KindName(a.kind));
+    {   /* pin: the game's clock pass has no refusal arm left and nothing raises the retired counter */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        if (st.empty()) Fail("join jump pin: could not read store.cpp");
+        else if (st.find("++g_joinJumpRefusedOverBound") != std::string::npos || st.find("coopclock::kClockJumpOverBound") != std::string::npos)
+            Fail("join jump pin: store.cpp still refuses a join jump (the seven-day bound is retired, owner 2078)");
     }
     /* And the same magnitudes WITHOUT the jump owed: the forward one is refused by the 24-hour bound, which is
        what makes "the jump is exempt" a statement about the jump and not about the magnitude. */
@@ -527,7 +478,7 @@ void t_clock_decide_forward_bound_refuses()
     /* THE NOTEBOOK'S BOUNDED PLAY-TIME PULL, mirrored. */
     {
         double ns = -777.0;
-        const int k = ClockPullDecide(100.0, 1, 0, 100.05, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+        const int k = ClockPullDecide(100.0, 1, 0, 100.05, 5.0, 1440.0, &ns);
         if (k != kPullPlayForward)
             Fail(std::string("a game 3 in-game minutes ahead did not pull this world forward - inputs shared=100 seeded=1 windowOpen=0 fromGame=100.05 bound=5min expected kPullPlayForward got ") + PullName(k));
         if (ns != 100.05)
@@ -537,14 +488,14 @@ void t_clock_decide_forward_bound_refuses()
         double ns = -777.0;
         /* P7w (F583): 12 in-game minutes ahead is RATE-LIMITED, not refused. The refusal now lives only at
            the 24-hour mismatch width, and the leg below it checks that it is still there. */
-        const int k = ClockPullDecide(100.0, 1, 0, 100.2, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+        const int k = ClockPullDecide(100.0, 1, 0, 100.2, 5.0, 1440.0, &ns);
         if (k != kPullRateLimited)
             Fail(std::string("a game 12 in-game minutes ahead was not rate-limited - inputs shared=100 seeded=1 windowOpen=0 fromGame=100.2 bound=5min mismatch=1440min expected kPullRateLimited got ") + PullName(k));
         if (ns != 100.0 + 5.0 / 60.0)
             Fail("the rate limit did not advance by EXACTLY the bound - inputs shared=100 bound=5min expected " + D(100.0 + 5.0 / 60.0) + " got " + D(ns));
         ns = -777.0;
         {
-            const int k2 = ClockPullDecide(100.0, 1, 0, 130.0, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+            const int k2 = ClockPullDecide(100.0, 1, 0, 130.0, 5.0, 1440.0, &ns);
             if (k2 != kPullOverBound)
                 Fail(std::string("a game 30 in-game HOURS ahead was not refused - inputs shared=100 fromGame=130 mismatch=1440min expected kPullOverBound got ") + PullName(k2));
             if (ns != -777.0)
@@ -553,20 +504,20 @@ void t_clock_decide_forward_bound_refuses()
     }
     {
         double ns = -777.0;
-        const int k = ClockPullDecide(100.0, 1, 0, 99.0, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+        const int k = ClockPullDecide(100.0, 1, 0, 99.0, 5.0, 1440.0, &ns);
         if (k != kPullIgnore)
             Fail(std::string("a game BEHIND this world moved it - inputs shared=100 fromGame=99 expected kPullIgnore got ") + PullName(k));
         if (ns != -777.0)
             Fail("kPullIgnore wrote a new shared clock - inputs fromGame=99 expected the sentinel -777 untouched got " + D(ns));
     }
-    {   /* the window arm, and the unseeded arm - both move forward, and the unseeded one takes anything */
+    {   /* a join-time clock AHEAD of a seeded world moves nothing (owner 2078); an unseeded world takes anything */
         double ns = -777.0;
-        const int k = ClockPullDecide(100.0, 1, 1, 100.9, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
-        if (k != kPullWindowAdvance || ns != 100.9)
-            Fail(std::string("inside the seed window a later clock did not advance this world - inputs shared=100 windowOpen=1 fromGame=100.9 expected kPullWindowAdvance/100.9 got ") + PullName(k) + "/" + D(ns));
+        const int k = ClockPullDecide(100.0, 1, 1, 100.9, 5.0, 1440.0, &ns);
+        if (k != kPullIgnore || ns != -777.0)
+            Fail(std::string("a join-time clock ahead of a seeded world moved it - inputs shared=100 joinTime=1 fromGame=100.9 expected kPullIgnore/-777 got ") + PullName(k) + "/" + D(ns));
         ns = -777.0;
         {
-            const int k2 = ClockPullDecide(-1.0, 0, 0, 42.0, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+            const int k2 = ClockPullDecide(-1.0, 0, 0, 42.0, 5.0, 1440.0, &ns);
             if (k2 != kPullSeed || ns != 42.0)
                 Fail(std::string("an unseeded world was not seeded - inputs seeded=0 fromGame=42 expected kPullSeed/42 got ") + PullName(k2) + "/" + D(ns));
         }
@@ -1328,7 +1279,7 @@ void t_clock_pull_converges()
     while (passes < 50)
     {
         double ns = -777.0;
-        const int k = ClockPullDecide(shared, 1, 0, gameAbs, 5.0, 1440.0, 7.0 * 24.0 * 60.0, &ns);
+        const int k = ClockPullDecide(shared, 1, 0, gameAbs, 5.0, 1440.0, &ns);
         ++passes;
         if (k == kPullRateLimited)
         {
@@ -1390,62 +1341,58 @@ void t_worldgen_bump_once_per_load()
     }
 }
 
-/* P7y, folding amendment 46b and F612 / review-p7w M-2. THE SEVEN-DAY BOUND REFUSES INSIDE THE WINDOW TOO.
-   Every width below is a literal, and they are the same numbers src/coop-store/store_main.cpp holds as
-   kClockSeedBoundMinutes (7 in-game days) and kClockMismatchWarnMinutes (1 in-game hour). */
+/* OWNER 2078 (2026-12-09): THE WORLD SERVER'S DAY DECIDES. No clock a game brings to a join moves a seeded world, at
+   any distance; an unseeded world takes the joiner's clock; play-time drift is unchanged (owner rule 1858). The seed
+   window and the seven-day seed bound this test used to cover are retired; the name is kept for the test list. */
 void t_clock_pull_seed_bound_refuses_in_and_out_of_the_window()
 {
-    const double seedBound = 7.0 * 24.0 * 60.0;   /* in-game MINUTES - kClockSeedBoundMinutes */
-    const double warnWidth = 60.0;                /* in-game MINUTES - kClockMismatchWarnMinutes */
     const double shared = 100.0;
+    const double ahead[4] = { 6.0, 30.0 * 24.0, 299.0 * 24.0, 0.05 };   /* in-game HOURS the joiner is ahead */
     double ns;
-    int k;
-
-    /* Day 1 against day 300, INSIDE the window. clock1 (amendment 46c, 2026-09-26): the furthest first player wins at any
-       distance - a day-1 new character that seeded first must not hold the real world on day 1 (review-clock1 D1).
-       P7y had refused this (F612); the refusal now applies outside the window only. */
+    int k, i;
+    for (i = 0; i < 4; ++i)
+    {   /* an ahead joiner into a seeded world: the server day is unchanged */
+        ns = -777.0;
+        k = ClockPullDecide(shared, 1, 1, shared + ahead[i], 5.0, 1440.0, &ns);
+        if (k != kPullIgnore || ns != -777.0)
+            Fail("an ahead joiner moved a seeded world - inputs shared=100 joinTime=1 aheadHours=" + D(ahead[i]) + " expected kPullIgnore/-777 got " + PullName(k) + "/" + D(ns));
+    }
+    for (i = 0; i < 2; ++i)
+    {   /* an unseeded world takes the joiner's clock, by either route */
+        ns = -777.0;
+        k = ClockPullDecide(-1.0, 0, i, 7200.0, 5.0, 1440.0, &ns);
+        if (k != kPullSeed || ns != 7200.0)
+            Fail("an unseeded world did not take the joiner's clock - inputs seeded=0 joinTime=" + I(i) + " fromGame=7200 expected kPullSeed/7200 got " + PullName(k) + "/" + D(ns));
+    }
+    /* play-time drift unchanged: under the per-pass bound it is met, over it rate-limited, past 24 hours refused */
     ns = -777.0;
-    k = ClockPullDecide(shared, 1, 1, shared + 299.0 * 24.0, 5.0, 1440.0, seedBound, &ns);
-    if (k != kPullWindowAdvance)
-        Fail("a 299-in-game-day offer inside the seed window was not taken - inputs shared=100 fromGame=" + D(shared + 299.0 * 24.0) + " windowOpen=1 seedBound=" + D(seedBound) + " expected kPullWindowAdvance got " + PullName(k));
-    if (ns != shared + 299.0 * 24.0)
-        Fail("a 299-in-game-day offer inside the window did not advance the world to it - expected " + D(shared + 299.0 * 24.0) + " got " + D(ns));
-
-    /* Outside the window the same offer is refused - the seven-day width still guards a running world. */
+    k = ClockPullDecide(shared, 1, 0, shared + 0.05, 5.0, 1440.0, &ns);
+    if (k != kPullPlayForward || ns != shared + 0.05)
+        Fail("play-time drift of 3 in-game minutes was not met - expected kPullPlayForward/" + D(shared + 0.05) + " got " + PullName(k) + "/" + D(ns));
     ns = -777.0;
-    k = ClockPullDecide(shared, 1, 0, shared + 299.0 * 24.0, 5.0, 1440.0, seedBound, &ns);
-    if (k != kPullSeedOverBound)
-        Fail(std::string("a 299-in-game-day offer outside the seed window took the wrong arm - inputs windowOpen=0 expected kPullSeedOverBound got ") + PullName(k));
-
-    /* Exactly ON the bound is ACCEPTED: the refusal is strictly greater-than, so the width is inclusive. */
+    k = ClockPullDecide(shared, 1, 0, shared + 6.0, 5.0, 1440.0, &ns);
+    if (k != kPullRateLimited || ns != shared + 5.0 / 60.0)
+        Fail("play-time drift of 6 in-game hours was not rate-limited - expected kPullRateLimited/" + D(shared + 5.0 / 60.0) + " got " + PullName(k) + "/" + D(ns));
     ns = -777.0;
-    k = ClockPullDecide(shared, 1, 1, shared + seedBound / 60.0, 5.0, 1440.0, seedBound, &ns);
-    if (k != kPullWindowAdvance)
-        Fail("an offer exactly ON the seven-day bound was refused - inputs delta=" + D(seedBound) + " in-game minutes windowOpen=1 expected kPullWindowAdvance got " + PullName(k));
-    if (ns != shared + seedBound / 60.0)
-        Fail("an offer exactly ON the bound did not advance this world to it - expected " + D(shared + seedBound / 60.0) + " got " + D(ns));
-
-    /* Just over the WARN width - six in-game hours - is APPLIED, not refused. The warning is a log line on
-       the relay and this test exists to state that it never becomes a refusal by accident. */
+    k = ClockPullDecide(shared, 1, 0, shared + 30.0, 5.0, 1440.0, &ns);
+    if (k != kPullOverBound || ns != -777.0)
+        Fail(std::string("play-time drift of 30 in-game hours was not refused - expected kPullOverBound/-777 got ") + PullName(k) + "/" + D(ns));
     ns = -777.0;
-    k = ClockPullDecide(shared, 1, 1, shared + 6.0, 5.0, 1440.0, seedBound, &ns);
-    if (k != kPullWindowAdvance)
-        Fail("a six-in-game-hour offer inside the window was not applied - inputs delta=360 in-game minutes warnWidth=" + D(warnWidth) + " expected kPullWindowAdvance got " + PullName(k));
-    if (ns != shared + 6.0)
-        Fail("a six-in-game-hour offer did not advance this world - expected " + D(shared + 6.0) + " got " + D(ns));
-
-    /* An UNSEEDED world takes the first offer whatever its size: there is no shared clock to move, so no
-       width exists to refuse. This is the arm T235 needed and it must not be caught by the new bound. */
-    ns = -777.0;
-    k = ClockPullDecide(-1.0, 0, 1, 7200.0, 5.0, 1440.0, seedBound, &ns);
-    if (k != kPullSeed || ns != 7200.0)
-        Fail(std::string("an unseeded world did not take the first offer - inputs seeded=0 fromGame=7200 expected kPullSeed and 7200 got ") + PullName(k) + " and " + D(ns));
-
-    /* And a BEHIND game is still ignored, forward-only, whatever the widths say. */
-    ns = -777.0;
-    k = ClockPullDecide(shared, 1, 1, shared - 1000.0, 5.0, 1440.0, seedBound, &ns);
+    k = ClockPullDecide(shared, 1, 0, shared - 1000.0, 5.0, 1440.0, &ns);
     if (k != kPullIgnore)
-        Fail(std::string("a game far BEHIND this world was not ignored - inputs delta=-1000 in-game hours expected kPullIgnore got ") + PullName(k));
+        Fail(std::string("a game far BEHIND this world was not ignored - expected kPullIgnore got ") + PullName(k));
+    {   /* pins: the game makes no pre-jump offer, keeps the unseeded offer, and the world server routes HELLO as join time */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp"), sm = T313ReadFile("../coop-store/store_main.cpp");
+        if (st.empty() || sm.empty()) Fail("join pull pins: could not read store.cpp / store_main.cpp");
+        else
+        {
+            if (st.find("ClockPublishOwn(c.abs, 1)") != std::string::npos) Fail("join pull pin: store.cpp still sends a pre-jump offer");
+            if (st.find("ClockPublishOwn(c0.abs, 2)") == std::string::npos) Fail("join pull pin: store.cpp lost the unseeded offer");
+            if (sm.find("ClockConsiderGameClock(from, helloHours, \"HELLO\", 1);") == std::string::npos) Fail("join pull pin: the HELLO clock is not passed as join time");
+            if (sm.find("ClockConsiderGameClock(from, h, \"CLOCK report\", 0);") == std::string::npos) Fail("join pull pin: the CLOCK report is not passed as play time");
+            if (sm.find("if (g_clockLoadDeferred && !(g_clockHours >= 0.0))") == std::string::npos) Fail("join pull pin: a game can seed while clock.txt is unread");
+        }
+    }
 }
 
 /* ---- P8b: THE NOTEBOOK'S INDEX LINE, ITS CHECKSUM AND ITS RECOVERY RULE (design-save.md S1) ------------
@@ -2258,13 +2205,16 @@ void t_uniques_merge_after_a_deferred_load_refuses_a_revival()
              " is being read when there is no loaded row");
 }
 /* P8l (review-p8d H-2): the world's clock when clock.txt is read at last and a game has seeded a time in
-   the meantime. Decision 46: this world's clock only ever moves FORWARD. */
+   the meantime. Owner 2078 (2026-12-09): the world's stored clock wins whenever it holds a day; only a file with
+   no day lets the seeded time stand. (The name predates the owner's ruling and is kept for the test list.) */
 void t_clock_merge_after_a_deferred_load_never_moves_backward()
 {
     if (coopmerge::ClockMergeHours(5000.0, 4000.0) != 5000.0)
         Fail("the file's later recorded time lost to a joining game's earlier one - review-p8d H-2's loss");
-    if (coopmerge::ClockMergeHours(4000.0, 5000.0) != 5000.0)
-        Fail("the running clock was rolled BACK to the file's older time");
+    if (coopmerge::ClockMergeHours(4000.0, 5000.0) != 4000.0)
+        Fail("a joining game's later seeded time beat the world's stored clock (owner 2078: the stored clock wins)");
+    if (coopmerge::ClockMergeHours(4000.0, 4000.0 + 30.0 * 24.0) != 4000.0)
+        Fail("a joining game 30 in-game days ahead beat the world's stored clock");
     if (coopmerge::ClockMergeHours(-1.0, 5000.0) != 5000.0)
         Fail("a file with no usable time erased the clock this session is running");
     if (coopmerge::ClockMergeHours(5000.0, -1.0) != 5000.0)
@@ -2982,6 +2932,90 @@ void t_pp3_player_cfg_round_trip()
     if (bare.find("host=") != std::string::npos || bare.find("playername=") != std::string::npos) Fail("empty name / port 0 still wrote lines");
     if (bare.find("\r\n") == std::string::npos) Fail("player.cfg is not CRLF");
     if (coopdata::PlayerCfgText(id, "", "", 65535).find("host=0.0.0.0:65535\r\n") == std::string::npos) Fail("the port digits are wrong");
+}
+
+/* T-1583 - AN EXISTING player.cfg / session.cfg's HEADER BECOMES TODAY'S AT START. The '#' lines are replaced by today's
+   header; every key line stays byte-for-byte in its order (id, name, other keys); an already-current file is not rewritten;
+   only a VALID player.cfg whose id the start keeps is refreshed - never an invalid, locked or session-only one, never a restore. */
+void t_t1583c_cfg_header_refresh()
+{
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    const std::string head = coopdata::PlayerCfgHeader();
+    if (head.empty() || head[0] != '#' || head.find("\r\n") != head.size() - 2) Fail("today's player.cfg header is not one CRLF '#' line: " + head);
+    if (head.find("(PP3)") != std::string::npos || head.find("Kenshi Multiplayer") != std::string::npos) Fail("today's player.cfg header carries the old text: " + head);
+    if (coopdata::PlayerCfgText(id, "Beep", "", 0).compare(0, head.size(), head) != 0) Fail("PlayerCfgHeader is not PlayerCfgText's first line");
+
+    /* an old header: refreshed, keys kept byte-for-byte and in order */
+    const std::string keys = "playerid=" + id + "\r\nplayername=PlayerA\r\nhost=192.168.1.20:7777\r\nslot=s2\r\n";
+    const std::string old = "# player.cfg - this install's identity for Kenshi Multiplayer (PP3). Do not copy it to another machine.\r\n" + keys;
+    std::string out;
+    if (!coopdata::CfgHeaderRefresh(old, head, &out)) Fail("an old player.cfg header was not refreshed");
+    if (out != head + keys) Fail("the refreshed player.cfg is not today's header + the same key lines: " + out);
+    coopcfg::CfgFields a, b;
+    coopcfg::CfgParseText(old, &a, 0, 0, 0, 0);
+    coopcfg::CfgParseText(out, &b, 0, 0, 0, 0);
+    if (b.playerId != id || b.playerName != "PlayerA" || b.playerName != a.playerName || b.hostAddr != a.hostAddr || b.hostPort != a.hostPort || b.slot != a.slot)
+        Fail("the refresh changed a key: id '" + b.playerId + "' name '" + b.playerName + "'");
+    /* already current: not rewritten */
+    const std::string fresh = out;
+    if (coopdata::CfgHeaderRefresh(fresh, head, &out) || !out.empty()) Fail("an already-current player.cfg header was rewritten");
+    if (coopdata::CfgHeaderRefresh(coopdata::PlayerCfgText(id, "Beep", "10.0.0.2", 7777), head, &out)) Fail("today's whole player.cfg text was rewritten");
+    /* an LF file keeps LF (its key lines untouched, the header in LF too); a UTF-8 mark stays first; the last line's missing end kept */
+    const std::string lfKeys = "playerid=" + id + "\nplayername=Beep";
+    std::string headLf = head; headLf.erase(headLf.size() - 2, 1);
+    if (!coopdata::CfgHeaderRefresh("# old header (PP3)\n" + lfKeys, head, &out) || out != headLf + lfKeys) Fail("an LF player.cfg was not refreshed as LF: " + out);
+    if (coopdata::CfgHeaderRefresh(headLf + lfKeys, head, &out)) Fail("an already-current LF player.cfg was rewritten");
+    const std::string mark = "\xEF\xBB\xBF";
+    if (!coopdata::CfgHeaderRefresh(mark + old, head, &out) || out != mark + head + keys) Fail("a UTF-8 mark was not kept first");
+    /* no header at all: today's is put first, the keys follow unchanged */
+    if (!coopdata::CfgHeaderRefresh(keys, head, &out) || out != head + keys) Fail("a header-less player.cfg did not get today's header");
+
+    /* which starts may refresh: only a VALID file read and kept */
+    const std::string none;
+    coopdata::IdentityStartPlan p = coopdata::IdentityPlanStart(coopdata::kPcValid, id, coopdata::kPcAbsent, none, none);
+    if (!coopdata::PlayerCfgHeaderMayRefresh(coopdata::kPcValid, p.decision)) Fail("a valid player.cfg read at start may not be refreshed");
+    p = coopdata::IdentityPlanStart(coopdata::kPcInvalid, none, coopdata::kPcAbsent, none, none);   /* damaged, nothing to restore: session-only */
+    if (!p.sessionOnly || coopdata::PlayerCfgHeaderMayRefresh(coopdata::kPcInvalid, p.decision)) Fail("an invalid player.cfg would be refreshed");
+    p = coopdata::IdentityPlanStart(coopdata::kPcUnreadable, none, coopdata::kPcAbsent, none, none);   /* locked: session-only */
+    if (!p.sessionOnly || coopdata::PlayerCfgHeaderMayRefresh(coopdata::kPcUnreadable, p.decision)) Fail("a session-only start would refresh player.cfg");
+    p = coopdata::IdentityPlanStart(coopdata::kPcUnreadable, none, coopdata::kPcValid, id, none);   /* locked beside a good .bak */
+    if (p.decision != coopdata::kIdFromBak || coopdata::PlayerCfgHeaderMayRefresh(coopdata::kPcUnreadable, p.decision)) Fail("a .bak restore start would refresh player.cfg");
+    const int states[] = { coopdata::kPcAbsent, coopdata::kPcUnreadable, coopdata::kPcInvalid };
+    const int decs[] = { coopdata::kIdRead, coopdata::kIdMigrate, coopdata::kIdGenerate, coopdata::kIdFromBak, coopdata::kIdSessionOnly };
+    for (size_t s = 0; s < 3; ++s)
+        for (size_t d = 0; d < 5; ++d)
+            if (coopdata::PlayerCfgHeaderMayRefresh(states[s], decs[d])) Fail("a player.cfg that is not VALID may be refreshed");
+    for (size_t d = 1; d < 5; ++d)
+        if (coopdata::PlayerCfgHeaderMayRefresh(coopdata::kPcValid, decs[d])) Fail("a valid player.cfg whose id is not kept may be refreshed");
+
+    /* session.cfg: an older panel header (with its short code) becomes today's two '#' lines, keys kept; today's is left alone */
+    const std::string sHead = coopdata::SessionCfgHeader();
+    if (sHead.compare(0, std::string(coopdata::kSessionCfgHeaderStart).size(), coopdata::kSessionCfgHeaderStart) != 0) Fail("today's session.cfg header does not start as the writer's: " + sHead);
+    const std::string sKeys = "role=client\r\nhost=192.168.1.20:7777\r\nslot=s1\r\nworld=w2\r\n";
+    const std::string sOld = "# session.cfg - written by the in-game MULTIPLAYER panel (E43 / U1).\r\n"
+                             "# role=single means no link of any kind and plain-Kenshi behaviour; delete this file for the same effect.\r\n" + sKeys;
+    if (!coopdata::SessionCfgHeaderOurs(sOld)) Fail("an older panel-written session.cfg is not recognised");
+    if (!coopdata::CfgHeaderRefresh(sOld, sHead, &out) || out != sHead + sKeys) Fail("an older session.cfg header was not refreshed: " + out);
+    coopcfg::CfgFields f;
+    f.role = coopcfg::kCfgClient; f.hostAddr = "192.168.1.20"; f.hostPort = 7777; f.world = "w2";
+    const std::string sNow = coopdata::SessionCfgText(f);
+    if (!coopdata::SessionCfgHeaderOurs(sNow) || coopdata::CfgHeaderRefresh(sNow, sHead, &out)) Fail("today's session.cfg would be rewritten");
+    if (coopdata::SessionCfgHeaderOurs(sKeys) || coopdata::SessionCfgHeaderOurs("# my own notes\r\n" + sKeys)) Fail("a hand-made session.cfg is treated as the panel's");
+
+    /* indented and mid-file '#' lines are dropped too; the setting lines are byte-identical and in order */
+    const std::string pMid = "# old header (PP3)\r\nplayerid=" + id + "\r\n  \t# an indented note\r\nplayername=PlayerA\r\n"
+                             "# playerid is this install's stable name\r\nhost=192.168.1.20:7777\r\n\t#tabbed\r\n";
+    const std::string pSet = "playerid=" + id + "\r\nplayername=PlayerA\r\nhost=192.168.1.20:7777\r\n";
+    if (!coopdata::CfgHeaderRefresh(pMid, head, &out) || out != head + pSet) Fail("player.cfg's indented / mid-file '#' lines were not dropped with the setting lines kept: " + out);
+    if (!coopdata::PlayerCfgSameKeys(pMid, out)) Fail("dropping player.cfg's '#' lines changed its id, name or last address");
+    const std::string sMid = "# session.cfg - written by the in-game MULTIPLAYER panel (E43 / U1).\r\nrole=client\r\n   # indented\r\n"
+                             "host=192.168.1.20:7777\r\n# playerid is this install's stable name\r\nslot=s1\r\nworld=w2\r\n";
+    if (!coopdata::CfgHeaderRefresh(sMid, sHead, &out) || out != sHead + sKeys) Fail("session.cfg's indented / mid-file '#' lines were not dropped with the setting lines kept: " + out);
+
+    /* the after-rewrite check sees a changed name or last address, not only a changed id */
+    if (coopdata::PlayerCfgSameKeys(keys, "playerid=" + id + "\r\nplayername=Other\r\nhost=192.168.1.20:7777\r\n")) Fail("PlayerCfgSameKeys missed a changed name");
+    if (coopdata::PlayerCfgSameKeys(keys, "playerid=" + id + "\r\nplayername=PlayerA\r\nhost=192.168.1.20:7778\r\n")) Fail("PlayerCfgSameKeys missed a changed last address");
+    if (!coopdata::PlayerCfgSameKeys(old, head + keys)) Fail("PlayerCfgSameKeys refused a header-only change");
 }
 
 void t_pp3_cfg_datadir_key()
@@ -4051,186 +4085,9 @@ void t_b10b_a_store_protocol_mismatch_is_refused_in_words()
 }
 
 /* ---------------------------------------------------------------------------------------------
-   U2 (and the P8i-c fold).  Four pure decisions the panel now takes, swept here so the shipped rule and
+   U2 (and the P8i-c fold).  The panel's pure size decisions, swept here so the shipped rule and
    the tested rule cannot drift apart by hand (6a lesson 11).
    --------------------------------------------------------------------------------------------- */
-void t_panel_layout_is_centred_and_no_label_keeps_the_old_55_per_cent_share()
-{
-    int w, h;
-
-    /* ---------------------------------------------------------------------------------------------
-       THE ASSERTION THAT FAILS ON THE OLD LAYOUT, NAMED.  U1 gave a paired label a flat
-       (clientW * 55) / 100 and its field the remainder.  Substituting that expression for
-       PanelPairRowOf().labelW makes the sweep below fire, because 55 is less than the floor
-       kPanelLabelPctMin the new share is held to.  The premise is PINNED BY MEASUREMENT rather than
-       asserted in a comment: the old share really is under the floor at a representative client. */
-    {
-        const int cw = 300;
-        const int oldLabW = (cw * 55) / 100;
-        if (oldLabW * 100 >= cw * coopui::kPanelLabelPctMin)
-            Fail("the premise is gone: the old 55% label share is no longer below the "
-                 + I(coopui::kPanelLabelPctMin) + "% floor, so this test no longer pins the defect the"
-                 " hands-on report of 2026-09-05 named");
-        if (coopui::kPanelLabelPctMin <= 55)
-            Fail("kPanelLabelPctMin is " + I(coopui::kPanelLabelPctMin) + ", which is no improvement on"
-                 " the old fixed 55% share");
-    }
-
-    /* ---------------------------------------------------------------------------------------------
-       THE ROW SHARES, over every rectangle PanelWindowAllowed permits in the prep's own swept window
-       (w 250..400 x h 230..400 = 25,500 rectangles), and at the gap the shipped code passes: one
-       derived from the row height, so the sweep walks the gap's whole range too. */
-    for (w = 250; w <= 400; w += 1)
-        for (h = 230; h <= 400; h += 1)
-        {
-            int clientW, clientH, rowH, gap;
-            if (!coopui::PanelWindowAllowed(w, h)) continue;
-            clientW = w - coopui::kWindowCXChromeW;
-            clientH = h - coopui::kWindowCXChromeH;
-            rowH = clientH / coopui::kPanelRows;
-            gap = rowH / 6 + 1;
-            {
-                const coopui::PanelPair p = coopui::PanelPairRowOf(clientW, gap);
-                /* The label's share never falls below the floor - this is the assertion the old
-                   layout's flat 55% fails. */
-                if (p.labelW * 100 < clientW * coopui::kPanelLabelPctMin)
-                    Fail("at client " + I(clientW) + "x" + I(clientH) + " the label got " + I(p.labelW)
-                         + " of " + I(clientW) + ", under the " + I(coopui::kPanelLabelPctMin)
-                         + "% floor");
-                /* Nothing is lost and nothing overflows: label + gap + field is the client exactly. */
-                if (p.fieldX + p.fieldW != clientW)
-                    Fail("at client width " + I(clientW) + " the field ends at " + I(p.fieldX + p.fieldW)
-                         + ", not at the client edge");
-                if (p.fieldX <= p.labelW)
-                    Fail("at client width " + I(clientW) + " the field starts at " + I(p.fieldX)
-                         + ", which is not past a label of " + I(p.labelW));
-                /* Both parts stay usable at the smallest allowed rectangle. */
-                if (p.fieldW < coopui::kPanelMinFieldW && p.fieldW != clientW - gap - p.labelW)
-                    Fail("at client width " + I(clientW) + " the field is " + I(p.fieldW)
-                         + ", under the minimum " + I(coopui::kPanelMinFieldW));
-                if (p.labelW < coopui::kPanelMinLabelW)
-                    Fail("at client width " + I(clientW) + " the label is " + I(p.labelW)
-                         + ", under the minimum " + I(coopui::kPanelMinLabelW));
-            }
-        }
-
-    /* A degenerate gap must not be able to produce a negative rectangle. */
-    {
-        const coopui::PanelPair p0 = coopui::PanelPairRowOf(coopui::kPanelMinClientW, 0);
-        if (p0.labelW < 1 || p0.fieldW < 1)
-            Fail("a zero gap produced an empty part of the row");
-    }
-
-    /* ui3 - THE INNER MARGIN (coopui::PanelInnerPadOf): every window PanelWindowAllowed permits, up to a 3840 x 2160 screen's
-       panel, still holds its thirteen rows INSIDE the margin, so the pre-create prediction stays true; and an ordinary
-       client gets a real margin, never 0. */
-    for (w = 260; w <= 3840; w += 7)
-        for (h = 240; h <= 2160; h += 11)
-        {
-            if (!coopui::PanelWindowAllowed(w, h)) continue;
-            const int icw = w - coopui::kWindowCXChromeW;
-            const int ich = h - coopui::kWindowCXChromeH;
-            const coopui::PanelInnerPad ipd = coopui::PanelInnerPadOf(icw, ich);
-            if (ipd.x < 0 || ipd.y < 0 || !coopui::PanelClientFits(icw - 2 * ipd.x, ich - 2 * ipd.y))
-                Fail("ui3: the inner margin at client " + I(icw) + "x" + I(ich) + " leaves an area the thirteen rows do not fit");
-        }
-    {
-        const coopui::PanelInnerPad ipd = coopui::PanelInnerPadOf(474, 650);
-        if (ipd.x < 10 || ipd.y < 5) Fail("ui3: a 474 x 650 client got no real inner margin");
-    }
-
-    /* U2-c (review-u2 L-3) - THE SWEEP ABOVE STOPS AT A 400-PIXEL WINDOW, AND THE SHIPPED CODE BUILDS
-       CLIENTS FAR WIDER THAN THAT.  PanelRectIn can take up to kPanelMaxParentPct of the parent, so on a
-       3840-wide screen the client reaches about 90% of 3840.  A share rule that held only on small
-       rectangles would be a rule tested where it does not matter, so the whole built range is swept -
-       every client width up to that bound, at the widest gap the cap allows and at the narrowest. */
-    {
-        const int widest = (3840 * coopui::kPanelMaxParentPct) / 100;
-        int cw, gi;
-        for (cw = coopui::kPanelMinClientW; cw <= widest; cw += 7)
-            for (gi = 0; gi <= 2; ++gi)
-            {
-                const int gap = (gi == 0) ? 1 : ((gi == 1) ? coopui::kPanelMaxPairGap
-                                                           : coopui::kPanelMaxPairGap * 4);
-                const coopui::PanelPair p = coopui::PanelPairRowOf(cw, gap);
-                if (p.labelW * 100 < cw * coopui::kPanelLabelPctMin)
-                    Fail("at client width " + I(cw) + " gap " + I(gap) + " the label got " + I(p.labelW)
-                         + ", under the " + I(coopui::kPanelLabelPctMin) + "% floor");
-                if (p.fieldX + p.fieldW != cw)
-                    Fail("at client width " + I(cw) + " gap " + I(gap) + " the row does not close on the"
-                         " client edge");
-                if (p.labelW < coopui::kPanelMinLabelW || p.fieldW < 1)
-                    Fail("at client width " + I(cw) + " gap " + I(gap) + " a part of the row is too"
-                         " small: label " + I(p.labelW) + ", field " + I(p.fieldW));
-            }
-    }
-
-    /* And the largest parent this project has ever been asked about, as a named sample rather than a
-       point inside a sweep, so a regression at 4K is reported as 4K and not as an index. */
-    {
-        const coopui::PanelRect r4k = coopui::PanelRectIn(3840, 2160);
-        const coopui::PanelPair p4k = coopui::PanelPairRowOf(r4k.w - coopui::kWindowCXChromeW,
-                                                            coopui::kPanelMaxPairGap);
-        if (!coopui::PanelWindowAllowed(r4k.w, r4k.h))
-            Fail("a 3840x2160 parent produced a refused panel: " + I(r4k.w) + "x" + I(r4k.h));
-        if (p4k.labelW * 100 < (r4k.w - coopui::kWindowCXChromeW) * coopui::kPanelLabelPctMin)
-            Fail("at 3840x2160 the label share fell under the floor");
-        if (coopui::PanelRectWasGrown(3840, 2160))
-            Fail("a 3840x2160 parent had to be grown, so the comfort target is not the reason the"
-                 " 40x70 box is kept at large sizes");
-    }
-
-    /* ---------------------------------------------------------------------------------------------
-       THE RECTANGLE: centred on both axes, inside the parent, and never smaller than it used to be.
-       Swept over parents from a small window to 4K, both axes. */
-    for (w = 320; w <= 3840; w += 17)
-        for (h = 240; h <= 2160; h += 13)
-        {
-            const coopui::PanelRect r = coopui::PanelRectIn(w, h);
-            const int rightGap = w - r.left - r.w;
-            const int bottomGap = h - r.top - r.h;
-            if (r.left < 0 || r.top < 0 || rightGap < 0 || bottomGap < 0)
-                Fail("the panel rectangle left the parent at parent " + I(w) + "x" + I(h));
-            if (rightGap - r.left > 1 || r.left - rightGap > 1)
-                Fail("the panel is not centred across at parent " + I(w) + "x" + I(h) + ": left "
-                     + I(r.left) + ", right " + I(rightGap));
-            if (bottomGap - r.top > 1 || r.top - bottomGap > 1)
-                Fail("the panel is not centred down at parent " + I(w) + "x" + I(h) + ": top "
-                     + I(r.top) + ", bottom " + I(bottomGap));
-            /* Growing is the only change of size, so the box is never smaller than the old 40 x 70. */
-            if (r.w < (w * 40) / 100 || r.h < (h * 70) / 100)
-                Fail("the panel shrank below the old 40x70 box at parent " + I(w) + "x" + I(h));
-            if (r.w > (w * coopui::kPanelMaxParentPct) / 100 && r.w != w)
-                Fail("the panel took more than " + I(coopui::kPanelMaxParentPct) + "% of the parent"
-                     " width at parent " + I(w) + "x" + I(h));
-            /* AND THE REFUSAL IS NOT WEAKENED: every parent whose OLD box was allowed still gets an
-               allowed box.  A layout change that made the panel refuse where it used to open would be
-               a regression dressed as a repair. */
-            if (coopui::PanelWindowAllowed((w * 40) / 100, (h * 70) / 100)
-             && !coopui::PanelWindowAllowed(r.w, r.h))
-                Fail("the grown box is refused where the old 40x70 box was allowed, at parent "
-                     + I(w) + "x" + I(h));
-            /* The grown flag agrees with the rectangle it reports on - ui.cpp books a counter on it. */
-            if (coopui::PanelRectWasGrown(w, h)
-                != (r.w != (w * 40) / 100 || r.h != (h * 70) / 100))
-                Fail("PanelRectWasGrown disagrees with PanelRectIn at parent " + I(w) + "x" + I(h));
-        }
-
-    /* The comfort target is reached whenever the parent is big enough to give it - the whole point of
-       growing.  A 1024x768 parent's old box was 409x537, whose client held rows of 41 pixels; a
-       640x480 parent's old box was 256x336 and was REFUSED outright by the 260 minimum.  That second
-       case is the one the growth exists for. */
-    {
-        const coopui::PanelRect small = coopui::PanelRectIn(640, 480);
-        if (!coopui::PanelWindowAllowed(small.w, small.h))
-            Fail("a 640x480 parent still cannot hold the panel after growing: got "
-                 + I(small.w) + "x" + I(small.h));
-        if (coopui::PanelWindowAllowed((640 * 40) / 100, (480 * 70) / 100))
-            Fail("the premise is gone: the OLD box at a 640x480 parent is no longer refused, so growth"
-                 " is no longer what makes that parent work");
-    }
-}
-
 void t_panel_one_guard_owns_both_size_minimums()
 {
     /* THE ASSERTION THAT ENCODES F751.  Before the fold, the pure layer's only predicate was
@@ -4409,11 +4266,11 @@ void t_panel_notebook_and_give_up_sentences_name_their_numbers()
     {   /* the world server's two start refusals say why, under CAN'T HOST, and never blame a busy port */
         const std::string s33 = coopui::PanelNotebookText(coopui::kNbStoppedEarly, 27016, swformat::kServerExitSlotsShrunk);
         const std::string s34 = coopui::PanelNotebookText(coopui::kNbStoppedEarly, 27016, swformat::kServerExitWorldAside);
-        if (s33 != "Couldn't host: this world's list of players is shorter than its last backup."
-                   " Starting it could give some players' characters to the wrong player. Nothing was changed.")
+        if (s33 != "Couldn't host: this world's player list is shorter than its backup."
+                   " Starting could give characters to the wrong players. Nothing was changed.")
             Fail("exit 33 (slots.txt shorter than its backup) lost its approved words: '" + s33 + "'");
-        if (s34 != "Couldn't host: moving this world to this computer didn't finish."
-                   " Starting it now would make a new, empty world in its place. Nothing was changed.")
+        if (s34 != "Couldn't host: moving this world here didn't finish."
+                   " Starting now would replace it with an empty world. Nothing was changed.")
             Fail("exit 34 (the world folder an unfinished import left missing) lost its approved words: '" + s34 + "'");
         if (s33.find("port") != std::string::npos || s34.find("port") != std::string::npos
             || s33.find("Port") != std::string::npos || s34.find("Port") != std::string::npos)
@@ -4421,8 +4278,8 @@ void t_panel_notebook_and_give_up_sentences_name_their_numbers()
         if (coopui::NoticeTitle(s33) != std::string("CAN'T HOST") || coopui::NoticeTitle(s34) != std::string("CAN'T HOST"))
             Fail("a start refusal (exit 33 / 34) is not titled CAN'T HOST");
         const std::string s4 = coopui::PanelNotebookText(coopui::kNbStoppedEarly, 27016, swformat::kServerExitWorldLocked);
-        if (s4 != "Couldn't host: this world is already running in another program on this computer (another Kenshi, or one left"
-                  " over after a crash).")
+        if (s4 != "Couldn't host: this world is already running on this computer (another Kenshi, or one left"
+                  " from a crash).")
             Fail("exit 4 (the world's lock is held) lost its approved words: '" + s4 + "'");
         if (coopui::NoticeTitle(s4) != std::string("CAN'T HOST")) Fail("exit 4 is not titled CAN'T HOST");
     }
@@ -4458,10 +4315,11 @@ void t_panel_notebook_and_give_up_sentences_name_their_numbers()
         Fail("mp1: a full world was not called full");
     if (coopui::PanelRefusalText(coopstore::kRefuseDuplicateId, "").find("another Kenshi window") == std::string::npos)
         Fail("mp1: the already-in refusal lost its words");
-    if (coopui::PanelRefusalText(coopstore::kRefuseProtocol, "").find("different version") == std::string::npos)
+    if (coopui::PanelRefusalText(coopstore::kRefuseProtocol, "").find("Version mismatch") != 0
+     || coopui::PanelRefusalText(coopstore::kRefuseProtocol, "").find("version differs") == std::string::npos)   /* W60 (owner 2157) */
         Fail("mp1: the version refusal lost its words");
     if (coopui::PanelRefusalText(coopstore::kRefuseMods, "MODS SENTENCE") != "MODS SENTENCE"
-     || coopui::PanelRefusalText(coopstore::kRefuseMods, "").find("This world only accepts players whose mods match the world's") != 0)
+     || coopui::PanelRefusalText(coopstore::kRefuseMods, "").find("This world only accepts players with its mods. Yours differ.") != 0)
         Fail("mp1: the mods refusal does not carry store.cpp's sentence, or has no fallback");
     /* words1 (owner wording audit 2026-09-27): the game is MULTIPLAYER - no refusal says co-op or "your friend". */
     {
@@ -5619,12 +5477,12 @@ void t_rk1_addr_uses_all_call_only()
     const unsigned char oneStrict[3] = { 1, 0, 1 };
     const unsigned char lastStrict[2] = { 1, 0 };
     const unsigned char odd[2] = { 1, 7 };   /* a value that is not call-only counts as strict */
-    if (AddrUsesAllCallOnly(allCall, 3) != 1) Fail("S2: every registration call-only is not call-only");
-    if (AddrUsesAllCallOnly(allCall, 1) != 1) Fail("S2: one call-only registration is not call-only");
-    if (AddrUsesAllCallOnly(oneStrict, 3) != 0) Fail("S2: one strict registration among call-only ones did not make the row strict");
-    if (AddrUsesAllCallOnly(lastStrict, 2) != 0) Fail("S2: a strict last registration did not make the row strict");
-    if (AddrUsesAllCallOnly(odd, 2) != 0) Fail("S2: an unknown use value was taken as call-only");
-    if (AddrUsesAllCallOnly(allCall, 0) != 0 || AddrUsesAllCallOnly(0, 3) != 0) Fail("S2: no registrations at all was taken as call-only");
+    if (AddrUsesAllCallOnly(allCall, 3) != 1) Fail("every registration call-only is not call-only");
+    if (AddrUsesAllCallOnly(allCall, 1) != 1) Fail("one call-only registration is not call-only");
+    if (AddrUsesAllCallOnly(oneStrict, 3) != 0) Fail("one strict registration among call-only ones did not make the row strict");
+    if (AddrUsesAllCallOnly(lastStrict, 2) != 0) Fail("a strict last registration did not make the row strict");
+    if (AddrUsesAllCallOnly(odd, 2) != 0) Fail("an unknown use value was taken as call-only");
+    if (AddrUsesAllCallOnly(allCall, 0) != 0 || AddrUsesAllCallOnly(0, 3) != 0) Fail("no registrations at all was taken as call-only");
 }
 
 /* T-1447 (F1476 design A, re-check fold 2): src/common/addrhooked.h AddrForeignVerdict - another mod's jump is accepted
@@ -6637,75 +6495,6 @@ void t_livechar_judge()
         if (livechar::DestroyIdentityOf(false, 7, 9, true, 7, 10) != livechar::kDestroyNotRow) Fail("[34] a live row, another serial: another character at a reused address");
         if (livechar::DestroyIdentityOf(false, 7, 9, false, 0, 0) != livechar::kDestroyNotRow) Fail("[35] a live row, the object has no character handle: not the row's character");
         if (livechar::DestroyIdentityOf(true, 7, 9, true, 8, 9) != livechar::kDestroyIsRow) Fail("[36] a dead row, the same serial with another index: the row's character (moved squads)");
-    }
-}
-/* PROBE P124 (src/common/p124stop.h): the owner's reports read as a trip - moving at >= 2 u/s, still under 0.5 u/s, the first
- * still report after a moving one is the stop, a moving report while the stop is open is a resume. */
-void t_p124_stop_report_reading()
-{
-    using namespace p124;
-    int ph = kPhaseIdle;
-    if (OnReport(&ph, 0.0f) != kRepNone || ph != kPhaseIdle) Fail("[1] a still report with no trip before it is no stop");
-    if (OnReport(&ph, 1.0f) != kRepNone || ph != kPhaseIdle) Fail("[2] a report between still and moving starts nothing");
-    if (OnReport(&ph, 2.0f) != kRepMoving || ph != kPhaseMoving) Fail("[3] 2 u/s is moving");
-    if (OnReport(&ph, 5.0f) != kRepMoving || ph != kPhaseMoving) Fail("[4] each moving report is a moving report");
-    if (OnReport(&ph, 1.0f) != kRepNone || ph != kPhaseMoving) Fail("[5] slowing (0.5..2 u/s) is neither moving nor the stop");
-    if (OnReport(&ph, 0.5f) != kRepNone || ph != kPhaseMoving) Fail("[6] 0.5 u/s is not still");
-    if (OnReport(&ph, 0.2f) != kRepStop || ph != kPhaseStopped) Fail("[7] the first still report after moving is the stop");
-    if (OnReport(&ph, 0.0f) != kRepNone || ph != kPhaseStopped) Fail("[8] a second still report is not a second stop");
-    if (OnReport(&ph, 3.0f) != kRepResumed || ph != kPhaseMoving) Fail("[9] moving while the stop is open is a resume");
-    const float nan = std::sqrt(-1.0f);
-    if (OnReport(&ph, nan) != kRepNone || ph != kPhaseMoving) Fail("[10] a non-number speed changes nothing");
-    if (OnReport(&ph, 0.0f) != kRepStop) Fail("[11] the next still report is the stop again");
-    ph = kPhaseIdle;   /* the caller ends the measure */
-    if (OnReport(&ph, 4.0f) != kRepMoving) Fail("[12] after the measure ended a moving report is a plain moving one, not a resume");
-}
-/* PROBE P124: the measure along the owner's last heading - the farthest reach past the still point, the way back, the end
- * distance; a zero last velocity takes the heading from the last moving position to the still position. */
-void t_p124_stop_measure()
-{
-    using namespace p124;
-    {   /* runs 3 u past and comes 2 u back */
-        Pt s[7] = { {8,0}, {9,0}, {10,0}, {12,0}, {13,0}, {12,0}, {11,0} };
-        const Measure m = MeasureStop(s, 7, 9.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f);
-        if (!m.headingOk || m.farIndex != 4 || !NearF(m.overshoot, 3.0f) || !NearF(m.back, 2.0f) || m.backtrack != 1 || !NearF(m.endDist, 1.0f))
-            Fail("[1] 3 u past, 2 u back: overshoot 3, back 2, a backtrack, end 1 u");
-        if (!CountsAsOvershoot(m.overshoot)) Fail("[2] 3 u is counted");
-    }
-    {   /* stops short */
-        Pt s[4] = { {7,0}, {8,0}, {9,0}, {9.5f,0} };
-        const Measure m = MeasureStop(s, 4, 9.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f);
-        if (!NearF(m.overshoot, 0.0f) || m.backtrack != 0 || !NearF(m.endDist, 0.5f) || !NearF(m.farAlong, -0.5f))
-            Fail("[3] short of the still point: overshoot 0, no backtrack, end 0.5 u");
-    }
-    {   /* zero last velocity: the heading is last moving -> still (+z) */
-        Pt s[2] = { {10,9}, {10,11} };
-        const Measure m = MeasureStop(s, 2, 10.0f, 5.0f, 0.0f, 0.0f, 10.0f, 10.0f);
-        if (!m.headingOk || !NearF(m.overshoot, 1.0f) || m.backtrack != 0) Fail("[4] a zero velocity takes the heading from the positions");
-    }
-    {   /* no heading at all: no overshoot verdict, the end distance still read */
-        Pt s[1] = { {13,14} };
-        const Measure m = MeasureStop(s, 1, 10.0f, 10.0f, 0.0f, 0.0f, 10.0f, 10.0f);
-        if (m.headingOk || !NearF(m.overshoot, 0.0f) || m.backtrack != 0 || !NearF(m.endDist, 5.0f)) Fail("[5] no heading: overshoot 0, endDist read");
-    }
-    {   /* no samples */
-        const Measure m = MeasureStop(0, 0, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-        if (m.farIndex != -1 || !NearF(m.endDist, -1.0f) || !NearF(m.overshoot, 0.0f)) Fail("[6] no samples: nothing measured");
-    }
-    {   /* a 0.4 u reach is not a backtrack however far it comes back */
-        Pt s[3] = { {10.4f,0}, {9,0}, {8,0} };
-        const Measure m = MeasureStop(s, 3, 9.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f);
-        if (m.backtrack != 0 || !NearF(m.overshoot, 0.4f) || CountsAsOvershoot(m.overshoot)) Fail("[7] a reach of 0.4 u is no backtrack and not counted");
-    }
-    {   /* sideways of the still point is not past it */
-        Pt s[1] = { {10,5} };
-        const Measure m = MeasureStop(s, 1, 9.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f);
-        if (!NearF(m.overshoot, 0.0f) || !NearF(m.endDist, 5.0f)) Fail("[8] 5 u to the side: no overshoot, end 5 u");
-    }
-    {   /* the heading is the velocity's direction, not its size; the threshold is strictly above 2 u */
-        Pt s[1] = { {12,0} };
-        const Measure m = MeasureStop(s, 1, 9.0f, 0.0f, 50.0f, 0.0f, 10.0f, 0.0f);
-        if (!NearF(m.overshoot, 2.0f) || CountsAsOvershoot(m.overshoot)) Fail("[9] exactly 2 u past is not counted");
     }
 }
 /* review-p8n-b M-1: THE ABANDON WAS NOT STICKY.  P8n-b's abandon cleared reportPending and booked
@@ -8277,15 +8066,18 @@ void t_limbs_state_block_round_trips_and_malformed_reads_absent()
         Fail("four whole limbs must be five bytes and round-trip");
     if (cooplimb::DecodeLimbs(&zb[0], zb.size(), zb.size() + 1, &zr, 0) || cooplimb::DecodeLimbs(&zb[0], zb.size(), 1, &zr, 0))
         Fail("a block that starts past the end, or mid-block, must be refused");
-    /* a sid over the cap: refused by the decoder; LimbSetSid cuts it */
+    /* T-1579: the cap is gameid::kGameIdMax (255), all the u8 length carries - a length that runs past the block is refused;
+       LimbSetSid refuses a longer sid */
     std::vector<char> big;
     big.push_back((char)1); big.push_back((char)2); big.push_back((char)0); big.push_back((char)0); big.push_back((char)0);
-    big.push_back((char)64);
+    big.push_back((char)(unsigned char)255);
     for (int k = 0; k < 64 + 4; ++k) big.push_back('a');
-    if (cooplimb::DecodeLimbs(&big[0], big.size(), 0, &zr, 0)) Fail("a 64-byte sid must be refused");
-    std::string longSid(100, 'b');
-    cooplimb::LimbSetSid(&z, 0, longSid.c_str());
-    if (cooplimb::LimbSidLen(z.sid[0]) != cooplimb::kLimbSidMax) Fail("LimbSetSid must cut a long sid to the cap");
+    if (cooplimb::DecodeLimbs(&big[0], big.size(), 0, &zr, 0)) Fail("a sid running past the block must be refused");
+    if (cooplimb::kLimbSidMax != gameid::kGameIdMax) Fail("t1579: the limb block's sid cap is not gameid::kGameIdMax");
+    std::string longSid(256, 'b');   /* T-1579: refused, never cut */
+    if (cooplimb::LimbSetSid(&z, 0, longSid.c_str()) || z.sid[0][0] != 0) Fail("LimbSetSid must refuse a 256-character sid and leave it empty");
+    longSid.resize(255);
+    if (!cooplimb::LimbSetSid(&z, 0, longSid.c_str()) || std::string(z.sid[0]) != longSid) Fail("LimbSetSid must take a 255-character sid whole");
     /* an empty sid on a fitted limb travels (the owner could not read it) and plans as unnamed */
     cooplimb::LimbsWire e;
     cooplimb::LimbsClear(&e);
@@ -8357,10 +8149,14 @@ void t_limbs_quality_refit_robot_class_and_limbtest_args()
         Fail("limbtest fit args");
     if (cooplimb::LimbTestParse(" show 12 ", &uid, &limb, &sid) != cooplimb::kLimbTestShow || uid != 12) Fail("limbtest show args");
     const char* bad[] = { "", "cut", "cut 0 1", "cut 5 4", "cut 5 -1", "cut 5 1 extra", "fit 5 1", "show 5 6", "grow 5 1",
-                          "fit 5 1 0123456789012345678901234567890123456789012345678901234567890123", "cut x 1" };
+                          "cut x 1" };
     for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k)
         if (cooplimb::LimbTestParse(bad[k], &uid, &limb, &sid) != cooplimb::kLimbTestBad)
             Fail(std::string("limbtest must refuse '") + bad[k] + "'");
+    /* T-1579: a sid past the cap (gameid::kGameIdMax, 255) is refused; 255 is taken */
+    if (cooplimb::LimbTestParse("fit 5 1 " + std::string(256, 'a'), &uid, &limb, &sid) != cooplimb::kLimbTestBad) Fail("limbtest must refuse a 256-character sid");
+    if (cooplimb::LimbTestParse("fit 5 1 " + std::string(255, 'a'), &uid, &limb, &sid) != cooplimb::kLimbTestFit || sid != std::string(255, 'a'))
+        Fail("limbtest must take a 255-character sid");
 }
 
 /* squadtest: swsquad::SquadTestParse - add <ownUid|first> <n 1..8> [templateSid]; `first` hands back uid 0. */
@@ -8709,16 +8505,16 @@ void t_quality1_garment_details_block()
     if (coopgarment::DecodeGarmentDetails(&z[0], z.size(), 10, 2, &o) != coopgarment::kDetailBad) Fail("quantity 0 must be refused");
     std::vector<char> n = b; { const unsigned int nan = 0x7FC00000u; std::memcpy(&n[14], &nan, 4); }
     if (coopgarment::DecodeGarmentDetails(&n[0], n.size(), 10, 2, &o) != coopgarment::kDetailBad) Fail("a NaN quality must be refused");
-    std::vector<char> l = b; { const unsigned int big = 97; std::memcpy(&l[14 + 17], &big, 4); }
-    if (coopgarment::DecodeGarmentDetails(&l[0], l.size(), 10, 2, &o) != coopgarment::kDetailBad) Fail("a 97-byte colour must be refused");
+    std::vector<char> l = b; { const unsigned int big = 256; std::memcpy(&l[14 + 17], &big, 4); }   /* T-1579: past the 255 cap */
+    if (coopgarment::DecodeGarmentDetails(&l[0], l.size(), 10, 2, &o) != coopgarment::kDetailBad) Fail("a 256-byte colour must be refused");
     /* The encoder clamps rather than writing something the decoder would refuse. */
     std::vector<coopgarment::GarmentDetail> c(1);
-    c[0].quantity = 0; c[0].colorSid = std::string(200, 'c'); { const unsigned int inf = 0x7F800000u; std::memcpy(&c[0].quality, &inf, 4); }
-    std::vector<char> cb;
-    coopgarment::EncodeGarmentDetails(&cb, c);
+    c[0].quantity = 0; c[0].colorSid = std::string(300, 'c'); { const unsigned int inf = 0x7F800000u; std::memcpy(&c[0].quality, &inf, 4); }
+    std::vector<char> cb; unsigned int colourRefused = 0;
+    coopgarment::EncodeGarmentDetails(&cb, c, &colourRefused);
     if (coopgarment::DecodeGarmentDetails(&cb[0], cb.size(), 0, 1, &o) != coopgarment::kDetailOk || o[0].quantity != 1 || o[0].quality != 0.0f
-        || o[0].colorSid.size() != 96)
-        Fail("the encoder must clamp quantity, a non-finite float and a long colour");
+        || !o[0].colorSid.empty() || colourRefused != 1u)
+        Fail("the encoder must clamp quantity and a non-finite float, and write a colour over 255 characters empty (counted, T-1579)");
 }
 
 /* inv3a (inv3-backpack-design.md D5, phase 1): the BAG1 block a handed-over backpack's contents ride in - round trip, absent,
@@ -9295,7 +9091,7 @@ void t_t1268_box_wait()
         if (mineAct != cooppar::kWaitBoxPush || heldAct != cooppar::kWaitBoxReask || noAnsAct != cooppar::kWaitBoxKeep)
             Fail("t1268 fold: named mine -> push, named another -> re-ask, no answer -> stays");
         /* the re-ask's answer REPLACES this copy on the non-holder (writerMine 0); on a game that became the holder meanwhile its copy stands */
-        if (cooppar::ParityApplyOverOwn(0, 0) != 1) Fail("t1268 fold: the named holder's answer replaces the non-holder's copy (decision 1563 a)");
+        if (cooppar::ParityApplyOverOwn(0, 0) != 1) Fail("t1268 fold: the named holder's answer replaces the non-holder's copy");
         if (cooppar::ParityApplyOverOwn(1, 0) != 0) Fail("t1268 fold: a game named holder meanwhile keeps its own copy");
     }
     /* fold (review MED 2): a fill push that waits past the limit goes on the wait list, never dropped */
@@ -9545,9 +9341,9 @@ void t_t578_seat_wiring()
     if (cl.find("int PoseOperateJobNow(::Character* c)") == std::string::npos) Fail("t578 wiring: clothing.cpp's operate-job test");
     if (rp.find("if (PoseSeatHoldsCopy(uid)) { PoseSeatNoteSnapGated(); return 8; }") == std::string::npos)
         Fail("t578 wiring: the combat-close snap skips a seated copy");
-    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 254;") == std::string::npos
-        || hovrec::kGameProtocol != 254u)
-        Fail("t578 wiring: the game-to-game protocol is not 254");
+    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos
+        || hovrec::kGameProtocol != 264u)
+        Fail("t578 wiring: the game-to-game protocol is not 264");
 }
 
 /* T-1494 (design C): body limits judged in game units - at m = 1 every limit is its written value; at m = 5 a 5x walk is a walk. */

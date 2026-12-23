@@ -53,6 +53,9 @@ std::string TalkCountsString();
 /* T-831: before this mod removes character c - a conversation the dialogue window shows whose owner, target or stored
    character is c ends first through the engine's endDialogue (src/common/dlgwinguard.h). MAIN THREAD; elsewhere a no-op. */
 void TalkWindowBeforeRemove(void* c);
+/* T-1552 F2438 re-check fold (spawn.cpp UkRetireForCopy): 1 = the conversation this game's window shows names c (its owner, its target or
+   the window's stored character - TalkWindowBeforeRemove's reads), 0 = not (or no conversation shown), -1 = not read (off the main thread) */
+int TalkWindowHolds(void* c);
 /* T-1230: before GameWorld::destroy destroys obj (the engine's area unload, another engine removal, or this mod's own removal -
    modRemoval 1): an open trade window whose trader is obj closes first, while obj is whole (src/common/tradewinguard.h).
    reason: the engine's debug string, for the line. MAIN THREAD acts; elsewhere the safe point's check closes it. */
@@ -104,8 +107,8 @@ int TalkNearPoint(const std::string& arg, float* x, float* z, std::string* why);
 ::Character* LeverNearestOwnNpc(float x, float z, float maxDist, unsigned int* uid, float* dist, std::string* name, int* count);
 /* T-578 (F2147 / F2149) TEST-ONLY, read-only: `tasks near <x> <z> [<r>]` (leverpick::TasksNearParse; r 10 when left out) - every
    loaded character on THIS game within r (flat x / z) of the point, nearest first, up to leverpick::kTasksNearPrintMax: one
-   `[M1] tasks near #<i> uid=<u> mine=<0|1> dist=<d> pos=<x,height,z>` line (mine=1 this game's own, 0 another game's copy; uid 0 =
-   not replicated, own) then the `[M1] tasks` reading (ReportTask: goal, orders, height, animation), then a `[M1] tasks near tally`
+   `[LIFE] tasks near #<i> uid=<u> mine=<0|1> dist=<d> pos=<x,height,z>` line (mine=1 this game's own, 0 another game's copy; uid 0 =
+   not replicated, own) then the `[LIFE] tasks` reading (ReportTask: goal, orders, height, animation), then a `[LIFE] tasks near tally`
    line. Returns the echo (`ok tasks near ..` / `error tasks near: ..`). Creates, moves and sends nothing. MAIN THREAD. */
 std::string TasksNearCommand(const std::string& rest);
 int TalkWaitTick(float* x, float* z, unsigned long* waitedMs);

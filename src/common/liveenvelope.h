@@ -88,9 +88,7 @@ const unsigned int kInnerName = 51, kInnerSlave = 52, kInnerHire = 55;
 /* MOVESTOP: the owner's stated stop for one of its player-faction characters, on the character stream's road (AREA) like MOVE;
    its handler takes it only from the uid's owner (RemoteMayWrite, MOVE's test). net/transport.h number; store.cpp asserts it. */
 const unsigned int kInnerMoveStop = 72;
-/* TOWN_PRICES: one town's local trade multipliers from the world's price source, route WORLD / WORLD_EXCEPT the session peer;
-   items.cpp PtNote takes it only from the source (townprice::TakeFrom). net/transport.h number; store.cpp asserts it. */
-const unsigned int kInnerTownPrices = 75;
+/* 75 (TOWN_PRICES) is retired: each town's prices are a world-server record (townprices.h). The relay neither takes nor queues it. */
 /* KEEPER_RESTOCK: the area holder's restock of a keeper, to the owner of its formal leader; handoff.cpp writes it only for a leader
    that game runs. net/transport.h number; store.cpp asserts it. */
 const unsigned int kInnerKeeperRestock = 76;
@@ -135,6 +133,14 @@ const unsigned int kInnerRaidEnd = 87;
    DONE (src/common/bookshare.h); to one player by slot; its handler takes an ASK only from a current teammate and an ANSWER only for
    this game's own hold (store.cpp BookNote). net/transport.h number; store.cpp asserts it. (86 / 87 are held by effort/t1122a.) */
 const unsigned int kInnerResearchBook = 88;
+/* T-1586: TAKEN - the taker's word that it registered a body of its own under the uid (liveowner.h TakenEncode); to the recorded previous
+   runner by slot, or route WORLD; its handler releases only by the SPAWN's own rule (net/session.cpp UidKeepReleaseApply).
+   net/transport.h number; store.cpp asserts it. */
+const unsigned int kInnerTaken = 89;
+/* T-1586 variant 2 (F2558): TAKEN_REFUSED - a TAKEN's refuser's answer (liveowner.h TakenRefusedEncode), back to the taker by slot; its
+   handler acts only for a uid the taker runs at the gen that TAKEN named (net/session.cpp OnTakenRefused). net/transport.h number;
+   store.cpp asserts it. */
+const unsigned int kInnerTakenRefused = 90;
 
 struct LiveUp
 {
@@ -434,7 +440,6 @@ inline bool LiveInnerAccepted(unsigned int t)
         || t == kInnerBounty || t == kInnerTalk || t == kInnerBuild || t == kInnerDoorState   /* M7b slice 4 + DOOR_STATE */
         || t == kInnerName || t == kInnerSlave || t == kInnerHire
         || t == kInnerMoveStop   /* MOVE's owner test */
-        || t == kInnerTownPrices   /* taken only from the price source (items.cpp PtNote) */
         || t == kInnerKeeperRestock   /* written only for a leader the receiving game runs (handoff.cpp) */
         || t == kInnerMeleeDecided   /* applied only to a victim the receiving game runs, from the attacker's game (combat.cpp) */
         || t == kInnerItemHandover   /* T-889 step 2: taken only from the player the hand-over line names (items.cpp ApplyItemHandover) */
@@ -446,7 +451,9 @@ inline bool LiveInnerAccepted(unsigned int t)
         || t == kInnerFightChoice   /* the relayed-owner gate, as SWING; applied only to a copy here (combat.cpp) */
         || t == kInnerRaidLend   /* T-1122 build: a raid lend's message, taken only under its key (store.cpp ApplyRaidLend) */
         || t == kInnerRaidEnd     /* T-1122 redesign (b): taken only by the lender of its key, from its borrower (store.cpp RaidEndApplyImpl) */
-        || t == kInnerResearchBook;   /* T-1242: an ASK taken only from a current teammate, an ANSWER only for this game's own hold (store.cpp) */
+        || t == kInnerResearchBook   /* T-1242: an ASK taken only from a current teammate, an ANSWER only for this game's own hold (store.cpp) */
+        || t == kInnerTaken   /* T-1586: releases only a uid this game runs and holds no body of, never a player character (net/session.cpp OnTaken) */
+        || t == kInnerTakenRefused;   /* T-1586 variant 2: acted on only for a uid this game runs, at the gen the refused TAKEN named (net/session.cpp OnTakenRefused) */
 }
 
 /* M7b slice 2 fold 1: the relayed types that WAIT in the arrival queue while this game has no running world (store.cpp), as they
@@ -461,10 +468,11 @@ inline bool LiveInnerWaitsForWorld(unsigned int t)
         || t == kInnerTalk || t == kInnerBuild || t == kInnerDoorState   /* M7b slice 4 */
         || t == kInnerName || t == kInnerSlave || t == kInnerHire   /* a name and a slave state are kept pending, a HIRE queued, as on the session link */
         || t == kInnerPrison || t == kInnerTreat   /* a caging / treatment request waits for the owner's new world, as on the session link */
-        || t == kInnerTownPrices   /* a town table is filed after the load, not lost to it */
         || t == kInnerItemHandover   /* T-889 step 2: a hand-over's QUERY / VERDICT / CLOSED waits like the other item messages */
         || t == kInnerBoxLock   /* T-1061: a chest's ASK / NO waits for the world its box is in, as the item messages do */
-        || t == kInnerResearchBook;   /* T-1242: a Books ASK / ANSWER waits for the world its bench is in */
+        || t == kInnerResearchBook   /* T-1242: a Books ASK / ANSWER waits for the world its bench is in */
+        || t == kInnerTaken   /* T-1586: a TAKEN waits for this game's world - its release reads the bodies and the load's re-registration */
+        || t == kInnerTakenRefused;   /* T-1586 variant 2: a TAKEN-REFUSED waits as the TAKEN it answers does */
 }
 
 /* A repeating refusal line: the first 5, then every 100th. `count` is the refusal's own counter, already incremented. */

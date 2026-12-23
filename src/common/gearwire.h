@@ -62,17 +62,17 @@ inline bool GearTextOk(const std::string& s, unsigned int cap)
     return true;
 }
 /* What a block or a tail entry carries: at least one field, each within its bound. */
-inline bool GearValid(const GearMarks& g)
+inline bool GearValid(const GearMarks& g, unsigned int sidMax = kGearMaxSid, unsigned int crafterMax = kGearMaxCrafter)
 {
-    return !GearEmpty(g) && GearTextOk(g.uniformSid, kGearMaxSid) && GearTextOk(g.crafter, kGearMaxCrafter);
+    return !GearEmpty(g) && GearTextOk(g.uniformSid, sidMax) && GearTextOk(g.crafter, crafterMax);
 }
 /* The marks as they travel: a field over its bound or with a control byte is emptied, never cut. Returns the fields emptied. */
-inline unsigned int GearClean(const GearMarks& in, GearMarks* out)
+inline unsigned int GearClean(const GearMarks& in, GearMarks* out, unsigned int sidMax = kGearMaxSid, unsigned int crafterMax = kGearMaxCrafter)
 {
     unsigned int n = 0;
     GearMarks g;
-    if (GearTextOk(in.uniformSid, kGearMaxSid)) g.uniformSid = in.uniformSid; else ++n;
-    if (GearTextOk(in.crafter, kGearMaxCrafter)) g.crafter = in.crafter; else ++n;
+    if (GearTextOk(in.uniformSid, sidMax)) g.uniformSid = in.uniformSid; else ++n;
+    if (GearTextOk(in.crafter, crafterMax)) g.crafter = in.crafter; else ++n;
     *out = g;
     return n;
 }
@@ -160,15 +160,16 @@ inline unsigned int GearTailMarked(const std::vector<GearMarks>& g)
 /* Appends the tail for the entries of `g` that have marks after cleaning (index = position in the list). NOTHING when none has, or
    when the list is over kGearTailMax (every entry then travels without). Returns the entries written; `*dropped` (may be 0) the
    fields emptied by cleaning. */
-inline unsigned int EncodeGearTail(std::vector<char>* b, const std::vector<GearMarks>& g, unsigned int* dropped)
+inline unsigned int EncodeGearTail(std::vector<char>* b, const std::vector<GearMarks>& g, unsigned int* dropped, unsigned int tailMax = kGearTailMax,
+                                   unsigned int sidMax = kGearMaxSid, unsigned int crafterMax = kGearMaxCrafter)   /* a box record's go to 255 (boxrec.h) */
 {
     if (dropped) *dropped = 0;
-    if (b == 0 || g.size() > (size_t)kGearTailMax) return 0;
+    if (b == 0 || g.size() > (size_t)tailMax) return 0;
     std::vector<GearMarks> c(g.size());
     unsigned int n = 0;
     for (size_t i = 0; i < g.size(); ++i)
     {
-        const unsigned int d = GearClean(g[i], &c[i]);
+        const unsigned int d = GearClean(g[i], &c[i], sidMax, crafterMax);
         if (dropped) *dropped += d;
         if (!GearEmpty(c[i])) ++n;
     }
@@ -189,13 +190,14 @@ inline bool GearTailAt(const char* p, size_t size, size_t at) { return GearMarke
 /* Reads the tail at `at` for a list of `count` entries. kGearAbsent: no bytes or not a GEML marker. kGearBad: the marker is there but
    the tail is cut, n is 0 or over the cap or the count, an index is not strictly rising or not below `count`, or an entry is not
    valid. (*out untouched in both.) kGearOk: *out holds `count` entries (empty where the tail names none), *end the offset after. */
-inline int DecodeGearTail(const char* p, size_t size, size_t at, size_t count, std::vector<GearMarks>* out, size_t* end)
+inline int DecodeGearTail(const char* p, size_t size, size_t at, size_t count, std::vector<GearMarks>* out, size_t* end, unsigned int tailMax = kGearTailMax,
+                          unsigned int sidMax = kGearMaxSid, unsigned int crafterMax = kGearMaxCrafter)
 {
     if (!GearTailAt(p, size, at)) return kGearAbsent;
     size_t off = at + 4;
     unsigned int n = 0;
     if (!GearGetU32(p, size, &off, &n)) return kGearBad;
-    if (n == 0 || n > kGearTailMax || (size_t)n > count) return kGearBad;
+    if (n == 0 || n > tailMax || (size_t)n > count) return kGearBad;
     std::vector<GearMarks> v(count);
     long long last = -1;
     for (unsigned int k = 0; k < n; ++k)
@@ -203,9 +205,9 @@ inline int DecodeGearTail(const char* p, size_t size, size_t at, size_t count, s
         unsigned int idx = 0;
         GearMarks g;
         if (!GearGetU32(p, size, &off, &idx)) return kGearBad;
-        if (!GearGetStr(p, size, &off, kGearMaxSid, &g.uniformSid) || !GearGetStr(p, size, &off, kGearMaxCrafter, &g.crafter)) return kGearBad;
+        if (!GearGetStr(p, size, &off, sidMax, &g.uniformSid) || !GearGetStr(p, size, &off, crafterMax, &g.crafter)) return kGearBad;
         if ((long long)idx <= last || (size_t)idx >= count) return kGearBad;
-        if (!GearValid(g)) return kGearBad;
+        if (!GearValid(g, sidMax, crafterMax)) return kGearBad;
         last = (long long)idx;
         v[idx] = g;
     }

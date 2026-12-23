@@ -10,12 +10,27 @@
 namespace modversion {
 
 const int kMajor = 0;
-const int kMinor = 4;
-const int kPatch = 6;
-const char* const kName = "0.4.6";   /* kMajor.kMinor.kPatch as text */
+const int kMinor = 5;
+const int kPatch = 0;
+const char* const kName = "0.5.0";   /* kMajor.kMinor.kPatch as text */
 
 /* The Workshop upload tool's number for this version. */
 inline int UploadNumber() { return kMajor * 10000 + kMinor * 100 + kPatch; }
+
+/* T-1578 (owner decisions 2095 / 2099): A VERSION AS ONE WORD, for the world server's version refusal (storelink.h kRefuseModVersion carries
+   the world's and the game's in its two number words). Ten bits each - major << 20 | minor << 10 | patch - so every part reads back
+   whole; a part above 1023 is cut to 1023. 0 is never a real version's word unless the version is 0.0.0. */
+inline unsigned Pack(unsigned major, unsigned minor, unsigned patch)
+{
+    if (major > 1023u) major = 1023u;
+    if (minor > 1023u) minor = 1023u;
+    if (patch > 1023u) patch = 1023u;
+    return (major << 20) | (minor << 10) | patch;
+}
+inline unsigned Packed() { return Pack((unsigned)kMajor, (unsigned)kMinor, (unsigned)kPatch); }
+inline unsigned PackedMajor(unsigned v) { return (v >> 20) & 1023u; }
+inline unsigned PackedMinor(unsigned v) { return (v >> 10) & 1023u; }
+inline unsigned PackedPatch(unsigned v) { return v & 1023u; }
 
 }   // namespace modversion
 

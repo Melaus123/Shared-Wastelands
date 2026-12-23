@@ -330,39 +330,38 @@ inline const char* ImportSquadFileWhy(int v)
 const char* const kStartWithLabel   = "START WITH";
 const char* const kStartNew         = "A new character";
 const char* const kStartImport      = "Import from single player";
-const char* const kHintNext         = "Next, you'll choose the single-player save to import from.";
 const char* const kHintNotAllowed   = "The host hasn't allowed importing from single player in this world.";
 const char* const kBtnNext          = "NEXT";
 const char* const kBtnCreate        = "CREATE";
 const char* const kPickTitle        = "IMPORT FROM SINGLE PLAYER";
-const char* const kPickText         = "Choose the single-player save to import from.";
+const char* const kPickText         = "Choose a save to import.";
 const char* const kPickColSave      = "SAVE";
 const char* const kPickColPlayed    = "LAST PLAYED";
 const char* const kPickNone         = "No single-player saves found.";
 /* T-1383 (decision 1704; the approved page, version 3 - word for word): the COMES ALONG / STAYS BEHIND boxes became ONE sentence by the
    host's money / research options; the creator's two tick boxes, their hovers and the note; the arrival line. */
-const char* const kCarryBoth        = "Brings your characters with their gear and animals, your money and your research. Buildings stay behind.";
-const char* const kCarryNoMoney     = "Brings your characters with their gear and animals, and your research. You start with the usual new-game money. Buildings stay behind.";
-const char* const kCarryNoResearch  = "Brings your characters with their gear and animals, and your money. Research starts fresh. Buildings stay behind.";
-const char* const kCarryNeither     = "Brings your characters with their gear and animals. You start with the usual new-game money, and research starts fresh. Buildings stay behind.";
+const char* const kCarryBoth        = "Brings your characters, gear, animals, money and research. Not buildings.";
+const char* const kCarryNoMoney     = "Brings your characters, gear, animals and research. Money starts at the new-game amount. Not buildings.";
+const char* const kCarryNoResearch  = "Brings your characters, gear, animals and money. Research starts fresh. Not buildings.";
+const char* const kCarryNeither     = "Brings your characters, gear and animals. Money and research start as in a new game. Not buildings.";
 inline const char* CarrySentence(bool money, bool research)
 {
     return money ? (research ? kCarryBoth : kCarryNoResearch) : (research ? kCarryNoMoney : kCarryNeither);
 }
 const char* const kTickDead         = "Also bring named characters who died";
 const char* const kTickRelations    = "Also bring how the factions feel about each other";
-const char* const kCreatorNote      = "Only the world's first player can choose these, because they set the world for everyone who joins later.";
-const char* const kHoverDead        = "Named characters who are dead in this save start dead in the new world.";
-const char* const kHoverRelations   = "Factions start with the standings they have in this save, including with your faction.";
+const char* const kCreatorNote      = "Only the world's first player can choose these: they set the world for everyone.";
+const char* const kHoverDead        = "Named characters dead in this save start dead here.";
+const char* const kHoverRelations   = "Factions keep this save's standings, including with your faction.";
 const char* const kArrival          = "Your characters arrive together at the starting spot for imports.";
 const char* const kBtnCancel        = "CANCEL";
 const char* const kBtnImport        = "IMPORT";
 /* NEW PROFILE's START WITH row: whether import may be picked (else the row is fixed on "A new character", arrows greyed), the
    hint under it ("" = none) and the right button's word. */
-inline const char* StartHint(bool importPicked, bool allowed)
+inline const char* StartHint(bool, bool allowed)
 {
     if (!allowed) return kHintNotAllowed;
-    return importPicked ? kHintNext : "";
+    return "";   /* T-1631: the "Next, ..." hint under an import pick was cut */
 }
 inline const char* StartButton(bool importPicked, bool allowed) { return (importPicked && allowed) ? kBtnNext : kBtnCreate; }
 /* owner 1233 (2026-10-31): the HOST's NEW PROFILE (HOST GAME's CHANGE, or the host's own game while its world runs) with import Not

@@ -197,4 +197,115 @@ inline int TasksNearParse(const std::string& rest, float* x, float* z, float* r,
     return 1;
 }
 
+/* T-1557 TEST-ONLY (capturetest; owner 2026-12-01 "lets make the test command place the way a player does"): the lever's words
+   `<victimUid> [squadTemplateSid] [taskType]`. The slaver comes from a SQUAD template (a record id such as 3387-gamedata.base: one
+   word with a '-'), made by the engine's own squad maker; a last word of 1-4 digits is the task type (default 182).
+   1 = read, 0 = usage, -1 = task type out of 1..1000, -2 = the template word is not a record id (e.g. a character template name). */
+const char* const kCaptSquadDefault = "3387-gamedata.base";   /* SQUAD_TEMPLATE 'Slaver caravan' (its faction: Slave Traders 1084-gamedata.base) */
+inline std::string CaptTrim(const std::string& s)
+{
+    const std::string::size_type a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return std::string();
+    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+inline int CaptureArgParse(const std::string& arg, unsigned int* victim, std::string* tplSid, int* type)
+{
+    *victim = 0; tplSid->clear(); *type = 182;
+    unsigned int v = 0; int used = 0;
+    if (std::sscanf(arg.c_str(), "%u%n", &v, &used) < 1 || v == 0) return 0;
+    std::string rest = CaptTrim(arg.substr((size_t)used));
+    const std::string::size_type sp = rest.find_last_of(' ');
+    const std::string tail = (sp == std::string::npos) ? rest : rest.substr(sp + 1);
+    if (!tail.empty() && tail.size() <= 4 && tail.find_first_not_of("0123456789") == std::string::npos)
+    {
+        *type = std::atoi(tail.c_str());
+        rest = (sp == std::string::npos) ? std::string() : CaptTrim(rest.substr(0, sp));
+    }
+    *victim = v;
+    *tplSid = rest.empty() ? std::string(kCaptSquadDefault) : rest;
+    if (tplSid->find_first_of(" \t") != std::string::npos || tplSid->find('-') == std::string::npos) return -2;
+    if (*type <= 0 || *type > 1000) return -1;
+    return 1;
+}
+inline std::string CaptUidText(unsigned int u) { char b[16]; std::sprintf(b, "%u", u); return b; }
+/* the step-1 line, once the engine-made slaver has its uid - with its lasting key, or key=none when none came within the wait */
+inline std::string CaptureStep1Line(unsigned int slaver, const std::string& key, const std::string& tplSid, const std::string& faction,
+                                    int members, int leader, long adoptWaitMs, unsigned int victim)
+{
+    return "[CAPT] capturetest step 1 spawned: slaver uid=" + CaptUidText(slaver) + " key=" + (key.empty() ? std::string("none") : key)
+         + " squad template='" + tplSid + "' faction='" + faction + "' members=" + Num(members) + " leader=" + Num(leader)
+         + " adoptWaitMs=" + Num(adoptWaitMs) + " - made by the engine's createRandomSquad, adopted by this game's sweep and sent to the"
+           " other game as its world characters are, 3 u from victim uid=" + CaptUidText(victim);
+}
+/* T-1557 TEST-ONLY: `kill uid:<n>` - the exact character by its uid. 0 = not this form, 1 = read (*uid > 0), -1 = malformed. */
+inline int KillUidForm(const std::string& w, unsigned int* uid)
+{
+    *uid = 0;
+    if (w.compare(0, 4, "uid:") != 0) return 0;
+    const std::string d = w.substr(4);
+    if (d.empty() || d.size() > 10 || d.find_first_not_of("0123456789") != std::string::npos) return -1;
+    unsigned long long v = 0;
+    for (size_t i = 0; i < d.size(); ++i) v = v * 10ULL + (unsigned long long)(d[i] - '0');
+    if (v == 0 || v > 0xFFFFFFFFULL) return -1;
+    *uid = (unsigned int)v;
+    return 1;
+}
+
+/* T-1549 TEST-ONLY (DEV build): `packbuytest <ghost|own> [sid=<baseSid>] [trader=spawned|<uid>] open` - the trade window opened through
+   the buy's own road (PbProbeTrader: the player's trade window with a pack-backed trader) and LEFT OPEN: no buy, no close, the buyer not
+   put back. It buys nothing, so any word that shapes a trade (stack / sell, match, all, fit, packfill=, cats=) or a goto with it is
+   refused. 1 = refused. */
+inline int PbOpenComboBad(const std::string& kind, int fill, int all, int match, int fit, int cats)
+{
+    return (!kind.empty() || fill >= 0 || all != 0 || match != 0 || fit != 0 || cats >= 0) ? 1 : 0;
+}
+/* its one line: the window and the trader it shows */
+inline std::string PbOpenLine(const std::string& which, unsigned int trader, unsigned int buyer, const std::string& dist,
+                              const std::string& shopSection, int tries)
+{
+    return "[STORE] packbuytest open " + which + " trader=" + CaptUidText(trader) + " buyer=" + CaptUidText(buyer) + " dist=" + dist
+         + " window=trade (the player's money trade window, pack-backed; shop side section " + (shopSection.empty() ? std::string("?") : shopSection)
+         + ") tries=" + Num(tries) + " - left open: no buy, no close";
+}
+
+/* TEST-ONLY `itemtest fill <me|name> <section> <sid> [<sid> ...]` (DEV build; items.cpp ItemTestFillCommand): one section of a
+   character THIS game owns filled through the engine's own section add, one record after another (each until the section refuses
+   it), so a later item finds no room there; the free squares left are counted. Up to kSecFillSids records. 1 = parsed. */
+const size_t kSecFillSids = 4;
+inline int SecFillParse(const std::string& rest, std::string* who, std::string* section, std::vector<std::string>* sids, std::string* why)
+{
+    std::vector<std::string> t;
+    std::string cur;
+    for (size_t i = 0; i <= rest.size(); ++i)
+    {
+        const char c = (i < rest.size()) ? rest[i] : ' ';
+        if (c == ' ' || c == '\t') { if (!cur.empty()) { t.push_back(cur); cur.clear(); } }
+        else cur += c;
+    }
+    who->clear(); section->clear(); sids->clear(); why->clear();
+    if (t.size() < 3) { *why = "name a character, a section and at least one record"; return 0; }
+    if (t.size() > 2 + kSecFillSids) { *why = "at most " + Num((long)kSecFillSids) + " records"; return 0; }
+    *who = t[0]; *section = t[1];
+    for (size_t i = 2; i < t.size(); ++i) sids->push_back(t[i]);
+    return 1;
+}
+/* one record's part of the fill: its footprint, the units per filler, how many fillers the section took, and why it stopped
+   (refused = the section had no room for one more; merged = a filler went onto an existing stack; nosize = the footprint read unread
+   or under 1x1, nothing added; cap; nomake; FAULT) */
+/* 1 = the record is not filled: its footprint did not read, or reads under 1x1 (it would take no square) */
+inline int SecFillSizeBad(int sized, int w, int h) { return (sized == 0 || w < 1 || h < 1 || w > 64 || h > 64) ? 1 : 0; }
+struct SecFillPart { std::string sid; int w; int h; int lim; int placed; std::string stop; SecFillPart() : w(0), h(0), lim(0), placed(0) {} };
+inline std::string SecFillLine(const std::string& name, unsigned int uid, const std::string& section, int cw, int ch,
+                               const std::vector<SecFillPart>& parts, int freeN, int unread, const std::string& firstFree)
+{
+    std::string p;
+    for (size_t i = 0; i < parts.size(); ++i)
+        p += std::string(i == 0 ? "" : "; ") + parts[i].sid + " " + Num((long)parts[i].w) + "x" + Num((long)parts[i].h) + " units=" + Num((long)parts[i].lim)
+           + " placed=" + Num((long)parts[i].placed) + " stop=" + parts[i].stop;
+    const int full = (freeN == 0 && unread == 0) ? 1 : 0;
+    return "[STORE] itemtest fill (TEST-ONLY) '" + name + "' uid=" + CaptUidText(uid) + " section=" + section + " grid=" + Num((long)cw) + "x" + Num((long)ch)
+         + " records=[" + p + "] free=" + Num((long)freeN) + (unread != 0 ? " unread=" + Num((long)unread) : std::string())
+         + (firstFree.empty() ? std::string() : " firstFree=" + firstFree) + " full=" + Num((long)full);
+}
+
 }   /* namespace leverpick */

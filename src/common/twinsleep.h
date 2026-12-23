@@ -32,6 +32,11 @@
    (NoSquadDecide). Every road ends within about kBoundSec of the first queuing. */
 
 namespace twinsleep {
+/* T-1586 re-check F2 (H030): a body this game gave up at a two-body yield, now the other game's puppet in place (puppetNow), takes the
+   twin's in-place books when it came from this game's own world (authoredHere: its liveness row is authored - the sweep or the twin road
+   registered it, not a copy built from a SPAWN - worldsync.cpp LivenessAuthoredBody), so an UNLOAD withdraws it and never destroys it
+   (spawn.cpp WithdrawNotDestroy). 1 = mark it */
+inline int YieldTwinMark(int puppetNow, int authoredHere) { return (puppetNow != 0 && authoredHere != 0) ? 1 : 0; }
 
 enum { kKindRunnerRuns = 0, kKindNobodyRuns = 1, kKindNeverTake = 2 };
 enum { kUnchanged = 0, kSleep = 1, kTake = 2, kAwaitRunner = 3 };

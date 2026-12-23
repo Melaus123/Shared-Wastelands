@@ -14,6 +14,10 @@
 #include <string>
 #include <set>
 #include <vector>
+#include <map>
+#include <utility>
+#include <cstdlib>   /* T-1629: the held list's numbers (PlacedHeldReadLine) */
+#include <cstdio>    /* T-1629: std::sprintf (PlacedTmplLine) */
 
 namespace sqbirth {
 
@@ -175,10 +179,12 @@ inline int DestroyDelete(int bound, int diedOut, int discarding, int livingAtDes
    person through ModRemovalNote, of any recorded squad); removing: this game's own removal took or is taking people out of it (the
    purge's g_npcPurged, or the removal under way); living: its living members after that removal (> 0 living, 0 only bodies left, -2
    no members, -1 not read). Marked when nobody living is left - bodies do not count - or the members cannot be read: a failed read
-   never deletes a world record. 1 = mark. */
-inline int ModRemovedMark(int npcSquad, int removing, int living)
+   never deletes a world record. elsewhereOnly (attempt 2, F2601 third body): the person removed is a second body of a uid ANOTHER
+   squad's record lists while a live body holds that uid, and the squad's own record here lists no uid - he lives on under that record,
+   nobody is kept for here: not marked by this removal (decided from the uid, never from 'this game's removal emptied it'). 1 = mark. */
+inline int ModRemovedMark(int npcSquad, int removing, int living, int elsewhereOnly = 0)
 {
-    return (npcSquad != 0 && removing != 0 && living <= 0) ? 1 : 0;
+    return (npcSquad != 0 && removing != 0 && elsewhereOnly == 0 && living <= 0) ? 1 : 0;
 }
 /* T-1080: the delete the destroy of a squad sends when this game's own removal of people may have emptied it. modRemoved: the squad
    carries the mark (store.cpp g_modRemoved - set by ModRemovedMark, and when this game makes the squad's content from a world record:
@@ -280,6 +286,162 @@ inline int ShellKeep(int del, int reallyDied, int wakeRefused, int otherRuns, in
 }
 /* T-850 fold 1b: a squad here binds a held delete's id again (it lives here) - 1 = the hold is dropped, nothing deleted */
 inline int RunHeldOnRebind(int held) { return held != 0 ? 1 : 0; }
+/* T-1627 (F2627, T3714): THE GAME MOVED THE SQUAD'S PEOPLE INTO NEW SQUADS. On a town reload the game takes caged prisoners out of
+   their squad, puts each in a new squad and declares the emptied squad dead. The plain delete removed the only record that named them,
+   so their new squads found no uid for their save handles: new uids were made and the slave owner no uid names was lost, while the
+   world server kept the old record (two records per prisoner). kDelPlacedHeld - the plain delete (del and delShell both kDelPlain) of
+   a squad that did not really die out (reallyDied 0 - a wiped-out squad keeps its plain delete) while someone its record lists by
+   save handle is alive here in another squad with no uid (unplacedAlive > 0, read live at the destroy; a person hired or merged away
+   keeps his uid and is not counted): nothing is deleted here or on the world server yet. The record stays, so the new squad's bind
+   finds his uid in it (store.cpp PlacedHoldDelete). Every hold / keep answer decided before this point stays as it was. */
+enum { kDelPlacedHeld = 7 };
+inline int PlacedHoldDecide(int del, int delShell, int reallyDied, int unplacedAlive)
+{
+    return (del == kDelPlain && delShell == kDelPlain && reallyDied == 0 && unplacedAlive > 0) ? 1 : 0;
+}
+/* T-1627: a held delete at a look (the stored echo of a squad record, a death report): held - the people the hold names; placed - of
+   them, those whose uid another squad's stored record now lists; gone - those who died or are no longer here (no body holds the uid
+   and no live body carries the save handle, or a body carries it under another uid). 1 = the delete is sent now, exactly as the plain
+   delete would have been; 0 = still held. A hold naming nobody goes at once. */
+inline int PlacedHeldGoes(int held, int placed, int gone) { return (placed + gone >= held) ? 1 : 0; }
+/* T-1627 (T3716): one person a dying squad's record lists, at its hold decision, read live from a body carrying his save handle with no
+   uid: MOVED into another squad only when that body is found (bodyFound), alive (dead 0 - 1 dead, -1 the read faulted), loaded and a member
+   of its squad (memberLoaded 1: the squad reads awake and lists the body) and that squad is not the dying one (otherSquad). Decided by
+   the fact, not by which road destroyed the squad: a body put away, destroyed or dead in the same removal is not moved (T3716: a wipe's
+   put-away bodies, still listed by the engine, held the delete). 1 = moved. */
+inline int PlacedPersonMoved(int bodyFound, int dead, int memberLoaded, int otherSquad)
+{
+    return (bodyFound != 0 && dead == 0 && memberLoaded == 1 && otherSquad != 0) ? 1 : 0;
+}
+/* T-1627 review fold 1 / 2: one held person at a look. listsUid - the squad record stored now lists his uid; handleListed - another stored
+   squad record (not a held one) lists his save handle under ANY uid (his new squad's record, written here or arriving from another game;
+   also after a relaunch that gave him a new uid); died - a death report named him (this game's own death road or another game's DESPAWN);
+   otherUid - a live body carries his save handle under another uid. Placed first, then gone; else he still waits. */
+enum { kPlacedWait = 0, kPlacedPlaced = 1, kPlacedGone = 2 };
+inline int PlacedPersonSettle(int listsUid, int handleListed, int died, int otherUid)
+{
+    if (listsUid != 0 || handleListed != 0) return kPlacedPlaced;
+    if (died != 0 || otherUid != 0) return kPlacedGone;
+    return kPlacedWait;
+}
+/* T-1627 review fold 5: the held count read back at a load - the settled counts plus the people still listed in the file (an entry that did
+   not parse is not counted, so it cannot keep the hold open) */
+inline int PlacedHeldAtLoad(int placed, int gone, int waiting) { return placed + gone + waiting; }
+/* T-1627 / T-1629: THE HELD LIST ON DISK (store.cpp PlacedHeldSave / PlacedHeldLoad: placed-held.txt in this game's world folder, read
+   and written by this game only - never sent). A hold line, unchanged since T-1627: "1<TAB>id<TAB>stamp<TAB>held<TAB>placed<TAB>gone<TAB>
+   uid.serial.type.index.hasIndex,..." (the people still waiting). T-1629 (F2634) adds a TEMPLATE LINE per hold: "T<TAB>id<TAB>uid:hex,..."
+   - each held person's template as his squad's record stored it when the hold began (hex of its bytes; "uid:" = it did not read then).
+   A reader from before T-1629 skips it (not 7 columns, not "1"), so no version moves; a hold with no template line (written before
+   T-1629) judges as before (PlacedHeldTemplate). PlacedHeldReadLine: 1 a hold line (*h), 2 a template line (*tmplId, *tmpl), 0 neither
+   (skipped, as before: not 7 columns, not "1", no id; a person entry that does not read or has uid 0 is left out) */
+struct PlacedHeldPerson { unsigned long uid, serial, type, index, hasIndex; };
+struct PlacedHeldLine { std::string id; long long stamp; int placed, gone; std::vector<PlacedHeldPerson> people; PlacedHeldLine() : stamp(0), placed(0), gone(0) {} };
+inline std::vector<std::string> PlacedHeldCols(const std::string& line, char sep)
+{
+    std::vector<std::string> col; size_t c0 = 0;
+    while (true) { const size_t c1 = line.find(sep, c0); col.push_back(line.substr(c0, c1 == std::string::npos ? std::string::npos : c1 - c0)); if (c1 == std::string::npos) break; c0 = c1 + 1; }
+    return col;
+}
+inline std::string PlacedHex(const std::string& t)
+{
+    static const char* const d = "0123456789abcdef";
+    std::string o;
+    for (size_t i = 0; i < t.size(); ++i) { const unsigned char c = (unsigned char)t[i]; o += d[c >> 4]; o += d[c & 15]; }
+    return o;
+}
+inline bool PlacedUnhex(const std::string& h, std::string* t)
+{
+    t->clear();
+    if (h.size() % 2 != 0) return false;
+    for (size_t i = 0; i < h.size(); i += 2)
+    {
+        int v = 0;
+        for (int k = 0; k < 2; ++k)
+        {
+            const char c = h[i + (size_t)k];
+            const int n = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (n < 0) { t->clear(); return false; }
+            v = v * 16 + n;
+        }
+        *t += (char)v;
+    }
+    return true;
+}
+/* the template line of hold id: "" when tmpl names nobody (no line written) */
+inline std::string PlacedTmplLine(const std::string& id, const std::map<unsigned int, std::string>& tmpl)
+{
+    if (tmpl.empty()) return std::string();
+    std::string o = "T\t" + id + "\t";
+    for (std::map<unsigned int, std::string>::const_iterator it = tmpl.begin(); it != tmpl.end(); ++it)
+    {
+        char u[16]; std::sprintf(u, "%u", it->first);
+        o += (it == tmpl.begin() ? "" : ",") + std::string(u) + ":" + PlacedHex(it->second);
+    }
+    return o + "\n";
+}
+inline int PlacedHeldReadLine(const std::string& line, PlacedHeldLine* h, std::string* tmplId, std::map<unsigned int, std::string>* tmpl)
+{
+    const std::vector<std::string> col = PlacedHeldCols(line, '\t');
+    if (col.size() == 3 && col[0] == "T" && !col[1].empty())
+    {
+        tmplId->assign(col[1]); tmpl->clear();
+        const std::vector<std::string> ps = PlacedHeldCols(col[2], ',');
+        for (size_t i = 0; i < ps.size(); ++i)
+        {
+            const size_t c = ps[i].find(':');
+            if (c == std::string::npos || c == 0) continue;
+            const unsigned long u = std::strtoul(ps[i].substr(0, c).c_str(), 0, 10);
+            std::string t;
+            if (u == 0 || !PlacedUnhex(ps[i].substr(c + 1), &t)) continue;   /* an entry that does not read: that person judges as before */
+            (*tmpl)[(unsigned int)u] = t;
+        }
+        return 2;
+    }
+    if (col.size() != 7 || col[0] != "1" || col[1].empty()) return 0;
+    *h = PlacedHeldLine();
+    h->id = col[1]; h->stamp = _atoi64(col[2].c_str()); h->placed = std::atoi(col[4].c_str()); h->gone = std::atoi(col[5].c_str());
+    size_t p0 = 0;
+    while (p0 < col[6].size())
+    {
+        size_t p1 = col[6].find(',', p0); if (p1 == std::string::npos) p1 = col[6].size();
+        const std::string one = col[6].substr(p0, p1 - p0); p0 = p1 + 1;
+        unsigned long v[5] = { 0, 0, 0, 0, 0 }; size_t q0 = 0; int got = 0;
+        while (got < 5 && q0 <= one.size()) { size_t q1 = one.find('.', q0); if (q1 == std::string::npos) q1 = one.size(); v[got++] = std::strtoul(one.substr(q0, q1 - q0).c_str(), 0, 10); q0 = q1 + 1; }
+        if (got != 5 || v[0] == 0) continue;
+        PlacedHeldPerson x; x.uid = v[0]; x.serial = v[1]; x.type = v[2]; x.index = v[3]; x.hasIndex = v[4];
+        h->people.push_back(x);
+    }
+    return 1;
+}
+/* T-1629 (F2634): the template a held person is judged by at 'listed elsewhere' - captured 1: the one his squad's record stored when the
+   hold began (capturedTmpl; "" it did not read then - the handle alone decides, as on every road); captured 0 (a hold written before
+   T-1629, read back): fileTmpl, his squad's record here now - the behaviour before this fix */
+inline std::string PlacedHeldTemplate(int captured, const std::string& capturedTmpl, const std::string& fileTmpl) { return captured != 0 ? capturedTmpl : fileTmpl; }
+/* T-1627 re-check fold 1: 1 = a stored squad record may settle a held person - present (it was read), not a held record (heldOne), not an
+   area record, not deleted, dead-pending or gone, with its file, and written at or after the hold began (writtenAt >= holdStamp: a record
+   kept after its squad ended - shell-kept, mod-kept, kept for another game's people - is not written again and never settles a hold).
+   Second re-check: recAt / holdAt are ONE local counter's values (store.cpp g_placedLocalTick) - recAt taken when the record was stored
+   here (this game's write echoed) or arrived here (another game's), holdAt when the hold began; 0 = not stamped since. Never a writer's
+   clock, so another game's clock cannot put its record before the hold. */
+inline int PlacedRecordSettles(int present, int heldOne, int zone, int deleted, int deadPending, int gone, int hasFile, unsigned long long recAt, unsigned long long holdAt)
+{
+    return (present != 0 && heldOne == 0 && zone == 0 && deleted == 0 && deadPending == 0 && gone == 0 && hasFile != 0 && recAt > holdAt) ? 1 : 0;
+}
+/* T-1627 re-check fold 3: the engine's unload put away a body whose save handle names a held person (heldPerson) while it has no uid
+   (hasUid 0): his new squad cannot list him, so nothing would ever settle the hold - 1 = drop it WITHOUT the delete (the old record is an
+   ordinary record again; he wakes under it with his old uid). A body holding his uid waits for its squad's write. */
+inline int PlacedHeldUnloadDrops(int heldPerson, int hasUid) { return (heldPerson != 0 && hasUid == 0) ? 1 : 0; }
+/* T-1627 review fold 7: two save handles (serial, type, index; has* 1 = the index is carried) name the same person for the slave-owner
+   fallback: serial and type equal, and the index equal when both carry one; a match without an index only when the held record lists
+   exactly one entry of that serial + type (kindCount) - never a twin's entry */
+inline int PlacedHandleSame(unsigned int s1, unsigned int t1, unsigned int i1, int has1, unsigned int s2, unsigned int t2, unsigned int i2, int has2, int kindCount)
+{
+    if (s1 != s2 || t1 != t2) return 0;
+    if (has1 != 0 && has2 != 0) return i1 == i2 ? 1 : 0;
+    return kindCount == 1 ? 1 : 0;
+}
+/* T-1627: a squad here binds a held delete's id again (it lives here) - 1 = the hold is dropped, nothing deleted */
+inline int PlacedHeldOnRebind(int held) { return held != 0 ? 1 : 0; }
 /* T-850 fold 1 (M1): the note goes when the squad here has living members again at the keep question (the person lost was a straggler,
    the squad lives on here; its later destroy is decided by what empties it then) and at its sleep. 1 = forget the squad's notes. */
 inline int OtherRunNotesCleared(int livingAtKeepQuestion) { return livingAtKeepQuestion > 0 ? 1 : 0; }
@@ -290,6 +452,185 @@ inline int GoneSetsDeletedMark(int isDiscard) { return isDiscard != 0 ? 0 : 1; }
 /* T-850 fold 1 (L2): 1 = a received gone is older than the record here and ignored. A discard loses to a write in its own second too
    (stamps are whole seconds: a runner's sleep write in that second is the squad living on); a death delete only to a newer write. */
 inline int GoneIgnoredAsOlder(int isDiscard, long long recordWrittenAt, long long goneStamp) { return isDiscard != 0 ? (recordWrittenAt >= goneStamp ? 1 : 0) : (recordWrittenAt > goneStamp ? 1 : 0); }
+
+/* ---- T-1578 (T3469): THE WORLD SERVER'S NOTE OF A REMOVED SQUAD RECORD ----
+   A delete erases the stored record and its last-writer note, and a put-away (discard) sets no permanent deleted mark (above), so an
+   upload made from a copy older than the delete (an away game's reconnect push) found no stored record to be judged stale against and
+   was stored: the deleted squad came back. The world server keeps a note per removed squad id: the delete's own version (the next seq
+   issued as the delete landed, above every version any game holds of the record), the delete's stamp and its kind. An upload of the
+   squad's record with no stored record is judged against it (GoneNoteJudge): base > 0 and below the note's version (made from a copy
+   older than the delete) - refused, and its sender is sent the delete again as a RECORD_GONE of the delete's kind, so it drops its copy
+   as it does on the live delete; base 0 (a new squad, the engine reusing the number, or a game whose squad lives on and dropped its
+   record at that answer: its next write names no version) - taken. A stored record of the id ends its note. Bounded: past
+   kGoneNoteCap notes the oldest kGoneNoteBatch go at once and the highest version among them becomes the floor - an upload with a base
+   at or below the floor, no stored record and no note is refused the same way (answered as a discard: no permanent mark). The notes
+   are kept in a journal file of the lines below, replayed at the start. */
+enum { kGnKindPlain = 0, kGnKindWipe = 1, kGnKindDiscard = 2 };
+enum { kGnAdmit = 0, kGnRefuseNote = 1, kGnRefuseFloor = 2 };
+/* has: a note for the id; deleteSeq: its version; floorSeq: the notes' floor; base: the version the upload names (the RECORD's seq field) */
+inline int GoneNoteJudge(int has, unsigned long long deleteSeq, unsigned long long floorSeq, unsigned long long base)
+{
+    if (base == 0ULL) return kGnAdmit;
+    if (has != 0) return base < deleteSeq ? (int)kGnRefuseNote : (int)kGnAdmit;
+    return base <= floorSeq ? (int)kGnRefuseFloor : (int)kGnAdmit;
+}
+/* the kind the answer carries: the note's; a floor refusal (no note left) answers as a discard */
+inline int GoneNoteAnswerKind(int verdict, int noteKind) { return verdict == kGnRefuseNote ? noteKind : (int)kGnKindDiscard; }
+/* the answer's stamp: the delete's, or one past the refused upload's own stamp when that is not earlier - a game ignores a gone older
+   than its record (GoneIgnoredAsOlder: a discard also one of the same second), and the copy refused is that record */
+inline long long GoneNoteAnswerStamp(long long deleteStamp, long long uploadStamp) { return uploadStamp >= deleteStamp ? uploadStamp + 1 : deleteStamp; }
+/* 1 = the world server holds the squad's FILE: a record with a file, not marked gone. Only such a copy is judged by its stored version
+   (store_main.cpp RecBaseStale); an upload of a squad with none - no record, a position-only row (no file) or one marked gone - is judged
+   by its note, and only a stored record WITH a file ends the note (a position-only row taken on base 0 leaves it: the next away game's
+   old copy is still refused) */
+inline int GoneNoteFileStored(int recordHere, int hasFile, int gone) { return (recordHere != 0 && hasFile != 0 && gone == 0) ? 1 : 0; }
+
+/* the 2026-12 numbers (each run's evidence log-store.txt): the busiest two-player runs removed ~1,150 squad records an hour (T2293: 623 in 32
+   minutes, 604 of them put-aways), a quieter run ~90; 65,536 notes cover ~57 hours at the busiest rate, weeks of ordinary play, in a
+   few MB - and the floor keeps refusing what has gone past it */
+const size_t kGoneNoteCap = 65536;
+const size_t kGoneNoteBatch = 4096;
+struct GoneNote { unsigned long long seq; long long stamp; int kind; GoneNote() : seq(0ULL), stamp(0LL), kind(kGnKindPlain) {} };
+struct GoneNoteBook
+{
+    std::map<std::string, GoneNote> byId;
+    std::set<std::pair<unsigned long long, std::string> > byAge;   /* (version, id): the oldest first */
+    unsigned long long floor;
+    GoneNoteBook() : floor(0ULL) {}
+};
+/* an id a note line can hold: not empty, no control character (the journal is one line per change, tab-separated) */
+inline int GoneNoteIdOk(const std::string& id)
+{
+    if (id.empty()) return 0;
+    for (size_t i = 0; i < id.size(); ++i) if ((unsigned char)id[i] < 0x20u) return 0;
+    return 1;
+}
+inline const GoneNote* GoneNoteFind(const GoneNoteBook& b, const std::string& id)
+{
+    const std::map<std::string, GoneNote>::const_iterator it = b.byId.find(id);
+    return it != b.byId.end() ? &it->second : 0;
+}
+/* the note of the id set (a newer delete of it replaces the one held). 1 = set */
+inline int GoneNotePut(GoneNoteBook* b, const std::string& id, const GoneNote& n)
+{
+    if (b == 0 || GoneNoteIdOk(id) == 0 || n.seq == 0ULL) return 0;
+    const std::map<std::string, GoneNote>::iterator it = b->byId.find(id);
+    if (it != b->byId.end()) b->byAge.erase(std::make_pair(it->second.seq, id));
+    b->byId[id] = n;
+    b->byAge.insert(std::make_pair(n.seq, id));
+    return 1;
+}
+/* the id's note goes (a stored record of it). 1 = there was one */
+inline int GoneNoteClear(GoneNoteBook* b, const std::string& id)
+{
+    if (b == 0) return 0;
+    const std::map<std::string, GoneNote>::iterator it = b->byId.find(id);
+    if (it == b->byId.end()) return 0;
+    b->byAge.erase(std::make_pair(it->second.seq, id));
+    b->byId.erase(it);
+    return 1;
+}
+/* the floor raised to f (never lowered); every note at or below it goes. Returns the notes that went */
+inline size_t GoneNoteRaiseFloor(GoneNoteBook* b, unsigned long long f)
+{
+    if (b == 0) return 0;
+    if (f > b->floor) b->floor = f;
+    size_t gone = 0;
+    while (!b->byAge.empty() && b->byAge.begin()->first <= b->floor)
+    {
+        b->byId.erase(b->byAge.begin()->second);
+        b->byAge.erase(b->byAge.begin());
+        ++gone;
+    }
+    return gone;
+}
+/* past cap notes, the oldest go until cap - batch are left: the floor becomes the highest version among them. Returns the new floor,
+   0 when nothing went */
+inline unsigned long long GoneNoteTrim(GoneNoteBook* b, size_t cap, size_t batch)
+{
+    if (b == 0 || b->byId.size() <= cap) return 0ULL;
+    const size_t keep = cap > batch ? cap - batch : 0;
+    size_t drop = b->byId.size() - keep;
+    unsigned long long f = 0ULL;
+    for (std::set<std::pair<unsigned long long, std::string> >::const_iterator it = b->byAge.begin(); it != b->byAge.end() && drop > 0; ++it, --drop) f = it->first;
+    GoneNoteRaiseFloor(b, f);
+    return f;
+}
+/* the record counter after the notes are read at the start: above every version a note or the floor names, never lowered */
+inline unsigned long long GoneNoteSeqNextAfter(const GoneNoteBook& b, unsigned long long seqNext)
+{
+    unsigned long long high = b.floor;
+    if (!b.byAge.empty() && b.byAge.rbegin()->first > high) high = b.byAge.rbegin()->first;
+    return high >= seqNext ? high + 1ULL : seqNext;
+}
+/* ---- the journal (gone_notes.txt): a header line, then one line per change - "n" a note, "c" a cleared note, "f" a raised floor - each
+   ending with kGoneNoteLineEnd. A line cut short by a crash mid-write lacks it and is not applied; a later line run onto a cut one reads
+   as an id holding a tab or a number holding a letter, which no line takes ---- */
+const char* const kGoneNoteLineEnd = "\t;";
+inline std::string GoneNoteNum(unsigned long long v)
+{
+    char c[24]; int i = 23; c[i] = 0;
+    do { c[--i] = (char)('0' + (int)(v % 10ULL)); v /= 10ULL; } while (v != 0ULL && i > 0);
+    return std::string(c + i);
+}
+inline std::string GoneNoteNumS(long long v) { return v < 0 ? "-" + GoneNoteNum((unsigned long long)(-(v + 1)) + 1ULL) : GoneNoteNum((unsigned long long)v); }
+/* digits only (a leading '-' when neg is allowed); 1 = read */
+inline int GoneNoteParseNum(const std::string& s, int neg, unsigned long long* out, int* isNeg)
+{
+    size_t i = 0; *out = 0ULL; if (isNeg != 0) *isNeg = 0;
+    if (neg != 0 && !s.empty() && s[0] == '-') { i = 1; if (isNeg != 0) *isNeg = 1; }
+    if (i >= s.size() || s.size() - i > 20) return 0;
+    unsigned long long v = 0ULL;
+    for (; i < s.size(); ++i)
+    {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        const unsigned long long d = (unsigned long long)(s[i] - '0');
+        if (v > (~0ULL - d) / 10ULL) return 0;
+        v = v * 10ULL + d;
+    }
+    *out = v;
+    return 1;
+}
+const char* const kGoneNoteHeader = "kcgone2";
+inline std::string GoneNoteLineNote(const std::string& id, const GoneNote& n) { return "n\t" + GoneNoteNum(n.seq) + "\t" + GoneNoteNumS(n.stamp) + "\t" + GoneNoteNum((unsigned long long)n.kind) + "\t" + id + kGoneNoteLineEnd; }
+inline std::string GoneNoteLineClear(const std::string& id) { return "c\t" + id + kGoneNoteLineEnd; }
+inline std::string GoneNoteLineFloor(unsigned long long f) { return "f\t" + GoneNoteNum(f) + kGoneNoteLineEnd; }
+/* one journal line applied to the book: 1 = applied, 0 = the header, a blank, a line without its end marker (cut short) or one that
+   cannot be read */
+inline int GoneNoteApplyLine(GoneNoteBook* b, std::string line)
+{
+    if (b == 0) return 0;
+    while (!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == '\n')) line.erase(line.size() - 1);
+    const std::string end = kGoneNoteLineEnd;
+    if (line.size() < 3 + end.size() || line.compare(line.size() - end.size(), end.size(), end) != 0) return 0;
+    line.erase(line.size() - end.size());
+    if (line[1] != '\t') return 0;
+    const std::string rest = line.substr(2);
+    if (line[0] == 'c') { if (GoneNoteIdOk(rest) == 0) return 0; GoneNoteClear(b, rest); return 1; }
+    if (line[0] == 'f') { unsigned long long f = 0ULL; if (GoneNoteParseNum(rest, 0, &f, 0) == 0) return 0; GoneNoteRaiseFloor(b, f); return 1; }
+    if (line[0] != 'n') return 0;
+    const size_t t1 = rest.find('\t'), t2 = t1 == std::string::npos ? t1 : rest.find('\t', t1 + 1), t3 = t2 == std::string::npos ? t2 : rest.find('\t', t2 + 1);
+    if (t3 == std::string::npos) return 0;
+    unsigned long long seq = 0ULL, st = 0ULL, kind = 0ULL; int stNeg = 0;
+    if (GoneNoteParseNum(rest.substr(0, t1), 0, &seq, 0) == 0 || GoneNoteParseNum(rest.substr(t1 + 1, t2 - t1 - 1), 1, &st, &stNeg) == 0
+        || GoneNoteParseNum(rest.substr(t2 + 1, t3 - t2 - 1), 0, &kind, 0) == 0 || kind > (unsigned long long)kGnKindDiscard) return 0;
+    if (seq <= b->floor) return 1;   /* already past the floor: read, and gone */
+    GoneNote n; n.seq = seq; n.stamp = stNeg != 0 ? -(long long)st : (long long)st; n.kind = (int)kind;
+    return GoneNotePut(b, rest.substr(t3 + 1), n);
+}
+/* the whole book as a fresh journal: the header, the floor, the notes oldest first. Each line ends "\n" */
+inline std::string GoneNoteFormat(const GoneNoteBook& b)
+{
+    std::string t = std::string(kGoneNoteHeader) + "\n" + GoneNoteLineFloor(b.floor) + "\n";
+    for (std::set<std::pair<unsigned long long, std::string> >::const_iterator it = b.byAge.begin(); it != b.byAge.end(); ++it)
+    {
+        const std::map<std::string, GoneNote>::const_iterator n = b.byId.find(it->second);
+        if (n != b.byId.end()) t += GoneNoteLineNote(n->first, n->second) + "\n";
+    }
+    return t;
+}
+/* 1 = the journal is rewritten whole: its lines are past twice the notes held plus one batch */
+inline int GoneNoteCompactDue(size_t fileLines, size_t held) { return fileLines > held * 2 + kGoneNoteBatch ? 1 : 0; }
 
 /* ---- the world server's judgement of a discard delete ----
    holderId: the player the area map names as the holder of the record's area ("" = nobody); senderId: the sending game's player;

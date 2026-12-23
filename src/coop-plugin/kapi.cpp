@@ -35,6 +35,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/squadevent.h"  /* T-1429 (F2378 step 2): LevelChanged - a skill's whole-number level marks its squad's record */
 static swlogbudget::Gate s_rlKapiL192;   /* [KAPI] refused */
 static swlogbudget::Gate s_rlMapBadRows;   /* [KAPI] the world */
 
@@ -299,12 +300,40 @@ namespace
         return out;
     }
 
+    /* T-1429 (F2378 step 2): one skill value, guarded. 1 = read. */
+    int XpFieldPod(const float* f, float* out)
+    {
+        if (f == 0) return 0;
+        __try { *out = *f; return 1; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    }
+    /* T-1429 (F2378 step 2): the skill field of these stats for a skill (kapi::XpFields), or 0 */
+    const float* XpFieldOfSkill(void* stats, int skill)
+    {
+        if (stats == 0 || skill < 0) return 0;
+        int n = 0;
+        const kapi::XpField* f = kapi::XpFields(&n);
+        for (int i = 0; i < n; ++i) if (f[i].skill == skill) return (const float*)((const char*)stats + f[i].off);
+        return 0;
+    }
+    /* T-1429 (F2378 step 2): the skill's value before and after the engine's call; a whole-number level change (sqevent::LevelChanged)
+       notes the stats' character for its squad's record (coop::StoreNoteHurt - any thread: queued off the main thread, interlocked only;
+       only a squad this game writes is marked). */
+    void XpLevelNote(void* stats, int haveBefore, float before, const float* field)
+    {
+        float after = 0.0f;
+        if (stats == 0 || haveBefore == 0 || XpFieldPod(field, &after) == 0 || sqevent::LevelChanged(before, after) == 0) return;
+        ::Character* const c = XpOwnerPod(stats);
+        if (c != 0) coop::StoreNoteHurt(c, coop::kHurtWhyLevel);
+    }
+
     void detour_kapiSkillXpAdd(float* field, float xp, float cap)
     {
+        void* stats = 0;
         if (field != 0 && xp > 0.0f)
         {
             int skill = -1;
-            void* stats = XpStatsOfFieldPod(field, &skill);
+            stats = XpStatsOfFieldPod(field, &skill);
             if (stats != 0) xp = XpScale(stats, skill, xp, &g_xpScaled, false);   /* ScaleXp: a gain over the engine's 20 is left, a boost stops at 20 */
             else
             {
@@ -313,7 +342,10 @@ namespace
             }
             if (!(xp > 0.0f)) { ::InterlockedIncrement64(&g_xpSkipped); return; }   /* scaled to nothing: no call */
         }
+        float before = 0.0f;
+        const int haveBefore = stats != 0 ? XpFieldPod(field, &before) : 0;
         g_origSkillXpAdd(field, xp, cap);
+        XpLevelNote(stats, haveBefore, before, field);   /* T-1429 */
     }
     void detour_kapiTaskXp(void* stats, void* other, float rate, int stat)
     {
@@ -323,7 +355,11 @@ namespace
             rate = XpScale(stats, skill, rate, &g_taskScaled, true);   /* ScaleRate: no 20 limit on this road, scaled once */
             if (!(rate > 0.0f)) { ::InterlockedIncrement64(&g_xpSkipped); return; }
         }
+        const float* const field = (skill >= 0 && stats != 0 && XpIsStatsPod(stats)) ? XpFieldOfSkill(stats, skill) : 0;
+        float before = 0.0f;
+        const int haveBefore = field != 0 ? XpFieldPod(field, &before) : 0;
         g_origTaskXp(stats, other, rate, stat);
+        XpLevelNote(field != 0 ? stats : 0, haveBefore, before, field);   /* T-1429 */
     }
 
     /* One hook, one line: ON, or OFF and why (never silent). */

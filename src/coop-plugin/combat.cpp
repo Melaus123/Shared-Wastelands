@@ -35,6 +35,7 @@
 #include "net/session.h"
 #include "relations.h"   /* par24: WorldRelSafePointDrain */
 #include "dlglock.h"   /* T-1429 s14: DlgLockSafePoint */
+#include "dlgsaid.h"   /* T-1516 design B: DlgSaidSafePoint */
 #include "peace.h"   /* T-546 (owner 512): the team pair and its counters, for the ffshow line */
 #include "store.h"   // K2: EngineWritesBlocked - no knock is applied while a world loads or tears down
 #include "speech.h"  // crimetest: CrimeTestDrain runs at this same safe point
@@ -42,6 +43,7 @@
 #include "crime.h"   // crime3: CrimeApplyDrain writes the owner's crimes onto copies at this same safe point
 #include "../common/shotwire.h"   /* P104 fix: MSG_SHOT - the bolt's record and the Damages iShotYou builds */
 #include "../common/meleewire.h"   /* MSG_MELEE_DECIDED - the blow's record, and which game decides a blow */
+#include "../common/squadevent.h"  /* T-1429 (F2378 step 2): MeleeHitNotes - a hit on a member of a squad this game writes marks its record */
 #include "../common/swinggate.h"   /* the swing credit: a copy of another player's character swings only after its owner did */
 #include "../common/shotgate.h"   /* a copy fires on its owner's word only; which game decides a bolt's hit */
 #include "../common/handwire.h"   /* MSG_HAND: the owner's hand item, and the copy's draw / put-away decision */
@@ -61,22 +63,22 @@
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 static swlogbudget::Gate s_rlCfLogged;   /* [SHOTGATE] COPY-FIRE DROPPED shooter */
-static swlogbudget::Gate s_rlEmitLogged;   /* [P012] emit */
+static swlogbudget::Gate s_rlEmitLogged;   /* [EMIT] emit */
 static swlogbudget::Gate s_rlFcSentLogged;   /* [FIGHTCHOICE] */
 static swlogbudget::Gate s_rlFrCopyLines;   /* [FIGHT] ready copy uid */
 static swlogbudget::Gate s_rlMeleeIgnLines;   /* [MELEE] own result ignored */
-static swlogbudget::Gate s_rlP210CopyLines;   /* [PROBE] P210 COPYDESTROY uid */
-static swlogbudget::Gate s_rlP323BlowLines;   /* [PROBE] P323 blow attacker */
+static swlogbudget::Gate s_rlP210CopyLines;   /* [PROBE] FLAGMATCH COPYDESTROY uid */
+static swlogbudget::Gate s_rlP323BlowLines;   /* [PROBE] BLOW blow attacker */
 static swlogbudget::Gate s_rlPsqLines;   /* [T-1046] physics piece already */
 static swlogbudget::Gate s_rlRmLoggedCopy;   /* [SHOTGATE] RANGED-MODE copy uid */
 static swlogbudget::Gate s_rlRmLoggedOwn;   /* [SHOTGATE] RANGED-MODE own uid */
 static swlogbudget::Gate s_rlRmLoggedStop;   /* [SHOTGATE] RANGED-MODE copy uid */
 static swlogbudget::Gate s_rlShotFiredLogged;   /* [SHOTGATE] FIRED-NOT-SENT shooter uid */
-static swlogbudget::Gate s_rlShotInLogged;   /* [P104] SHOT-IN REFUSED victim */
-static swlogbudget::Gate s_rlShotOutLogged;   /* [P104] SHOT-SENT */
-static swlogbudget::Gate s_rlShotReactLogged;   /* [P104] SHOT-IN REACT NOT */
-static swlogbudget::Gate s_rlShotStandInLogged;   /* [P104] SHOT-IN STAND-IN ATTACKER */
-static swlogbudget::Gate s_rlSwSetReported;   /* [P046] setTarget uid */
+static swlogbudget::Gate s_rlShotInLogged;   /* [SHOT] SHOT-IN REFUSED victim */
+static swlogbudget::Gate s_rlShotOutLogged;   /* [SHOT] SHOT-SENT */
+static swlogbudget::Gate s_rlShotReactLogged;   /* [SHOT] SHOT-IN REACT NOT */
+static swlogbudget::Gate s_rlShotStandInLogged;   /* [SHOT] SHOT-IN STAND-IN ATTACKER */
+static swlogbudget::Gate s_rlSwSetReported;   /* [SETTARGET] setTarget uid */
 namespace coop { void RestockNowDrain(); }   /* par2: items.cpp - the `restocknow` lever runs at this same safe point */
 namespace coop { void TraderSpawnDrain(); }   /* traderspawn: items.cpp - the `traderspawn` lever runs at this same safe point */
 namespace coop { void SquadLeaderSafePointDrain(); }   /* T-1 B1: handoff.cpp - the copy squad's leader set to the owner's at this safe point */
@@ -945,7 +947,7 @@ static std::string FightReadyText(const fightlog::Event& e)
     return line;
 }
 
-// MAIN THREAD: the REPORT counters, after fightParity on the [M6] REPORT swing line. written = a result set a held pause;
+// MAIN THREAD: the REPORT counters, after fightParity on the [COMBAT] REPORT swing line. written = a result set a held pause;
 // added = a result added to a counting pause; late = a result matched its contact but wrote nothing (timerDone, newSwing,
 // noFight, loading); noContact / otherVictim = a result matched no unanswered contact / another one; noBlow = a result with no
 // readable blow; ringFull = contact notes or results dropped because their queue was full (counted nowhere else).
@@ -1176,7 +1178,7 @@ unsigned int UidOf(Character* c)
 // The detour. Thread is UNKNOWN until measured (M3's test records it) - so this is written
 // to the same hostile-thread rules as the other detours: no allocation, no locks, and the
 // only logging is behind a counter check that fires rarely.
-int detour_hitByMelee(Character* self, int cutDir, void* damages,
+int HitByMeleeBody(Character* self, int cutDir, void* damages,
                       Character* attacker, void* technique, int comboId)
 {
     InterlockedIncrement64(&g_hitsSeen);
@@ -1358,6 +1360,16 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
 
     // Not a replicated character: untouched.
     return orig_hitByMelee(self, cutDir, damages, attacker, technique, comboId);
+}
+/* T-1429 (F2378 step 2): the hook itself - the body above, then the victim noted for its squad's record when the blow did something
+   (sqevent::MeleeHitNotes: landed or blocked; a suppressed or missed blow answers 0). AI WORKER: StoreNoteHurt only queues the address
+   (interlocked, nothing read, allocated or logged); only a squad this game writes is marked, on the main thread. */
+int detour_hitByMelee(Character* self, int cutDir, void* damages,
+                      Character* attacker, void* technique, int comboId)
+{
+    const int result = HitByMeleeBody(self, cutDir, damages, attacker, technique, comboId);
+    if (sqevent::MeleeHitNotes(result) != 0) coop::StoreNoteHurt(self, coop::kHurtWhyHit);
+    return result;
 }
 
 } // namespace
@@ -1542,13 +1554,13 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
     if (victim == 0)
     {
         if (knock) ++g_knockSkippedGone;   // K2
-        DebugLog("[M3] HIT for unknown uid=" + N3(victimUid) + " - no local copy (F079)");
+        DebugLog("[ATTACK] HIT for unknown uid=" + N3(victimUid) + " - no local copy");
         return;
     }
     if (orig_hitByMelee == 0)
     {
         if (knock) ++g_knockNotPlayed;   // K2
-        ErrorLog("[M3] HIT dropped: the combat hook is not installed");
+        ErrorLog("[ATTACK] HIT dropped: the combat hook is not installed");
         return;
     }
 
@@ -1608,7 +1620,7 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
         ++g_idLogged;
         std::string nm = "<unresolved>";
         if (attacker != 0) nm = attacker->getShownNameDirect();
-        SW_DEVLOG("[P016] in  victim=" + N3(victimUid) + " attackerId='"
+        SW_DEVLOG("[HITIN] in  victim=" + N3(victimUid) + " attackerId='"
                  + ObjIdString(attackerId) + "' resolved="
                  + std::string(attacker != 0 ? "YES" : "NO") + " name='" + nm + "'");
     }
@@ -1617,7 +1629,7 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
     // character re-spawned 0.5 s earlier: its appearance change was still in flight, so its
     // entity had no parent scene node and the engine read that node's orientation anyway.
     // Asked immediately before the play, because the answer is only true for this instant.
-    const char* notPlayedWhy = "no local attacker (parity P-2)";
+    const char* notPlayedWhy = "no local attacker (the parity count)";
     void* hbAnim = 0; void* hbApp = 0; void* hbEnt = 0;
     int   hbReason = kHitBodyAttached;
     int   hbGate = 0;
@@ -1650,7 +1662,7 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
             InterlockedIncrement64(&g_hitPlaySkipped[hbReason]);
             {
                 static swlogbudget::Gate s_qHitSkip;   /* each victim's skipped-play lines: about 5 a minute */
-                SW_RATELOG(s_qHitSkip, "[M3] HIT play skipped", (unsigned long long)victimUid, SW_UIDKEY, "[M3] HIT play skipped uid=" + N3(victimUid)
+                SW_RATELOG(s_qHitSkip, "[ATTACK] HIT play skipped", (unsigned long long)victimUid, SW_UIDKEY, "[ATTACK] HIT play skipped uid=" + N3(victimUid)
                          + " why=" + std::string(notPlayedWhy)
                          + " anim=" + Ptr(hbAnim) + " appearance=" + Ptr(hbApp)
                          + " entity=" + Ptr(hbEnt) + " gate=" + N3(hbGate)
@@ -1660,7 +1672,7 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
                                   + " attackerAppearance=" + Ptr(atApp)
                                   + " attackerEntity=" + Ptr(atEnt)
                                 : std::string())
-                         + " - the health outcome is still applied (T240: the engine's"
+                         + " - the health outcome is still applied (the engine's"
                            " addWound reads the entity's parent scene node unconditionally)");
             }
         }
@@ -1718,9 +1730,9 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
         if (proneBefore != proneAfter && g_proneLogged < kProneLogLimit)
         {
             ++g_proneLogged;
-            SW_DEVLOG("[P015] prone changed INSIDE the played hit: uid=" + N3(victimUid)
+            SW_DEVLOG("[PRONEHIT] prone changed INSIDE the played hit: uid=" + N3(victimUid)
                      + " " + N3(proneBefore) + " -> " + N3(proneAfter)
-                     + " (H008: the engine's own roll, not the authority's)");
+                     + " (the engine's own roll, not the authority's)");
         }
 
         played = true;
@@ -1733,7 +1745,7 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
         if (!g_hitPlayProbeLogged)
         {
             g_hitPlayProbeLogged = true;
-            DebugLog("[M3] hitPlay probe uid=" + N3(victimUid)
+            DebugLog("[ATTACK] hitPlay probe uid=" + N3(victimUid)
                      + " anim=" + Ptr(hbAnim) + " appearance=" + Ptr(hbApp)
                      + " entity=" + Ptr(hbEnt)
                      + " gate=" + N3(hbGate)
@@ -1780,12 +1792,12 @@ void ApplyRemoteHit(unsigned int victimUid, unsigned int attackerUid, int cutDir
     /* the release build: a failed health correction or a hit with no visual in full always, the rest the first few in full
        then a count a minute */
     static swlogbudget::Gate s_qRemoteHit;
-    const int hitGate = ((partCount > 0 && !corrected) || (!played && !skipPlay)) ? (int)kLogGateWrite : QuietLogDecide(&s_qRemoteHit, "[M3b] remote hit", 0, 0);
+    const int hitGate = ((partCount > 0 && !corrected) || (!played && !skipPlay)) ? (int)kLogGateWrite : QuietLogDecide(&s_qRemoteHit, "[HIT] remote hit", 0, 0);
     if (hitGate == kLogGateDrop) return;
 #else
     const int hitGate = kLogGateWrite;
 #endif
-    const std::string hitLine = std::string("[M3b] remote hit uid=") + N3(victimUid)
+    const std::string hitLine = std::string("[HIT] remote hit uid=") + N3(victimUid)
              + " from attacker uid=" + N3(attackerUid)
              + " dir=" + N3(cutDirection) + " combo=" + N3(comboId)
              + (knock ? std::string(" KNOCK") : std::string())
@@ -2360,7 +2372,7 @@ void detour_p112Bolt(void* h)
 // fired here by ShotFireDrain through the engine's own fire routine; every fire of the copy's own engine is held. The held-fire
 // runs and the aimed-bolt records live in one POD store behind a short spin lock that no engine call is ever made under; safe on
 // any thread (the fire routine and the bolt hit have run on the main thread in every measured run - the shootThread / hitThread
-// fields of the [P104] REPORT line). No allocation, no log on the fire or hit path.
+// fields of the [SHOT] REPORT line). No allocation, no log on the fire or hit path.
 shotgate::Store g_shg;                 /* zero before any constructor runs; read and written only under g_shgLock */
 volatile LONG   g_shgLock = 0;
 
@@ -2437,7 +2449,7 @@ void ShotCreditLogDrain()
                  + N3((long long)shotgate::kLogPerCopy) + " such lines per copy)");
 }
 
-// MAIN THREAD: the gate's counters, appended to the [P104] REPORT line.
+// MAIN THREAD: the gate's counters, appended to the [SHOT] REPORT line.
 std::string ShotGateToken()
 {
     ShgLock();
@@ -2554,7 +2566,9 @@ bool detour_p104ShotYou(::Character* self, ::Character* attacker, void* harpoon,
         RsPush(4, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);
     }
     else RsPush(2, vu, vm, au, am, dmg, onPurpose ? 1 : 0, rec);   /* kHitSend (victim a COPY + shooter ours): the drain sends MSG_SHOT */
-    return orig_p104ShotYou(self, attacker, harpoon, onPurpose);
+    const bool r = orig_p104ShotYou(self, attacker, harpoon, onPurpose);
+    coop::StoreNoteHurt(self, coop::kHurtWhyRanged);   /* T-1429 (F2378 step 2): the engine's hit ran (its wound added) - the victim's squad, if this game writes it, is marked; any thread: queued off the main thread */
+    return r;
 }
 
 const char* RsOwnWord(int m) { return m == 1 ? "mine" : (m == 0 ? "copy" : "none"); }
@@ -2852,10 +2866,10 @@ static void ShotSendOne(unsigned int victim, unsigned int shooter, const float* 
     if (!ok) ++g_shotSendBad;
     else if (sent) ++g_shotSent;
     else ++g_shotSendFail;
-    if (const int sw_qd = QuietLogDecide(&s_rlShotOutLogged, "[P104] SHOT-SENT", 0, 0))
+    if (const int sw_qd = QuietLogDecide(&s_rlShotOutLogged, "[SHOT] SHOT-SENT", 0, 0))
     {
         ++g_shotOutLogged;
-        RateLogOut(sw_qd, std::string(sent ? "[P104] SHOT-SENT #" + N3(g_shotSent) : "[P104] SHOT-SEND FAILED")
+        RateLogOut(sw_qd, std::string(sent ? "[SHOT] SHOT-SENT #" + N3(g_shotSent) : "[SHOT] SHOT-SEND FAILED")
                  + " victim uid=" + N3(victim) + " (copy) shooter uid=" + N3(shooter) + " (mine) dmg=" + F1(rec[3])
                  + " rec=" + F1(rec[0]) + "," + F1(rec[1]) + "," + F1(rec[2]) + " onPurpose=" + N3(onPurpose ? 1 : 0)
                  + (sent ? " -> MSG_SHOT to the victim's owner"
@@ -2916,7 +2930,7 @@ void RangedEventsDrain()
         if (kind == 1 && g_rsShotLogged < kRsLogLimit)
         {
             ++g_rsShotLogged;
-            SW_DEVLOG("[P104] SHOT #" + N3(g_rsShotLogged) + " shooter uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
+            SW_DEVLOG("[SHOT] SHOT #" + N3(g_rsShotLogged) + " shooter uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
                      + " target uid=" + N3(other) + " (" + RsOwnWord(otherMine) + ") turretHandType=" + N3(flag)
                      + " - the projectile exists on THIS game only");
         }
@@ -2924,17 +2938,17 @@ void RangedEventsDrain()
         {
             ++g_rsHitLogged;
             const char* what = (whoMine == 1) ? "applied HERE (ours); its health reaches the other game in our STATE"
-                             : (whoMine == 0) ? (otherMine == 1 ? "a COPY: the engine's damage is SKIPPED here (C2-b); MSG_SHOT carries the hit to its owner (P104 fix)"
-                                                                : "a COPY: the engine's damage is SKIPPED here (C2-b); the shooter is not ours, its own game decides")
+                             : (whoMine == 0) ? (otherMine == 1 ? "a COPY: the engine's damage is SKIPPED here; MSG_SHOT carries the hit to its owner (fix)"
+                                                                : "a COPY: the engine's damage is SKIPPED here; the shooter is not ours, its own game decides")
                              : "not replicated: this game only";
-            SW_DEVLOG("[P104] RHIT #" + N3(g_rsHitLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
+            SW_DEVLOG("[SHOT] RHIT #" + N3(g_rsHitLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
                      + " shooter uid=" + N3(other) + " (" + RsOwnWord(otherMine) + ") dmg=" + F1(dmg)
                      + " onPurpose=" + N3(flag) + " -> " + what);
         }
         else if (kind == 3 && g_rsBlockLogged < kRsLogLimit)
         {
             ++g_rsBlockLogged;
-            SW_DEVLOG("[P104] RHIT-BLOCKED #" + N3(g_rsBlockLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
+            SW_DEVLOG("[SHOT] RHIT-BLOCKED #" + N3(g_rsBlockLogged) + " victim uid=" + N3(who) + " (" + RsOwnWord(whoMine) + ")"
                      + " shooter uid=" + N3(other) + " (copy) dmg=" + F1(dmg) + " onPurpose=" + N3(flag)
                      + " - a COPY's bolt: NO hit on this game (the victim is no player character of ours: the shooter's game decides)");
         }
@@ -2960,7 +2974,7 @@ void RangedEventsDrain()
 
 std::string RangedCountersLine()
 {
-    return "[P104] REPORT shots=" + N3(g_rsShots) + " shotsMine=" + N3(g_rsShotsMine) + " shotsCopy=" + N3(g_rsShotsCopy)
+    return "[SHOT] REPORT shots=" + N3(g_rsShots) + " shotsMine=" + N3(g_rsShotsMine) + " shotsCopy=" + N3(g_rsShotsCopy)
          + " shotsNone=" + N3(g_rsShotsNone) + " shotsTurret=" + N3(g_rsShotsTurret)
          + " rhits=" + N3(g_rsHits) + " rhitVictimMine=" + N3(g_rsHitVictimMine) + " rhitVictimCopy=" + N3(g_rsHitVictimCopy)
          + " rhitVictimNone=" + N3(g_rsHitVictimNone) + " rhitCross=" + N3(g_rsHitCross)
@@ -3030,7 +3044,7 @@ static void P112Drain()
             ++g_p112AimLogged;
             const char* vw = (e.verdict == 1) ? "FIRE" : (e.verdict == 0) ? "BLOCKED" : (e.verdict == 2) ? "WAIT" : "?";
             const int w = (e.why >= 0 && e.why < kP112WhyCount) ? e.why : 0;
-            SW_DEVLOG("[P112] AIM #" + N3(g_p112AimLogged) + " " + vw + " why=" + kP112WhyWord[w]
+            SW_DEVLOG("[AIMWHY] AIM #" + N3(g_p112AimLogged) + " " + vw + " why=" + kP112WhyWord[w]
                      + " shooter " + P112Who(e.su, e.sm, 0) + " at " + P112V(e.me)
                      + " target " + P112Who(e.tu, e.tm, 0) + " feet at " + P112V(e.tg)
                      + " horiz=" + F1(P112Horiz(e.me, e.tg)) + " dy=" + F1(e.tg[1] - e.me[1])
@@ -3042,7 +3056,7 @@ static void P112Drain()
         else if (e.kind == 3 && g_p112ShotLogged < kP112ShotCap)
         {
             ++g_p112ShotLogged;
-            SW_DEVLOG("[P112] SHOT-AIM shot#" + N3(e.shotNo) + " shooter " + P112Who(e.su, e.sm, 0) + " at " + P112V(e.me)
+            SW_DEVLOG("[AIMWHY] SHOT-AIM shot#" + N3(e.shotNo) + " shooter " + P112Who(e.su, e.sm, 0) + " at " + P112V(e.me)
                      + " target " + P112Who(e.tu, e.tm, 0) + " feet at " + P112V(e.tg)
                      + " horiz=" + F1(P112Horiz(e.me, e.tg)) + " dy=" + F1(e.tg[1] - e.me[1])
                      + " aimPt=" + P112V(e.aim) + " aimPt-targetFeet=" + P112Offset(e.aim, e.tg)
@@ -3053,7 +3067,7 @@ static void P112Drain()
             ++g_p112BoltLogged;
             const char* ew = (e.verdict == 2) ? "STRUCK-A-CHARACTER" : (e.verdict == 3) ? "STUCK(terrain/building)"
                            : (e.verdict == 0) ? (e.rangeLeft <= 0.0f ? "SPENT(range out)" : "SPENT(glancing terrain)") : "?";
-            SW_DEVLOG("[P112] BOLT-END shot#" + N3(e.shotNo) + " " + ew + " struck " + P112Who(e.hu, e.hm, (e.verdict == 2 || e.verdict == 3) ? e.r.obj : 0)
+            SW_DEVLOG("[AIMWHY] BOLT-END shot#" + N3(e.shotNo) + " " + ew + " struck " + P112Who(e.hu, e.hm, (e.verdict == 2 || e.verdict == 3) ? e.r.obj : 0)
                      + " " + P112RecWords(e.r) + " rangeLeft=" + F1(e.rangeLeft) + " age=" + F1(e.age) + " frames=" + N3(e.frames)
                      + " missToAimPt=" + (e.minAim > 1e8f ? std::string("-") : F1(e.minAim))
                      + " missToBody=" + (e.minBody > 1e8f ? std::string("unread") : F1(e.minBody)
@@ -3073,7 +3087,7 @@ static std::string P112ReportLine()
         if (g_p112Why[i] == 0) continue;
         why += (why.empty() ? "" : ",") + std::string(kP112WhyWord[i]) + ":" + N3(g_p112Why[i]);
     }
-    return "[P112] REPORT hooks[aimCheck,bolt]=" + N3(g_p112AimHook) + "," + N3(g_p112BoltHook) + " (1 on, 0 failed, -1 no table row)"
+    return "[AIMWHY] REPORT hooks[aimCheck,bolt]=" + N3(g_p112AimHook) + "," + N3(g_p112BoltHook) + " (1 on, 0 failed, -1 no table row)"
          + " aimChecks=" + N3(g_p112AimN) + " verdict[blocked,fire,wait]=" + N3(g_p112Verdict[0]) + "," + N3(g_p112Verdict[1]) + "," + N3(g_p112Verdict[2])
          + " why=[" + why + "] rayOnCharacter[copy,mine,notReplicated]=" + N3(g_p112RayChar[0]) + "," + N3(g_p112RayChar[1]) + "," + N3(g_p112RayChar[2])
          + " bolts[frames,tracked,untracked,leaked]=" + N3(g_p112BoltFrames) + "," + N3(g_p112BoltTracked) + "," + N3(g_p112BoltUntracked) + "," + N3(g_p112BoltLeaked)
@@ -3104,7 +3118,7 @@ static void P112WatchTick()
 {
     if (g_p112WatchOn == 0) return;
     const DWORD now = ::GetTickCount();
-    if ((long)(now - g_p112WatchUntil) >= 0) { g_p112WatchOn = 0; SW_DEVLOG("[P112] watch ended tick=" + N3((long long)now)); return; }
+    if ((long)(now - g_p112WatchUntil) >= 0) { g_p112WatchOn = 0; SW_DEVLOG("[AIMWHY] watch ended tick=" + N3((long long)now)); return; }
     if ((long)(now - g_p112WatchNext) < 0) return;
     g_p112WatchNext = now + 2000;
     for (int i = 0; i < 4; ++i)
@@ -3113,7 +3127,7 @@ static void P112WatchTick()
         if (u == 0) continue;
         ++g_p112PosLogged;
         ::Character* c = FindSpawned(u);
-        if (c == 0) { SW_DEVLOG("[P112] POS tick=" + N3((long long)now) + " uid=" + N3(u) + " - no character on this game"); continue; }
+        if (c == 0) { SW_DEVLOG("[AIMWHY] POS tick=" + N3((long long)now) + " uid=" + N3(u) + " - no character on this game"); continue; }
         float p[3], a[3];
         P112CharPos(c, p);
         const int ha = P112AnimPos(c, a);
@@ -3122,7 +3136,7 @@ static void P112WatchTick()
         const int att = AppearanceBodyAttached(c, &an, &ap, &en, &reason, &gate);
         int hasRc = 0, mode = -1, hasGun = 0, loaded = -1, tt = -1;
         RsReadRanged(c, &hasRc, &mode, &hasGun, &loaded, &tt);
-        SW_DEVLOG("[P112] POS tick=" + N3((long long)now) + " uid=" + N3(u) + " mine=" + N3(net::IsUidMine(u) ? 1 : 0)
+        SW_DEVLOG("[AIMWHY] POS tick=" + N3((long long)now) + " uid=" + N3(u) + " mine=" + N3(net::IsUidMine(u) ? 1 : 0)
                  + " pos=" + P112V(p) + " anim=" + (ha ? P112V(a) : std::string("-"))
                  + " ragdoll=" + N3(P112Ragdoll(c)) + " bodyAttached=" + N3(att)
                  + " body=" + ((reason >= 0 && reason < kHitBodySkipCount) ? std::string(kHitBodyReasonWord[reason]) : N3(reason))
@@ -3151,7 +3165,7 @@ static std::string P112WatchLever(std::istringstream& is)
     g_p112WatchUntil = now + (DWORD)(secs * 1000);
     g_p112WatchNext = now;
     g_p112WatchOn = 1;
-    const std::string l = "[P112] watch (PROBE) armed for " + N3(secs) + " s: a POS line every 2 s for uid " + list
+    const std::string l = "[AIMWHY] watch (PROBE) armed for " + N3(secs) + " s: a POS line every 2 s for uid " + list
                         + " (tick = GetTickCount ms, the same clock on both games of one machine) tick=" + N3((long long)now);
     DebugLog(l);
     return "ok rangedtest " + l;
@@ -3167,11 +3181,11 @@ static void P112Install()
                   : (coop::AddHook((void*)ac, (void*)&detour_p112Aim, (void**)&orig_p112Aim) == coop::SUCCESS ? 1 : 0);
     g_p112BoltHook = (bu == 0) ? -1
                    : (coop::AddHook((void*)bu, (void*)&detour_p112Bolt, (void**)&orig_p112Bolt) == coop::SUCCESS ? 1 : 0);
-    SW_DEVLOG(std::string("[P112] probe (T-310, read only): aim check (RangedCombat_aimTest) AddHook ")
+    SW_DEVLOG(std::string("[AIMWHY] probe (read only): aim check (RangedCombat_aimTest) AddHook ")
              + (g_p112AimHook == 1 ? "SUCCESS" : (g_p112AimHook == 0 ? "FAILED" : "NO ROW"))
              + ", bolt update (Harpoon_update) AddHook "
              + (g_p112BoltHook == 1 ? "SUCCESS" : (g_p112BoltHook == 0 ? "FAILED" : "NO ROW"))
-             + "; lines [P112] AIM / SHOT-AIM / BOLT-END / POS (rangedtest watch) / REPORT");
+             + "; lines [AIMWHY] AIM / SHOT-AIM / BOLT-END / POS (rangedtest watch) / REPORT");
 }
 // PROBE-END: P112 (block 2 of 2)
 
@@ -3199,21 +3213,21 @@ void ShotOnNet(unsigned int victimUid, unsigned int shooterUid, const float* rec
         else if (refusal == 2) ++g_shotRefusedShooter;
         else if (refusal == 4) ++g_shotRefusedRule;
         else ++g_shotMalformed;
-        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN REFUSED victim", 0, 0))
+        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[SHOT] SHOT-IN REFUSED victim", 0, 0))
         {
             ++g_shotInLogged;
-            RateLogOut(sw_qd, "[P104] SHOT-IN REFUSED victim uid=" + N3(victimUid) + " shooter uid=" + N3(shooterUid) + " - " + why);
+            RateLogOut(sw_qd, "[SHOT] SHOT-IN REFUSED victim uid=" + N3(victimUid) + " shooter uid=" + N3(shooterUid) + " - " + why);
         }
         return;
     }
     if (g_shotInQ.size() >= kShotInMax)
     {
         ++g_shotQDrop;
-        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN DROPPED victim", 0, 0))
+        if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[SHOT] SHOT-IN DROPPED victim", 0, 0))
         {
             ++g_shotInLogged;
-            RateLogErr(sw_qd, "[P104] SHOT-IN DROPPED victim uid=" + N3(victimUid) + " - " + N3((long long)kShotInMax)
-                     + " already wait for the K2 safe point (is it installed?)");
+            RateLogErr(sw_qd, "[SHOT] SHOT-IN DROPPED victim uid=" + N3(victimUid) + " - " + N3((long long)kShotInMax)
+                     + " already wait for the safe point (is it installed?)");
         }
         return;
     }
@@ -3234,10 +3248,10 @@ static void ShotReactOne(::Character* v, ::Character* a, const ShotIn& s, float*
     if (kP311Remember == 0 || kP311UnderRanged == 0 || kP311HitReaction == 0)
     {
         ++g_shotReactNoRow;
-        if (const int sw_qd = QuietLogDecide(&s_rlShotReactLogged, "[P104] SHOT-IN REACT NOT", 0, 0))
+        if (const int sw_qd = QuietLogDecide(&s_rlShotReactLogged, "[SHOT] SHOT-IN REACT NOT", 0, 0))
         {
             ++g_shotReactLogged;
-            RateLogErr(sw_qd, "[P104] SHOT-IN REACT NOT PLAYED victim uid=" + N3(s.victim) + " - a row is unbound (rememberCharacter="
+            RateLogErr(sw_qd, "[SHOT] SHOT-IN REACT NOT PLAYED victim uid=" + N3(s.victim) + " - a row is unbound (rememberCharacter="
                      + N3(kP311Remember != 0 ? 1 : 0) + " underRangedAttack=" + N3(kP311UnderRanged != 0 ? 1 : 0)
                      + " hitReaction=" + N3(kP311HitReaction != 0 ? 1 : 0) + ")");
         }
@@ -3288,7 +3302,7 @@ static void ShotReactOne(::Character* v, ::Character* a, const ShotIn& s, float*
     if (g_shotReactLogged < kRsLogLimit)
     {
         ++g_shotReactLogged;
-        SW_DEVLOG("[P104] SHOT-IN REACT victim uid=" + N3(s.victim) + " (mine) attacker uid=" + N3(s.shooter) + " (the shooter's copy)"
+        SW_DEVLOG("[SHOT] SHOT-IN REACT victim uid=" + N3(s.victim) + " (mine) attacker uid=" + N3(s.shooter) + " (the shooter's copy)"
                  + " onPurpose=" + N3(s.onPurpose ? 1 : 0) + " gateRead=" + N3(gateRead) + " combat+0x130=" + N3(flag130)
                  + " attackerType=" + N3(type) + " targetBefore=" + tb + " targetBeforeRead=" + N3(tbRead)
                  + " -> rememberCharacter(ST_TEMPORARY_ENEMY)=" + N3(rem)
@@ -3326,7 +3340,7 @@ static void ShotReactWatchTick()
         {
             ++g_shotWatchGone;
             w.stage = 0;
-            SW_DEVLOG("[P104] SHOT-IN WATCH " + when + " victim uid=" + N3(w.victim) + " shooter copy uid=" + N3(w.shooter)
+            SW_DEVLOG("[SHOT] SHOT-IN WATCH " + when + " victim uid=" + N3(w.victim) + " shooter copy uid=" + N3(w.shooter)
                      + " -> " + (v == 0 ? "no victim character" : "no copy of the shooter") + " (gone)");
             continue;
         }
@@ -3336,7 +3350,7 @@ static void ShotReactWatchTick()
         std::string tw = "NONE";
         if (tgt == (const void*)a) { tw = "COPY (the shooter's copy, uid=" + N3(w.shooter) + ")"; ++g_shotWatchTurned; }
         else if (tgt != 0) { const unsigned int tu = UidOf((::Character*)tgt); tw = "OTHER (" + (tu != 0 ? "uid=" + N3(tu) : Ptr(tgt)) + ")"; }
-        SW_DEVLOG("[P104] SHOT-IN WATCH " + when + " victim uid=" + N3(w.victim) + " shooter copy uid=" + N3(w.shooter)
+        SW_DEVLOG("[SHOT] SHOT-IN WATCH " + when + " victim uid=" + N3(w.victim) + " shooter copy uid=" + N3(w.shooter)
                  + " targetRead=" + N3(tRead) + " target=" + tw + " treatsAsEnemy(copy)=" + N3(enemy)
                  + (tgt == (const void*)a ? " -> TURNED on the shooter's copy" : " -> not targeting the shooter's copy"));
     }
@@ -3887,7 +3901,7 @@ void MeleeOnNet(unsigned int victimUid, unsigned int attackerUid, int cutDir, in
     if (g_meleeInQ.size() >= kMeleeInMax)
     {
         ++g_meleeInDropped;
-        MeleeRefusedLine(victimUid, attackerUid, "queueFull (the K2 safe point has not drained; is it installed?)");
+        MeleeRefusedLine(victimUid, attackerUid, "queueFull (the safe point has not drained; is it installed?)");
         return;
     }
     MeleeIn s;
@@ -4668,10 +4682,10 @@ void ShotSafePointDrain()
         }
         if (why != 0)
         {
-            if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[P104] SHOT-IN NOT APPLIED", 0, 0))
+            if (const int sw_qd = QuietLogDecide(&s_rlShotInLogged, "[SHOT] SHOT-IN NOT APPLIED", 0, 0))
             {
                 ++g_shotInLogged;
-                RateLogOut(sw_qd, "[P104] SHOT-IN NOT APPLIED victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
+                RateLogOut(sw_qd, "[SHOT] SHOT-IN NOT APPLIED victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
                          + " dmg=" + F1(s.rec[3]) + " - " + why);
             }
             continue;
@@ -4689,7 +4703,7 @@ void ShotSafePointDrain()
         if (!P104CallAddWound(v, wa, dm, armour, side, &part))
         {
             ++g_shotFault;
-            ErrorLog("[P104] SHOT-IN FAULTED inside MedicalSystem::addWound victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
+            ErrorLog("[SHOT] SHOT-IN FAULTED inside MedicalSystem::addWound victim uid=" + N3(s.victim) + " shooter uid=" + N3(s.shooter)
                      + " dmg=" + F1(s.rec[3]) + (standIn != 0 ? " (stand-in attacker: the victim)" : "") + " - caught, not retried");
             continue;
         }
@@ -4701,7 +4715,7 @@ void ShotSafePointDrain()
             double sb = 0.0, sa = 0.0;
             for (int k = 0; k < nb * kPartFloats; ++k) sb += before[k];
             for (int k = 0; k < na * kPartFloats; ++k) sa += after[k];
-            SW_DEVLOG("[P104] SHOT-IN #" + N3(g_shotApplied) + " victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
+            SW_DEVLOG("[SHOT] SHOT-IN #" + N3(g_shotApplied) + " victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
                      + (standIn != 0 ? " (stand-in attacker: the victim)" : " (copy)") + " dmg=" + F1(s.rec[3]) + " onPurpose=" + N3(s.onPurpose ? 1 : 0)
                      + " -> APPLIED through MedicalSystem::addWound (type 6): part=" + Ptr(part) + " armour=" + N3(armour[0])
                      + " side=" + N3(side[0]) + " partSum " + F1((float)sb) + " -> " + F1((float)sa)
@@ -4716,10 +4730,10 @@ void ShotSafePointDrain()
         {
             ++g_shotStandInApplied;
             if (standIn == coopshot::kStandInNoCopy) ++g_shotStandInNoCopy; else ++g_shotStandInNotPositionable;   /* after the wound: applied = the sum */
-            if (const int sw_qd = QuietLogDecide(&s_rlShotStandInLogged, "[P104] SHOT-IN STAND-IN ATTACKER", 0, 0))
+            if (const int sw_qd = QuietLogDecide(&s_rlShotStandInLogged, "[SHOT] SHOT-IN STAND-IN ATTACKER", 0, 0))
             {
                 ++g_shotStandInLogged;
-                RateLogOut(sw_qd, "[P104] SHOT-IN STAND-IN ATTACKER victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
+                RateLogOut(sw_qd, "[SHOT] SHOT-IN STAND-IN ATTACKER victim uid=" + N3(s.victim) + " (mine) shooter uid=" + N3(s.shooter)
                          + " dmg=" + F1(s.rec[3]) + " - "
                          + (standIn == 1 ? "no copy of the shooter here" : "the shooter's copy cannot be positioned (attackerNotOrientable)")
                          + ": applied through addWound with the victim standing in as the attacker; "
@@ -4750,7 +4764,7 @@ void InstallRangedProbe()
         g_p104AddWoundCallAt = at;
         if (g_p104AddWoundWhy == 1) g_p104AddWound = (P104AddWoundFn)aw;
     }
-    DebugLog(std::string("[P104] ranged probe: GunClass::shoot AddHook ") + (okShoot ? "SUCCESS" : "FAILED")
+    DebugLog(std::string("[SHOT] ranged probe: GunClass::shoot AddHook ") + (okShoot ? "SUCCESS" : "FAILED")
              + ", Character::iShotYou AddHook " + (okHit ? "SUCCESS" : "FAILED")
              + "; MSG_SHOT apply (MedicalSystem::addWound) "
              + (g_p104AddWound != 0
@@ -4758,8 +4772,8 @@ void InstallRangedProbe()
                       " iShotYou calls it at +" + N3(g_p104AddWoundCallAt) + ")"
                     : "OFF why=" + N3(g_p104AddWoundWhy) + " (0 row unbound, -1 the ret's CALL is not applyDamage's, -2 iShotYou"
                       " does not call the derived entry, -3 unreadable) - a MSG_SHOT is counted, not applied")
-             + " (P104 fix, protocol 104: a hit on a COPY by our shooter goes to its owner as MSG_SHOT; a COPY's bolt makes no hit here)");
-    SW_DEVLOG(std::string("[P104] T-311 victim reactions after a SHOT-IN wound: rememberCharacter ")
+             + " (fix, protocol 104: a hit on a COPY by our shooter goes to its owner as MSG_SHOT; a COPY's bolt makes no hit here)");
+    SW_DEVLOG(std::string("[SHOT] victim reactions after a SHOT-IN wound: rememberCharacter ")
              + (kP311Remember != 0 ? Ptr((const void*)coop::AddrAbs(kP311Remember)) : std::string("NO ROW"))
              + ", AI::underRangedAttack " + (kP311UnderRanged != 0 ? Ptr((const void*)coop::AddrAbs(kP311UnderRanged)) : std::string("NO ROW"))
              + ", hit reaction " + (kP311HitReaction != 0 ? Ptr((const void*)coop::AddrAbs(kP311HitReaction)) : std::string("NO ROW"))
@@ -4791,7 +4805,7 @@ static void RangedTestRecheckTick()
     if (s == 0)
     {
         g_rtRecheckUid = 0; g_rtRecheckStage = 0;
-        SW_DEVLOG("[P104] rangedtest RECHECK " + when + " shooter uid=" + N3(su) + " -> no character (gone)");
+        SW_DEVLOG("[SHOT] rangedtest RECHECK " + when + " shooter uid=" + N3(su) + " -> no character (gone)");
         return;
     }
     int hasRc = 0, mode = -1, hasGun = 0, loaded = -1, tt = -1;
@@ -4805,8 +4819,8 @@ static void RangedTestRecheckTick()
     std::string verdict;
     if (!hasRc) verdict = "NO RANGED OBJECT";
     else if (mode == 0)
-        verdict = "combat mode OFF: the order was dropped or replaced - look for '[M6] combat mode ON uid=" + N3(su)
-                + "' (a melee attacker: in T695 a town guard, 3.4 s after the order)";
+        verdict = "combat mode OFF: the order was dropped or replaced - look for '[COMBAT] combat mode ON uid=" + N3(su)
+                + "' (a melee attacker: in one test run a town guard, 3.4 s after the order)";
     else if (!hasGun) verdict = "combat mode ON but NO GUN: no drawable crossbow found";
     else if (loaded >= 1) verdict = "LOADED";
     else if (reloading == 1 && rt > 0.0f) verdict = "RELOADING (the engine's own reload is running)";
@@ -4815,7 +4829,7 @@ static void RangedTestRecheckTick()
                   " searches the character's inventory, then 0x5CA890's)";
     else if (ammoType == 1) verdict = "EMPTY, NOT RELOADING (reloadCheck did not start one: the character's vtable +0x178 test said no)";
     else verdict = "EMPTY, NOT RELOADING";
-    SW_DEVLOG("[P104] rangedtest RECHECK " + when + " shooter uid=" + N3(su) + " target uid=" + N3(tu)
+    SW_DEVLOG("[SHOT] rangedtest RECHECK " + when + " shooter uid=" + N3(su) + " target uid=" + N3(tu)
              + " read=" + N3(rdOk) + " rc=" + N3(hasRc) + " rcCombatMode=" + N3(mode) + " gun=" + N3(hasGun)
              + " loaded=" + N3(loaded) + " turretHandType=" + N3(tt)
              + " reloadRead=" + N3(rlOk) + " rcState=" + N3(rcState) + " reloading=" + N3(reloading)
@@ -4850,7 +4864,7 @@ std::string RangedTestLever(const std::string& args)
         if (n <= 0) return "error rangedtest health: no health read for uid " + N3(uid);
         double sum = 0.0;
         for (int i = 0; i < n * kPartFloats; ++i) sum += rec[i];
-        const std::string l = "[P104] HEALTH uid=" + N3(uid) + " mine=" + N3(net::IsUidMine(uid) ? 1 : 0)
+        const std::string l = "[SHOT] HEALTH uid=" + N3(uid) + " mine=" + N3(net::IsUidMine(uid) ? 1 : 0)
                             + " parts=" + N3(n) + " partSum=" + F1((float)sum) + " blood=" + F1(blood);
         DebugLog(l);
         return "ok rangedtest " + l;
@@ -4874,7 +4888,7 @@ std::string RangedTestLever(const std::string& args)
             cone = a[6] * (1.0f - kRtAimSkillScale * (a[0] + a[1] + a[3]));
             if (cone < 0.0f) cone = 0.0f;
         }
-        const std::string l = "[P104] rangedtest skill (TEST) uid=" + N3(uid) + " write=" + N3(r1)
+        const std::string l = "[SHOT] rangedtest skill (TEST) uid=" + N3(uid) + " write=" + N3(r1)
                             + " crossbows " + F1(b[0]) + " -> " + F1(a[0])
                             + " precisionShooting(perception) " + F1(b[1]) + " -> " + F1(a[1])
                             + " perceptionBonus=" + N3((long long)a[3]) + " dexterity=" + F1(a[2]) + " (read only)"
@@ -4900,7 +4914,7 @@ std::string RangedTestLever(const std::string& args)
         int hasRc = 0, mode = -1, hasGun = 0, loaded = -1, tt = -1;
         const int rdOk = RsReadRanged(c, &hasRc, &mode, &hasGun, &loaded, &tt);
         const int ownerWant = RangedModeWantOf(uid);
-        const std::string l = "[P104] rangedtest show (TEST, read only) uid=" + N3(uid) + " mine=" + N3(net::IsUidMine(uid) ? 1 : 0)
+        const std::string l = "[SHOT] rangedtest show (TEST, read only) uid=" + N3(uid) + " mine=" + N3(net::IsUidMine(uid) ? 1 : 0)
                             + " read=" + N3(rdOk) + " rc=" + N3(hasRc) + " rcCombatMode=" + N3(mode) + " gun=" + N3(hasGun)
                             + " loaded=" + N3(loaded) + " turretHandType=" + N3(tt)
                             + " ownerRangedMode=" + (ownerWant < 0 ? std::string("-") : std::string(ownerWant ? "ON" : "OFF"))
@@ -4941,14 +4955,14 @@ std::string RangedTestLever(const std::string& args)
     int hasRc = 0, mode = -1, hasGun = 0, loaded = -1, tt = -1;
     const int rdOk = RsReadRanged(s, &hasRc, &mode, &hasGun, &loaded, &tt);
     ++g_rsLeverRuns;
-    const std::string l = "[P104] rangedtest (TEST) shooter uid=" + N3(su) + " target uid=" + N3(tu)
+    const std::string l = "[SHOT] rangedtest (TEST) shooter uid=" + N3(su) + " target uid=" + N3(tu)
                         + " targetMine=" + N3(net::IsUidMine(tu) ? 1 : 0) + " gave=" + gave
                         + " order=RANGED_ATTACK_FOCUSED(263) ordered=" + N3(ordered ? 1 : 0)
                         + " read=" + N3(rdOk) + " rc=" + N3(hasRc) + " rcCombatMode=" + N3(mode) + " gun=" + N3(hasGun)
                         + " loaded=" + N3(loaded) + " turretHandType=" + N3(tt)
                         + " shotsSoFar=" + N3(g_rsShots) + " rhitsSoFar=" + N3(g_rsHits)
                         + " dist=" + (dOk ? F1(dist) : std::string("-")) + "u dy=" + (dOk ? F1(dy) : std::string("-")) + "u"
-                        + ((dOk && dist < kRtPointBlank) ? std::string(" POINT-BLANK (under 3 m: T689 at 0.8 m never fired)") : std::string())
+                        + ((dOk && dist < kRtPointBlank) ? std::string(" POINT-BLANK (under 3 m: at 0.8 m never fired)") : std::string())
                         + " (gun/loaded at this instant only - the RECHECK lines +2 s and +10 s are the answer; one reload is ~7 s)";
     DebugLog(l);
     g_rtRecheckUid = su; g_rtRecheckTarget = tu; g_rtRecheckDue = ::GetTickCount() + 2000;
@@ -5810,7 +5824,7 @@ static void P181Line(bool copyLine, const std::string& s)
     if (!P181Room(copyLine)) return;
     ++g_p181Lines;
     if (copyLine) ++g_p181CopyLines;
-    DebugLog("[PROBE] P181 " + s + (g_p181Lines == kP181LineCap ? " (cap: the last P181 line)" : ""));
+    DebugLog("[PROBE] FIGHTBYTES " + s + (g_p181Lines == kP181LineCap ? " (cap: the last P181 line)" : ""));
 }
 
 static void P181OwnerCheck(unsigned int uid, const ::Character* c)
@@ -5887,13 +5901,13 @@ void CombatTick()
         // P012 (F113): log the first few emissions in full so `emitted` can be ATTRIBUTED
         // rather than believed. Bounded, because an ambient world produces these steadily
         // and an unbounded log would drown the run it is meant to explain. Main thread.
-        if (const int sw_qd = QuietLogDecide(&s_rlEmitLogged, "[P012] emit", 0, 0))
+        if (const int sw_qd = QuietLogDecide(&s_rlEmitLogged, "[EMIT] emit", 0, 0))
         {
             ++g_emitLogged;
             const float* d = (const float*)h.damages;
             std::stringstream ss;
             ss.imbue(std::locale::classic());
-            ss << "[P012] emit #" << N3(g_emitLogged) << " uid=" << N3((long long)h.uid)
+            ss << "[EMIT] emit #" << N3(g_emitLogged) << " uid=" << N3((long long)h.uid)
                << " victimObj=" << h.victimObj << " attackerObj=" << h.attackerObj
                << " cutDir=" << h.cutDir << " comboId=" << h.comboId << " damages=";
             for (int i = 0; i < 6; ++i) ss << (i ? "," : "") << d[i];
@@ -5917,7 +5931,7 @@ void CombatTick()
         {
             ++g_idLogged;
             Character* local = ResolveObjId(h.attackerId);
-            SW_DEVLOG("[P016] out victim=" + N3((long long)h.uid) + " attackerId='"
+            SW_DEVLOG("[HITIN] out victim=" + N3((long long)h.uid) + " attackerId='"
                      + ObjIdString(h.attackerId) + "' localResolve="
                      + std::string(local != 0 ? "YES" : "NO") + " name='"
                      + (local != 0 ? local->getShownNameDirect() : std::string("<unresolved>")) + "'");
@@ -5946,7 +5960,7 @@ void CombatTick()
 void ReportCombat()
 {
     std::stringstream ss;
-    ss << "[M3] REPORT hitsSeen=" << N3(g_hitsSeen)
+    ss << "[ATTACK] REPORT hitsSeen=" << N3(g_hitsSeen)
        << " emitted=" << N3(g_hitsEmitted)
        << " suppressed=" << N3(g_hitsSuppressed)
        << " puppetThrownRefused=" << N3(g_hitsPuppetThrown)
@@ -5998,7 +6012,7 @@ void ReportCombat()
     // Stated in words, because `noAttacker` sat in this line for six runs being read as a
     // safety statistic rather than as "how often a player watched damage happen to someone
     // with nothing hitting them" (F130).
-    DebugLog("[M3] PARITY P-2: hits that landed with NO VISUAL on this screen = "
+    DebugLog("[ATTACK] PARITY: hits that landed with NO VISUAL on this screen = "
              + N3(g_hitsNoAttacker) + "; rescued by engine handle = "
              + N3(g_attackerByHandle));
     ReportPhysicsGuard();   // T-211 / H054: beside the knock counters it exists for
@@ -6022,7 +6036,7 @@ void ReportCombat()
 // copies and world NPCs always run the original.
 //
 // THREAD: the engine's combat update runs this (the same chain as Character::hitByMeleeAttack, which runs on the AI worker -
-// F095); the first caller's thread id is recorded and shown on the [M6] REPORT line beside the main thread's. Everything
+// F095); the first caller's thread id is recorded and shown on the [COMBAT] REPORT line beside the main thread's. Everything
 // here is safe on any thread: the character is read under __try, the uid and the player-character answer come from the
 // lock-free any-thread tables (FindSpawnedUid, IsUidMineAnyThread, IsUidPlayerCharAnyThread), and the credit store is one POD
 // behind a short spin lock that no engine call is ever made under. No allocation, no log on this path.
@@ -6230,7 +6244,7 @@ static void SwingCreditLogDrain()
                  + N3((long long)runs[i]) + " for this copy; at most " + N3((long long)swinggate::kLogPerCopy) + " such lines per copy)");
 }
 
-// MAIN THREAD: the gate's counters, appended to the [M6] REPORT swing line.
+// MAIN THREAD: the gate's counters, appended to the [COMBAT] REPORT swing line.
 static std::string SwingCreditToken()
 {
     SgLock();
@@ -6255,7 +6269,7 @@ static void InstallSwingGate()
     {
         g_sgHook = -1;
         ErrorLog("[SWINGGATE] this game's address table has no AttackState_initialiseAttack row - the swing gate is OFF: copies of"
-                 " other players' characters start swings on their own AI as before (swingGate hook=-1 on the [M6] REPORT line)");
+                 " other players' characters start swings on their own AI as before (swingGate hook=-1 on the [COMBAT] REPORT line)");
         return;
     }
     g_sgHook = (coop::AddHook((void*)fn, (void*)&detour_sgAttackStart, (void**)&orig_sgAttackStart) == coop::SUCCESS) ? 1 : 0;
@@ -6667,7 +6681,7 @@ static bool detour_fpBlockWindow(void* attackerCC, void* defender)
     return in;
 }
 
-// MAIN THREAD: fight parity's counters, appended to the [M6] REPORT swing line.
+// MAIN THREAD: fight parity's counters, appended to the [COMBAT] REPORT swing line.
 static std::string FightParityToken()
 {
     return " fightParity[hook=" + N3((long long)g_fpHookBlock) + "/" + N3((long long)g_fpHookStumble) + "/" + N3((long long)g_fpHookMove)
@@ -7013,7 +7027,7 @@ void FightChoiceForget(const char* why)
              + " copies' fight-choice rows freed (no leg lines; a copy still fighting takes a fresh row at its owner's next choice)");
 }
 
-// MAIN THREAD: the counters, appended to the [M6] REPORT swing line.
+// MAIN THREAD: the counters, appended to the [COMBAT] REPORT swing line.
 static std::string FightChoiceToken()
 {
     FcLock();
@@ -7036,7 +7050,7 @@ static void InstallFightChoice()
     {
         g_fcHook = -1;
         ErrorLog("[FIGHTCHOICE] this game's address table has no CombatClassAI_decide row - the owner's fight choices are not sent and"
-                 " copies choose on their own AI as before (fightChoice hook=-1 on the [M6] REPORT line)");
+                 " copies choose on their own AI as before (fightChoice hook=-1 on the [COMBAT] REPORT line)");
         return;
     }
     g_fcHook = (coop::AddHook((void*)fn, (void*)&detour_fcDecide, (void**)&orig_fcDecide) == coop::SUCCESS) ? 1 : 0;
@@ -7051,18 +7065,18 @@ static void InstallFightChoice()
 
 void InstallCombatHook()
 {
-    DebugLog("[M3] resolving Character::hitByMeleeAttack ...");
+    DebugLog("[ATTACK] resolving Character::hitByMeleeAttack ...");
     intptr_t fn = (intptr_t)coop::AddrAbs(kMig3HitByMeleeAttack);
     if (fn == 0)
     {
-        ErrorLog("[M3] hitByMeleeAttack resolved to 0 - combat hook NOT installed");
+        ErrorLog("[ATTACK] hitByMeleeAttack resolved to 0 - combat hook NOT installed");
         return;
     }
 
     coop::HookStatus st =
         coop::AddHook((void*)fn, (void*)&detour_hitByMelee, (void**)&orig_hitByMelee);
-    DebugLog(st == coop::SUCCESS ? "[M3] hitByMeleeAttack AddHook SUCCESS"
-                                      : "[M3] hitByMeleeAttack AddHook FAILED");
+    DebugLog(st == coop::SUCCESS ? "[ATTACK] hitByMeleeAttack AddHook SUCCESS"
+                                      : "[ATTACK] hitByMeleeAttack AddHook FAILED");
 
     InstallRangedProbe();      /* P104: GunClass::shoot + Character::iShotYou, counting only */
     InstallEffectHook();       /* T-327: Character::gettingEaten - a copy eaten by our eater is a request to its owner */
@@ -7995,7 +8009,7 @@ enum SwingGate
 // T071: the peer DID swing - all four characters, 529 transitions against T070's zero, so the
 // diagnosis was right. But every one of them ran away. `maxDriftXZ` reached **366-491 units**
 // against the 1.4-1.5 of a gated puppet, the mod's own detector raised
-// `[M2] puppet LOST` **69 times**, and one character was still swinging **102 seconds after the
+// `[PUPPET] puppet LOST` **69 times**, and one character was still swinging **102 seconds after the
 // authority had stopped**.
 //
 // The mechanism is visible in the goals: the peer adopted `Self preservation` 24 times and
@@ -8315,7 +8329,7 @@ void ResetCombatWatchRow(CombatWatch* w, unsigned int uid)
         SetPuppetNativeWindow(oldUid, false);
         ++g_ncOrphanedByRebind;
         ErrorLog("[NC] window ORPHANED by rebind oldUid=" + N3(oldUid) + " newUid=" + N3(uid)
-                 + " - old character re-gated by uid (P059)");
+                 + " - old character re-gated by uid");
     }
     w->nativeOn = 0; w->nativeOpenTick = 0; w->nativeSwings = 0; w->nativeTarget = 0;
     w->mvLastX = w->mvLastY = w->mvLastZ = 0.0f; w->mvPrimed = 0; w->mvVisMax = 0.0f; w->mvVisMaxRate = 0.0f; w->mvVisMaxRateDowned = 0.0f; w->mvLastAt = 0.0; w->mvFrames = 0;
@@ -8408,7 +8422,7 @@ CombatWatch* CombatWatchAt(int slot, unsigned int uid)
         if (!s_said)
         {
             s_said = true;
-            ErrorLog("[M6] combat watch slot " + N3((long long)slot) + " is outside the table ("
+            ErrorLog("[COMBAT] combat watch slot " + N3((long long)slot) + " is outside the table ("
                      + N3((long long)kMaxCombatWatch) + ") - uid " + N3((long long)uid)
                      + " gets NO combat-mode edges, and neither does any later slot this high."
                      " **The table must be at least MirrorCapacity().** Reported once.");
@@ -8662,7 +8676,7 @@ const size_t kMapSizeOff       = 0x10;    // std::map -> _Mysize (map+0x8 is _My
 //      call [rax]` at 0x5C5D0C) - an `operator delete`, and it zeroes `CharBody+0x68` AFTER the
 //      free, not before;
 //   3. `TaskData::_isRequirementsComplete` inserts into the map at `AI+0x238` - **the same
-//      red-black tree F401 is about.** `[P057] evaluated=N` is literally a count of those
+//      red-black tree F401 is about.** `[WEAPONTASK] evaluated=N` is literally a count of those
 //      insertions: T101's 100 were 100 main-thread inserts into a tree the worker also inserts
 //      into, every frame, ungated.
 //
@@ -9046,7 +9060,7 @@ volatile LONG64 g_endCallsWatched = 0;
 // and those calls arrive through the same patch with a return address inside OUR DLL, i.e. outside
 // the game image.
 //
-// So: `retOutsideImage` should equal `ended + endedEmpty` from the [P055] line. **If it reads 0
+// So: `retOutsideImage` should equal `ended + endedEmpty` from the [TASKINSTALL] line. **If it reads 0
 // while those are non-zero, `_ReturnAddress()` is not returning the caller and EVERY RVA in the site
 // table is meaningless** - that is the first thing to check in the log, ahead of any conclusion.
 volatile LONG64 g_endNoImageBase  = 0;   // and it is the calibration count - see above
@@ -9226,9 +9240,9 @@ int CombatModeOf(const CombatClass* cc)
 // Before P045 this function ran only on a swing attempt or a once-per-uid decline print - a
 // handful of calls. P045 calls it **every frame, for every character in combat mode, including the
 // ones this instance OWNS**, a population it had never touched. `g_swIsAIFaulted` is printed in the
-// `[M6]` report right beside `gateNotAI` and is read as a swing-path diagnostic; one character
+// `[COMBAT]` report right beside `gateNotAI` and is read as a swing-path diagnostic; one character
 // tripping the range check would climb it by ~60/second and leave a five-figure number next to a
-// single-digit `wrote=`. A reader checking the `[M6]` identities would conclude the swing dispatch
+// single-digit `wrote=`. A reader checking the `[COMBAT]` identities would conclude the swing dispatch
 // is broken in a run where the swing path never faulted once.
 //
 // That is `verify-what-numbers-MEASURE` arriving through a call-site population rather than through
@@ -9703,7 +9717,7 @@ bool TrySwing(unsigned int uid, ::Character* c, CombatClass* cc, unsigned int ta
     {
         ++g_swSetOkReported;
 #ifdef SW_DEV_BUILD   /* T-879 G: P046 is a DEV probe - the line's text and its building are the test build's only; the worked-example count stays in both; failures still print in both */
-        ErrorLog("[P046] setTarget uid=" + N3(uid) + " target=" + N3(targetUid)
+        ErrorLog("[SETTARGET] setTarget uid=" + N3(uid) + " target=" + N3(targetUid)
                  + " outcome=0:OK - currentTarget (+0x290) is the character we asked for"
                    " immediately after the call. curTarget=" + Ptr(got)
                  + " handleChanged=" + N3(handleChanged ? 1 : 0)
@@ -9713,10 +9727,10 @@ bool TrySwing(unsigned int uid, ::Character* c, CombatClass* cc, unsigned int ta
                    " that the setter works.)");
 #endif   /* SW_DEV_BUILD - T-879 G */
     }
-    else if (outcome != 0 && QuietLogPass(&s_rlSwSetReported, "[P046] setTarget uid", 0, 0))
+    else if (outcome != 0 && QuietLogPass(&s_rlSwSetReported, "[SETTARGET] setTarget uid", 0, 0))
     {
         ++g_swSetReported;
-        ErrorLog("[P046] setTarget uid=" + N3(uid) + " target=" + N3(targetUid)
+        ErrorLog("[SETTARGET] setTarget uid=" + N3(uid) + " target=" + N3(targetUid)
                  + " outcome=" + N3(outcome)
                  + (outcome == 4 ? ":OK_BY_ALIAS(currentTarget names the uid we asked for through a"
                                    " DIFFERENT pointer. The setter worked - but every pointer"
@@ -9871,15 +9885,15 @@ void P323Blow(unsigned int victimUid, unsigned int attackerUid, int result)
         g_p323BvUid[slot] = victimUid; g_p323BvN[slot] = 0;
     }
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if (g_p323BvN[slot] >= kP323BlowPerVictim || (sw_qd = QuietLogDecide(&s_rlP323BlowLines, "[PROBE] P323 blow attacker", 0, 0)) == kLogGateDrop) { ++g_p323BlowSkipped; return; }
+    if (g_p323BvN[slot] >= kP323BlowPerVictim || (sw_qd = QuietLogDecide(&s_rlP323BlowLines, "[PROBE] BLOW blow attacker", 0, 0)) == kLogGateDrop) { ++g_p323BlowSkipped; return; }
     ++g_p323BvN[slot];
     ++g_p323BlowLines;
     std::ostringstream ls;
-    ls << "[PROBE] P323 blow attacker=" << attackerUid << " victim=" << victimUid << " result=" << result << " " << P323BlowWord(result)
+    ls << "[PROBE] BLOW blow attacker=" << attackerUid << " victim=" << victimUid << " result=" << result << " " << P323BlowWord(result)
        << " victimSide=" << (net::IsUidMine(victimUid) ? "own" : "copy") << " k=" << g_p323BvN[slot] << " n=" << g_p323BlowLines
        << P323BlowState(victimUid, attackerUid) << P323HitText(result, hb, ha) << " skipped=" << g_p323BlowSkipped
-       << (g_p323BvN[slot] == kP323BlowPerVictim ? " (P323 blow cap for this victim reached)" : "")
-       << (g_p323BlowLines == kP323BlowCap ? " (P323 blow line cap reached)" : "");
+       << (g_p323BvN[slot] == kP323BlowPerVictim ? " (blow cap for this victim reached)" : "")
+       << (g_p323BlowLines == kP323BlowCap ? " (blow line cap reached)" : "");
     RateLogOut(sw_qd, ls.str());
     for (int w = 0; w < 2 && g_p323FollowCount < kP323FollowSlots; ++w)   /* T2669: +0.5 s and +2 s */
     {
@@ -9903,9 +9917,9 @@ void P323BlowTick()
         P323HitSnap now;   /* T2669: the same fields as the blow's hitBefore / hitAfter, read now (main thread) */
         ::Character* fv = FindSpawned(f.victim);
         P323HitRead((fv != 0 && PlausibleObject(fv)) ? (const void*)fv : 0, 0, &now, 0);
-        ls << "[PROBE] P323 blow" << (f.ms == 500 ? "+0.5s" : "+2s") << " attacker=" << f.attacker << " victim=" << f.victim << " of blow n=" << f.n
+        ls << "[PROBE] BLOW blow" << (f.ms == 500 ? "+0.5s" : "+2s") << " attacker=" << f.attacker << " victim=" << f.victim << " of blow n=" << f.n
            << " (" << P323BlowWord(f.result) << ") n=" << g_p323BlowLines << P323BlowState(f.victim, f.attacker) << " now=" << P323SnapText(now)
-           << (g_p323BlowLines == kP323BlowCap ? " (P323 blow line cap reached)" : "");
+           << (g_p323BlowLines == kP323BlowCap ? " (blow line cap reached)" : "");
         DebugLog(ls.str());
     }
 }
@@ -9928,17 +9942,17 @@ bool CombatModeResendOwned(unsigned int uid) { return CombatModeResendRow(uid); 
 // one-line check in the log instead of a wasted session.
 void InstallCombatUpdateProbe()
 {
-    SW_DEVLOG("[P045] resolving CombatClassAI::update ...");
+    SW_DEVLOG("[COMBATAI] resolving CombatClassAI::update ...");
     intptr_t up = (intptr_t)coop::AddrAbs(kMig3CombatClassAiUpdate);
     const uintptr_t imgBase = (uintptr_t)::GetModuleHandleA(0);
     g_imageBase = imgBase;   // P050 - cached for the per-frame task-vtable compare
-    SW_DEVLOG("[P045] CombatClassAI::update target = " + Ptr((void*)up)
+    SW_DEVLOG("[COMBATAI] CombatClassAI::update target = " + Ptr((void*)up)
              + " rva=" + Ptr((void*)(up ? (uintptr_t)up - imgBase : 0))
              + " = the loaded table's CombatClassAI_update row (table '" + coop::AddrTableName() + "'). Whether the"
                " table describes this executable is AddrInit's gate, which checked the row's bytes before any hook.");
     if (up == 0)
     {
-        ErrorLog("[P045] resolved to 0 - THE TICK COUNTER IS NOT INSTALLED. Every uid will report"
+        ErrorLog("[COMBATAI] resolved to 0 - THE TICK COUNTER IS NOT INSTALLED. Every uid will report"
                  " updCalls=0, and that is THE PROBE FAILING, not the engine failing to tick."
                  " Do not read this run as an answer.");
         return;
@@ -9972,7 +9986,7 @@ void InstallCombatUpdateProbe()
     const bool patched = (::memcmp(before, after, sizeof(before)) != 0);
     g_updPatched = patched ? 1 : 0;
 
-    SW_DEVLOG("[P048] 0x60cc10 prologue before=" + HexBytes(before, 8)
+    SW_DEVLOG("[PROLOGUE] 0x60cc10 prologue before=" + HexBytes(before, 8)
              + " after=" + HexBytes(after, 8)
              + " patched=" + N3(patched ? 1 : 0)
              + "  - unhooked this function begins 40 57 48 83 ec 50; a landed patch begins e9 or"
@@ -9981,14 +9995,14 @@ void InstallCombatUpdateProbe()
                " returned, and every updCalls=0 below is the probe rather than the engine.");
 
     if (us == coop::SUCCESS && patched)
-        SW_DEVLOG("[P045] CombatClassAI::update AddHook SUCCESS (and the prologue is patched)");
+        SW_DEVLOG("[COMBATAI] CombatClassAI::update AddHook SUCCESS (and the prologue is patched)");
     else if (us == coop::SUCCESS && !patched)
-        ErrorLog("[P048] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED.** The hook is"
+        ErrorLog("[PROLOGUE] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED.** The hook is"
                  " NOT armed. Every updCalls figure in this run is 0 by construction and says"
                  " NOTHING about whether the engine ticks this function. This is the exact"
-                 " ambiguity T095 could not resolve, and it is resolved here at startup.");
+                 " ambiguity an earlier test could not resolve, and it is resolved here at startup.");
     else
-        ErrorLog("[P045] AddHook FAILED (status not SUCCESS) - prologue read-back says patched="
+        ErrorLog("[COMBATAI] AddHook FAILED (status not SUCCESS) - prologue read-back says patched="
                  + N3((long long)g_updPatched) + ". **If that reads 1 the two signals disagree:"
                  " trust the prologue, because it is the byte in memory rather than a return"
                  " value.** Otherwise every uid will report updCalls=0 and that is THE PROBE"
@@ -10015,17 +10029,17 @@ void InstallEndActionProbe()
     const uintptr_t imgBase = (uintptr_t)::GetModuleHandleA(0);
     if (g_imageBase == 0) g_imageBase = imgBase;
 
-    SW_DEVLOG("[P058] resolving CharBody::finishAction ...");
+    SW_DEVLOG("[AITICK] resolving CharBody::finishAction ...");
     intptr_t ea = (intptr_t)coop::AddrAbs(kMig3CharBodyEndAction);
-    SW_DEVLOG("[P058] CharBody::finishAction target = " + Ptr((void*)ea)
+    SW_DEVLOG("[AITICK] CharBody::finishAction target = " + Ptr((void*)ea)
              + " rva=" + Ptr((void*)(ea ? (uintptr_t)ea - imgBase : 0))
              + " = the loaded table's CharBody_finishAction row (table '" + coop::AddrTableName() + "'; resolve_stub slot"
                " 1958).");
     if (ea == 0)
     {
-        ErrorLog("[P058] resolved to 0 - THE RETURN-ADDRESS RECORDER IS NOT INSTALLED. endCalls will"
+        ErrorLog("[AITICK] resolved to 0 - THE RETURN-ADDRESS RECORDER IS NOT INSTALLED. endCalls will"
                  " read 0 and that is THE PROBE FAILING, not the engine declining to end tasks."
-                 " P058 is void for this run; the [P055]/[P057] arms are unaffected.");
+                 " The probe is void for this run; the [TASKINSTALL]/[WEAPONTASK] arms are unaffected.");
         return;
     }
 
@@ -10039,19 +10053,19 @@ void InstallEndActionProbe()
     ::memcpy(after, (const void*)ea, sizeof(after));
     const bool patched = (::memcmp(before, after, sizeof(before)) != 0);
 
-    SW_DEVLOG("[P058] 0x5c5ce0 prologue before=" + HexBytes(before, 8)
+    SW_DEVLOG("[AITICK] 0x5c5ce0 prologue before=" + HexBytes(before, 8)
              + " after=" + HexBytes(after, 8)
              + " patched=" + N3(patched ? 1 : 0)
              + "  - **before == after means the trampoline did NOT arm**, whatever AddHook returned,"
-               " and every P058 return-address line below is 0 by construction.");
+               " and every return-address line below is 0 by construction.");
 
     if (st == coop::SUCCESS && patched)
-        SW_DEVLOG("[P058] CharBody::finishAction AddHook SUCCESS (and the prologue is patched)");
+        SW_DEVLOG("[AITICK] CharBody::finishAction AddHook SUCCESS (and the prologue is patched)");
     else if (st == coop::SUCCESS && !patched)
-        ErrorLog("[P058] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED.** The recorder is"
+        ErrorLog("[AITICK] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED.** The recorder is"
                  " NOT armed. Read no conclusion from the site table this run.");
     else
-        ErrorLog("[P058] AddHook FAILED (status not SUCCESS) - prologue read-back says patched="
+        ErrorLog("[AITICK] AddHook FAILED (status not SUCCESS) - prologue read-back says patched="
                  + N3(patched ? 1 : 0) + ". **If that reads 1 the two signals disagree: trust the"
                  " prologue, it is the byte in memory rather than a return value.**");
 }
@@ -10155,7 +10169,7 @@ static void ReloadOwnSample(int i, unsigned int uid, const void* c)
 /* LOG ONLY, MAIN THREAD. This half reads the ranged combat object (its mode +0x36, its stored gun +0x28) and the engine's
    weaponInHands (WeaponInHandsOf); items.cpp's P190Gear reads the back and hip sections, decides when a line is due and caps them. */
 void P190Gear(unsigned int uid, ::Character* c, int copy, int combatOn, int rangedMode, int gun, const void* hand, int handRead);   /* items.cpp */
-std::string P190ReportToken();   /* items.cpp - the [M6] REPORT swing line's token */
+std::string P190ReportToken();   /* items.cpp - the [COMBAT] REPORT swing line's token */
 /* the ranged combat object's stored gun: 1 set, 0 empty, -1 no ranged combat object / faulted. No C++ objects (SEH). */
 static int P190GunPod(const void* c)
 {
@@ -10600,7 +10614,7 @@ bool HandResendOwned(unsigned int uid)
 
 /* T-1488 (log only): the nearest copy of another player's character to c (a mirror row not this game's, a player character by
    IsUidPlayerCharAnyThread) as " nearPlayerCopy=<uid> dist=<m>" - 0 and -1 when none, or c's position unread. Position reads only;
-   built only for a [M6] target pick line that is written. MAIN THREAD (CombatModeTick). */
+   built only for a [COMBAT] target pick line that is written. MAIN THREAD (CombatModeTick). */
 static std::string M6NearPlayerCopyText(::Character* c)
 {
     Ogre::Vector3 p;
@@ -10634,10 +10648,10 @@ void CombatModeTick()
         {
             s_checked = true;
             if (MirrorCapacity() > kMaxCombatWatch)
-                ErrorLog("[M6] **COMBAT WATCH IS SMALLER THAN THE MIRROR** - mirror capacity "
+                ErrorLog("[COMBAT] **COMBAT WATCH IS SMALLER THAN THE MIRROR** - mirror capacity "
                          + N3((long long)MirrorCapacity()) + " vs watch " + N3((long long)kMaxCombatWatch)
                          + ". Every mirror slot at or above " + N3((long long)kMaxCombatWatch)
-                         + " will get NO combat-mode edges and no P045/P056 row. Raise"
+                         + " will get NO combat-mode edges and no row. Raise"
                          " kMaxCombatWatch to match kMaxMirror.");
         }
     }
@@ -10744,7 +10758,7 @@ void CombatModeTick()
         {
             if (w->lastState != st)
             {
-                SW_QUIETLOG(g_qM6State, "[M6] state", 0, 0, "[M6] state uid=" + N3(uid)
+                SW_QUIETLOG(g_qM6State, "[COMBAT] state", 0, 0, "[COMBAT] state uid=" + N3(uid)
                          + " " + N3(w->lastState) + ":" + SwordState(w->lastState)
                          + " -> " + N3(st) + ":" + SwordState(st)
                          + " mode=" + N3(on)
@@ -11012,7 +11026,7 @@ void CombatModeTick()
                             gap = ::sqrtf(dx * dx + dz * dz);
                         }
 
-                        ErrorLog("[M6] SWING DECLINED (by the engine, or - for a copy of another player's character - by"
+                        ErrorLog("[COMBAT] SWING DECLINED (by the engine, or - for a copy of another player's character - by"
                                  " the swing gate for want of a matching credit: see swingGate[declined,engineNo]) uid=" + N3(uid)
                                  + " target=" + N3(w->swingTarget)
                                  + " - we wrote nextMove=0/STARTUP and the state did not reach"
@@ -11184,7 +11198,7 @@ void CombatModeTick()
                                       ? "  <== IT BECAME A WALK, NOT A REFUSAL: startupState"
                                         " converted the injection into SWORD_APPROACH."
                                       : "")
-                                 + "  (P041/F348 - the likeliest cause is that initialiseAttack"
+                                 + " (the likeliest cause is that initialiseAttack"
                                    " found no technique for this gap; compare gapXZ against the"
                                    " MEI band. Reported once per uid.)");
                     }
@@ -11214,19 +11228,19 @@ void CombatModeTick()
                 // see looks like absence.
                 if (w->lastPeerMode == 1 && on == 0 && w->weWantOn == 1)
                 {
-                    ErrorLog("[M6] peer combat ENDED BY ITS OWN ENGINE uid=" + N3(uid)
+                    ErrorLog("[COMBAT] peer combat ENDED BY ITS OWN ENGINE uid=" + N3(uid)
                              + " - the authority last told us ON and we never applied OFF."
                                " prone=" + N3(*(const int*)((const char*)c + 0xE0))
                              + (g_ncDriftClosedAt.find(uid) != g_ncDriftClosedAt.end()
-                                    ? " - its window was closed by drift (we kept combat mode; T-986 fold 1)" : "")
-                             + " (P030/F246)");
+                                    ? " - its window was closed by drift (we kept combat mode)" : "")
+);
                 }
                 else if (w->lastPeerMode == 0 && on == 1 && w->weWantOn == 0)
                 {
-                    ErrorLog("[M6] peer combat STARTED BY ITS OWN ENGINE uid=" + N3(uid)
+                    ErrorLog("[COMBAT] peer combat STARTED BY ITS OWN ENGINE uid=" + N3(uid)
                              + " - the authority last told us OFF and we never applied ON."
                                " prone=" + N3(*(const int*)((const char*)c + 0xE0))
-                             + " (P030/F248)");
+);
                 }
                 w->lastPeerMode = on;
             }
@@ -11263,8 +11277,8 @@ void CombatModeTick()
         {   /* T-1488 (log only): this game's own NPC picked a new target - which, and the nearest copy of another player's character; the
                engine's own enemy test is a DEV probe's (P323TreatsAsEnemy, a PROBE block), so enemyOfIt is -1 (not asked). Keyed per NPC,
                the first lines of each in full, then a count a minute (coop_log.h SW_QUIETLOG); the scan runs only for a line written. */
-            SW_QUIETLOG(g_qM6TargetPick, "[M6] target pick", (unsigned long long)uid, SW_UIDKEY,
-                        "[M6] target pick uid=" + N3((long long)uid) + " target=" + N3((long long)targetUid) + M6NearPlayerCopyText(c) + " enemyOfIt=-1");
+            SW_QUIETLOG(g_qM6TargetPick, "[COMBAT] target pick", (unsigned long long)uid, SW_UIDKEY,
+                        "[COMBAT] target pick uid=" + N3((long long)uid) + " target=" + N3((long long)targetUid) + M6NearPlayerCopyText(c) + " enemyOfIt=-1");
         }
 
         if (on == 0 && w->lastOn == 1)
@@ -11296,17 +11310,17 @@ void CombatModeTick()
         {
             ++g_cmNoTarget;
             /* T-879: the release build writes the first few in full, then one count line a minute (SW_QUIETLOG); DEV every line */
-            SW_QUIETLOG(g_qM6NoTarget, "[M6] combat mode NOT replicated", 0, 0, "[M6] combat mode NOT replicated for uid=" + N3(uid)
+            SW_QUIETLOG(g_qM6NoTarget, "[COMBAT] combat mode NOT replicated", 0, 0, "[COMBAT] combat mode NOT replicated for uid=" + N3(uid)
                      + " - its target is not a character we replicate. Sending it would let the"
                        " peer swing at a world NPC and apply damage on one machine only"
-                       " (P-16). Refused deliberately.");
+                       ". Refused deliberately.");
             continue;
         }
 
         if (net::SendCombatMode(uid, on != 0, targetUid))
         {
             ++g_cmSent;
-            SW_QUIETLOG(g_qM6Sent, "[M6] combat mode sent", on ? 1 : 0, on ? "ON" : "OFF", "[M6] combat mode " + std::string(on ? "ON" : "OFF") + " uid=" + N3(uid)
+            SW_QUIETLOG(g_qM6Sent, "[COMBAT] combat mode sent", on ? 1 : 0, on ? "ON" : "OFF", "[COMBAT] combat mode " + std::string(on ? "ON" : "OFF") + " uid=" + N3(uid)
                      + " target=" + N3(targetUid) + " -> peer");
         }
     }
@@ -11533,7 +11547,7 @@ void CloseNativeWindowForDrift(unsigned int uid, float drift, float bound)
     static swlogbudget::Gate s_qNcDrift;
     SW_QUIETLOG(s_qNcDrift, "[NC] window drift close", 0, 0, "[NC] window drift close uid=" + N3(uid) + " drift=" + F1(drift)
              + " bound=" + F1(bound) + " - the copy is farther from its owner than the far snap's distance; window closed,"
-             + " combat mode kept (the owner's OFF ends it), the drive takes it back (T-986)");
+             + " combat mode kept (the owner's OFF ends it), the drive takes it back");
     g_ncDriftClosedAt[uid] = CmNowSeconds();
     ::Character* c = FindSpawned(uid);
     if (c == 0)
@@ -11574,7 +11588,7 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
     if (c == 0)
     {
         ++g_cmRefused;
-        SW_QUIETLOG(g_qM6Unknown, "[M6] COMBATMODE for unknown uid", 0, 0, "[M6] COMBATMODE for unknown uid=" + N3(uid) + " - no local copy (F079)");   /* T-910 */
+        SW_QUIETLOG(g_qM6Unknown, "[COMBAT] COMBATMODE for unknown uid", 0, 0, "[COMBAT] COMBATMODE for unknown uid=" + N3(uid) + " - no local copy");   /* T-910 */
         // P059 - a window cannot be closed properly without the character; do not leave the row open.
         CombatWatch* zw = CombatWatchFor(uid);
         if (zw != 0 && zw->nativeOn) { ++g_ncCloseNoChar; FinishNativeClose(uid, zw, "no_character", false); }
@@ -11585,7 +11599,7 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
     if (cc == 0)
     {
         ++g_cmRefused;
-        ErrorLog("[M6] COMBATMODE uid=" + N3(uid) + " - no readable CombatClass, refused");
+        ErrorLog("[COMBAT] COMBATMODE uid=" + N3(uid) + " - no readable CombatClass, refused");
         return;
     }
 #ifdef SW_DEV_BUILD
@@ -11612,7 +11626,7 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
             // it cannot resolve is a worse state than one standing still, and it is the kind of
             // thing that ends in a crash rather than in a wrong picture.
             ++g_cmRefused;
-            ErrorLog("[M6] COMBATMODE uid=" + N3(uid) + " target uid=" + N3(targetUid)
+            ErrorLog("[COMBAT] COMBATMODE uid=" + N3(uid) + " target uid=" + N3(targetUid)
                      + " does not resolve here - refused");
             return;
         }
@@ -11773,7 +11787,7 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
                 //
                 // `ClearMemoOf`, `kMapClearRva` and the eight `g_wpMemo*` counters go with it.
                 // `MemoSizeOf` STAYS: it is a pure read, it is what measured U-13, and the
-                // `[P057] MEMO across the melee install` line below still needs it.
+                // `[WEAPONTASK] MEMO across the melee install` line below still needs it.
                 // ---------------------------------------------------------------------------
             }
         }
@@ -12010,9 +12024,9 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
 #ifndef SW_DEV_BUILD
     /* the release build: a mode the byte did not take in full always, the rest the first few in full then a count a minute */
     static swlogbudget::Gate s_qApplied;
-    if (!(on && after == 0) && !QuietLogPass(&s_qApplied, "[M6] COMBATMODE applied", 0, 0)) return;
+    if (!(on && after == 0) && !QuietLogPass(&s_qApplied, "[COMBAT] COMBATMODE applied", 0, 0)) return;
 #endif
-    DebugLog("[M6] COMBATMODE applied uid=" + N3(uid) + " on=" + N3(on ? 1 : 0)
+    DebugLog("[COMBAT] COMBATMODE applied uid=" + N3(uid) + " on=" + N3(on ? 1 : 0)
              + " target=" + N3(targetUid)
              + " combatModeActive " + N3(before) + " -> " + N3(after)
              + (on && after == 0 ? "  <== ASKED FOR COMBAT AND THE BYTE DID NOT CHANGE" : ""));
@@ -12120,12 +12134,12 @@ bool RefuseIfBothTaskSwitches(const char* asking)
 {
     if (!g_taskInstall || !g_weaponTask) return false;
     ++g_switchInterlockRefused;
-    ErrorLog(std::string("[P055/P057] **REFUSED: `") + asking + "` would leave BOTH taskinstall AND"
+    ErrorLog(std::string("[TASKINSTALL/WEAPONTASK] **REFUSED: `") + asking + "` would leave BOTH taskinstall AND"
              " taskweapon ON, which is FORBIDDEN.** One apply would install the equip task and then,"
              " microseconds later, end and DELETE it to install the melee task - in `CharBody+0x68`,"
              " which the AI worker thread latches into a register and holds across four nested calls"
              " every frame. That is a use-after-free, not a bad measurement."
-             "  |  **A six-tick deferral was built to fix this and was reverted (F408)** - a delay"
+             "  |  **A six-tick deferral was built to fix this and was reverted** - a delay"
              " cannot close a race it does not synchronise, and it made the SAFER of the two frees"
              " more dangerous by giving the worker six frames to latch the object first."
              "  |  **The switch you just sent is NOT in effect.** Turn the other one off first."
@@ -12146,10 +12160,10 @@ void SetNativeCombat(bool on)
     g_nativeCombat = on;
     if (!on) CloseAllNativeWindows("switch_off");
     if (on)
-        ErrorLog("[NC] NATIVE COMBAT ON (H015/P059) - on the authority's combat-ON edge a puppet's"
+        ErrorLog("[NC] NATIVE COMBAT ON - on the authority's combat-ON edge a puppet's"
                  " AI is RELEASED with the authority's attack order queued and the position drive"
                  " suspended; on the OFF edge it is re-gated, orders+goals cleared, and placed at"
-                 " the authority's position. Its own blows stay refused by M3. Windows currently"
+                 " the authority's position. Its own blows stay refused. Windows currently"
                  " open keep running until their OFF edge.");
     else
         DebugLog("[NC] native combat OFF - every open window was closed by the switch (see CLOSE lines with reason=switch_off).");
@@ -12164,13 +12178,13 @@ void SetTaskInstall(bool on)
     g_taskInstall = on;
 #ifdef SW_DEV_BUILD   /* T-879 G: P055 is a DEV probe - the line's text and its building are the test build's only; the switch is set above in both */
     if (on)
-        ErrorLog("[P055] TASK INSTALL ON - puppets entering combat mode will be handed a"
+        ErrorLog("[TASKINSTALL] TASK INSTALL ON - puppets entering combat mode will be handed a"
                  " TASK_MELEE_FOCUSED Task directly as their current action, with NO AI decision"
-                 " pass (F384). This is the FIFTH attempt at P-15 and the first that does not route"
+                 " pass. This is the fifth attempt at this fix and the first that does not route"
                  " through the decision pass that broke the other four. Retraction on combat-mode"
                  " OFF is unconditional.");
     else
-        SW_DEVLOG("[P055] task install OFF - the pre-F384 behaviour. Retraction still runs, because"
+        SW_DEVLOG("[TASKINSTALL] task install OFF - the pre-F384 behaviour. Retraction still runs, because"
                  " a build that stops installing must clean up after one that did.");
 #endif   /* SW_DEV_BUILD - T-879 G */
 }
@@ -12182,7 +12196,7 @@ void SetWeaponTask(bool on)
     g_weaponTask = on;
 #ifdef SW_DEV_BUILD   /* T-879 G: P057 is a DEV probe - the line's text and its building are the test build's only; the switch is set above in both */
     if (on)
-        ErrorLog("[P057] WEAPON TASK ON - a puppet entering combat mode with EMPTY HANDS will be"
+        ErrorLog("[WEAPONTASK] WEAPON TASK ON - a puppet entering combat mode with EMPTY HANDS will be"
                  " handed the engine's own TASK_DRAW_WEAPON task. **AND THAT IS NOW THE ONLY THING THIS"
                  " SWITCH DOES: the memo eviction it used to carry is DELETED (F407), not disabled.**"
                  " It evicted a cache that 78% of install attempts never consulted (T101:"
@@ -12194,7 +12208,7 @@ void SetWeaponTask(bool on)
                  " T099 measured why it is needed at all: 0 of 118,171 client samples had a weapon"
                  " in hand against 129,631 of 129,631 on the host.");
     else
-        SW_DEVLOG("[P057] weapon task OFF - no TASK_DRAW_WEAPON install. (There is no longer a memo"
+        SW_DEVLOG("[WEAPONTASK] weapon task OFF - no TASK_DRAW_WEAPON install. (There is no longer a memo"
                  " eviction to switch off; it was deleted in the F407 build.) This is the control"
                  " arm, and unlike a switch that only gates a counter it genuinely changes what the"
                  " engine is asked to do.");
@@ -12204,25 +12218,25 @@ void SetWeaponTask(bool on)
 void SetSwingReplication(bool on)
 {
     g_swingRepl = on;
-    DebugLog(std::string("[M6] swing replication ") + (on ? "ON" : "OFF")
-             + " - F348: the peer is told WHEN a blow starts and its own engine picks the"
+    DebugLog(std::string("[COMBAT] swing replication ") + (on ? "ON" : "OFF")
+             + " - the peer is told WHEN a blow starts and its own engine picks the"
                " technique. The AI decision gate is not touched either way.");
 }
 
 void SetCombatOrders(bool on)
 {
     g_combatOrders = on;
-    DebugLog(std::string("[M6] combat ORDER injection ") + (on ? "ON" : "OFF")
-             + " - F251: three variants were measured and all three made the peer autonomous."
+    DebugLog(std::string("[COMBAT] combat ORDER injection ") + (on ? "ON" : "OFF")
+             + " - three variants were measured and all three made the peer autonomous."
                " ON is for testing a different approach, not for shipping.");
 }
 
 void SetCombatPulse(bool on)
 {
     g_combatPulse = on;
-    DebugLog(std::string("[M6] combat decision pulse ") + (on ? "ON" : "OFF")
+    DebugLog(std::string("[COMBAT] combat decision pulse ") + (on ? "ON" : "OFF")
              + " - a puppet in combat mode gets one decision pass every "
-             + N3(kPulseEveryTicks) + " frames (F233)");
+             + N3(kPulseEveryTicks) + " frames");
 }
 
 void ReportCombatMode()
@@ -12232,6 +12246,8 @@ void ReportCombatMode()
         for (int i = 0; i < kMaxCombatWatch; ++i)
             if (g_cmWatch[i].uid != 0 && g_cmWatch[i].nativeOn) ++openNow;
         const std::string q(1, (char)34);
+        long long fightFarStale = 0, fightSnapFar = 0, fightSnapStale = 0;
+        PuppetFightFarCounts(&fightFarStale, &fightSnapFar, &fightSnapStale);
         DebugLog("[NC] REPORT nativeCombat=" + N3(g_nativeCombat ? 1 : 0) + " visPeakLinesLocal=" + N3(g_visPeakLinesLocal)
                  + " windowsOpened=" + N3(g_ncWindowsOpened) + " windowsClosed=" + N3(g_ncWindowsClosed)
                  + " openNow=" + N3(openNow) + " retargeted=" + N3(g_ncRetargeted)
@@ -12256,6 +12272,9 @@ void ReportCombatMode()
                  + " closedBySwitch=" + N3(g_ncClosedBySwitch) + " closedByDrop=" + N3(g_ncClosedByDrop)
                  + " closedByOff=" + N3(g_ncClosedByOff) + " closedByDrift=" + N3(g_ncClosedDrift) + " driftNoRow=" + N3(g_ncDriftNoRow)
                  + " driftReopened=" + N3(g_ncDriftReopened)
+                 // the far lines' counts (replicate.cpp PuppetFightFarCounts): far-and-stale stretches begun, close placements from
+                 // past the drift bound, close placements onto an owner report that was not fresh
+                 + " farStale=" + N3(fightFarStale) + " snapFar=" + N3(fightSnapFar) + " snapStaleHost=" + N3(fightSnapStale)
                  + " closedByDropNoRegate=" + N3(g_ncClosedByDropNoRegate) + " closeNoChar=" + N3(g_ncCloseNoChar)
                  + " closeWaitedForPass=" + N3(g_ncCloseWaitedForPass) + " closeQuiesceTimedOut=" + N3(g_ncCloseQuiesceTimedOut)
                  + " retargetQuiesceTimedOut=" + N3(g_ncRetargetQuiesceTimedOut)
@@ -12266,7 +12285,7 @@ void ReportCombatMode()
                  + " openRefusedNoOrder=" + N3(g_ncOpenRefusedNoOrder) + " dropNoRow=" + N3(g_ncDropNoRow) + " closeNoCharSwitch=" + N3(g_ncCloseNoCharSwitch)
                  + " f1NonFinite=" + N3(g_f1NonFinite) + " f6NonFinite=" + N3(g_f6NonFinite)
                  + " retargetOrderFailed=" + N3(g_ncRetargetOrderFailed) + " retargetRefusedWrite=" + N3(g_ncRetargetRefusedWrite) + " aiPassOverlapSeen=" + N3((long long)AiPassOverlapSeen())
-                 + "  |  identity: opened == closed + openNow + orphanedByRebind + dropNoRow  (T-986 fold 1, one watch row per uid: closed == closedByOff + closedBySwitch + closedByDrop + closedByDropNoRegate - dropNoRow + closeNoChar + closedByDrift)");
+                 + "  |  identity: opened == closed + openNow + orphanedByRebind + dropNoRow  (one watch row per uid: closed == closedByOff + closedBySwitch + closedByDrop + closedByDropNoRegate - dropNoRow + closeNoChar + closedByDrift)");
         SW_DEVLOG("[VERDICT] {" + q + "ev" + q + ":" + q + "nc_report" + q
                  + "," + q + "nativeCombat" + q + ":" + N3(g_nativeCombat ? 1 : 0)
                  + "," + q + "opened" + q + ":" + N3(g_ncWindowsOpened)
@@ -12308,7 +12327,7 @@ void ReportCombatMode()
                  + "," + q + "hitsSuppressed" + q + ":" + N3(g_hitsSuppressed)
                  + "," + q + "tick" + q + ":" + N3(g_cmPulseTick) + "}");
     }
-    DebugLog("[M6] REPORT combatModeSent=" + N3(g_cmSent)
+    DebugLog("[COMBAT] REPORT combatModeSent=" + N3(g_cmSent)
              + " applied=" + N3(g_cmApplied)
              + " refusedNoReplicatedTarget=" + N3(g_cmNoTarget)
              + " noCombatClass=" + N3(g_cmNoCombat)
@@ -12338,7 +12357,7 @@ void ReportCombatMode()
         if (g_cmWatch[i].swingPending) ++writesPending;
     }
 
-    DebugLog("[M6] REPORT swingEnabled=" + N3(g_swingRepl ? 1 : 0)
+    DebugLog("[COMBAT] REPORT swingEnabled=" + N3(g_swingRepl ? 1 : 0)
              + " swingSent=" + N3(g_swSent)
              + " sendNoTargetObj=" + N3(g_swSendNoTargetObj)
              + " sendTargetNotReplicated=" + N3(g_swSendNotReplicated)
@@ -12402,7 +12421,7 @@ void ReportCombatMode()
     // The first repair asserted an identity its code did not maintain (the F343 class), because a
     // write on a puppet that streamed out and never returned was scored by nothing. Both leaks are
     // now closed by the two `…PendingNow` terms above.
-    DebugLog("[M6] NOTE swing identities to check:"
+    DebugLog("[COMBAT] NOTE swing identities to check:"
              "  recv = disabled + notOurs + noChar + noCombatClass + noWatchSlot + intents"
              "  |  intents = wrote + intentExpired + intentSuperseded + intentAbsorbed + intentsPendingNow + intentDroppedByRebind + intentDroppedByTeardown"
              "  |  intentExpired = sum(gate*) + intentNotServiced  (intentStale is a SUBSET of intentExpired, not a term)  |  wrote = wroteFirstTry + wroteAfterWait"
@@ -12536,12 +12555,12 @@ void ReportCombatMode()
     // were updated and this fifth, prose one was missed - the "fixed three of four sites" shape,
     // one site wider than the search that was used to look for it. **When a signal is retired,
     // search the STRINGS as well as the branches.**
-    SW_DEVLOG("[P045] world totals: updCallsAll=" + N3((long long)g_updTotal)
+    SW_DEVLOG("[COMBATAI] world totals: updCallsAll=" + N3((long long)g_updTotal)
              + " hookPatched=" + N3((long long)g_updPatched)
              + " unregistered=" + N3((long long)g_updUnknown)
              + " noSlot=" + N3((long long)g_updNoSlot)
              + " tickThread=" + N3((long long)g_updThreadId)
-             + "  - READ THIS LINE BEFORE THE ROWS BELOW IT. **hookPatched (from [P048]) is what"
+             + "  - READ THIS LINE BEFORE THE ROWS BELOW IT. **hookPatched (from [PROLOGUE]) is what"
                " says THE HOOK IS LIVE. updCallsAll says whether it FIRED, which is a different"
                " question.** So: hookPatched=1 with updCallsAll=0 after a fight means the engine"
                " genuinely never called the function, and the per-uid rows below ARE the result -"
@@ -12565,15 +12584,15 @@ void ReportCombatMode()
     // retired between a message arriving and the walk, and worth watching if it is large.
     // **`watchBadSlot` MUST be 0**: non-zero means the mirror is larger than the watch table and
     // characters are being dropped silently at the top end.
-    SW_DEVLOG("[P045] watch index: watchRebound=" + N3(g_cmWatchRebound)
+    SW_DEVLOG("[COMBATAI] watch index: watchRebound=" + N3(g_cmWatchRebound)
              + " watchNoMirror=" + N3(g_cmWatchNoMirror)
              + " watchBadSlot=" + N3(g_cmWatchBadSlot)
              + " watchZeroUid=" + N3(g_cmWatchZeroUid)
              + " watchDupUid=" + N3(dupUidRows)
-             + " reboundBlindedP030=" + N3(g_cmWatchReboundBlindedP030)
+             + " reboundBlindedWatch=" + N3(g_cmWatchReboundBlindedP030)
              // **THE TWO REBIND TERMS ARE NOT RESTATED HERE, AND THAT IS THE POINT.** They were,
              // under `intentsDroppedByRebind` / `writesDroppedByRebind` - one letter different from
-             // the `intentDroppedByRebind` / `writeDroppedByRebind` the `[M6] REPORT` line and the
+             // the `intentDroppedByRebind` / `writeDroppedByRebind` the `[COMBAT] REPORT` line and the
              // identity string use. **Two counters, four spellings, two log blocks** - inside the
              // very change whose purpose was to make those two numbers legible AS IDENTITY TERMS.
              // An identity written in a string only helps if every term in it appears verbatim
@@ -12586,7 +12605,7 @@ void ReportCombatMode()
     // arm totals and print `updCalls=UNMEASURABLE(... uidRows=N ...)`, but nothing else on the
     // report would say the two lines are one character.
     if (dupUidRows > 0)
-        ErrorLog("[P045] " + N3(dupUidRows) + " ROW(S) share a uid with another row - two mirror"
+        ErrorLog("[COMBATAI] " + N3(dupUidRows) + " ROW(S) share a uid with another row - two mirror"
                  " slots holding one character (MirrorAdd dedups on the OBJECT, not the uid)."
                  " **Those rows are one character split in two:** each covers only part of its"
                  " frames, so each is excluded from the arm CALL totals and prints"
@@ -12601,7 +12620,7 @@ void ReportCombatMode()
                  " **That skew points at this run's own expected answer**, so treat any P056 ratio"
                  " on a run with watchDupUid>0 as suspect and read the per-uid rows directly.");
     if (g_cmWatchReboundBlindedP030 > 0)
-        ErrorLog("[P045] " + N3(g_cmWatchReboundBlindedP030) + " rebind(s) discarded a live"
+        ErrorLog("[COMBATAI] " + N3(g_cmWatchReboundBlindedP030) + " rebind(s) discarded a live"
                  " weWantOn, so the P030 probe cannot fire for those characters until the next"
                  " inbound COMBATMODE edge. **That probe reports through a log line, not a counter,"
                  " so its silence is indistinguishable from having found nothing.**");
@@ -12627,7 +12646,7 @@ void ReportCombatMode()
     // the row-loop `continue` with no ownership label, which is currently impossible.
     // **EVERY RATIO ON THIS LINE IS OVER SAMPLED ROWS.** An unsampled row is not a measurement of
     // zero; see the ownedSampledRows block above for why that distinction decides the run.
-    SW_DEVLOG("[P056] readiness: owned rows with a weapon drawn=" + N3(ownedWepRows)
+    SW_DEVLOG("[READINESS] readiness: owned rows with a weapon drawn=" + N3(ownedWepRows)
              + " of " + N3(ownedSampledRows) + " SAMPLED"
              + "  |  puppet rows with a weapon drawn=" + N3(puppetWepRows)
              + " of " + N3(puppetSampledRows) + " SAMPLED"
@@ -12641,7 +12660,7 @@ void ReportCombatMode()
     // The excluded rows are printed as their own number rather than left as a subtraction the
     // reader has to notice. **T098 had seven of them and they were the population under test.**
     if ((ownedRows - ownedSampledRows) > 0 || (puppetRows - puppetSampledRows) > 0)
-        ErrorLog("[P056] EXCLUDED FROM EVERY RATIO ABOVE: owned="
+        ErrorLog("[READINESS] EXCLUDED FROM EVERY RATIO ABOVE: owned="
                  + N3(ownedRows - ownedSampledRows) + " puppet="
                  + N3(puppetRows - puppetSampledRows) + " row(s) recorded ZERO samples"
                  " (inCombatFrames=0), so the sampler never reached the P056 block for them and"
@@ -12649,18 +12668,18 @@ void ReportCombatMode()
                  " **Do not read those rows as 'no weapon drawn'.** T098 had seven such rows and"
                  " they were the exact puppets the install was attempted on.");
     if (wepUnreadableRows > 0)
-        ErrorLog("[P056] " + N3(wepUnreadableRows) + " row(s) had at least one sample where the"
+        ErrorLog("[READINESS] " + N3(wepUnreadableRows) + " row(s) had at least one sample where the"
                  " character or the weapon getter would not read, so their wepDrawn counts are"
                  " incomplete. **Those zeros are about the PROBE, not the character.** Read"
                  " wepUnreadable on each row before drawing anything from its wepDrawn."
                  " (One bad sample in thousands fires this; it is a flag to check the rows, not a"
                  " verdict on the run.)");
     if (ownedImplausibleRows > 0 || puppetImplausibleRows > 0)
-        ErrorLog("[P056] a weapon pointer was NON-NULL but did not look like an object on some"
+        ErrorLog("[READINESS] a weapon pointer was NON-NULL but did not look like an object on some"
                  " rows. Those samples are counted in wepImplausible and NOT in wepDrawn -"
                  " deliberately, because counting them would have read as 'the weapon is not the"
                  " blocker' and that conclusion is the one nobody goes back to re-check.");
-    SW_DEVLOG("[P056] READING IT: this measures the weapon clause of the readiness requirement - the"
+    SW_DEVLOG("[READINESS] READING IT: this measures the weapon clause of the readiness requirement - the"
              " first clause that tests the ACTOR, and the one the installer's refusal is attributed"
              " to. **It is NOT the first thing the engine checks:** two requirements about the"
              " TARGET (swimming, imprisoned) are evaluated before it, and on a non-animal the"
@@ -12690,7 +12709,7 @@ void ReportCombatMode()
     // the whole rewrite existed to remove, one level up, inside the triage written after it.**
     if (ownedRows == 0 && puppetRows == 0)
     {
-        ErrorLog("[P045] NO ROWS - not one watched character was seen in combat mode on this"
+        ErrorLog("[COMBATAI] NO ROWS - not one watched character was seen in combat mode on this"
                  " instance. This run says NOTHING about whether the state machine is ticked;"
                  " it is not a negative result. Get a fight and repeat."
                  " (updCallsAll=" + N3((long long)g_updTotal) + " is NOT a probe verdict here:"
@@ -12703,7 +12722,7 @@ void ReportCombatMode()
         // **THE READING T096 PRODUCED, AND THE BUILD THAT PRODUCED IT CALLED IT A PROBE FAILURE.**
         // A zero total with the prologue verifiably patched is not the probe failing - it is the
         // engine not calling the function, which is the answer this whole workstream is after.
-        SW_DEVLOG("[P045] updCallsAll=0 AND THE PROLOGUE IS PATCHED ([P048] patched=1) - so the hook"
+        SW_DEVLOG("[COMBATAI] updCallsAll=0 AND THE PROLOGUE IS PATCHED ([PROLOGUE] patched=1) - so the hook"
                  " IS armed and CombatClassAI::update was genuinely never called for ANY object"
                  " on this instance. **THIS IS A RESULT, NOT A PROBE FAILURE.** Read the per-uid"
                  " rows below: anyTaskFrames=0 across them means no character here ever had a"
@@ -12716,11 +12735,11 @@ void ReportCombatMode()
         // `g_updTotal == 0` alone, so a checkpoint `report` typed before or between fights - which
         // the plan explicitly invites - would have declared the probe broken while the startup log
         // said AddHook SUCCESS. Two log lines in flat contradiction, and the louder one wrong.
-        ErrorLog("[P045] THE HOOK NEVER FIRED - characters WERE in combat mode on this instance,"
+        ErrorLog("[COMBATAI] THE HOOK NEVER FIRED - characters WERE in combat mode on this instance,"
                  " updCallsAll is 0, AND the prologue read-back did not confirm a patch"
                  " (g_updPatched=" + N3((long long)g_updPatched) + ", 1 would mean armed)."
-                 " Check the [P048] line: this is the PROBE failing, not the engine. Every per-uid"
-                 " zero in this report means nothing. **If [P048] says patched=1 and you are"
+                 " Check the [PROLOGUE] line: this is the PROBE failing, not the engine. Every per-uid"
+                 " zero in this report means nothing. **If [PROLOGUE] says patched=1 and you are"
                  " reading this line, the two disagree and the build has a defect - trust P048.**");
     }
     else if (ownedRows > 0 && ownedMeas == 0)
@@ -12728,7 +12747,7 @@ void ReportCombatMode()
         // Distinct from "no owned rows": the control WAS exercised and its bookkeeping declined to
         // answer. Different cause, different fix, and a shared message would have sent whoever
         // reads it looking for a fight that already happened.
-        ErrorLog("[P045] CONTROL ARM UNMEASURABLE - " + N3(ownedRows) + " owned row(s) were in"
+        ErrorLog("[COMBATAI] CONTROL ARM UNMEASURABLE - " + N3(ownedRows) + " owned row(s) were in"
                  " combat mode and EVERY ONE exceeded the bind limit, so none contributes a count."
                  " The control was exercised; the bookkeeping could not follow it. Puppet rows are"
                  " still uninterpretable. Look for two mirror rows sharing one uid.");
@@ -12741,7 +12760,7 @@ void ReportCombatMode()
     // inside the check written to prevent it.
     else if (ownedRows == 0)
     {
-        ErrorLog("[P045] CONTROL ARM NOT EXERCISED - " + N3(puppetRows) + " puppet row(s) and ZERO"
+        ErrorLog("[COMBATAI] CONTROL ARM NOT EXERCISED - " + N3(puppetRows) + " puppet row(s) and ZERO"
                  " owned characters observed in combat mode on this instance. A puppet reading of"
                  " updCalls=0 is UNINTERPRETABLE without an owned character showing what a running"
                  " combat object looks like on the same instance in the same run. Get a fight that"
@@ -12757,14 +12776,14 @@ void ReportCombatMode()
         // a real leak looks like.** It is the price of reporting the snapshot rather than the live
         // slot, which is what stops a retired uid accruing a stranger's calls through a reused
         // address - a bounded lag traded for an unbounded contamination.
-        SW_DEVLOG("[P045] snapshot lag: updCallsAll=" + N3((long long)g_updTotal)
+        SW_DEVLOG("[COMBATAI] snapshot lag: updCallsAll=" + N3((long long)g_updTotal)
                  + " minus attributed=" + N3(ownedCalls + puppetCalls)
                  + " = " + N3((long long)g_updTotal - (ownedCalls + puppetCalls))
                  + " - EXPECTED and not a leak while `unregistered` is 0: rows report their count as"
                    " of their last sample, this total is read now. It should GROW with active rows"
                    " and stay a tiny fraction. A constant gap would be a leak (F373).");
 
-        SW_DEVLOG("[P045] ARMS: owned rows=" + N3(ownedRows) + " (measurable " + N3(ownedMeas)
+        SW_DEVLOG("[COMBATAI] ARMS: owned rows=" + N3(ownedRows) + " (measurable " + N3(ownedMeas)
                  + ") updCalls=" + N3(ownedCalls)
                  + "  |  puppet rows=" + N3(puppetRows) + " (measurable " + N3(puppetMeas)
                  + ") updCalls=" + N3(puppetCalls)
@@ -12807,7 +12826,7 @@ void ReportCombatMode()
         const int  uidRows    = WatchRowsForUid(w->uid);
         const bool measurable = RowMeasurable(w, uidRows);
 
-        SW_DEVLOG("[P045] uid=" + N3(w->uid)
+        SW_DEVLOG("[COMBATAI] uid=" + N3(w->uid)
                  + " mine=" + N3(w->ccMine)
                  + " isAI=" + N3(w->ccIsAI)
                  + " inCombatFrames=" + N3(w->ccSamples)
@@ -12993,7 +13012,7 @@ void ReportCombatMode()
                       : ""));
     }
 
-    SW_DEVLOG("[P045] NOTE baseTicked counts frames where stateTimer (+0x14C) changed - that field"
+    SW_DEVLOG("[COMBATAI] NOTE baseTicked counts frames where stateTimer (+0x14C) changed - that field"
              " is decremented by CombatClass::update (0x60C3A0). aiTicked counts frames where"
              " targetLastChangedTimer (+0x2F0) changed - that field is incremented at the TOP of"
              " CombatClassAI::update (0x60CC10). 0x60CC10 calls 0x60C3A0, and the dispatch"
@@ -13004,12 +13023,12 @@ void ReportCombatMode()
              " call and before every dispatch; neither = nothing ticks this combat object."
              " Denominator is inCombatFrames - outside combat mode nothing is sampled,"
              " deliberately, and a gap in sampling re-primes rather than comparing across it.");
-    SW_DEVLOG("[P045] sampling isAI faults=" + N3(g_ccIsAIFaulted)
-             + " - kept OUT of the [M6] isAIFaulted counter deliberately. This call site runs every"
+    SW_DEVLOG("[COMBATAI] sampling isAI faults=" + N3(g_ccIsAIFaulted)
+             + " - kept OUT of the [COMBAT] isAIFaulted counter deliberately. This call site runs every"
                " frame for every character in combat mode including owned ones, so one bad object"
                " would climb a shared counter by ~60/second and make the swing report's own"
                " diagnostic unreadable for the whole run.");
-    SW_DEVLOG("[P045] NOTE the AI field SAWTOOTHS - chooseAttackTarget (0x666450) and"
+    SW_DEVLOG("[COMBATAI] NOTE the AI field SAWTOOTHS - chooseAttackTarget (0x666450) and"
              " initCombatMode (0x667750) both RESET it to 0, and update can call the former a"
              " few instructions before its own accumulate. That is why this counts CHANGED frames"
              " and not increases: a direction test would have read every reset as `did not run`."
@@ -13024,7 +13043,7 @@ void ReportCombatMode()
     // before AND after: `alreadyArmed` is counted separately precisely because on the HOST every
     // character is already armed, so a build that reported success without the before-read would
     // certify itself on the control population.
-    SW_DEVLOG("[P057] REPORT weaponTask=" + N3(g_weaponTask ? 1 : 0)
+    SW_DEVLOG("[WEAPONTASK] REPORT weaponTask=" + N3(g_weaponTask ? 1 : 0)
              + " attempts=" + N3(g_wpAttempts)
              + " nowArmed=" + N3(g_wpNowArmed)
              + " stillEmpty=" + N3(g_wpStillEmpty)
@@ -13034,12 +13053,12 @@ void ReportCombatMode()
              + " beforeReadDeclined=" + N3(g_wpUnreadable)
              + " afterReadDeclined=" + N3(g_wpAfterUnreadable)
              + " noBody=" + N3(g_wpNoBody)
-             + "  |  **THE MEMO EVICTION IS GONE FROM THIS BUILD (F407)** - seven `memo*` columns"
+             + "  |  **THE MEMO EVICTION IS GONE FROM THIS BUILD** - seven `memo*` columns"
              " used to print here and have been removed rather than left reading zero, because eight"
              " zeros read as *the eviction ran and found nothing*. `taskweapon` now does exactly one"
              " thing: install TASK_DRAW_WEAPON.");
-    SW_DEVLOG("[P057] READING IT: **nowArmed>0 means a puppet that had NOTHING in its hands now has"
-             " a weapon** - the state T099 measured as missing on 118,171 of 118,171 client"
+    SW_DEVLOG("[WEAPONTASK] READING IT: **nowArmed>0 means a puppet that had NOTHING in its hands now has"
+             " a weapon** - the state an earlier test run measured as missing on 118,171 of 118,171 client"
              " samples. **stillEmpty means the task RAN and drew nothing**; factoryDeclined and"
              " reqRefused mean it never ran at all, which is a different question with a different"
              " fix - they used to be one counter. alreadyArmed is NOT success: on the host every"
@@ -13048,26 +13067,26 @@ void ReportCombatMode()
              " and cannot report what happened."
              "  |  (This line used to explain how to read memoFreedNoInstall, memoFreedAfterInstall"
              " and memoNotQuiesced. **Those counters and the eviction they measured are DELETED**"
-             " - F407 - and the explanation went with them. The columns are gone from the line"
+             " - and the explanation went with them. The columns are gone from the line"
              " above, not printing zero.)");
     // P057 / U-13 - the stickiness verdict. Printed beside the install counters rather than with
     // the weapon ones, because it is a fact about the MELEE install, not about the weapon.
-    SW_DEVLOG("[P057] MEMO across the melee install: evaluated=" + N3(g_tiMemoGrew)
+    SW_DEVLOG("[WEAPONTASK] MEMO across the melee install: evaluated=" + N3(g_tiMemoGrew)
              + " servedFromCache=" + N3(g_tiMemoHit)
              + " neverAsked=" + N3(g_tiMemoNotAsked)
              + " unreadable=" + N3(g_tiMemoUnread)
              + " failedOnReads=" + N3(g_tiFailedOnReads)
              + " lastFailedOnUnverified=" + N3((long long)g_tiLastFailedOnUnverified));
-    SW_DEVLOG("[P057] READING IT: the requirements check inserts on BOTH exits, so the map growing"
+    SW_DEVLOG("[WEAPONTASK] READING IT: the requirements check inserts on BOTH exits, so the map growing"
              " means it EVALUATED. **A map that did NOT grow has two causes and only one of them"
-             " is U-13**: servedFromCache is a real memo hit; neverAsked is the check never being"
+             " is a cache hit**: servedFromCache is a real memo hit; neverAsked is the check never being"
              " reached (the factory declined, or the installer saw the same task already current"
              " and returned without asking). **Only servedFromCache confirms stickiness.**"
              "  |  **THE ARM RESTRICTION THAT USED TO BE HERE IS GONE, AND SO IS ITS REASON.** This"
              " line said the measurement was STRUCTURALLY ZERO with `taskweapon` on, because the"
              " eviction emptied the memo immediately before the melee install. **There is no"
-             " eviction (F407), so `servedFromCache` is now measurable in EVERY arm** - and a plan"
-             " that still restricts U-13 to one arm is constraining itself on a build that no"
+             " eviction, so `servedFromCache` is now measurable in EVERY arm** - and a plan"
+             " that still restricts the cache-hit cause to one arm is constraining itself on a build that no"
              " longer exists."
              "  |  **lastFailedOnUnverified is named that for two reasons.** It is read only on an"
              " actual refusal, because the SUCCESS exit also grows the memo and writes nothing"
@@ -13080,11 +13099,11 @@ void ReportCombatMode()
     // F408 - the interlock's own counter. **Printed even at zero**, because a run where the operator
     // never tried the forbidden combination and a run where the build silently allowed it look
     // identical without it.
-    DebugLog("[P055/P057] switch interlock: refusedBothOn=" + N3(g_switchInterlockRefused)
+    DebugLog("[TASKINSTALL/WEAPONTASK] switch interlock: refusedBothOn=" + N3(g_switchInterlockRefused)
              + "  |  `(taskweapon on, taskinstall on)` is refused IN CODE, not by convention."
              " Non-zero means an operator asked for it and the second switch did NOT take effect -"
              " the run continued in whatever single-switch arm was already set. **Check which.**");
-    SW_DEVLOG("[P055] REPORT taskInstall=" + N3(g_taskInstall ? 1 : 0)
+    SW_DEVLOG("[TASKINSTALL] REPORT taskInstall=" + N3(g_taskInstall ? 1 : 0)
              + " attempts=" + N3(g_tiAttempts)
              + " ok=" + N3(g_tiOk)
              + " okButAlreadyThere=" + N3(g_tiOkAlready)
@@ -13105,7 +13124,7 @@ void ReportCombatMode()
                "  |  **okButAlreadyThere is a SUBSET of ok**: the field held a focused-melee"
                " task BEFORE our call too, so ok is not evidence our call did anything."
                "  |  **installedPlainMelee is NOT a failure** - a task installed and it is"
-               " the variant that does not dispatch go (F368). That is the most"
+               " the variant that does not dispatch go. That is the most"
                " informative outcome this feature can produce, which is why it is not merged"
                " into installedOther."
                "  |  **There is deliberately no `noTarget` term.** An unresolvable target is"
@@ -13115,20 +13134,20 @@ void ReportCombatMode()
                " this reason.** So a `noTarget`"
                " counter here would be dead by construction, printing 0 forever and making the"
                " identity close on a term that can never move. It was written that way and removed"
-               " on inspection (F378's shape: a counter declared, printed, never incremented)."
+               " on inspection (a known shape: a counter declared, printed, never incremented)."
                "  |  **ok / refused / installedOther are decided by READING CharBody+0x68 after"
                " the call, NOT by its return value** - which is `mov al,1` unconditionally and"
-               " reports only whether the task FACTORY declined (F385). Every refusal inside the"
+               " reports only whether the task FACTORY declined. Every refusal inside the"
                " installer returns true."
                "  |  **refusedInsideInstaller is a SUBSET of refused**, not a term: the call"
                " returned true and installed nothing, which is the requirements check rejecting it"
                " on its way out. That is the likeliest way a puppet is turned down."
                "  |  **ok>0 with the per-uid focusedTaskFrames still 0 means the task WAS installed"
-               " and did not survive** - which is exactly what T100 measured (seven installs `ok`,"
+               " and did not survive** - which is exactly what an earlier test run measured (seven installs `ok`,"
                " zero melee task frames on any row). **The next line is where that goes now.**"
                "  |  **CORRECTION, KEPT WHERE THE WRONG ADVICE WAS.** This line used to send the"
-               " reader to `hasActionFunc`, quoting F375's claim that `taskData[0x134]` is runtime"
-               " data that cannot be read statically. **F399 disassembled it and F375 was wrong:**"
+               " reader to `hasActionFunc`, quoting an earlier claim that `taskData[0x134]` is runtime"
+               " data that cannot be read statically. **Disassembly showed that claim was wrong:**"
                " it is written in exactly two places, both at LOAD time, and TaskType 5's"
                " registration passes **1** (141 of 253 types do). It cannot reap a genuine melee"
                " task and it is dead as a candidate. **That wrong note survived as the leading"
@@ -13136,23 +13155,23 @@ void ReportCombatMode()
                " voice of a measurement."
                "  |  **BUT THE CORRECTION HAS A CONDITION, AND THE WORD `genuine` WAS CARRYING IT"
                " SILENTLY.** `hasAction` lives at **`TaskData+0x134`** - a field OF THE VERY RECORD"
-               " the [P058] lines below hypothesise is NULL. So *it cannot reap the task* holds for"
+               " the [AITICK] lines below hypothesise is NULL. So *it cannot reap the task* holds for"
                " a `Tasker` whose `taskData` is populated, and says nothing about a hollow one."
                " **Read the two together: `MELEE key5 > 0` is what licenses this paragraph.**"
-               "  |  (F399's *141 of 253* is a count of REGISTRATION CALLS, not of task types."
+               "  |  (*141 of 253* is a count of REGISTRATION CALLS, not of task types."
                " `enum TaskType` has 291 members. The same number was briefly used as a range bound"
-               " in [P058] and made its alarm fire on correct readings.)"
-               "  |  See the [P058] lines below for what to read instead.");
+               " in [AITICK] and made its alarm fire on correct readings.)"
+               "  |  See the [AITICK] lines below for what to read instead.");
 
     // P058 / F399 - **IS THE INSTALLED TASK HOLLOW? THE MELEE INSTALL BESIDE ITS OWN CONTROL.**
-    SW_DEVLOG(std::string("[P058] taskData at install:")
+    SW_DEVLOG(std::string("[AITICK] taskData at install:")
              + TaskDataColumn("MELEE",                    g_p58Melee,       true)
              + TaskDataColumn("EQUIP",                    g_p58Equip,       false)
              + TaskDataColumn("OTHER-NEW(ours,wrong type)", g_p58OtherNew,  false)
              + TaskDataColumn("PRE-EXISTING(not ours)",   g_p58Preexisting, false));
-    SW_DEVLOG("[P058] **DOOR 1 (F402/F404) - AND THE FIRST VERSION OF THIS LINE HAD IT BACKWARDS,"
+    SW_DEVLOG("[AITICK] **DOOR 1 - AND THE FIRST VERSION OF THIS LINE HAD IT BACKWARDS,"
              " IN BOLD, AT THE TOP.** `AITaskSytem::update4Frame` has TWO paths to"
-             " `bodyTaskComplete` and F399 only had one. The first needs no combat state, no"
+             " `bodyTaskComplete` and the earlier reading only had one. The first needs no combat state, no"
              " animation, no requirements check and no memo:"
              " `isDurationBased && timeOfDayHasPassed(AITaskSytem+0x288) && endsAfterTime`."
              "  |  **THE RETRACTED CLAIM:** this said *we never set an expiry, so a task with both"
@@ -13166,11 +13185,11 @@ void ReportCombatMode()
              " pushed INTO THE FUTURE, so **door 1 is BLOCKED for the duration window rather than"
              " open on the next frame.** The old line would have closed this investigation on a"
              " mechanism the binary says cannot fire yet."
-             "  |  **SO READ THE DURATION FLOATS - BUT THEY ARE IN IN-GAME HOURS (F405), NOT"
+             "  |  **SO READ THE DURATION FLOATS - BUT THEY ARE IN IN-GAME HOURS, NOT"
              " SECONDS AND NOT FRAMES.** `setTaskExpiryTimer` adds them straight to a value taken"
              " from `GameWorld::getTimeStamp_inGameHours`, so that is what they are by construction."
              " **The game-hours-per-real-second factor has NOT been traced**, so they CANNOT be"
-             " converted to frames here, and any sentence comparing them to T100's 1-11 frame"
+             " converted to frames here, and any sentence comparing them to the measured 1-11 frame"
              " lifetimes is unsupported - an earlier version of this line did exactly that."
              "  |  **WHAT THEY CAN SETTLE, AND IT IS THE WHOLE QUESTION: EXACT ZERO.** With"
              " `durationMinGameHours == 0` and `durationFuzzGameHours == 0` the expiry is set to"
@@ -13200,16 +13219,16 @@ void ReportCombatMode()
              " `finishAction` from the same instruction inside `bodyTaskComplete`, so both return"
              " 0x50cda3). It CAN separate the callers - see the caller table below, which was also"
              " wrong and is also corrected.");
-    SW_DEVLOG("[P058] READING IT: **`MELEE NULLTASKDATA > 0` CONFIRMS F399's CANDIDATE 2** - the task"
+    SW_DEVLOG("[AITICK] READING IT: **`MELEE NULLTASKDATA > 0` CONFIRMS CANDIDATE 2** - the task"
              " factory returned a real `Tasker` of the right type carrying a NULL `TaskData`, which"
              " `CharBody::update` reaps on its next pass. That state is invisible to a vtable"
-             " check, so every `ok=` T100 printed is compatible with it."
+             " check, so every `ok=` the earlier test run printed is compatible with it."
              "  |  **`MELEE key5 > 0` KILLS candidate 2** for those installs: the record is"
              " populated and it is TASK_MELEE_FOCUSED, so the task was whole when we left it and"
-             " something else removed it - which leaves F399's candidate 1, the ungated"
+             " something else removed it - which leaves candidate 1, the ungated"
              " `AI::frameTick4`."
              "  |  **THE EQUIP COLUMN IS THE CONTROL, AND IT IS AN ACROSS-ARM ONE - NOT A"
-             " SAME-FRAME PAIRING.** That install demonstrably works (T100: nowArmed=26) through the"
+             " SAME-FRAME PAIRING.** That install demonstrably works (nowArmed=26) through the"
              " same factory on this instance. **But `taskweapon` fills the equip column and"
              " `taskinstall` fills the melee one, and `(on,on)` is FORBIDDEN - so these two columns"
              " CANNOT both be non-zero in one arm.** Compare them across arms of the same run over"
@@ -13223,14 +13242,14 @@ void ReportCombatMode()
              " the plain-melee variant, another task entirely, or a non-null pointer that would not"
              " read. It is split out because MELEE's reading asserts *a Tasker of the RIGHT TYPE*,"
              " and identity-against-the-pre-call-read cannot see type. **The dangerous case it"
-             " catches is F399's candidate 1 wearing candidate 2's clothes:** if the ungated"
+             " catches is candidate 1 wearing candidate 2's clothes:** if the ungated"
              " `AI::frameTick4` swaps our task for the AI's own job between our call returning"
              " and our read, that job's null `taskData` would have scored as `MELEE NULLTASKDATA`"
              " and been read as the melee factory returning a hollow Tasker."
              "  |  **`wildKey` IS AN ALARM AND IT IS ONE-SIDED - READ WHAT IT DOES AND DOES NOT"
              " CLEAR.** Legal keys are **0..290** (`enum TaskType` has 291 members with no explicit"
              " assignments; `FOLLOW_URGENT_ESCAPE` is 253 and `TASK_BREAK_GATE_ORDER` is 290)."
-             " **An earlier build bounded this at 252** - F399's count of REGISTRATION CALLS used as"
+             " **An earlier build bounded this at 252** - a count of REGISTRATION CALLS used as"
              " a maximum value - so a puppet holding an ordinary high-numbered task scored as `wild`"
              " and this line told the operator to discard the whole row when the offset was right"
              " and the answer was sitting in it. **A count is not a bound.**"
@@ -13258,7 +13277,7 @@ void ReportCombatMode()
              " that as a counting bug."
              "  |  **Both columns are zero when their switch is off**, and `taskinstall` and"
              " `taskweapon` are independently SWITCHABLE but not independently USABLE - `(on,on)`"
-             " is barred, as three clauses above say. So check the [P055]/[P057] switch states"
+             " is barred, as three clauses above say. So check the [TASKINSTALL]/[WEAPONTASK] switch states"
              " before reading a zero here as evidence of anything.");
 
     // P058 / F399 - **WHO ENDED THE TASK. THE RETURN ADDRESSES, AS RECORDED.**
@@ -13276,7 +13295,7 @@ void ReportCombatMode()
         }
         if (shown == 0) sites = "  (NO SITES RECORDED)";
 
-        SW_DEVLOG(std::string("[P058] finishAction callers: endCallsAll=")
+        SW_DEVLOG(std::string("[AITICK] finishAction callers: endCallsAll=")
                  + N3((long long)g_endCallsAll)
                  + " endCallsOnWatchedBodies=" + N3((long long)g_endCallsWatched)
                  + " siteRowsUsed=" + N3((long long)shown)
@@ -13291,7 +13310,7 @@ void ReportCombatMode()
                  + " watchRingWrapped=" + N3((long long)g_endWatchWrapped)
                  + " watchRestamped=" + N3((long long)g_endWatchRestamp)
                  + "  ||" + sites);
-        SW_DEVLOG("[P058] **CHECK THE CALIBRATION FIRST, BEFORE ANY OTHER NUMBER ON THESE LINES.**"
+        SW_DEVLOG("[AITICK] **CHECK THE CALIBRATION FIRST, BEFORE ANY OTHER NUMBER ON THESE LINES.**"
                  " This whole probe assumes `_ReturnAddress()` inside a detour yields the ENGINE's"
                  " call site - true for a jump-patch hook, false for anything that adds a frame."
                  " **It does not have to be assumed.** This mod calls `finishAction` itself from"
@@ -13309,13 +13328,13 @@ void ReportCombatMode()
                  " which says nothing whatever about the intrinsic. **Do not record a run as"
                  " calibrated on that basis:** either point at an arm where a fight ended, or state"
                  " that the calibration was never exercised."
-                 "  |  (`ourOwnEndCalls` is `ended + endedEmpty` from the [P055] line, restated here"
+                 "  |  (`ourOwnEndCalls` is `ended + endedEmpty` from the [TASKINSTALL] line, restated here"
                  " so the comparison does not need two log lines side by side.)"
                  "  |  **`baseNotReady` is a SEPARATE counter and should be 0** - it counts calls"
                  " that arrived before the image base was cached, which would otherwise have been"
                  " added to the calibration count and made *the probe not being ready* look like"
                  " *our own DLL called it*. Non-zero invalidates the calibration, not the sites.");
-        SW_DEVLOG("[P058] READING IT: **`watchedHits` IS THE COLUMN THAT ANSWERS THE QUESTION.** It"
+        SW_DEVLOG("[AITICK] READING IT: **`watchedHits` IS THE COLUMN THAT ANSWERS THE QUESTION.** It"
                  " counts removals on a CharBody we had just installed a melee task into, and"
                  " `finishAction` has no direct callers - so the caller RVA beside it IS the code"
                  " path that took our task away, read rather than ranked."
@@ -13337,7 +13356,7 @@ void ReportCombatMode()
                  " (`mov byte [rcx+0x26c],1 ; ret`); `AITaskSytem::update` reads and clears that byte"
                  " and calls `bodyTaskComplete` if it was set. It is reached from"
                  " **`Character::threadedUpdate`** - the LOCOMOTION pass, vtable +0xD8, which"
-                 " F403 names as the thing a gate on the AI slot deliberately does NOT touch;"
+                 " is named as the thing a gate on the AI slot deliberately does NOT touch;"
                  "  |  0x50cf35 (a TAIL JMP, not a call) and 0x50d0ba, both in"
                  " `AITaskSytem::currentActionChecks` - reached via `periodicUpdate`, **which this"
                  " mod DOES gate**, so they should be absent for a suppressed puppet."
@@ -13346,7 +13365,7 @@ void ReportCombatMode()
                  " *candidate 1 confirmed* would put a Confirmed label on evidence that admits a"
                  " different function on a different vtable slot. **The separating probe is one"
                  " counter on `_notifyBodyTaskComplete` (0x50bca0, a two-instruction leaf) plus a"
-                 " read of `AITaskSytem+0x26c` at the install site - see F406.**"
+                 " read of `AITaskSytem+0x26c` at the install site.**"
                  "  |  **0x5c6406 = `CharBody::update` - CANDIDATE 2, AND IT WAS MISSING.** That"
                  " function reads `currentAction->taskData` and reaps the task when it is NULL (or"
                  " when `hasActionFunc` is 0), calling vtable +0x60 at 0x5c63fd. **It is neither"
@@ -13363,7 +13382,7 @@ void ReportCombatMode()
                  "  ||  **THREE CORRECTIONS, TWO OF THEM TO MY OWN PREVIOUS CORRECTIONS.**"
                  " (1) **There is no 0x5c63xx RETURN bucket** - `startAction(TaskType,"
                  " RootObject*)` contains no `call [reg+0x60]` at all and reaches `finishAction`"
-                 " only indirectly. F399's guess was right about the FUNCTION and wrong about the"
+                 " only indirectly. The earlier guess was right about the FUNCTION and wrong about the"
                  " address."
                  " (2) **`candidates 2 and 3 are NOT separable by return address` WAS FALSE.**"
                  " Candidate 2 has its own site at 0x5c6406 and IS separable - which is the single"
@@ -13377,7 +13396,7 @@ void ReportCombatMode()
                  " fires, the captured address is ITS caller's and this table mis-attributes"
                  " silently. It has zero references in the binary today, so the signature to watch"
                  " for is a captured address matching none of the eleven above."
-                 "  |  **`endCallsAll = 0` MEANS THE HOOK DID NOT ARM** - check the [P058] prologue"
+                 "  |  **`endCallsAll = 0` MEANS THE HOOK DID NOT ARM** - check the [AITICK] prologue"
                  " line at startup before reading a single number here. The engine ends tasks"
                  " constantly for every character in the world; a genuine zero is not possible in a"
                  " running game."
@@ -13417,7 +13436,7 @@ void ReportCombatMode()
     // P046 / T095 - THE SETTER'S OWN VERDICT. These four are exhaustive over every call we make to
     // `setTarget`, so `ok + earlyReturn + resolveFailed + wrongTarget` must equal
     // `wrote` - one more identity a reader can check rather than trust.
-    SW_DEVLOG("[P046] REPORT setTarget: ok=" + N3(g_swSetOk)
+    SW_DEVLOG("[SETTARGET] REPORT setTarget: ok=" + N3(g_swSetOk)
              + " okByAlias=" + N3(g_swSetOkAlias)
              + " earlyReturn=" + N3(g_swSetEarlyReturn)
              + " resolveFailed=" + N3(g_swSetResolveFail)
@@ -13431,10 +13450,10 @@ void ReportCombatMode()
                " named the target and the call did nothing. A large wroteNothing beside a large ok"
                " means the field was already right, NOT that our setter works.");
 
-    DebugLog("[M6] NOTE swing LANDED counts arrivals in the attack state within "
-             + N3(kSwingVerdictTicks) + " frames of our write - the bound is now enforced (F354),"
+    DebugLog("[COMBAT] NOTE swing LANDED counts arrivals in the attack state within "
+             + N3(kSwingVerdictTicks) + " frames of our write - the bound is now enforced,"
                " but it is still an arrival WITHIN the window, NOT one CAUSED by our write."
-               " Since T067 the peer's state machine moves on its own, so compare against a"
+               " The peer's state machine moves on its own, so compare against a"
                " `swingrepl off` arm before concluding anything from it.");
 }
 
@@ -13510,7 +13529,7 @@ void CombatWorldTeardown()
     InterlockedExchange(&g_endWatchAny, 0);
     FightChoiceForget("world teardown");   /* every fight-choice row names a copy of the world being destroyed */
 
-    DebugLog("[M6] world teardown: forgot " + N3((long long)watched) + " combat watch rows ("
+    DebugLog("[COMBAT] world teardown: forgot " + N3((long long)watched) + " combat watch rows ("
              + N3((long long)windows) + " with the AI released), " + N3((long long)slots)
              + " combat-object update slots and " + N3((long long)bodies)
              + " watched bodies (call counts kept - they are monotonic baselines, never zeroed)");
@@ -13567,7 +13586,7 @@ unsigned long long kRagdollModeRva = 0; static coop::AddrReg kRagdollModeRva_reg
    frames - the heap can also hand the address to a new object, so the earlier slot's vtable and caller are printed beside it;
    (bare) the bare base vtable at entry. A flagged destroy goes into a 64-slot flag ring and onto this thread's own stack
    (g_p169StackFlag points at it while the original runs), tagged "P169FLAG", so a crash inside the original still has it in
-   the dump. MAIN THREAD: P169Drain (the ragdoll safe point, once a frame) writes one [P169] line per flag, 40 lines in all,
+   the dump. MAIN THREAD: P169Drain (the ragdoll safe point, once a frame) writes one [DESTROYFLAG] line per flag, 40 lines in all,
    the rest counted, with the mod's last copy knock-down and last copy destroy beside it. */
 long long MainLoopFrames();   /* coop.cpp (soak.h): the main loop's frame count - one aligned 64-bit read from any thread */
 unsigned long long kP169BaseDtorRva = 0; static coop::AddrReg kP169BaseDtorRva_reg("PhysicsThreadedBaseDtor", &kP169BaseDtorRva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC1F0 */   /* PhysicsThreadedBaseInterface base destructor void(this) - hooked (PROBE P169) */
@@ -13759,7 +13778,7 @@ void P169Drain()
         if (n1 != f || s.num != n1) { ++g_p169Capped; continue; }   /* overwritten */
         if (g_p169Lines >= kP169LineCap) { ++g_p169Capped; continue; }
         ++g_p169Lines;
-        std::string line = std::string("[P169] destroy flagged=")
+        std::string line = std::string("[DESTROYFLAG] destroy flagged=")
                            + ((d.kind & 3) == 3 ? "twice+bare" : ((d.kind & 1) ? "twice" : "bare"))
                            + " obj=" + P169Hex(d.obj) + " vt=" + P169Where(d.vt) + " from=" + P169Where(d.from)
                            + " thread=" + N3((long long)d.tid) + " frame=" + N3(d.frame) + " #" + N3(d.num);
@@ -13786,14 +13805,14 @@ void P169Install()
 {
     if (kP169BaseDtorRva == 0)
     {
-        ErrorLog("[P169] PhysicsThreadedBaseDtor not in the address table - probe NOT installed");
+        ErrorLog("[DESTROYFLAG] PhysicsThreadedBaseDtor not in the address table - probe NOT installed");
         return;
     }
     const unsigned char* fn = (const unsigned char*)(uintptr_t)coop::AddrAbs(kP169BaseDtorRva);
     /* +0x0A: lea rax,[rip+disp32] - the bare base vtable the destructor writes (both builds) */
     if (fn == 0 || fn[0x0A] != 0x48 || fn[0x0B] != 0x8D || fn[0x0C] != 0x05)
     {
-        ErrorLog("[P169] base destructor bytes are not the expected lea at +0x0A - probe NOT installed");
+        ErrorLog("[DESTROYFLAG] base destructor bytes are not the expected lea at +0x0A - probe NOT installed");
         return;
     }
     int disp = 0;
@@ -13804,13 +13823,13 @@ void P169Install()
     g_p169ImageLo = (unsigned long long)(uintptr_t)img;
     g_p169ImageHi = g_p169ImageLo + nt->OptionalHeader.SizeOfImage;
     const coop::HookStatus st = coop::AddHook((void*)fn, (void*)&P169DtorDetour, (void**)&g_p169OrigDtor);
-    DebugLog(std::string("[P169] base destructor hook ") + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
+    DebugLog(std::string("[DESTROYFLAG] base destructor hook ") + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + " at " + P169Where((unsigned long long)(uintptr_t)fn) + " bareVt=" + P169Where(g_p169BaseVt) + " (PROBE P169)");
 }
 
 void P169Report()
 {
-    DebugLog("[H054] REPORT probeP169[deletes,flaggedTwice,flaggedBare,lines,capped]=" + N3((long long)g_p169Deletes) + ","
+    DebugLog("[PROBEREPORT] REPORT probeDestroyFlag[deletes,flaggedTwice,flaggedBare,lines,capped]=" + N3((long long)g_p169Deletes) + ","
              + N3((long long)g_p169Twice) + "," + N3((long long)g_p169Bare) + "," + N3(g_p169Lines) + "," + N3(g_p169Capped));
 }
 // PROBE-END: P169
@@ -13836,7 +13855,7 @@ void P169Report()
    the ring within kP169TwiceFrames frames is counted as queued twice.
    (c) When P169 flags a destroy, or a subclass destructor is flagged, the destroying thread copies the newest (a) and
    (b) records for that pointer into a side table under the flag's number (P169Drain prints them as one FLAGMATCH line
-   under its [P169] line) and into a P210StackRec on its own stack, marked "P210FLAG", kept there while the original
+   under its [DESTROYFLAG] line) and into a P210StackRec on its own stack, marked "P210FLAG", kept there while the original
    destructor runs: the second free crashes inside the original, before any line is written.
    (d) Every copy the mod destroys (RemoveLocalCopy, both purge roads) gets one COPYDESTROY line, read just before the
    destroy: ms since the copy was made (CreateAt's registration or the twin adoption), whether P091's createBody note saw
@@ -13847,13 +13866,13 @@ const int kP210MadeN = 512;
 const long long kP210SubLineCap = 40;
 const size_t kP210CharMovementOff = 0x640;   /* Character -> CharMovement* (appearance.cpp kCharMovementOff) */
 const size_t kP210HullOff = 0x3B0;           /* CharMovement -> the click hull CharMovementJunkHull queues (decomp_65f3b0) */
-unsigned long long kP210SubDtorARva = 0; static coop::AddrReg kP210SubDtorARva_reg("SimplePhysXEntityDtor", &kP210SubDtorARva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC240 */   /* SimplePhysXEntity destructor void(this) - hooked (PROBE P210) */
-unsigned long long kP210SubDtorBRva = 0; static coop::AddrReg kP210SubDtorBRva_reg("ScytheRootObjectDtor", &kP210SubDtorBRva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC3A0 */   /* _ScytheRootObjectInterfaceT destructor void(this) - hooked (PROBE P210) */
-unsigned long long kP210HullJunkRva = 0; static coop::AddrReg kP210HullJunkRva_reg("CharMovementJunkHull", &kP210HullJunkRva);   /* P8h: the address table fills this. Steam_1.0.65 0x65F3B0 */   /* CharMovement: queue the click hull for the physics delete void(CharMovement*) - hooked (PROBE P210) */
-unsigned long long kP210HullRebuildRva = 0; static coop::AddrReg kP210HullRebuildRva_reg("CharMovementRebuildHull", &kP210HullRebuildRva);   /* P8h: the address table fills this. Steam_1.0.65 0x660FE0 */   /* CharMovement: queue the old click hull, build a new one void(CharMovement*) - hooked (PROBE P210) */
-unsigned long long kP210Junk340Rva = 0; static coop::AddrReg kP210Junk340Rva_reg("PhysObjectJunk340", &kP210Junk340Rva);   /* P8h: the address table fills this. Steam_1.0.65 0x561F10 */   /* an object's physics teardown, queues its +0x340 unless deferred void(this) - hooked (PROBE P210) */
-unsigned long long kP210Junk1C0Rva = 0; static coop::AddrReg kP210Junk1C0Rva_reg("PhysObjectJunk1C0", &kP210Junk1C0Rva);   /* P8h: the address table fills this. Steam_1.0.65 0x75D0B0 */   /* an object's physics teardown, queues its +0x1C0 when +0x1C8 is set void(this) - hooked (PROBE P210) */
-unsigned long long kP210ListAddRva = 0; static coop::AddrReg kP210ListAddRva_reg("DeleteListAdd", &kP210ListAddRva);   /* P8h: the address table fills this. Steam_1.0.65 0xF15E0 */   /* append one object to a holder's physics delete list void(holder, obj) - hooked (PROBE P210) */
+unsigned long long kP210SubDtorARva = 0; static coop::AddrReg kP210SubDtorARva_reg("SimplePhysXEntityDtor", &kP210SubDtorARva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC240 */   /* SimplePhysXEntity destructor void(this) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210SubDtorBRva = 0; static coop::AddrReg kP210SubDtorBRva_reg("ScytheRootObjectDtor", &kP210SubDtorBRva);   /* P8h: the address table fills this. Steam_1.0.65 0x7DC3A0 */   /* _ScytheRootObjectInterfaceT destructor void(this) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210HullJunkRva = 0; static coop::AddrReg kP210HullJunkRva_reg("CharMovementJunkHull", &kP210HullJunkRva);   /* P8h: the address table fills this. Steam_1.0.65 0x65F3B0 */   /* CharMovement: queue the click hull for the physics delete void(CharMovement*) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210HullRebuildRva = 0; static coop::AddrReg kP210HullRebuildRva_reg("CharMovementRebuildHull", &kP210HullRebuildRva);   /* P8h: the address table fills this. Steam_1.0.65 0x660FE0 */   /* CharMovement: queue the old click hull, build a new one void(CharMovement*) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210Junk340Rva = 0; static coop::AddrReg kP210Junk340Rva_reg("PhysObjectJunk340", &kP210Junk340Rva);   /* P8h: the address table fills this. Steam_1.0.65 0x561F10 */   /* an object's physics teardown, queues its +0x340 unless deferred void(this) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210Junk1C0Rva = 0; static coop::AddrReg kP210Junk1C0Rva_reg("PhysObjectJunk1C0", &kP210Junk1C0Rva);   /* P8h: the address table fills this. Steam_1.0.65 0x75D0B0 */   /* an object's physics teardown, queues its +0x1C0 when +0x1C8 is set void(this) - hooked (PROBE FLAGMATCH) */
+unsigned long long kP210ListAddRva = 0; static coop::AddrReg kP210ListAddRva_reg("DeleteListAdd", &kP210ListAddRva);   /* P8h: the address table fills this. Steam_1.0.65 0xF15E0 */   /* append one object to a holder's physics delete list void(holder, obj) - hooked (PROBE FLAGMATCH) */
 const size_t kP210Junk340Off = 0x340;   /* decomp_561f10: the object PhysObjectJunk340 queues and then clears */
 const size_t kP210Junk1C0Off = 0x1C0;   /* decomp_75d0b0: the object PhysObjectJunk1C0 queues and then clears */
 struct P210SubSlot { volatile LONG64 num; P210SubData d; };   /* num 0 = being written */
@@ -14188,10 +14207,10 @@ void P210FlagLine(long long f, unsigned long long obj)
     const P210SubData s = x.sub;
     const P210AddData a = x.add;
     _ReadWriteBarrier();
-    std::string line = "[PROBE] P210 FLAGMATCH #" + N3(f) + " obj=" + P169Hex(obj);
+    std::string line = "[PROBE] FLAGMATCH FLAGMATCH #" + N3(f) + " obj=" + P169Hex(obj);
     if (n1 != f || x.num != n1)
     {
-        DebugLog(line + " record=overwritten (PROBE P210)");
+        DebugLog(line + " record=overwritten (PROBE FLAGMATCH)");
         return;
     }
     ++g_p210FlagMatches;
@@ -14207,7 +14226,7 @@ void P210FlagLine(long long f, unsigned long long obj)
                 + " twice=" + N3((long long)a.twice) + "]";
     else
         line += " queued[none]";
-    DebugLog(line + " (PROBE P210)");
+    DebugLog(line + " (PROBE FLAGMATCH)");
 }
 
 /* MAIN THREAD, the end of P169Drain (the ragdoll safe point, once a frame): one line per flagged subclass destroy. */
@@ -14228,7 +14247,7 @@ void P210Drain()
         if (n1 != f || s.num != n1) { ++g_p210SubCapped; continue; }
         if (g_p210SubLines >= kP210SubLineCap) { ++g_p210SubCapped; continue; }
         ++g_p210SubLines;
-        std::string line = std::string("[PROBE] P210 SUBDTOR flagged=") + ((d.kind & 3) == 3 ? "twice+bare" : ((d.kind & 1) ? "twice" : "bare"))
+        std::string line = std::string("[PROBE] FLAGMATCH SUBDTOR flagged=") + ((d.kind & 3) == 3 ? "twice+bare" : ((d.kind & 1) ? "twice" : "bare"))
                            + " dtor=" + P210DtorName(d.which) + " obj=" + P169Hex(d.obj) + " vt=" + P169Where(d.vt) + " from=" + P169Where(d.from)
                            + " thread=" + N3((long long)d.tid) + " frame=" + N3(d.frame) + " #" + N3(f);
         if (p.ring != 0)
@@ -14237,7 +14256,7 @@ void P210Drain()
                     + " framesSince=" + N3(d.frame - p.frame) + "]";
         else
             line += " prev[none]";
-        DebugLog(line + " (PROBE P210)");
+        DebugLog(line + " (PROBE FLAGMATCH)");
     }
 }
 
@@ -14314,25 +14333,25 @@ void P210CopyDestroyEnd(unsigned int uid, const char* what, int destroyed)
         if (body == 0) ++g_p210CopyNoBody;
     }
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP210CopyLines, "[PROBE] P210 COPYDESTROY uid", 0, 0)) == kLogGateDrop) { ++g_p210CopyCapped; return; }
+    if ((sw_qd = QuietLogDecide(&s_rlP210CopyLines, "[PROBE] FLAGMATCH COPYDESTROY uid", 0, 0)) == kLogGateDrop) { ++g_p210CopyCapped; return; }
     ++g_p210CopyLines;
-    RateLogOut(sw_qd, "[PROBE] P210 COPYDESTROY uid=" + N3((long long)uid) + " msSinceMade=" + N3(ms) + " bodyBuilt=" + N3((long long)body)
+    RateLogOut(sw_qd, "[PROBE] FLAGMATCH COPYDESTROY uid=" + N3((long long)uid) + " msSinceMade=" + N3(ms) + " bodyBuilt=" + N3((long long)body)
              + " charBuilt=" + N3((long long)pre.charBuilt) + " hull=" + P169Hex(pre.hull) + " hullVt=" + P169Where(pre.hullVt)
              + " made=" + (kind == 1 ? "spawn" : (kind == 2 ? "twin" : "none")) + " destroyed=" + N3((long long)destroyed)
-             + " what='" + (what != 0 ? what : "?") + "' frame=" + N3(MainLoopFrames()) + " (PROBE P210)");
+             + " what='" + (what != 0 ? what : "?") + "' frame=" + N3(MainLoopFrames()) + " (PROBE FLAGMATCH)");
 }
 
 void P210HookOne(const char* what, unsigned long long rva, void* detour, void** orig)
 {
     if (rva == 0)
     {
-        ErrorLog(std::string("[PROBE] P210 ") + what + " not in the address table - not hooked (PROBE P210)");
+        ErrorLog(std::string("[PROBE] FLAGMATCH ") + what + " not in the address table - not hooked (PROBE FLAGMATCH)");
         return;
     }
     void* fn = (void*)(uintptr_t)coop::AddrAbs(rva);
     const coop::HookStatus st = coop::AddHook(fn, detour, orig);
-    DebugLog(std::string("[PROBE] P210 ") + what + " hook " + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
-             + " at " + P169Where((unsigned long long)(uintptr_t)fn) + " (PROBE P210)");
+    DebugLog(std::string("[PROBE] FLAGMATCH ") + what + " hook " + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
+             + " at " + P169Where((unsigned long long)(uintptr_t)fn) + " (PROBE FLAGMATCH)");
 }
 
 /* From InstallPhysicsGuard, right after P169Install. */
@@ -14349,7 +14368,7 @@ void P210Install()
             g_p210ListVar = (unsigned long long)(uintptr_t)(fn + 0x29 + disp);
         }
         else
-            ErrorLog("[PROBE] P210 CharMovementJunkHull bytes are not the expected mov at +0x22 - listLen reads -1 (PROBE P210)");
+            ErrorLog("[PROBE] FLAGMATCH CharMovementJunkHull bytes are not the expected mov at +0x22 - listLen reads -1 (PROBE FLAGMATCH)");
     }
     P210HookOne("SimplePhysXEntity destructor", kP210SubDtorARva, (void*)&P210SubDtorDetourA, (void**)&g_p210OrigSubA);
     P210HookOne("ScytheRootObject destructor", kP210SubDtorBRva, (void*)&P210SubDtorDetourB, (void**)&g_p210OrigSubB);
@@ -14362,15 +14381,15 @@ void P210Install()
 
 void P210Report()
 {
-    DebugLog("[H054] REPORT probeP210[subA,subB,subTwice,subBare,hullAdds,hullAddTwice,flagMatches,subLines,subCapped]="
+    DebugLog("[PROBEREPORT] REPORT probeFlagMatch[subA,subB,subTwice,subBare,hullAdds,hullAddTwice,flagMatches,subLines,subCapped]="
              + N3((long long)g_p210SubA) + "," + N3((long long)g_p210SubB) + "," + N3((long long)g_p210SubTwice) + ","
              + N3((long long)g_p210SubBare) + "," + N3((long long)g_p210Adds) + "," + N3((long long)g_p210AddTwice) + ","
              + N3(g_p210FlagMatches) + "," + N3(g_p210SubLines) + "," + N3(g_p210SubCapped));
-    DebugLog("[H054] REPORT probeP210copy[destroys,under100ms,100to1000ms,older,noMakeTime,charNotBuilt,bodyNotSeen,lines,capped,refused,purges,purgesRefused]="
+    DebugLog("[PROBEREPORT] REPORT probeFlagMatchCopy[destroys,under100ms,100to1000ms,older,noMakeTime,charNotBuilt,bodyNotSeen,lines,capped,refused,purges,purgesRefused]="
              + N3(g_p210Copies) + "," + N3(g_p210CopyU100) + "," + N3(g_p210CopyU1000) + "," + N3(g_p210CopyOlder) + ","
              + N3(g_p210CopyNoMake) + "," + N3(g_p210CopyNotBuilt) + "," + N3(g_p210CopyNoBody) + "," + N3(g_p210CopyLines) + ","
              + N3(g_p210CopyCapped) + "," + N3(g_p210CopyRefused) + "," + N3(g_p210Purges) + "," + N3(g_p210PurgeRefused));
-    DebugLog("[H054] REPORT probeP210adds[junkHull,hullRebuild,junk340,junk1C0,listAdd]=" + N3((long long)g_p210AddVia[1]) + ","
+    DebugLog("[PROBEREPORT] REPORT probeFlagMatchAdds[junkHull,hullRebuild,junk340,junk1C0,listAdd]=" + N3((long long)g_p210AddVia[1]) + ","
              + N3((long long)g_p210AddVia[2]) + "," + N3((long long)g_p210AddVia[3]) + "," + N3((long long)g_p210AddVia[4]) + ","
              + N3((long long)g_p210AddVia[5]));
 }
@@ -14431,7 +14450,7 @@ void KnockDrain()
 #endif
         {
             static swlogbudget::Gate s_qKnock;   /* each character's knock lines: about 5 a minute */
-            SW_RATELOG(s_qKnock, "[K2] knock applied", (unsigned long long)uid, SW_UIDKEY, "[K2] knock applied #" + N3(g_knockApplied) + " uid=" + N3((long long)uid)
+            SW_RATELOG(s_qKnock, "[KNOCK] knock applied", (unsigned long long)uid, SW_UIDKEY, "[KNOCK] knock applied #" + N3(g_knockApplied) + " uid=" + N3((long long)uid)
                      + " - unconscious(+0x161)=1 and ragdollMode(copy,1,1) at the safe point 0x7D17E0,"
                        " on the hit that knocked its owner down");
         }
@@ -14458,7 +14477,12 @@ void detour_tsRagdollUpdates(void* gameWorld)
     /* T-327: coop::EffectSafePointDrain runs AFTER the original below (review fold M2) */
     coop::HireSafePointDrain();     /* recruit1: owner check / take + recruit / setFaction + release, with the worker paused */
     coop::SplitSquadDrain();        /* splitsquad (test-only lever): a new player squad (spawnEmptySquad) and setFaction moves into it, with the worker paused */
+    coop::JoinSquadDrain();         /* joinsquad (test-only lever): one member of a squad splitsquad made moved into the first player squad (setFaction, or the squad's own add) */
+    coop::TwinSquadDrain();         /* twinsquad (test-only lever, T-1575): two world characters moved by setFaction into the nearest squad holding their old indices, srand seeded before each, with the worker paused */
+    coop::CopyApplyOwnerMoves();    /* T-1552 F2590: a copy follows its owner's split - its people moved into the owner's new squads (the squad's own add), with the worker paused */
+    coop::SbStageMoveDrain();       /* sbstage move nearest (test-only lever): one person this game runs added to a new squad of his faction while still listed in his stored squad, with the worker paused */
     coop::WorldRelSafePointDrain(); /* par24: the notebook's world-vs-world rows written (and the once-a-world seed walk), with the worker paused */
+    coop::DlgSaidSafePoint();       /* T-1516 design B: limited lines' said stamps into the world's said table, the after-load reset, the sweep */
     coop::DlgLockSafePoint();       /* T-1429 s14 (owner 1846): the world's dialogue lock rows written into the NPCs, the off-main lines compared, the after-load seed */
     coop::RestockNowDrain();        /* par2 (test-only lever): the engine's own shop restock for one sector, holder squads only */
     coop::TraderSpawnDrain();       /* traderspawn (test-only lever): one wandering trader caravan through the engine's own createRandomSquad */
@@ -14487,7 +14511,7 @@ void InstallKnockSafePoint()
 {
     if (kThreadSafeRagdollUpdatesRva == 0 || kRagdollModeRva == 0)
     {
-        ErrorLog("[K2] ThreadSafeRagdollUpdates / RagdollMode not in the address table - knock safe point NOT installed"
+        ErrorLog("[KNOCK] ThreadSafeRagdollUpdates / RagdollMode not in the address table - knock safe point NOT installed"
                  " (nothing drains: knockPending stops at 32 and every later knock counts knockOverflow)");
         return;
     }
@@ -14496,7 +14520,7 @@ void InstallKnockSafePoint()
                                                   (void*)&detour_tsRagdollUpdates, (void**)&g_origTsRagdollUpdates);
     if (st == coop::SUCCESS)
         g_ragdollMode = (RagdollModeFn)(base + (uintptr_t)kRagdollModeRva);
-    DebugLog(std::string("[K2] knock safe point: threadSafeRagdollUpdates 0x7D17E0 AddHook ")
+    DebugLog(std::string("[KNOCK] knock safe point: threadSafeRagdollUpdates 0x7D17E0 AddHook ")
              + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + (st == coop::SUCCESS
                     ? " (a copy's knock calls ragdollMode 0x5CB2D0 there, before the engine drains the queue)"
@@ -14671,10 +14695,10 @@ int PsqReadLists(unsigned long long obj, int* onMain, int* onDel)
 void PsqLine(unsigned long long obj, int onMain, int onDel)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlPsqLines, "[T-1046] physics piece already", 0, 0)) == kLogGateDrop) return;
+    if ((sw_qd = QuietLogDecide(&s_rlPsqLines, "physics piece already", 0, 0)) == kLogGateDrop) return;
     ++g_psqLines;
     char b[256];
-    _snprintf_s(b, sizeof b, _TRUNCATE, "[T-1046] physics piece already queued for delete - its first-ready setup skipped (obj=0x%llX onMain=%d onDel=%d)%s",
+    _snprintf_s(b, sizeof b, _TRUNCATE, "physics piece already queued for delete - its first-ready setup skipped (obj=0x%llX onMain=%d onDel=%d)%s",
                 obj, onMain, onDel, "");
     RateLogOut(sw_qd, b);
 }
@@ -14713,7 +14737,7 @@ void InstallPhysSelfQueueGuard()
     if (kScythePhysicsJunkRva == 0 || kScythePhysicsFirstReadyRva == 0)
     {
         g_psqHook = 0;
-        ErrorLog("[T-1046] physics piece first-ready guard: ScythePhysicsJunk / ScythePhysicsFirstReady not in the address table - OFF"
+        ErrorLog("physics piece first-ready guard: ScythePhysicsJunk / ScythePhysicsFirstReady not in the address table - OFF"
                  " (a physics piece torn down before it is ready can still be deleted twice)");
         return;
     }
@@ -14722,7 +14746,7 @@ void InstallPhysSelfQueueGuard()
     if (push == 0 || push[0xBD] != 0x48 || push[0xBE] != 0x8B || push[0xBF] != 0x3D)
     {
         g_psqHook = -1;
-        ErrorLog("[T-1046] physics piece first-ready guard: the delete-queue function's bytes are not the expected read of the physics"
+        ErrorLog("physics piece first-ready guard: the delete-queue function's bytes are not the expected read of the physics"
                  " holder - OFF (a physics piece torn down before it is ready can still be deleted twice)");
         return;
     }
@@ -14732,19 +14756,19 @@ void InstallPhysSelfQueueGuard()
     void* fn = (void*)(uintptr_t)coop::AddrAbs(kScythePhysicsFirstReadyRva);
     g_psqHook = (fn != 0 && coop::AddHook(fn, (void*)&detour_physFirstReady, (void**)&g_origPhysFirstReady) == coop::SUCCESS) ? 1 : -2;
     if (g_psqHook == 1)
-        DebugLog("[T-1046] physics piece first-ready guard: hook SUCCESS - a physics piece already queued for delete gets no first-ready"
+        DebugLog("physics piece first-ready guard: hook SUCCESS - a physics piece already queued for delete gets no first-ready"
                  " setup (so it is not queued twice)");
     else
-        ErrorLog("[T-1046] physics piece first-ready guard: AddHook FAILED - OFF (a physics piece torn down before it is ready can"
+        ErrorLog("physics piece first-ready guard: AddHook FAILED - OFF (a physics piece torn down before it is ready can"
                  " still be deleted twice)");
 }
 
 } // namespace (T-1046 fix 1)
 
-/* MAIN THREAD: with the [H054] REPORT (the report command) and at quit. */
+/* MAIN THREAD: with the [PROBEREPORT] REPORT (the report command) and at quit. */
 void PhysSelfQueueReport()
 {
-    DebugLog("[T-1046] REPORT physSelfQueue[checked,skipped,readFail,offMain]=" + N3((long long)g_psqChecked) + ","
+    DebugLog("REPORT physSelfQueue[checked,skipped,readFail,offMain]=" + N3((long long)g_psqChecked) + ","
              + N3((long long)g_psqSkipped) + "," + N3((long long)g_psqReadFail) + "," + N3((long long)g_psqOffMain)
              + " physSelfQueueHook=" + N3((long long)g_psqHook) + " physSelfQueueLines=" + N3(g_psqLines));
 }
@@ -14772,7 +14796,7 @@ void InstallPhysicsGuard()
     }
     if (boxOk && desOk)
     {
-        DebugLog("[H054] physics guard hooks: box / destroy SUCCESS (getObjectsWithinBox 0x7857A0 and"
+        DebugLog("[PROBEREPORT] physics guard hooks: box / destroy SUCCESS (getObjectsWithinBox 0x7857A0 and"
                  " PhysicsActual::_destroy 0x7DB0E0 share one exclusive lock)");
         return;
     }
@@ -14782,12 +14806,12 @@ void InstallPhysicsGuard()
     if (kPhysicsActualDestroyRva == 0) why += " destroy (PhysicsActual_teardown not in the address table)";
     else if (boxOk) why += " destroy (AddHook - the box hook is in, so queries still serialise with each other)";
     else why += " destroy (not attempted without the box hook)";
-    ErrorLog("[H054] physics guard hooks: FAILED" + why + " - the AI-thread query vs physics-thread release race is unguarded");
+    ErrorLog("[PROBEREPORT] physics guard hooks: FAILED" + why + " - the AI-thread query vs physics-thread release race is unguarded");
 }
 
 void ReportPhysicsGuard()
 {
-    DebugLog("[H054] REPORT physGuard[queries,destroys,destroyWaited,queryWaited,queryWaitedQuery,maxWaitUs]="
+    DebugLog("[PROBEREPORT] REPORT physGuard[queries,destroys,destroyWaited,queryWaited,queryWaitedQuery,maxWaitUs]="
              + N3(g_pgQueries) + "," + N3(g_pgDestroys) + "," + N3(g_pgDestroyWaited) + ","
              + N3(g_pgQueryWaited) + "," + N3(g_pgQueryWaitedQuery) + "," + N3(g_pgMaxWaitUs));
     PhysSelfQueueReport();   /* T-1046 fix 1 */

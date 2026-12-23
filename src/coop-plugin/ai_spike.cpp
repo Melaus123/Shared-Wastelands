@@ -40,8 +40,8 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
-static swlogbudget::Gate s_rlCaptureLinesShown;   /* [P006] captured target */
-static swlogbudget::Gate s_rlForgetLinesShown;   /* [P006] watched target */
+static swlogbudget::Gate s_rlCaptureLinesShown;   /* [DRIVE] captured target */
+static swlogbudget::Gate s_rlForgetLinesShown;   /* [DRIVE] watched target */
 namespace { swlogbudget::Gate g_qM2bSuppressed, g_qM2bReleased; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
 #include "game/Character.h"
 #include "game/CharMovement.h"
@@ -225,7 +225,7 @@ static void ApplyDirectDrive(Character* self)
 
     LONG left = InterlockedDecrement(&g_driveFrames);
     if (left == 0)
-        SW_DEVLOG("[P006] drive: finished");
+        SW_DEVLOG("[DRIVE] drive: finished");
 }
 
 // SEH cannot coexist with C++ object unwinding in one function, so the guarded call
@@ -634,14 +634,14 @@ void detour_update(Character* self)
             else
             {
                 InterlockedExchangePointer((PVOID volatile*)&g_targetAI, (PVOID)0);
-                ErrorLog("[P006] getBrain() failed validation (" + Ptr(ai)
+                ErrorLog("[DRIVE] getBrain() failed validation (" + Ptr(ai)
                          + ") - decision gate will be INERT for this target");
             }
             InterlockedExchangePointer((PVOID volatile*)&g_target, self);
             if (autoWatch) ++g_targetAutoCaptured; else ++g_targetVerbCaptured;
             /* T-1479: a release line too - a capture happens once per world or per forget; the first 20 per process, the
                count is the REPORT line's pick[...autoCaptured,byVerb...] (PickReport, on the [ZONES] REPORT line) */
-            SW_RATELOG(s_rlCaptureLinesShown, "[P006] captured target", 0, 0, std::string("[P006] captured target ") + Ptr(self)
+            SW_RATELOG(s_rlCaptureLinesShown, "[DRIVE] captured target", 0, 0, std::string("[DRIVE] captured target ") + Ptr(self)
                      + " ai=" + Ptr((const void*)g_targetAI)
                      + (autoWatch ? " (player-squad)"
                                   : (g_wantPlayer ? " (player-squad)" : " (any character)"))
@@ -663,13 +663,13 @@ void detour_update(Character* self)
     PoseReplayAfterUpdate(self);   // T-890: a held copy's action, played again after its animation update cleared it
     AimCopyAfterUpdate(self);      // T-330: a copy whose owner aims raises its crossbow through the engine's aim code
 
-#ifdef SW_DEV_BUILD   /* T-879 A: the [P006] status line and its tick are the test build's only (P006 answered, F047/F058) */
+#ifdef SW_DEV_BUILD   /* T-879 A: the [DRIVE] status line and its tick are the test build's only (P006 answered, F047/F058) */
     // Throttled status line. Character::update runs once per character per frame, so this
     // fires roughly every few seconds depending on population.
     if (++g_logTick % 20000 == 0)
     {
         std::stringstream ss;
-        ss << "[P006] target=" << Ptr((const void*)g_target)
+        ss << "[DRIVE] target=" << Ptr((const void*)g_target)
            << " ai=" << Ptr((const void*)g_targetAI)
            << " aiTotal=" << Num(g_aiTotal)
            << " aiEntries=" << Num(g_aiTarget)
@@ -699,8 +699,8 @@ static void ArmCommon(int suppress)
     InterlockedExchange(&g_armCapture, 1);
 #ifdef SW_DEV_BUILD   /* T-879 G: P006 is a DEV probe - the line's text and its building are the test build's only; arming stays in both */
     DebugLog(suppress
-        ? "[P006] armed SUPPRESS: next captured character stops DECIDING (AI::periodicUpdate gated)"
-        : "[P006] armed WATCH: next captured character left intact (baseline)");
+        ? "[DRIVE] armed SUPPRESS: next captured character stops DECIDING (AI::periodicUpdate gated)"
+        : "[DRIVE] armed WATCH: next captured character left intact (baseline)");
 #endif   /* SW_DEV_BUILD - T-879 G */
 }
 
@@ -714,8 +714,8 @@ void SetSuppress(bool on)
 {
     InterlockedExchange(&g_suppressOn, on ? 1 : 0);
 #ifdef SW_DEV_BUILD   /* T-879 G: P006 is a DEV probe - the line's text and its building are the test build's only; the switch stays in both */
-    DebugLog(on ? "[P006] DECISION suppression ON for existing target (no new goals)"
-                : "[P006] DECISION suppression OFF for existing target (still watching)");
+    DebugLog(on ? "[DRIVE] DECISION suppression ON for existing target (no new goals)"
+                : "[DRIVE] DECISION suppression OFF for existing target (still watching)");
 #endif   /* SW_DEV_BUILD - T-879 G */
 }
 
@@ -723,8 +723,8 @@ void SetFreeze(bool on)
 {
     InterlockedExchange(&g_freezeOn, on ? 1 : 0);
 #ifdef SW_DEV_BUILD   /* T-879 G: P006 is a DEV probe - the line's text and its building are the test build's only; the switch stays in both */
-    DebugLog(on ? "[P006] LOCOMOTION freeze ON for existing target (F058 lever: body stops)"
-                : "[P006] LOCOMOTION freeze OFF for existing target");
+    DebugLog(on ? "[DRIVE] LOCOMOTION freeze ON for existing target (F058 lever: body stops)"
+                : "[DRIVE] LOCOMOTION freeze OFF for existing target");
 #endif   /* SW_DEV_BUILD - T-879 G */
 }
 
@@ -844,7 +844,7 @@ void ReportSuppression()
 {
 #ifdef SW_DEV_BUILD   /* T-879 G: P006 is a DEV probe - the line's text and its building are the test build's only; its counters stay in both */
     std::stringstream ss;
-    ss << "[P006] REPORT target=" << Ptr((const void*)g_target)
+    ss << "[DRIVE] REPORT target=" << Ptr((const void*)g_target)
        << " ai=" << Ptr((const void*)g_targetAI)
        << " watch[autoCaptured,byVerb,forgotten]=" << Num(g_targetAutoCaptured)
                                           << "," << Num(g_targetVerbCaptured)
@@ -870,7 +870,7 @@ void ReportSuppression()
        // aiSKIPPED with a large afTarget means the same puppets are having their decisions
        // suppressed and their current-action field serviced every frame, by two adjacent vtable
        // slots, one of which this mod has never touched. **afTotal=0 means the hook did not arm -
-       // check the [P058] prologue line at startup before reading either number.**
+       // check the [AITICK] prologue line at startup before reading either number.**
        << " afTotal=" << Num(g_afTotal)
        << " afTarget(UNGATED,RUNNING)=" << Num(g_afTarget)
        << " afThread=" << Num(g_afThreadId)
@@ -888,12 +888,12 @@ void ReportSuppression()
 bool DriveTarget(float dx, float dz, int frames)
 {
     Character* t = GetTarget();   /* the engine still knows it this frame */
-    if (t == 0) { SW_DEVLOG("[P006] drive: no target captured"); return false; }
+    if (t == 0) { SW_DEVLOG("[DRIVE] drive: no target captured"); return false; }
 
     CharMovement* mv = t->movement;
     if (!LooksLikeObject(mv))
     {
-        ErrorLog("[P006] drive REFUSED: movement pointer failed validation");
+        ErrorLog("[DRIVE] drive REFUSED: movement pointer failed validation");
         return false;
     }
 
@@ -910,7 +910,7 @@ bool DriveTarget(float dx, float dz, int frames)
     std::stringstream ss;
     ss.imbue(std::locale::classic());
     ss.setf(std::ios::fixed); ss.precision(1);
-    ss << "[P006] drive: STEER_BY_DIRECTION set, dir=" << dx << "," << dz
+    ss << "[DRIVE] drive: STEER_BY_DIRECTION set, dir=" << dx << "," << dz
        << " frames=" << frames << " from=" << pos.x << "," << pos.y << "," << pos.z;
     DebugLog(ss.str());
 #endif   /* SW_DEV_BUILD - T-879 G */
@@ -920,12 +920,12 @@ bool DriveTarget(float dx, float dz, int frames)
 bool MoveTarget(float dx, float dz)
 {
     Character* t = GetTarget();   /* the engine still knows it this frame */
-    if (t == 0) { SW_DEVLOG("[P006] move: no target captured"); return false; }
+    if (t == 0) { SW_DEVLOG("[DRIVE] move: no target captured"); return false; }
 
     CharMovement* mv = t->movement;
     if (!LooksLikeObject(mv))
     {
-        ErrorLog("[P006] move REFUSED: Character::movement did not validate (" + Ptr(mv)
+        ErrorLog("[DRIVE] move REFUSED: Character::movement did not validate (" + Ptr(mv)
                  + ") - reconstructed offset 0x640 may be wrong for this build");
         return false;
     }
@@ -937,7 +937,7 @@ bool MoveTarget(float dx, float dz)
     std::stringstream ss;
     ss.imbue(std::locale::classic());
     ss.setf(std::ios::fixed); ss.precision(1);
-    ss << "[P006] move: " << pos.x << "," << pos.y << "," << pos.z
+    ss << "[DRIVE] move: " << pos.x << "," << pos.y << "," << pos.z
        << " -> " << dest.x << "," << dest.y << "," << dest.z
        << " (movement=" << Ptr(mv) << ")";
     DebugLog(ss.str());
@@ -953,7 +953,7 @@ bool MoveTarget(float dx, float dz)
     std::stringstream ss2;
     ss2.imbue(std::locale::classic());
     ss2.setf(std::ios::fixed); ss2.precision(1);
-    ss2 << "[P006] move: setDestination returned; readback dest=" << rb.x << "," << rb.y << "," << rb.z
+    ss2 << "[DRIVE] move: setDestination returned; readback dest=" << rb.x << "," << rb.y << "," << rb.z
         << (fabs(rb.x - dest.x) < 1.0f && fabs(rb.z - dest.z) < 1.0f
               ? " MATCHES (movement object is real, order accepted)"
               : " MISMATCH (offset 0x640 suspect, or destination overwritten)")
@@ -969,6 +969,20 @@ bool MoveTarget(float dx, float dz)
     return LiveCharacter((Character*)g_target);
 }
 
+#ifdef SW_DEV_BUILD
+/* TEST-ONLY (ai_spike.h): the capture's own two writes - the brain, then the character - for a character named by the caller. */
+bool WatchCharacter(::Character* c)
+{
+    if (LiveCharacter(c) == 0 || !SafeIsPlayerCharacter(c)) return false;
+    AI* ai = SafeGetAI(c);
+    if (!LooksLikeObject(ai)) ai = 0;
+    InterlockedExchangePointer((PVOID volatile*)&g_targetAI, ai);
+    InterlockedExchangePointer((PVOID volatile*)&g_target, c);
+    ++g_targetVerbCaptured;
+    return true;
+}
+#endif
+
 // H030: called from the destroy detour for EVERY destruction; clears the watch when it names the target, so no
 // later read (TargetPos, zones.cpp's load centre, spawn's reference character) touches a freed object.
 void ForgetTarget(const void* obj)
@@ -979,8 +993,8 @@ void ForgetTarget(const void* obj)
     ++g_targetForgotten;
     /* T-1479: a release line too (was DEV-only under T-879 G) - a forget happens only when the watched character itself is
        destroyed; the first 20 per process, the count is pick[...forgotten] on the [ZONES] REPORT line (PickReport) */
-    if (QuietLogPass(&s_rlForgetLinesShown, "[P006] watched target", 0, 0))
-        ErrorLog(std::string("[P006] watched target ") + Ptr(obj) + " was destroyed - watch cleared (H030); until re-armed the zone tick keeps reporting the areas loaded around the last known position (T-306 orphan mode) - when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
+    if (QuietLogPass(&s_rlForgetLinesShown, "[DRIVE] watched target", 0, 0))
+        ErrorLog(std::string("[DRIVE] watched target ") + Ptr(obj) + " was destroyed - watch cleared; until re-armed the zone tick keeps reporting the areas loaded around the last known position (orphan mode) - when the configured role is host or client the mod re-arms itself on the next player-squad character it sees (AUD)");
 }
 
 /* T-1479 (F2050): true while a watched character is held, whether or not the engine still knows it (GetTarget's test). Main thread. */
@@ -995,6 +1009,7 @@ std::string PickReport()
          + " pickIdle[updates,roleSingle,writesBlocked,notPlayer,busy]=" + Num(g_pickIdle) + "," + Num(g_pickRoleSingle)
          + "," + Num(g_pickWritesBlocked) + "," + Num(g_pickNotPlayer) + "," + Num(g_pickBusy);
 }
+void PickCounts(long long* out5) { out5[0] = g_pickIdle; out5[1] = g_pickRoleSingle; out5[2] = g_pickWritesBlocked; out5[3] = g_pickNotPlayer; out5[4] = g_pickBusy; }   /* T-1576: see ai_spike.h */
 
 // --- M2b per-character gating (main thread only) ---
 
@@ -1004,7 +1019,7 @@ void SuppressCharacter(::Character* c, bool on)
     AI* ai = SafeGetAI(c);
     if (!LooksLikeObject(ai))
     {
-        ErrorLog("[M2b] gate refused: getBrain() failed validation for character " + Ptr(c));
+        ErrorLog("[DECIDE] gate refused: getBrain() failed validation for character " + Ptr(c));
         return;
     }
 
@@ -1032,12 +1047,12 @@ void SuppressCharacter(::Character* c, bool on)
                 g_gated[i].armGen = NextPulseGen();   // G1-c fold L1: a new slot is never an old pulse's
                 RaiseGatedHigh((LONG)(i + 1));   // T-354 fold 1: the mark covers slot i BEFORE `ai` is published
                 InterlockedExchangePointer((PVOID volatile*)&g_gated[i].ai, ai);
-                SW_QUIETLOG(g_qM2bSuppressed, "[M2b] decisions SUPPRESSED", 0, 0, "[M2b] decisions SUPPRESSED for character " + Ptr(c)
+                SW_QUIETLOG(g_qM2bSuppressed, "[DECIDE] decisions SUPPRESSED", 0, 0, "[DECIDE] decisions SUPPRESSED for character " + Ptr(c)
                          + " ai=" + Ptr(ai) + " (slot " + Num(i) + ")");
                 return;
             }
         }
-        ErrorLog("[M2b] gate refused: all " + Num(kMaxGated) + " puppet slots in use");
+        ErrorLog("[DECIDE] gate refused: all " + Num(kMaxGated) + " puppet slots in use");
     }
     else
     {
@@ -1046,7 +1061,7 @@ void SuppressCharacter(::Character* c, bool on)
         InterlockedExchangePointer((PVOID volatile*)&slot->ai, 0);
         slot->pulses = 0;
         slot->ch = 0;
-        SW_QUIETLOG(g_qM2bReleased, "[M2b] decisions RELEASED", 0, 0, "[M2b] decisions RELEASED for character " + Ptr(c));
+        SW_QUIETLOG(g_qM2bReleased, "[DECIDE] decisions RELEASED", 0, 0, "[DECIDE] decisions RELEASED for character " + Ptr(c));
     }
 }
 
@@ -1167,12 +1182,12 @@ bool PulseCharacter(::Character* c)
     GateSlot* slot = FindSlot(ai);
     if (slot == 0)
     {
-        DebugLog("[M2b] pulse ignored: character " + Ptr(c) + " is not suppressed");
+        DebugLog("[DECIDE] pulse ignored: character " + Ptr(c) + " is not suppressed");
         return false;
     }
     slot->armGen = NextPulseGen();   // G1-c fold H1: every arming takes a new generation
     InterlockedExchange(&slot->pulses, 1);
-    DebugLog("[M2b] pulse armed for character " + Ptr(c)
+    DebugLog("[DECIDE] pulse armed for character " + Ptr(c)
              + " - one decision pass will be allowed through");
     return true;
 }
@@ -1183,6 +1198,21 @@ bool IsSuppressed(::Character* c)
     AI* ai = SafeGetAI(c);
     if (!LooksLikeObject(ai)) return false;
     return FindSlot(ai) != 0;
+}
+
+// T-1586 (ai_spike.h): the gate's room, read with the same tests SuppressCharacter refuses by.
+long GateFreeSlots()
+{
+    long n = 0;
+    for (int i = 0; i < kMaxGated; ++i) if (g_gated[i].ai == 0) ++n;
+    return n;
+}
+int GateCanStillNow(::Character* c)
+{
+    if (c == 0) return -1;
+    AI* ai = SafeGetAI(c);
+    if (!LooksLikeObject(ai)) return -1;
+    return FindSlot(ai) != 0 ? 1 : 0;
 }
 
 // P057 / F395 - **SUPPRESSED *AND* NO PULSE ARMED, WHICH IS A STRICTLY STRONGER QUESTION THAN
@@ -1267,37 +1297,37 @@ void ReleaseSuppression()
     InterlockedExchangePointer((PVOID volatile*)&g_targetAI, 0);
     InterlockedExchange(&g_suppressOn, 0);
     InterlockedExchange(&g_freezeOn, 0);
-    SW_DEVLOG("[P006] released: no target, no suppression, no freeze");
+    SW_DEVLOG("[DRIVE] released: no target, no suppression, no freeze");
 }
 
 void InstallAiSpike()
 {
-    SW_DEVLOG("[P006] resolving Character::threadedUpdate ...");
+    SW_DEVLOG("[DRIVE] resolving Character::threadedUpdate ...");
     intptr_t tu = (intptr_t)coop::AddrAbs(kMig3CharThreadedUpdate);
-    SW_DEVLOG("[P006] threadedUpdate target = " + Ptr((void*)tu));
+    SW_DEVLOG("[DRIVE] threadedUpdate target = " + Ptr((void*)tu));
 
-    SW_DEVLOG("[P006] resolving Character::update ...");
+    SW_DEVLOG("[DRIVE] resolving Character::update ...");
     intptr_t up = (intptr_t)coop::AddrAbs(kMig3CharUpdate);
-    SW_DEVLOG("[P006] update target = " + Ptr((void*)up));
+    SW_DEVLOG("[DRIVE] update target = " + Ptr((void*)up));
 
-    SW_DEVLOG("[P006] resolving AI::periodicTick ...");
+    SW_DEVLOG("[DRIVE] resolving AI::periodicTick ...");
     intptr_t ap = (intptr_t)coop::AddrAbs(kMig3AiPeriodicUpdate);
-    SW_DEVLOG("[P006] AI::periodicUpdate target = " + Ptr((void*)ap));
+    SW_DEVLOG("[DRIVE] AI::periodicUpdate target = " + Ptr((void*)ap));
 
     // P026. Resolved and reported separately, and its failure is NOT fatal to the spike - this
     // is an instrument, and a missing instrument must not take the suppression gate down with
     // it. Expected real RVA 0x60C9E0 (resolve_stub slot 2157); the log prints what it got so a
     // wrong resolution is visible in the run rather than assumed away (F037).
-    SW_DEVLOG("[P026] resolving CombatClass::periodicTick ...");
+    SW_DEVLOG("[COMBATTICK] resolving CombatClass::periodicTick ...");
     intptr_t cp = (intptr_t)coop::AddrAbs(kMig3CombatPeriodicUpdate);
     uintptr_t imgBase = (uintptr_t)::GetModuleHandleA(0);
-    SW_DEVLOG("[P026] CombatClass::periodicUpdate target = " + Ptr((void*)cp)
+    SW_DEVLOG("[COMBATTICK] CombatClass::periodicUpdate target = " + Ptr((void*)cp)
              + " rva=" + Ptr((void*)((uintptr_t)cp > imgBase ? (uintptr_t)cp - imgBase : 0))
              + " EXPECTED rva 0x60C9E0");
 
     if (tu == 0 || up == 0 || ap == 0)
     {
-        ErrorLog("[P006] a target resolved to 0 - spike NOT installed");
+        ErrorLog("[DRIVE] a target resolved to 0 - spike NOT installed");
         return;
     }
 
@@ -1308,26 +1338,26 @@ void InstallAiSpike()
     coop::HookStatus c =
         coop::AddHook((void*)ap, (void*)&detour_aiPeriodic, (void**)&orig_aiPeriodic);
 
-    SW_DEVLOG_OR_FAIL(a != coop::SUCCESS, a == coop::SUCCESS ? "[P006] threadedUpdate AddHook SUCCESS"
-                                     : "[P006] threadedUpdate AddHook FAILED");
-    SW_DEVLOG_OR_FAIL(b != coop::SUCCESS, b == coop::SUCCESS ? "[P006] update AddHook SUCCESS"
-                                     : "[P006] update AddHook FAILED");
-    SW_DEVLOG_OR_FAIL(c != coop::SUCCESS, c == coop::SUCCESS ? "[P006] AI::periodicUpdate AddHook SUCCESS"
-                                     : "[P006] AI::periodicUpdate AddHook FAILED");
+    SW_DEVLOG_OR_FAIL(a != coop::SUCCESS, a == coop::SUCCESS ? "[DRIVE] threadedUpdate AddHook SUCCESS"
+                                     : "[DRIVE] threadedUpdate AddHook FAILED");
+    SW_DEVLOG_OR_FAIL(b != coop::SUCCESS, b == coop::SUCCESS ? "[DRIVE] update AddHook SUCCESS"
+                                     : "[DRIVE] update AddHook FAILED");
+    SW_DEVLOG_OR_FAIL(c != coop::SUCCESS, c == coop::SUCCESS ? "[DRIVE] AI::periodicUpdate AddHook SUCCESS"
+                                     : "[DRIVE] AI::periodicUpdate AddHook FAILED");
 
     // P058 / F399 / F400 - the slot next door. **Resolved, checked and reported on its own line, and
     // its failure is NOT fatal**: this is an instrument, and a missing instrument must not take the
     // suppression gate down with it. The expected RVA is compared rather than merely printed, for
     // the reason P045 learned the hard way - a counter measuring a different function carries the
     // name of one and the calls of another.
-    SW_DEVLOG("[P058] resolving AI::frameTick4 ...");
+    SW_DEVLOG("[AITICK] resolving AI::frameTick4 ...");
     intptr_t af = (intptr_t)coop::AddrAbs(kMig3AiUpdate4Frame);
-    SW_DEVLOG("[P058] AI::frameTick4 target = " + Ptr((void*)af)
+    SW_DEVLOG("[AITICK] AI::frameTick4 target = " + Ptr((void*)af)
              + " rva=" + Ptr((void*)((uintptr_t)af > imgBase ? (uintptr_t)af - imgBase : 0))
              + " = the loaded table's AI_frameTick4 row (table '" + coop::AddrTableName() + "'; resolve_stub slot 141 -"
                " the slot ADJACENT to AI::periodicTick, which is slot 142)");
     if (af == 0)
-        ErrorLog("[P058] AI::frameTick4 resolved to 0 - afTotal/afTarget will read 0 and that"
+        ErrorLog("[AITICK] AI::frameTick4 resolved to 0 - afTotal/afTarget will read 0 and that"
                  " is THE PROBE FAILING, not the engine declining to run the function. The"
                  " suppression gate is unaffected.");
     else
@@ -1339,13 +1369,13 @@ void InstallAiSpike()
         unsigned char afAfter[8];
         ::memcpy(afAfter, (const void*)af, sizeof(afAfter));
         const bool afPatched = (::memcmp(afBefore, afAfter, sizeof(afBefore)) != 0);
-        SW_DEVLOG(std::string("[P058] AI::frameTick4 AddHook ")
+        SW_DEVLOG(std::string("[AITICK] AI::frameTick4 AddHook ")
                  + (e == coop::SUCCESS ? "SUCCESS" : "FAILED")
                  + " prologuePatched=" + Num(afPatched ? 1 : 0)
                  + "  - **patched=0 means the trampoline did NOT arm**, whatever AddHook returned,"
                    " and afTotal=0 below is the probe rather than the engine.");
         if (e == coop::SUCCESS && !afPatched)
-            ErrorLog("[P058] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED** for"
+            ErrorLog("[AITICK] **AddHook RETURNED SUCCESS AND THE PROLOGUE IS UNCHANGED** for"
                      " AI::frameTick4. Read no conclusion from afTotal/afTarget this run.");
     }
 
@@ -1353,10 +1383,10 @@ void InstallAiSpike()
     {
         coop::HookStatus d = coop::AddHook((void*)cp, (void*)&detour_ccPeriodic,
                                                     (void**)&orig_ccPeriodic);
-        DebugLog(d == coop::SUCCESS ? "[P026] CombatClass::periodicUpdate AddHook SUCCESS"
-                                         : "[P026] CombatClass::periodicUpdate AddHook FAILED");
+        DebugLog(d == coop::SUCCESS ? "[COMBATTICK] CombatClass::periodicUpdate AddHook SUCCESS"
+                                         : "[COMBATTICK] CombatClass::periodicUpdate AddHook FAILED");
     }
-    else ErrorLog("[P026] CombatClass::periodicUpdate resolved to 0 - the combat tick counter"
+    else ErrorLog("[COMBATTICK] CombatClass::periodicUpdate resolved to 0 - the combat tick counter"
                   " will read zero for a reason that has NOTHING to do with the engine");
 }
 
@@ -1401,7 +1431,7 @@ void AiSpikeWorldTeardown()
     InterlockedExchange(&g_gatedHigh, 0);   // T-354 fold 1: AFTER the clear - the next world's claims start the mark again
     seatwk::SeatWkReset(&g_seatWk);   // T-578 attempt 2: the seated copies' addresses go with the world (a stranger may get one)
 
-    SW_DEVLOG(std::string("[P006] world teardown: forgot the watched target (")
+    SW_DEVLOG(std::string("[DRIVE] world teardown: forgot the watched target (")
              + (hadTarget ? "one was armed" : "none was armed") + ") and " + Num((long long)gated)
              + " AI gate slots; this instance has no player load centre until re-armed - when the configured"
                " role is host or client the mod re-arms itself once a world runs again (AUD)");

@@ -21,7 +21,11 @@ void ApplyRemoteXferAck(unsigned int leader, const unsigned int* takenUids, int 
    open release, this frame's batch, or an XFER awaiting its ACK - its UNLOAD is held. ApplyRemoteRelease / Ack: the RELEASE (68) and
    RELEASE_ACK (69) handlers (net/session.cpp). SquadIdxTaken: net::TakeLocalOwner - out of the squad index. SquadIdxOwnerWithdrew:
    the recorded owner's DESPAWN (unload 0) or UNLOAD / NOT-LIVE answer (unload 1) [review F9]. */
-void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole);
+/* justUnloaded / reason: the engine's own flag and reason literal for this removal (both roads); platoon: the person's squad (Platoon) the
+   hook read at the removal, 0 unread - off the main thread kept only as a value to compare, never read through. A person the engine's squad
+   walk deleted (removalreason.h RemovalIsWanderGone) is decided at the next flush: people of his squad still awake here -> settled GONE (his
+   squad's gone list names him under its record name, his UNLOAD goes); nobody awake -> the put-away road as before. */
+void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole, int justUnloaded = 1, const char* reason = 0, void* platoon = 0);
 /* MAIN THREAD. A same-id retire (spawn.cpp: this game's copy of a squad another game's running copy replaces - the yield, or the
    reloaded-copy retire): SameIdWithdrawMark before StoreRetireLocalCopy names the squad's own-uid people (kind kSameIdYield /
    kSameIdReload); their put-away is not offered (ReleaseOnPutAway, releaseSkip yield / reloadRetire) and, put away while their XFER
@@ -29,7 +33,9 @@ void ReleaseOnPutAway(unsigned int uid, const void* obj, int objWhole);
    retire's withdrawals drops every entry no XFER flight holds; the flight's end drops the rest; the world teardown clears all.
    kSameIdClearNear: the TEST-ONLY clearnear lever (store.cpp ClearNearLever) marks the own-uid people of a squad it removes, around its
    platoonwipe, the same way - the removed squad leaves the world and is never offered to another game (releaseClearNear). */
-enum { kSameIdYield = 1, kSameIdReload = 2, kSameIdClearNear = 3 };
+/* kSameIdSecondBody: T-1552 F2451 (spawn.cpp SbSecondBodyAtWake) - a stale build's body removed because a newer record's body takes its
+   uid here: its put-away is unloaded, never offered (releaseSecondBody); the uid stays this game's, on the new body */
+enum { kSameIdYield = 1, kSameIdReload = 2, kSameIdClearNear = 3, kSameIdSecondBody = 4 };
 void SameIdWithdrawMark(const unsigned int* uids, int n, int kind);
 void SameIdWithdrawDone();
 void SameIdWithdrawMarkClearNear(const unsigned int* uids, int n);   /* SameIdWithdrawMark with kind kSameIdClearNear */
@@ -44,6 +50,7 @@ void HandoffForgetWorldRequest();                /* M7a3f1: world teardown (Zone
 /* M7a3f3 T-425 [m7a3f3-hh0]: THE HANDED-OVER SQUADS (handoff.cpp) - (faction, engine squad id) of every squad this game released to another
    game; marked at the ACK, unmarked at a take back (XFER) or a sweep adoption the area rule allows, cleared at world teardown. MAIN THREAD. */
 bool SquadKeyOf(::Character* c, void** faction, std::string* id);   /* c's squad: its faction and the engine's squad id; false = no squad / unreadable */
+std::string SquadRecordIdOf(::Character* c);   /* T-1557 review F2, MAIN THREAD: c's squad's record id - the one every game shares (the engine's differs on a copy); "" none */
 bool HandedOverHas(void* faction, const std::string& id);
 bool HandedOverHasId(const std::string& id);   /* any faction: the T-300 drop queue's re-check (it walks every faction by id) */
 bool HandedOverAny();
@@ -102,7 +109,8 @@ void HandoffCarryRefusedSweep();
 void HandoffCarryHoldNote(unsigned int carrier, unsigned int body);
 /* a final leaver's NPC (handoff.cpp): the area receiver order asked in the leaver's place at the squad's decision position, without
    the receivers already passed over (k, first slot), and this game's take */
-int HandoffGoneFirstReceiver(int goneSlot, unsigned int uid, const std::vector<int>& tried, int* firstOut);
+int HandoffGoneFirstReceiver(int goneSlot, unsigned int uid, const std::vector<int>& tried, int* firstOut, std::string* spotOut);   /* T-1586 T3438: *spotOut (may be 0) = the deciding spot, its source and each row's keep test, for the take's line */
+int HandoffLeaseFirstReceiver(unsigned int uid, int mySlotAtDown, int rosterKnown, const std::vector<int>& inWorldAtDown, int* firstOut, std::string* spotOut, int* notKeepOut);   /* T-1586 gap 1 (F2563): the lease's ask - the leave's order asked in this game's place from the link-down edge's frozen map and roster */
 void HandoffTakeGone(unsigned int uid);
 void ReportHandoff();
 // `playerteleport dx dz`: move the watched player by (dx, dz) with the engine's own placement - the harness's way
@@ -116,6 +124,9 @@ bool PlayerTeleportGround();
 // T-1205 the admin toolbox's moves: one character this game owns to x, z (the terrain's height there, else y when haveY), focus = the
 // camera follows. 1 moved (*yOut = the height), 0 refused or faulted, 2 knocked out (not moved). MAIN THREAD, engine writes allowed.
 int AdminMoveCharacter(::Character* c, float x, float z, bool haveY, float y, bool focus, float* yOut);
+// decision 2034: one character this game owns to x, y, z at the height given (the engine's teleport). 1 moved, 0 refused or faulted,
+// 2 knocked out (not moved). MAIN THREAD, engine writes allowed.
+int MoveCharacterAt(::Character* c, float x, float y, float z);
 // T-1 B0 (TEST LEVER): `playerteleport peer` - the watched player to about 5 m from this game's copy of the other player's lead
 // character (the copy that is its own squad's leader, else the lowest uid). 1 done (*out = "target uid=.. lead=.. dist=.."),
 // 0 refused (*out = why), 2 no copy of the other player's characters loaded yet (the command waits and retries).
@@ -146,6 +157,8 @@ struct SquadView
 int ReadSquadAt(void* activePlatoon, SquadView* out);   // 1 read; 0 not a squad (null / back-pointer mismatch); -1 faulted
 int ReadSquadOf(::Character* c, SquadView* out);        // the same, from a character (+0x658)
 void* SquadActivePlatoonOf(::Character* c);             // the verified ActivePlatoon*, 0 = no squad
+int SquadMemberLive(::Character* c, void** platoon);   // T-1627 (T3716): 1 = c's squad reads awake and lists c (*platoon); 0 not; -1 fault
+int SquadOfForHold(::Character* c, void** platoon, void** ap, int* isLeader);   // T-1552 TEST-ONLY hold: 1 = c's squad read (platoon, ap, c is its leader)
 // The position that decides which game runs `c`: its squad's position when it is in a squad whose position is usable
 // (1, *x/*z set); 0 = no squad or no usable position - the caller keeps the character's own position. The caller keeps its
 // player-faction and stand-in short-circuits FIRST.

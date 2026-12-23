@@ -51,6 +51,8 @@ const char*    const kServerLog       = "shared-wastelands-server.log";
    of its id>), and the file in every world, joined-world and records folder that says which on-disk format it holds. */
 const char*    const kJoinedSub       = "joined";
 const char*    const kFormatFile      = "format.txt";
+/* In a world folder converted from a format older than cagerec::kCageMarkFromBelow: the cage records' marker (cagerec.h CageMark*). */
+const char*    const kCageMarkFile    = "cagemark.txt";
 
 /* The DLL-side settings file (TEST-only: written by the harness) and the header line the in-game panel once wrote. */
 const char*    const kTestCfg         = "shared_wastelands.cfg";

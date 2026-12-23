@@ -211,8 +211,56 @@ inline const char* SourceWord(int from)
     return from == kFromCallback ? "callback" : from == kFromLaunch ? "launch" : from == kFromLever ? "lever" : "list";
 }
 
-/* ---- TEST-ONLY: `steamfriends fake <n>` - n fixed sample rows (1-8), the first with a password, the second a different version, so
-   the screen can be shown on a bench with one Steam account. The ids are made up (a dial to one finds no host). ---- */
+/* ---- why a friend in a game is not on JOIN GAME's list (the [NET] steam friends: ... not listed line) ---- */
+const unsigned kKenshiAppId = 233860;   /* Kenshi's Steam app id: a friend in this game reads "Playing Kenshi" */
+enum { kRowListed = 0, kRowNoConnect = 1, kRowOtherName = 2, kRowProtocol = 3, kRowOtherGame = 4, kRowWhyCount = 5 };
+/* The same tests RowFromKeys makes, in its order, naming the one that failed: no connect key (in Kenshi, not hosting; any other game:
+   kRowOtherGame), a connect string that names another player than this friend, a protocol key that is not a number. kRowListed = the
+   row is listed (RowFromKeys answers true exactly then). */
+inline int RowWhyNot(unsigned app, const std::string& connect, unsigned long long friendId, const std::string& protocol)
+{
+    if (connect.empty()) return app == kKenshiAppId ? kRowNoConnect : kRowOtherGame;
+    if (!ConnectNamesFriend(friendId, connect)) return kRowOtherName;
+    if (ReadNum(protocol) < 0) return kRowProtocol;
+    return kRowListed;
+}
+/* the line's words for a reason; the lever's word for it (steamfriends fake <n> <word>) */
+inline const char* RowWhyText(int why)
+{
+    switch (why)
+    {
+        case kRowNoConnect: return "no connect key";
+        case kRowOtherName: return "connect names someone else";
+        case kRowProtocol:  return "protocol unreadable";
+        case kRowOtherGame: return "other game";
+        default:            return "listed";
+    }
+}
+inline const char* RowWhyLeverWord(int why)
+{
+    return why == kRowNoConnect ? "noconnect" : why == kRowOtherName ? "othername" : why == kRowProtocol ? "protocol" : why == kRowOtherGame ? "othergame" : "";
+}
+/* A friend named in the log: 6 hex digits of a hash of the Steam id - never the id or the name (players post these logs publicly). */
+inline std::string FriendTag(unsigned long long id)
+{
+    unsigned long long h = 1469598103934665603ULL;   /* FNV-1a over the id's 8 bytes */
+    for (int i = 0; i < 8; ++i) { h ^= (id >> (8 * i)) & 0xFFULL; h *= 1099511628211ULL; }
+    static const char* const kHex = "0123456789abcdef";
+    std::string s(6, '0');
+    for (int i = 0; i < 6; ++i) s[5 - i] = kHex[(h >> (4 * i)) & 0xF];
+    return s;
+}
+/* Whether the not-listed line is written: a Steam friend's only when Steam says the friend plays Kenshi (a friend in any other game is
+   never logged - players post these logs, and a line per friend per game would record what each friend plays); a TEST-ONLY sample
+   row's (fake) for every fault, so each fault can be shown on a bench. */
+inline bool NotListedSays(int why, unsigned app, bool fake) { return why > kRowListed && why < kRowWhyCount && (fake || app == kKenshiAppId); }
+/* the not-listed line's gate key: one per friend and reason */
+inline unsigned long long FriendWhyKey(unsigned long long id, int why) { return (id << 3) | (unsigned long long)((unsigned)why & 7u); }
+
+/* ---- TEST-ONLY: `steamfriends fake <n> [<fault>]` - n fixed sample rows (1-8), the first with a password, the second a different
+   version, so the screen can be shown on a bench with one Steam account. The ids are made up (a dial to one finds no host). With a
+   fault word (RowWhyLeverWord), the first row's keys carry that fault (FakeKeysFor) and go through the row decision a Steam friend's
+   keys go through, so it is not listed and its not-listed line is written. ---- */
 const int kFakeMax = 8;
 inline std::vector<FriendRow> FakeRows(int n)
 {
@@ -235,24 +283,41 @@ inline std::vector<FriendRow> FakeRows(int n)
     }
     return v;
 }
-/* `steamfriends fake <n> | off`: *n = 1-8 for fake, 0 for off; false = anything else. */
-inline bool FakeArgs(const std::string& args, int* n)
+/* `steamfriends fake <n> [<fault>] | off`: *n = 1-8 for fake, 0 for off; *why = the fault (kRowListed = none); false = anything else. */
+inline bool FakeArgs(const std::string& args, int* n, int* why = 0)
 {
     std::string a = args;
     while (!a.empty() && (a[0] == ' ' || a[0] == '\t')) a.erase(0, 1);
     while (!a.empty() && (a[a.size() - 1] == ' ' || a[a.size() - 1] == '\t' || a[a.size() - 1] == '\r')) a.erase(a.size() - 1);
-    if (a == "off") { if (n != 0) *n = 0; return true; }
+    if (a == "off") { if (n != 0) *n = 0; if (why != 0) *why = kRowListed; return true; }
     if (a.compare(0, 5, "fake ") != 0) return false;
     std::string c = a.substr(5);
     while (!c.empty() && c[0] == ' ') c.erase(0, 1);
+    std::string w;
+    const size_t sp = c.find(' ');
+    if (sp != std::string::npos) { w = c.substr(sp + 1); c.erase(sp); while (!w.empty() && w[0] == ' ') w.erase(0, 1); }
     const long long v = ReadNum(c);
     if (v < 1 || v > kFakeMax) return false;
+    int f = kRowListed;
+    if (!w.empty())
+    {
+        for (int k = kRowNoConnect; k < kRowWhyCount; ++k) if (w == RowWhyLeverWord(k)) f = k;
+        if (f == kRowListed) return false;
+    }
     if (n != 0) *n = (int)v;
+    if (why != 0) *why = f;
     return true;
+}
+/* TEST-ONLY: the keys a sample row with fault `why` reads as: the app it plays, its connect string and its protocol key (the others are
+   a good row's). kRowOtherGame plays app 0 (a game Steam gives no app id) with no connect key. */
+inline void FakeKeysFor(int why, unsigned long long id, unsigned ourProtocol, unsigned* app, std::string* connect, std::string* protocol)
+{
+    *app = why == kRowOtherGame ? 0u : kKenshiAppId;
+    *connect = (why == kRowNoConnect || why == kRowOtherGame) ? std::string() : ConnectString(why == kRowOtherName ? id + 1000ULL : id);
+    *protocol = why == kRowProtocol ? std::string("x") : Num((unsigned long long)ourProtocol);
 }
 
 /* ---- INVITE FRIENDS (over HOSTING): the friends who are online, what each is doing, and the invite's lines ---- */
-const unsigned kKenshiAppId = 233860;   /* Kenshi's Steam app id: a friend in this game reads "Playing Kenshi" */
 /* Steam's EPersonaState: 0 offline, 1 online, 2 busy, 3 away, 4 snooze, 5 looking to trade, 6 looking to play, 7 invisible. */
 enum { kPersonaOffline = 0, kPersonaAway = 3, kPersonaSnooze = 4, kPersonaInvisible = 7 };
 /* Listed while Steam says the friend is online in any way; offline friends (and invisible ones, which read as offline) are not. */

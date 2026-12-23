@@ -46,18 +46,24 @@
      TOWN  i32 owner slot (SAY: -1, the sender), 5 x i32 handle words, f32 x, f32 y (height), f32 z, str name (0..128 bytes, no control
            characters), u32 keys 0..kMaxTownKeys (with kKeysCut set: the outpost has pieces the list does not name), keys x str
            (1..47 bytes, each once), u32 size level 0..kLevelMax (T-811, protocol 100: the outpost's plevel, Town+0x388 - which outpost
-           icon the map draws)
+           icon the map draws), i32 open to public (T-1580 F2548 c, world-server protocol 210: Town+0x380, the outpost panel's
+           checkbox 0x721E50 - 0 or 1 as the owner's game reads it; -1 = not said), f32 radius (T-1440, world-server protocol 223: the
+           outpost's radius as its owner's game reads it with the town's own getter vt+0x2A0 - 0 < r <= kRadiusMax; -1 = not said; every
+           other game's keep-away for wandering groups measures its copy of the outpost with it, baseshow.h KeepAwayRadius)
      str = u32 length, the bytes.
    FILES (player-towns.txt, kept-towns.txt): TAB-separated, LF line ends (a CR before it is read as nothing); line 1 "<header><TAB>4"
-   (player-towns / kept-towns), then per outpost
+   (player-towns / kept-towns; the header's format is 7), then per outpost
      T <owner slot> <type> <container> <container stamp> <index> <serial> <x> <y> <z> <name> <cut 0 or 1> <size level 0..3> <outpost id>
-       <anchor x> <anchor z>   (format 5, T-940: the outpost's fixed anchor - THE FIXED ANCHOR below)
+       <anchor x> <anchor z> <open to public -1, 0 or 1> <radius>   (format 5, T-940: the outpost's fixed anchor - THE FIXED ANCHOR below;
+       format 6, T-1580: open to public as its owner's game last said it, -1 = not said; format 7, T-1440: the radius as its owner's
+       game last said it, a float, -1 = not said)
      K <key>     (after its outpost's T line: one key of that outpost - a said piece in player-towns, a kept piece in kept-towns)
      N <next id> (format 4, at most once, before the outposts: the next new outpost id - T-1047 step 5 fold 1, so an id is never
                  minted twice, even after its outpost was removed and the world server started again; absent = one past the
                  highest id on file)
-   Formats 1 (no cut field), 2 (no size level: read as 0), 3 (no outpost id: read as 0, given one at load - GiveMissingIds) and 4 (no
-   anchor: the row's centre at that read becomes its anchor) are still read.
+   Formats 1 (no cut field), 2 (no size level: read as 0), 3 (no outpost id: read as 0, given one at load - GiveMissingIds), 4 (no
+   anchor: the row's centre at that read becomes its anchor), 5 (no open-to-public field: read as -1, not said - no game lays
+   anything for it until the owner's game says it) and 6 (no radius field: read as -1, not said) are still read.
    THE OUTPOST ID (T-1047 step 5, owner 1043 / 1102 a): the world server's own stable number for one player outpost, 1..kOutpostIdMax
    (0 = none yet). Never a town handle (they differ between games) nor a centre (it drifts). Minted in ReplaceSlotTowns: a said row
    that inherits a row on file (T-1391 B1: its own town handle, else a shared key, else - a row with no handle - its centre within kTownSameRadius) keeps that row's id; one that inherits none takes
@@ -92,7 +98,10 @@ const char* const kPlayerTownsFile = "player-towns.txt";
 const char* const kPlayerTownsHeader = "player-towns";
 const char* const kKeptTownsFile = "kept-towns.txt";
 const char* const kKeptTownsHeader = "kept-towns";
-const int kTownsFormat = 5;   /* the outpost list files' format this build writes (5: with the fixed anchor, T-940) */
+const int kTownsFormat = 7;   /* the outpost list files' format this build writes (7: with the radius, T-1440) */
+const int kTownsFormatPublic = 6;   /* the format before it (with the open-to-public mark, T-1580; no radius field: read as -1) */
+const float kRadiusMax = 20000.0f;   /* T-1440: a said radius is 0 < r <= this; -1 = not said */
+const int kTownsFormatAnchor = 5;   /* the format before it (with the fixed anchor, T-940; no open-to-public field: read as -1) */
 const int kTownsFormatId = 4;   /* the format before it (with the outpost id, T-1047 step 5; no anchor: the centre at the read) */
 const int kTownsFormatLevel = 3;   /* the format before it (with the size level, T-811; no outpost id: read as 0) */
 const unsigned kOutpostIdMax = 0x7FFFFFFFu;   /* an outpost id: 1..this (0 = none) */
@@ -117,7 +126,9 @@ struct TownRow
     unsigned id;                     /* T-1047 step 5: the world server's outpost id (0 = none yet; never on the TOWNS wire) */
     float anchor[2];                 /* T-940: the fixed anchor x, z (valid when anchored is 1; never on the TOWNS wire) */
     int anchored;                    /* T-940: 1 = anchor is set (a row on file or inherited); 0 = not yet (a said row before ReplaceSlotTowns) */
-    TownRow() : owner(-1), cut(0), level(0), id(0), anchored(0) { for (int i = 0; i < 5; ++i) hand[i] = 0; pos[0] = pos[1] = pos[2] = 0.0f; anchor[0] = anchor[1] = 0.0f; }
+    int pub;                         /* T-1580 (F2548 c): open to public (Town+0x380) as its owner's game reads it: 0 / 1; -1 = not said */
+    float radius;                    /* T-1440: the outpost's radius (its town's getter vt+0x2A0) as its owner's game reads it: 0 < r <= kRadiusMax; -1 = not said */
+    TownRow() : owner(-1), cut(0), level(0), id(0), anchored(0), pub(-1), radius(-1.0f) { for (int i = 0; i < 5; ++i) hand[i] = 0; pos[0] = pos[1] = pos[2] = 0.0f; anchor[0] = anchor[1] = 0.0f; }
 };
 /* T-940: the row's fixed anchor (x, z): its anchor when set, else its centre */
 inline void AnchorOf(const TownRow& t, float* ax, float* az)
@@ -126,6 +137,10 @@ inline void AnchorOf(const TownRow& t, float* ax, float* az)
     else { *ax = t.pos[0]; *az = t.pos[2]; }
 }
 inline void SetAnchor(TownRow* t, float ax, float az) { t->anchor[0] = ax; t->anchor[1] = az; t->anchored = 1; }
+/* T-1440: a radius as a game says it (0 < r <= kRadiusMax; NaN and infinity are not) */
+inline bool RadiusSaid(float r) { return keptwire::FloatOk(r) && r > 0.0f && r <= kRadiusMax; }
+/* T-1440: a radius a row may carry: a said one, or -1 (not said) */
+inline bool RadiusOk(float r) { return r == -1.0f || RadiusSaid(r); }
 
 inline bool HandSame(const int* a, const int* b) { for (int i = 0; i < 5; ++i) if (a[i] != b[i]) return false; return true; }
 /* a handle a game read (an outpost made from kept pieces has none: all five words 0) */
@@ -145,6 +160,8 @@ inline bool RowOk(const TownRow& t, unsigned op)
     else if (op == kOpList || op == kOpShowKeys) { if (t.owner < 0 || t.owner > kOwnerMax) return false; }
     else return false;   /* HEARD carries no rows */
     if (t.keys.size() > kMaxTownKeys || (t.cut != 0 && t.cut != 1) || t.level < 0 || t.level > kLevelMax || t.id > kOutpostIdMax) return false;
+    if (t.pub < -1 || t.pub > 1) return false;   /* T-1580 */
+    if (!RadiusOk(t.radius)) return false;   /* T-1440 */
     for (int j = 0; j < 3; ++j) if (!keptwire::FloatOk(t.pos[j])) return false;
     if (t.anchored != 0 && (!keptwire::FloatOk(t.anchor[0]) || !keptwire::FloatOk(t.anchor[1]))) return false;   /* T-940 */
     if (!keptwire::TextOk(t.name, keptwire::kStrMax, true)) return false;
@@ -199,6 +216,8 @@ inline bool EncodeTowns(std::vector<char>* out, unsigned op, int first, const st
         keptwire::PutU32(out, (unsigned)t.keys.size() | (t.cut != 0 ? kKeysCut : 0u));
         for (size_t k = 0; k < t.keys.size(); ++k) keptwire::PutStr(out, t.keys[k]);
         keptwire::PutU32(out, (unsigned)t.level);
+        keptwire::PutI32(out, t.pub);   /* T-1580 */
+        keptwire::PutF32(out, t.radius);   /* T-1440 */
     }
     return true;
 }
@@ -223,6 +242,8 @@ inline int DecodeTowns(const char* p, size_t n, unsigned* op, int* first, std::v
         for (unsigned k = 0; k < nk && !r.bad; ++k) t.keys.push_back(r.Str(keptwire::kKeyMax, false));
         const unsigned lv = r.U32();
         t.level = lv > (unsigned)kLevelMax ? -1 : (int)lv;   /* -1: refused by RowOk */
+        t.pub = r.I32();   /* T-1580: past -1..1 refused by RowOk */
+        t.radius = r.F32();   /* T-1440: anything but -1 or 0 < r <= kRadiusMax refused by RowOk */
         if (r.bad || !RowOk(t, o)) return 0;
         v.push_back(t);
     }
@@ -233,7 +254,7 @@ inline int DecodeTowns(const char* p, size_t n, unsigned* op, int* first, std::v
 /* one row's bytes on the wire */
 inline size_t TownBytes(const TownRow& t)
 {
-    size_t b = 4 + 20 + 12 + 4 + t.name.size() + 4 + 4;   /* ... the key count and the size level */
+    size_t b = 4 + 20 + 12 + 4 + t.name.size() + 4 + 4 + 4 + 4;   /* ... the key count, the size level, open to public (T-1580) and the radius (T-1440) */
     for (size_t k = 0; k < t.keys.size(); ++k) b += 4 + t.keys[k].size();
     return b;
 }
@@ -368,7 +389,7 @@ inline std::string EncodeTownsFile(const char* header, const std::vector<TownRow
         float ax = 0.0f, az = 0.0f;
         AnchorOf(t, &ax, &az);   /* T-940: a row with no anchor yet is written with its centre - fixed from then on */
         o += "\t" + zonekeep::Esc(t.name) + "\t" + zonekeep::ZkNum(t.cut) + "\t" + zonekeep::ZkNum(t.level) + "\t" + zonekeep::ZkNum((long long)t.id)
-             + "\t" + zonekeep::FloatHex(ax) + "\t" + zonekeep::FloatHex(az) + "\n";
+             + "\t" + zonekeep::FloatHex(ax) + "\t" + zonekeep::FloatHex(az) + "\t" + zonekeep::ZkNum(t.pub) + "\t" + zonekeep::FloatHex(t.radius) + "\n";   /* T-1580: format 6; T-1440: format 7 */
         if (withKeys) for (size_t k = 0; k < t.keys.size(); ++k) o += "K\t" + zonekeep::Esc(t.keys[k]) + "\n";
     }
     return o;
@@ -400,8 +421,8 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         if (lineNo == 1)
         {
             int v = 0;
-            if (f.size() != 2 || f[0] != header || !zonekeep::DecInt(f[1], &v) || (v != kTownsFormat && v != kTownsFormatId && v != kTownsFormatLevel && v != kTownsFormatCut && v != kTownsFormatKeyless))
-            { *why = where + "not a " + header + " list of format " + zonekeep::ZkNum(kTownsFormatKeyless) + ", " + zonekeep::ZkNum(kTownsFormatCut) + ", " + zonekeep::ZkNum(kTownsFormatLevel) + ", " + zonekeep::ZkNum(kTownsFormatId) + " or " + zonekeep::ZkNum(kTownsFormat); return false; }
+            if (f.size() != 2 || f[0] != header || !zonekeep::DecInt(f[1], &v) || (v != kTownsFormat && v != kTownsFormatPublic && v != kTownsFormatAnchor && v != kTownsFormatId && v != kTownsFormatLevel && v != kTownsFormatCut && v != kTownsFormatKeyless))
+            { *why = where + "not a " + header + " list of format " + zonekeep::ZkNum(kTownsFormatKeyless) + ", " + zonekeep::ZkNum(kTownsFormatCut) + ", " + zonekeep::ZkNum(kTownsFormatLevel) + ", " + zonekeep::ZkNum(kTownsFormatId) + ", " + zonekeep::ZkNum(kTownsFormatAnchor) + ", " + zonekeep::ZkNum(kTownsFormatPublic) + " or " + zonekeep::ZkNum(kTownsFormat); return false; }
             fmt = v;
             continue;
         }
@@ -409,14 +430,16 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         if (f[0] == "T")
         {
             TownRow t;
-            bool ok = f.size() == (fmt == kTownsFormatKeyless ? 11u : fmt == kTownsFormatCut ? 12u : fmt == kTownsFormatLevel ? 13u : fmt == kTownsFormatId ? 14u : 16u) && zonekeep::DecInt(f[1], &t.owner);
+            bool ok = f.size() == (fmt == kTownsFormatKeyless ? 11u : fmt == kTownsFormatCut ? 12u : fmt == kTownsFormatLevel ? 13u : fmt == kTownsFormatId ? 14u : fmt == kTownsFormatAnchor ? 16u : fmt == kTownsFormatPublic ? 17u : 18u) && zonekeep::DecInt(f[1], &t.owner);
             for (int j = 0; ok && j < 5; ++j) ok = zonekeep::DecInt(f[(size_t)(2 + j)], &t.hand[j]);
             for (int j = 0; ok && j < 3; ++j) ok = zonekeep::HexFloat(f[(size_t)(7 + j)], &t.pos[j]);
             if (ok && fmt != kTownsFormatKeyless) ok = zonekeep::DecInt(f[11], &t.cut);
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatId || fmt == kTownsFormatLevel)) ok = zonekeep::DecInt(f[12], &t.level);
-            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatId)) { int id = -1; ok = zonekeep::DecInt(f[13], &id) && id >= 0; t.id = ok ? (unsigned)id : 0u; }   /* T-1047 step 5 */
-            if (ok && fmt == kTownsFormat) { float ax = 0.0f, az = 0.0f; ok = zonekeep::HexFloat(f[14], &ax) && zonekeep::HexFloat(f[15], &az); if (ok) SetAnchor(&t, ax, az); }   /* T-940 */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId || fmt == kTownsFormatLevel)) ok = zonekeep::DecInt(f[12], &t.level);
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor || fmt == kTownsFormatId)) { int id = -1; ok = zonekeep::DecInt(f[13], &id) && id >= 0; t.id = ok ? (unsigned)id : 0u; }   /* T-1047 step 5 */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic || fmt == kTownsFormatAnchor)) { float ax = 0.0f, az = 0.0f; ok = zonekeep::HexFloat(f[14], &ax) && zonekeep::HexFloat(f[15], &az); if (ok) SetAnchor(&t, ax, az); }   /* T-940 */
             else if (ok) SetAnchor(&t, t.pos[0], t.pos[2]);   /* T-940: an older file - the centre at this read is the anchor */
+            if (ok && (fmt == kTownsFormat || fmt == kTownsFormatPublic)) ok = zonekeep::DecInt(f[16], &t.pub);   /* T-1580: format 6; older: -1 (not said); RowOk refuses past -1..1 */
+            if (ok && fmt == kTownsFormat) ok = zonekeep::HexFloat(f[17], &t.radius);   /* T-1440: format 7; older: -1 (not said); RowOk refuses anything but -1 or 0 < r <= kRadiusMax */
             ok = ok && zonekeep::Unesc(f[10], &t.name) && RowOk(t, kOpList);
             if (!ok) { *why = where + "an outpost line this build cannot read"; return false; }
             rows.push_back(t);
@@ -431,7 +454,7 @@ inline bool DecodeTownsFile(const std::string& text, const char* header, bool wi
         else if (f[0] == "N")
         {   /* T-1047 step 5 fold 1: the next new outpost id */
             int v = 0;
-            const bool ok = (fmt == kTownsFormat || fmt == kTownsFormatId) && nSeen == 0 && f.size() == 2 && zonekeep::DecInt(f[1], &v) && v >= 1;
+            const bool ok = (fmt == kTownsFormat || fmt == kTownsFormatAnchor || fmt == kTownsFormatId) && nSeen == 0 && f.size() == 2 && zonekeep::DecInt(f[1], &v) && v >= 1;
             if (!ok) { *why = where + "a next-id line this build cannot read (or a second one)"; return false; }
             nSeen = 1; nNext = (unsigned)v;
         }
@@ -697,6 +720,8 @@ inline void ReplaceSlotTowns(std::vector<TownRow>* all, int slot, const std::vec
         TownRow t = said[i];
         t.owner = slot;
         const int at = atOf[i];
+        if (t.pub < 0 && at >= 0) t.pub = old[(size_t)at].pub;   /* an unread open-to-public mark keeps the one on file */
+        if (!RadiusSaid(t.radius) && at >= 0) t.radius = old[(size_t)at].radius;   /* T-1440: an unsaid radius keeps the one on file */
         if (at >= 0 && byHand[i] != 0 && moved != 0 && TownStands(t.pos, old[(size_t)at]) == 0)
         {
             HandMove m;

@@ -122,6 +122,7 @@ void ApplyOwnerLimbs(unsigned int uid, int has, const cooplimb::LimbsWire& w, un
 // faulted (the others done); -1 the limbs unreadable, or no RobotLimbs_setLimb row while a limb needs it (nothing done). The caller
 // pushes the STATE. MAIN THREAD, the K2 safe point.
 int LimbRegrowOwned(void* character, int* grown, int* robot, unsigned* grownMask);
+int LimbStatesRead(const void* character, int* states);   /* owner 2038: the four limb states (cooplimb::kLimb*); 1 read, 0 none (whole), -1 faulted */
 
 // LIMBS. MAIN THREAD, the K2 safe point (combat.cpp detour_tsRagdollUpdates, after the engine's ragdoll pass, AI worker
 // paused): each recorded block onto its copy through the engine's own calls, a limb at a time and only where they differ;
@@ -144,5 +145,17 @@ std::string LimbTestLever(const std::string& args);
 
 // LIMBS. The amputate gate: a copy's own MedicalSystem::amputate is refused unless the mod's own limb apply (the K2 safe point) is making the call.
 void InstallCopyAmputateGate();
+
+// T-1570 (owner decision 2027, design D): MAIN THREAD, right after the game's data has loaded (coop.cpp detour_initGameData, after
+// GameWorld::initialisationGameData returns - at the start and at every load): every loaded record's 'clothing' entry naming no loaded
+// record gets the engine's skip (first number 0) and one [MODS] line; one summary line. In memory only.
+void ClothingSweepAfterData();
+// T-1570 fold: around every engine save of a container (store.cpp GdcSaveClothKept) - the cleared entries in it get their first number
+// back for the save (Begin, `put` = the entries put back) and 0 again after it (End), so the clear never reaches a save.
+void ClothingSaveBegin(void* container, std::vector<void*>* put);
+void ClothingSaveEnd(const std::vector<void*>& put);
+// T-1570 fold: store.cpp OwnPutRefs - the first number to write for a 'clothing' entry of record `rec` naming `entry` whose live first
+// number is `live` (the kept original when live is 0 and the pair is a kept clear). Any thread; holds the sweep's lock for the lookup only.
+int ClothingOwnPutFirst(const char* rec, size_t recLen, const char* entry, size_t entryLen, int live);
 
 } // namespace coop

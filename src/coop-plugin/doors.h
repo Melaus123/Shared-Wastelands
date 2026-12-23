@@ -136,6 +136,9 @@ void DoorsOnZoneDeactivate();
 void DoorsForgetOwner(void* building);
 // MAIN THREAD, TEST-ONLY (T-160): `doortest open|close|lock|npclock|show <nearest|last|key>` / `doortest show held` - see doors.cpp.
 std::string DoorTestCommand(const std::string& arg);
+#ifdef SW_DEV_BUILD
+void DoorTestGoneNoteHit(void* attacker);   /* `doortest gone arm` (DEV): a door hit, noted from the hit hook (any thread) while armed */
+#endif
 unsigned long long DoorsOpenDoorRva();   /* P18 fold 1: DoorStuff::openDoor (1.0.65 0x297000), 0 = no address row */
 // MAIN THREAD, TEST-ONLY (T-1199 fold 2, items.cpp `dooruse`): the door `nearest` / `last` / a door key names, as doortest finds it;
 // remembered as doortest's `last`. 0 = none (*err says why).

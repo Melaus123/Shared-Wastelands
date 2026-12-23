@@ -304,6 +304,7 @@ struct MnWork { unsigned int uid; float amount; float work; };
 struct MnIn { std::vector<MnWork> w; DWORD at; unsigned int from; };
 std::map<std::string, MnIn> g_inMine;   /* MAIN THREAD: received (or handed to self) work per building key, run at K2 */
 volatile LONG64 g_mnHeld = 0, g_mnNoKey = 0, g_mnFull = 0;
+long long g_mnCraftWait = 0;   /* MAIN THREAD: drains whose crafting bench step waited on the bench's runner - the work kept queued */
 volatile LONG64 g_mnBadAmount = 0;
 long long g_mnSent = 0, g_mnSendFail = 0, g_mnToSelf = 0, g_mnRecv = 0, g_mnRan = 0, g_mnCalls = 0, g_mnRefused = 0, g_mnDropped = 0,
           g_mnFault = 0, g_mnPaused = 0, g_mnWithCopy = 0, g_mnNoWorker = 0, g_mnDroppedLink = 0, g_mnForgot = 0,
@@ -423,12 +424,11 @@ void MnMerge(MnIn* in, unsigned int uid, float amount, float work)
     for (size_t k = 0; k < in->w.size(); ++k)
         if (in->w[k].uid == uid)
         {
-            in->w[k].work += work;
-            if (in->w[k].work > kFmOpCap) in->w[k].work = kFmOpCap;
+            in->w[k].work = coopfarm::MineWorkMerge(in->w[k].work, work, kFmOpCap);
             in->w[k].amount = amount;
             return;
         }
-    if ((int)in->w.size() >= kFmOpInCap) { in->w.back().work += work; return; }
+    if ((int)in->w.size() >= kFmOpInCap) { in->w.back().work = coopfarm::MineWorkMerge(in->w.back().work, work, kFmOpCap); return; }
     MnWork x; x.uid = uid; x.amount = amount; x.work = work;
     in->w.push_back(x);
 }
@@ -629,7 +629,7 @@ void SpDropSay(const SpIn& x, void* b, int why)
                 g_srDrop[0], g_srDrop[1], g_srDrop[2], g_srDrop[3], g_srDropUnsaid);
     DebugLog(std::string(t));
 }
-struct SpRun { std::string key; unsigned int uid; unsigned char hand[kHandBytes]; int counted; DWORD askAt; };   /* T-853 #4: counted 1 = no copy here, no hand in the set; askAt = the last ask for it */
+struct SpRun { std::string key; unsigned int uid; unsigned char hand[kHandBytes]; int counted; DWORD askAt; int lightGone; };   /* T-853 #4: counted 1 = no copy here, no hand in the set; askAt = the last ask for it; T-1559 review fold 4: lightGone 1 = the light round's lookup of its building failed - that round does not look it up again until a keep-alive ask finds the building (the 1 s sweep frees the row) */
 std::vector<SpRun> g_spRun;          /* MAIN THREAD: the spots this game took, as the runner, for other games' workers */
 DWORD g_spSweepAt = 0;
 DWORD g_spUnusedAt = 0;              /* T-853 #3: SpUnusedSweep's last run */
@@ -1568,6 +1568,7 @@ void SpDrain(DWORD now)
         {   /* already held for that worker (a repeat or keep-alive ask): a counted spot stands; a copy's is taken again (the engine's
                take answers 1 for a listed hand) - with the copy gone the sweep frees it and says so */
             g_spRun[row].askAt = now;
+            g_spRun[row].lightGone = 0;   /* T-1559 review fold 4: the building is found here again (runs: resolved above) */
             if (g_spRun[row].counted != 0) took = 1;
             else if (who != 0)
             {
@@ -1587,7 +1588,7 @@ void SpDrain(DWORD now)
             {   /* the engine's own take with this game's copy (its own test is the set's count against the limit; the counted spots,
                    which it does not know, were checked above) */
                 SpRun r;
-                r.key = x.key; r.uid = x.uid; r.counted = 0; r.askAt = now;
+                r.key = x.key; r.uid = x.uid; r.counted = 0; r.askAt = now; r.lightGone = 0;
                 const int t = (SpCopyHand(r.hand, who) != 0) ? SpTakeRun(b, (char*)who + kObjHandle) : -1;
                 if (t < 0) ++g_srFault;
                 took = (t > 0) ? 1 : 0;
@@ -1596,7 +1597,7 @@ void SpDrain(DWORD now)
             else if (who == 0 && room != 0)
             {   /* T-853 #4: no copy of that worker here - a COUNTED spot (before, "no copy" refused it every 5 s for ever) */
                 SpRun r;
-                r.key = x.key; r.uid = x.uid; r.counted = 1; r.askAt = now;
+                r.key = x.key; r.uid = x.uid; r.counted = 1; r.askAt = now; r.lightGone = 0;
                 std::memset(r.hand, 0, sizeof(r.hand));
                 g_spRun.push_back(r);
                 SpCtAdjust(x.key.c_str(), 1);
@@ -1869,6 +1870,8 @@ float detour_yield(void* f, float skill01)
 }
 
 struct FmTsDue { char key[64]; float t; char flag; void* obj; };   /* MAIN THREAD: a held catch-up due; obj: a loose one's farm (0 for a row's) */
+const int kFmKeptSayCap = 16;   /* the catch-up kept lines said per run of the game */
+int g_tsKeptSaid = 0;           /* MAIN THREAD: those said so far */
 
 /* MAIN THREAD, K2 (par16 re-check #1): a held catch-up replayed on the farm the key resolved to. 1 ran, 0 faulted. */
 int FmReplayTs(void* b, float t, char flag)
@@ -2389,12 +2392,12 @@ void InstallFarm()
                  g_hkUpdate, g_hkOperate, g_hkTimeSkip, g_hkYield, kFarmPlantRva != 0 ? "bound" : "MISSING", kFarmMaterialRva != 0 ? "bound" : "MISSING",
                  kGetStatRva != 0 ? "bound" : "MISSING", kGameDtRva != 0 ? "bound" : "MISSING");
     if (g_hkUpdate == 1 && g_hkOperate == 1) DebugLog(std::string(h));
-    else ErrorLog(std::string(h) + " - FARMS UNGATED: both games grow and harvest their own copy (P16 duplication)");
+    else ErrorLog(std::string(h) + " - FARMS UNGATED: both games grow and harvest their own copy (duplication)");
     if (g_hkUpdate == 1 && g_hkOperate == 1 && (g_hkTimeSkip != 1 || kGameDtRva == 0))
-        ErrorLog("[FARM] par16 fold: timeSkip hook " + std::string(g_hkTimeSkip == 1 ? "ok" : "NOT installed (a held copy's catch-up growth runs and uses its water items)")
+        ErrorLog("[FARM] timeSkip hook " + std::string(g_hkTimeSkip == 1 ? "ok" : "NOT installed (a held copy's catch-up growth runs and uses its water items)")
                  + ", g_dt " + std::string(kGameDtRva != 0 ? "bound" : "MISSING (forwarded work uses a nominal 1/60 s frame)"));
     if (g_hkOperate == 1 && g_hkYield != 1)
-        DebugLog("[FARM] par16 fold: getYieldChancePerCrop hook not installed - a forwarded worker the writer has no copy of harvests at the engine's no-worker yield (skill 1)");
+        DebugLog("[FARM] getYieldChancePerCrop hook not installed - a forwarded worker the writer has no copy of harvests at the engine's no-worker yield (skill 1)");
     /* T-674: the erase first - a take gate whose releases could not be seen would hold the runner's spots until the copies go */
     g_hkErase = (kSetEraseRva == 0) ? -2
         : ((coop::AddHook((void*)(base + (uintptr_t)kSetEraseRva), (void*)&detour_erase, (void**)&orig_erase) == coop::SUCCESS) ? 1 : -1);
@@ -2405,7 +2408,7 @@ void InstallFarm()
         : ((coop::AddHook((void*)(base + (uintptr_t)kCraftTakeRva), (void*)&detour_craftTake, (void**)&orig_craftTake) == coop::SUCCESS) ? 1 : -1);
     if (g_hkCraftTake != 1) orig_craftTake = 0;
     char sh[360];
-    std::sprintf(sh, "[SPOT] T-674 hooks: worker-set erase %d, take a work spot %d, a crafting bench's take %d (1 installed; -1 failed; -2 no address; -3 skipped), hand::getCharacter %s",
+    std::sprintf(sh, "[SPOT] hooks: worker-set erase %d, take a work spot %d, a crafting bench's take %d (1 installed; -1 failed; -2 no address; -3 skipped), hand::getCharacter %s",
                  g_hkErase, g_hkTake, g_hkCraftTake, kSpHandCharRva != 0 ? "bound" : "MISSING");
     if (g_hkTake == 1 && g_hkCraftTake == 1 && kSpHandCharRva != 0) DebugLog(std::string(sh));
     else ErrorLog(std::string(sh) + " - a machine's, furnace's or crafting bench's worker spots are counted per game (limit x games workers)");
@@ -2867,7 +2870,7 @@ void FarmTick()
     {
         g_saidFull = 1;
         char h[200];
-        std::sprintf(h, "[FARM] the farm table is FULL (%d rows): a farm past it is HELD on this game (nobody grows it here) - fold #8", kFmCap);
+        std::sprintf(h, "[FARM] the farm table is FULL (%d rows): a farm past it is HELD on this game (nobody grows it here)", kFmCap);
         ErrorLog(std::string(h));
     }
     MnSendRound(now);
@@ -2992,6 +2995,54 @@ int FarmPutInHold(int ownOp, unsigned int uid)
     return coopfarm::SpotPutInHold(ownOp, owed);
 }
 
+/* T-1559 (F2401): THE SKILL'S LIGHT ON A COPY. Each frame the engine sets a character's light to the sun level and adds the lamps only
+   when its 'light asked' byte (+0xDC) was set by a darkness-aware skill read since the last update, then clears it (decomp_5cc300:50-62).
+   The real worker's machine job (Task_OperateMachine) reads its skill that way on every tick (decomp_35bc30:80-82). A copy of another
+   game's worker runs no machine job here - its work arrives as MINE_OP batches run in one pass (FarmDrain) - so nothing asked, and the
+   craft step's critical roll (decomp_2b58c0:32) and the item maker (decomp_2bca80:100,118) read the sun's light alone: lower quality at
+   night beside lamps. So the runner asks the same getter, darkness on, every frame for each live copy holding a spot it granted at a
+   crafting bench (g_spRun, SpLightAskRound below); the row exists from the grant, and the asker refuses its worker's step until that
+   answer arrives, so every batch comes at least a round trip after the first ask. Every other game asks it for the bench's recorded
+   smith (build.cpp PccSmithLightRound), as its window reads that character (decomp_2bd2a2.txt:270-272). A getter: no XP (fold #1). */
+namespace {
+long long g_ltAsked = 0, g_ltSkipped = 0, g_ltFault = 0;   /* the runner's spot rows: asked, skipped (coopfarm::SpotLightAskOf), the getter faulted */
+const size_t kBenchSkillKind = 0x3F8;   /* CraftingBuilding: the skill its work uses (items.cpp kCrSkillKind; decomp_2bd2a2.txt:270) */
+/* MAIN THREAD, K2 (FarmDrain, after SpDrain), engine writes open: every frame, each spot row this game granted as the runner */
+void SpLightAskRound()
+{
+    if (g_spRun.empty() || JbOnMain() == 0 || EngineWritesBlocked()) return;
+    for (size_t i = 0; i < g_spRun.size(); ++i)
+    {
+        SpRun& row = g_spRun[i];
+        void* bench = (row.counted == 0 && row.lightGone == 0) ? FmResolve(row.key) : 0;
+        if (bench == 0 && row.counted == 0) row.lightGone = 1;   /* review fold 4: a failed lookup walks the buildings - once per row, not per frame */
+        const int isBench = (bench != 0 && WorkStepKindOf(bench) == coopfarm::kStepCrafting) ? 1 : 0;
+        void* worker = (isBench != 0) ? (void*)FindSpawned(row.uid) : 0;
+        if (coopfarm::SpotLightAskOf(row.counted, bench != 0 ? 1 : 0, isBench, worker != 0 ? 1 : 0) != coopfarm::kLightAsk) { ++g_ltSkipped; continue; }
+        if (FarmSkillLightAsk(bench, worker) == 1) ++g_ltAsked; else ++g_ltFault;
+    }
+}
+}   /* namespace */
+int FarmSkillLightAsk(void* bench, void* who)
+{
+    if (bench == 0 || who == 0 || kGetStatRva == 0) return 0;
+    __try
+    {
+        void* stats = *(void**)((char*)who + kCharStats);
+        if (stats == 0) return 0;
+        const int skillKind = *(const int*)((const char*)bench + kBenchSkillKind);
+        ((FmGetStatFn)((uintptr_t)::GetModuleHandleA(0) + (uintptr_t)kGetStatRva))(stats, skillKind, false);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+void FarmLightAskCounts(long long* asked, long long* skipped, long long* fault)
+{
+    if (asked != 0) *asked = g_ltAsked;
+    if (skipped != 0) *skipped = g_ltSkipped;
+    if (fault != 0) *fault = g_ltFault;
+}
+
 void FarmDrain()
 {
     if (::InterlockedCompareExchange(&g_fmInit, 0, 0) == 0) return;
@@ -3037,11 +3088,43 @@ void FarmDrain()
             void* b = FmResolve(due[i].key);
             if (b == 0 || orig_timeskip == 0 || (due[i].obj != 0 && b != due[i].obj) || (linkedNow && FmWriterNow(due[i].key, b, 0) == 2))
             { ::InterlockedIncrement64(&g_tsDropped); continue; }
+            const float before = (FmReadPod(b, &g_pod) != 0) ? g_pod.grown : -1.0f;
             if (FmReplayTs(b, due[i].t, due[i].flag) == 0)
             {
                 ::InterlockedIncrement64(&g_tsDropped);
                 FmSay(std::string("[FARM] held catch-up growth FAULTED on replay key=") + due[i].key);
                 continue;
+            }
+            /* the replay (the engine's timeSkip, 0xDF6A0) moves only the farm's growth, death and plants harvested, and the farm's next
+               update of an unripe crop sets its growth back to the lowest plant age (0xE5540): so the plants are laid again from the
+               caught-up values, as a record lay lays them (FarmKeptLay: the lowest age is the growth, the harvested at -10). Nothing is
+               written to a record here: the farm's own write after this publishes the caught-up crop. Held rows and loose ones alike. */
+            if (FmReadPod(b, &g_pod) != 0)
+            {
+                const float grown = g_pod.grown, died = g_pod.died, start = g_pod.growStart;
+                const int harvested = g_pod.harvested;
+                int plants = 0;
+                const int laid = FarmKeptLay(b, grown, died, start, harvested, &plants);
+                if (g_tsKeptSaid < kFmKeptSayCap)
+                {
+                    ++g_tsKeptSaid;
+                    char h[160];
+                    if (laid != 0)
+                    {
+                        float low = 0.0f;
+                        int seen = 0;
+                        for (int k = 0; k < g_pod.n; ++k)
+                            if (coopfarm::FarmPlantHidden(g_pod.ages[k]) == 0 && (seen == 0 || g_pod.ages[k] < low)) { low = g_pod.ages[k]; seen = 1; }
+                        if (seen != 0) std::sprintf(h, " growth %.4f->%.4f plants re-laid (lowest %.4f)", before, grown, low);
+                        else std::sprintf(h, " growth %.4f->%.4f plants re-laid (lowest none: all %d harvested)", before, grown, plants);
+                        FmSay(std::string("[FARM] catch-up kept key=") + due[i].key + h);
+                    }
+                    else
+                    {
+                        std::sprintf(h, " growth %.4f->%.4f plants NOT re-laid (plants %d)", before, grown, plants);
+                        FmSay(std::string("[FARM] catch-up kept key=") + due[i].key + h);
+                    }
+                }
             }
             if (::InterlockedIncrement64(&g_tsReplayed) == 1)
             {
@@ -3217,9 +3300,9 @@ void FarmDrain()
             continue;
         }
         if (!(mdt > 0.0f)) { ++g_mnPaused; it->second.at = now; ++it; continue; }   /* paused: the work is held */
-        int calls = 0;
+        int calls = 0, waited = 0;
         std::vector<MnWork>& ws = it->second.w;
-        for (size_t k = 0; k < ws.size() && calls < kFmCallsPerDrain; ++k)
+        for (size_t k = 0; k < ws.size() && calls < kFmCallsPerDrain && waited == 0; ++k)
         {
             void* who = (ws[k].uid != 0) ? (void*)FindSpawned(ws[k].uid) : 0;
             if (who != 0) ++g_mnWithCopy; else ++g_mnNoWorker;
@@ -3228,14 +3311,15 @@ void FarmDrain()
                 float amt = 0.0f;
                 const float w = coopfarm::FarmWorkSlice(ws[k].work, mdt, ws[k].amount, &amt);
                 if (!(w > 0.0f)) break;
-                if (ProdOperateRun(b, who, amt) == 0)
+                const int res = ProdOperateRun(b, who, amt);
+                ws[k].work = coopfarm::MineWorkAfterStep(res, ws[k].work, w);
+                if (res == coopfarm::kMnStepWaited) { ++g_mnCraftWait; waited = 1; break; }   /* a crafting bench's step waits on its runner: every worker's work stays queued */
+                if (res != coopfarm::kMnStepRan)
                 {
-                    ++g_mnFault; ws[k].work = 0.0f;
+                    ++g_mnFault;
                     MnSay("[MINE] MINE_OP key=" + it->first + ": the engine's operate did not run (faulted or no hook) - that worker's work dropped");
                     break;
                 }
-                ws[k].work -= w;
-                if (ws[k].work < 1.0e-7f) ws[k].work = 0.0f;
                 ++calls;
             }
         }
@@ -3313,6 +3397,7 @@ void FarmDrain()
     }
     /* T-674: the runner's asks, releases and sweep (before the unlinked return: a spot held for a game that left is freed) */
     SpDrain(now);
+    SpLightAskRound();   /* T-1559: each granted copy at a crafting bench has its skill read with darkness on, every frame (the lamps count) */
     /* 3. the writer publishes to every linked game: every 500 ms, at most kFmPubPerDrain farms, each at most every 2 s
        (coopfarm::FarmPublishDue) */
     if (::InterlockedCompareExchange(&g_fmLinked, 0, 0) == 0 || now - g_pubAt < 500) return;
@@ -3633,13 +3718,13 @@ void ReportFarm()
     char mb[1500];
     std::sprintf(mb, "[MINE] REPORT relay[held,noKey,full,badAmount,sent,sendFail,toSelf,keptUndecided,droppedUndecided,droppedLink,forgot]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " run[recv,ran,calls,refused,notProduction,waitWriter,dropped,fault,paused,withCopy,noWorker]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " run[recv,ran,calls,refused,notProduction,waitWriter,dropped,fault,paused,withCopy,noWorker,craftWait]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                  " state[sent,sendFail,readFail,recv,applied,refused,applyFault,notProduction,unresolved,full,sendUnresolved,recordSkipped,recordDropped]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
                  " unencodable=%lld sendFailLost=%lld capLost=%lld pairs=%d",
                  (long long)g_mnHeld, (long long)g_mnNoKey, (long long)g_mnFull, (long long)g_mnBadAmount, g_mnSent, g_mnSendFail, g_mnToSelf,
                  g_mnKeptUndecided, g_mnDroppedUndecided, g_mnDroppedLink, g_mnForgot,
                  g_mnRecv, g_mnRan, g_mnCalls, g_mnRefused, g_mnNotProduction, g_mnWaitWriter, g_mnDropped, g_mnFault, g_mnPaused,
-                 g_mnWithCopy, g_mnNoWorker,
+                 g_mnWithCopy, g_mnNoWorker, g_mnCraftWait,
                  g_msSent, g_msSendFail, g_msReadFail, g_msRecv, g_msApplied, g_msRefused, g_msApplyFault, g_msNotProduction, g_msUnresolved,
                  (long long)g_msFull, g_msSendUnresolved, g_msRecordSkipped, g_msRecordDropped, net::FarmUnencodableCount(), g_mnSendFailLost, g_mnCapLost, mnUsed);
     DebugLog(std::string(mb));
@@ -3659,7 +3744,7 @@ void ReportFarm()
                  " runner[askRecv,notRunner,yes,full,noCopy,ansFail,relRecv,relNoRow,freedRel,freedGone,freedNotRunner,freedUnloaded,fault,capFull,held]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d hooks[erase,take,benchTake]=%d,%d,%d"
                  " farmSender[refused,wait,keptProven]=%lld,%lld,%lld copyRefused=%lld benchSeen=%lld"
-                 " T-1500 dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld",
+                 " dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld",
                  (long long)g_spSeen, (long long)g_spPassListed, (long long)g_spPassed, (long long)g_spRefused, (long long)g_spAsked,
                  (long long)g_spNoKey, (long long)g_spNoUid, (long long)g_spFull, (long long)g_spHandFault,
                  g_spAskSent, g_spAskFail, giveUp, g_spAnsRecv, g_spAnsYes, g_spAnsFull, g_spAnsNoCopy, g_spAnsStray,
@@ -3669,14 +3754,14 @@ void ReportFarm()
                  g_applyRefusedSender, g_applyWaitSender, g_applyKeptProven, (long long)g_spCopyRefused, (long long)g_spBenchSeen,
                  g_srDrop[0], g_srDrop[1], g_srDrop[2], g_srDrop[3], g_srDropUnsaid, g_spUnans, g_spUnansUnsaid);
     DebugLog(std::string(sb));
-    std::sprintf(sb, "[SPOT] REPORT T-853 asker[revoked,keepYes,strayReleased,unusedReleased,regrant,keepAsk]=%lld,%lld,%lld,%lld,%lld,%lld"
+    std::sprintf(sb, "[SPOT] REPORT asker[revoked,keepYes,strayReleased,unusedReleased,regrant,keepAsk]=%lld,%lld,%lld,%lld,%lld,%lld"
                  " runner[counted,countedFull,freedCounted,revokeSent,revokeFail,countedHeld,ownRefusedByCounted]=%lld,%lld,%lld,%lld,%lld,%ld,%lld"
                  " mineState[refusedSender,waitSender]=%lld,%lld farm[fallback]=%lld"
-                 " T-1192 takeNow[here,other,unknown,adopted,firstRefused]=%lld,%lld,%lld,%lld,%lld"
+                 " takeNow[here,other,unknown,adopted,firstRefused]=%lld,%lld,%lld,%lld,%lld"
                  " runRead[main,offLadder,offBooked,offNone,offStale]=%lld,%lld,%lld,%lld,%lld"
-                 " T-1212 reorder[owed,givenHere,givenGrant,droppedNewer,droppedTimeout,droppedNotFound,failed,loopRefused,droppedFull,superseded]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " T-1211 putIn[owed,saidOwed,redone,givenUp,askAgain,copyPass,capFull,redoRefused,fullRefused,open]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld"
-                 " T-1429 jobs[orders,ordersUnsaid,leave,rejoin,later]=%lld,%lld,%lld,%lld,%lld",
+                 " reorder[owed,givenHere,givenGrant,droppedNewer,droppedTimeout,droppedNotFound,failed,loopRefused,droppedFull,superseded]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " putIn[owed,saidOwed,redone,givenUp,askAgain,copyPass,capFull,redoRefused,fullRefused,open]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld"
+                 " jobs[orders,ordersUnsaid,leave,rejoin,later]=%lld,%lld,%lld,%lld,%lld",
                  g_spAnsRevoked, g_spAnsKeep, g_spStrayRel, g_spUnusedRel, g_spRegrant, g_spKeepAsk,
                  g_srCounted, g_srCountedFull, g_srFreedCounted, g_srRevokeSent, g_srRevokeFail, (long)::InterlockedCompareExchange(&g_spCtN, 0, 0),
                  (long long)g_spCtRefused, g_msRefusedSender, g_msWaitSender, g_verdictFallback,

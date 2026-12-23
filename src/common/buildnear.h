@@ -384,6 +384,10 @@ enum { kGroupNone = 0, kGroupKept = 1, kGroupNearest = 2 };
 inline int ConfirmGroupStep(int count, int interior, int kept) { return (count == 0 || interior != 0) ? kGroupNone : (kept >= 0 ? kGroupKept : kGroupNearest); }
 /* the group step gives the town to this piece (decomp_4da6f0.txt:151-157) */
 inline int ConfirmGroupTakes(const ConfirmPiece& p) { return (p.vt98 != 0 && p.hasTown == 0) ? 1 : 0; }
+/* T-1506 TEST-ONLY `buildtest cursor .. line`: a player's press starts a wall drag (the wall preview's cursor update 0x427D60, 1.0.68
+   0x428100, decomp_427d60.txt:23-34, Read) only for the record's int "link type" 0, or 3 when the preview's move left it snapped to a
+   wall (+0x164 non-zero) */
+inline int LineDragStarts(int linkType, int snap) { return ((snap != 0 || linkType != 3) && (linkType == 0 || linkType == 3)) ? 1 : 0; }
 /* T-1343 / T-1388: the height `buildtest cursor` moves its test piece to. The game's cursor update 0x4D4990 keeps its ray's hit point
    and asks the bare-ground height 0x9B10B0 only for an open-ground hit (kind 2, decomp_4d4990.txt:46-48): a ray that hits a house's
    floor keeps the floor. The lever has no ray (the ray call 0x9B6710 needs the engine's whole hit record, decomp_4e1d50.txt:314-331),

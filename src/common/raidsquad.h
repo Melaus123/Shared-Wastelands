@@ -557,19 +557,66 @@ inline float HeldOutsideBy(const int* held, float x, float z)
    otherwise given back (RETURN at that spot) with the reason */
 /* T-1356 design H (F2366): wakeBox = this game's wake box at the sleeping spot (WakeBoxOf / WakeBoxHas, as the asleep tick's inWakeNow):
    1 inside, 0 outside a box (the spot's area is loaded here), -1 no box (not loaded here, or not read). A spot INSIDE an area this game
-   holds (heldOutside 0) with a box that does not hold it is in the edge strip of a held, loaded area - put away there at rest (the
-   keep-check hook spares a lent copy only while it moves), where this game's engine never wakes it (T1967) and, kept, it would sleep
-   here for good (F2365: Dust Bandits) - given back (kSlAtRestNoWake): the RETURN is inside the lend's area, so the lender reads it SHORT
-   (LendReturnShort) and lends it again at the lend line (kLendDeep inside) after its short wait. A spot outside the held areas keeps
-   the 250 u rule; no box keeps the old answer. */
+   holds (heldOutside 0) with a box that does not hold it is in the edge strip of a held, loaded area, where this game's engine never
+   wakes it (T1967). T-1384 (F2394): the engine puts an awake copy away there whether or not it is still travelling (the keep-check
+   hook spares a lent copy only while its spot moves) - in T3237 every copy given back there had an active road - and in the strip a
+   sleeping copy is outside both the wake box and the stop box, so this game's own off-screen update steps it along its road (engine
+   0x7EE790). travelIdle: its sleeping object's travel object read just after the sleep (LentTravelIdle, the per-tick rule's reader;
+   1 idle, 0 travelling, -1 unread). Only a copy going NOWHERE is given back (kSlAtRestNoWake): kept, it would sleep there for good
+   (F2365: Dust Bandits); the RETURN is inside the lend's area, so the lender reads it SHORT (LendReturnShort) and lends it again at
+   the lend line after its short wait. A travelling copy is KEPT (kSlKeep) and travelled on here; an unread one is kept too - never
+   given back on a reading that was not made. The per-tick rule (LentAsleepRule kAsleepAtRestNoWake, idle on two checks in a row)
+   gives it back later if its travel stops there, the past-margin / other-area rules if its road leaves this game's areas. A spot
+   outside the held areas keeps the 250 u rule; no box keeps the old answer. */
+/* T-1384 design D2 (manager 2026-12-04; F2413 / F2414): NEVER GIVEN BACK FOR BEING AT REST. The travel record read at the put-away is a
+   fresh one the put-away built (F2412), with no road just after a wake (T3257 A:71167 gave back a copy 0.44 s after its wake), and the
+   engine's own off-screen update (0x7EDBF0) gives a road-less sleeping squad a new destination from its campaign or AI data outside its
+   stay box - so the copy is kept where it is and its engine's update decides whether it moves, as in single player, where nothing is
+   handed off. kSlAtRestNoWake is no longer answered (as kSlRaidEnded since fold 2) - kept for the REPORT's order; LentAtRestStrip names the
+   case only for the 'kept' line. The position / destination give-backs (past the 250 u line, not held, kept by destination) are unchanged. */
 enum { kSlKeep = 0, kSlPastMargin = 1, kSlNotHeld = 2, kSlRaidEnded = 3, kSlNoSpot = 4, kSlAtRestNoWake = 5, kSlCount = 6 };
-inline int LentKeepRule(int haveSpot, float heldOutside, int wakeBox = -1)   /* kSlRaidEnded is no longer answered (fold 2) - kept for the REPORT's order */
+/* T-1384 design A (F2399: a copy given back on its position alone while its road ran back into this game's areas was lent again at once -
+   the ping-pong): A KEEPS A LENT COPY THAT IS TRAVELLING TO AN AREA THIS GAME HOLDS. travelIdle: LentTravelIdle's raw reading (0 = travelling;
+   idle or unread never keeps by destination); destHeld: its travel object's destination point (+0x58 -> +0xDC) lies in an area this game
+   holds (1), outside them (0), or was not read (-1 - the position alone decides, as before); posForeign: its position lies in an area this
+   game does not hold that is loaded here or held / loaded by another game (or no fresh map) - another game's area still gives it back. It
+   answers only where the position alone gives it back (not held near, or past the 250 u line): a copy is given back only when both its
+   destination and its position are outside this game's areas (the position keeping the 250 u gap), or it is idle / going nowhere.
+   T-1384 D2 review LOW-1 (known and intended): a copy put away just after a wake (its fresh travel record road-less, so idle here) whose
+   spot lies outside this game's held areas is still given back by its position (not held / past the 250 u line) - ownership by area. */
+inline int LentDestKeeps(int travelIdle, int destHeld, int posForeign) { return (travelIdle == 0 && destHeld == 1 && posForeign != 1) ? 1 : 0; }
+const int kSlKeepDest = 6;   /* T-1384 design A: KEPT by its destination - not a give-back reason (outside kSlCount, the REPORT's give-back slots) */
+/* T-1384 design D2: 1 = the case the old rule gave back at rest (inside a held area, outside its wake box there, travel idle) - now KEPT,
+   left to its engine's own update (F2413); the put-away and the asleep tick say so on their 'kept' line. Never a give-back. */
+inline int LentAtRestStrip(float heldOutside, int wakeBox, int travelIdle) { return (heldOutside == 0.0f && wakeBox == 0 && travelIdle == 1) ? 1 : 0; }
+/* T-1384 D2 review MED-1 (diagnostics only - NEVER a give-back, manager decision 2026-12-04): a copy KEPT at rest can stay still for good
+   when its engine's off-screen update leaves it (no campaign, a mode outside 2/4/5/6, its target not found, or the +0x1F1 skip flag -
+   decomp_7edbf0.txt:73, :118-215), as single player leaves such a squad. It is counted and named once: still within kAtRestStillU of
+   its at-rest spot for kAtRestStillGameH game-hours while kept at rest. Stepped only at the existing put-away / asleep-rule points.
+   atRest: kept at rest now (LentAtRestStrip, and kept); x, z: its sleeping spot; nowH: the game clock in hours (< 0 unread).
+   Not at rest (or no clock / spot): the clock stops (have 0) - it restarts at the next at-rest reading. Moved past kAtRestStillU: the
+   spot and clock restart and the line is owed again. 1 = say the line now (once until it moves). */
+const float kAtRestStillU = 20.0f;
+const double kAtRestStillGameH = 10.0 / 60.0;   /* 10 game-minutes */
+struct AtRestStill { float x, z; double h; int have, said; AtRestStill() : x(0.0f), z(0.0f), h(-1.0), have(0), said(0) {} };
+inline int LentAtRestStillStep(AtRestStill* s, int atRest, float x, float z, double nowH)
 {
+    if (s == 0) return 0;
+    if (atRest != 1 || !(nowH >= 0.0) || x != x || z != z) { s->have = 0; return 0; }
+    const float dx = x - s->x, dz = z - s->z;
+    const int moved = (dx * dx + dz * dz > kAtRestStillU * kAtRestStillU) ? 1 : 0;
+    if (moved != 0) s->said = 0;
+    if (s->have == 0 || moved != 0 || nowH < s->h) { s->x = x; s->z = z; s->h = nowH; s->have = 1; return 0; }   /* a clock that went back (a load) restarts */
+    if (s->said == 0 && nowH - s->h >= kAtRestStillGameH) { s->said = 1; return 1; }
+    return 0;
+}
+inline int LentKeepRule(int haveSpot, float heldOutside, int wakeBox = -1, int travelIdle = -1, int destHeld = -1, int posForeign = 0)   /* kSlRaidEnded (fold 2) and kSlAtRestNoWake (T-1384 D2, F2413 / F2414) are no longer answered - kept for the REPORT's order */
+{
+    (void)wakeBox;   /* T-1384 D2: the wake box decided only the at-rest give-back, now dropped; kept in the signature for its callers */
     if (haveSpot != 1) return kSlNoSpot;
-    if (!(heldOutside >= 0.0f)) return kSlNotHeld;
-    if (heldOutside >= kLendGiveBack) return kSlPastMargin;
-    if (heldOutside == 0.0f && wakeBox == 0) return kSlAtRestNoWake;
-    return kSlKeep;
+    if (!(heldOutside >= 0.0f)) return LentDestKeeps(travelIdle, destHeld, posForeign) != 0 ? kSlKeepDest : kSlNotHeld;
+    if (heldOutside >= kLendGiveBack) return LentDestKeeps(travelIdle, destHeld, posForeign) != 0 ? kSlKeepDest : kSlPastMargin;
+    return kSlKeep;   /* T-1384 D2: at rest in the strip is kept too - its engine's own off-screen update re-orders a road-less sleeping squad (F2413) */
 }
 inline const char* LentSleepWhy(int k)
 {
@@ -578,9 +625,10 @@ inline const char* LentSleepWhy(int k)
     case kSlKeep:       return "kept (its sleeping spot inside this game's areas or less than the give-back line outside them)";
     case kSlPastMargin: return "its sleeping spot is the give-back line (250 u) or more outside every area this game holds";
     case kSlNotHeld:    return "this game holds no area within the give-back line of its sleeping spot (or it lies in an area loaded here that another game holds)";
-    case kSlRaidEnded:  return "its raid ended here (not a reason since fold 2)";
+    case kSlRaidEnded:  return "its raid ended here (no longer used as a reason)";
     case kSlNoSpot:     return "its engine's sleeping spot was not read after the sleep";
-    case kSlAtRestNoWake: return "put away at rest inside an area this game holds and has loaded, but outside this game's wake box there (the edge strip of a side whose neighbour area is not loaded, where its engine never wakes it) - given back so its lender lends it again further in";
+    case kSlKeepDest:   return "kept by its destination (travelling, and its destination lies in an area this game holds - outside them by its position alone)";
+    case kSlAtRestNoWake: return "put away at rest - going nowhere (no longer used as a reason: kept, left to its engine's own update)";
     default:            return "?";
     }
 }
@@ -863,7 +911,10 @@ const int kAsleepOtherArea = 4;   /* fold 2 (re-check LOW): its spot is in an ar
    the spot's area loaded here, -1 no box); travelIdle: its travel object has no destination and no active road (LentTravelIdle; 1 idle,
    0 travelling, -1 unread). A copy asleep INSIDE an area this game holds (heldOutside 0), outside the wake box, going nowhere, would
    never wake nor leave - given back (kAsleepAtRestNoWake): the RETURN lies inside the lend's area, so its lender reads it short and
-   lends it again at the lend line. A travelling copy is left to its travel (this game's off-screen update moves it on). */
+   lends it again at the lend line. A travelling copy is left to its travel (this game's off-screen update moves it on).
+   T-1384 design D2 (F2413 / F2414): NO LONGER ANSWERED - the idle reading is of the fresh travel record a put-away built, and the engine's
+   own off-screen update re-orders a road-less sleeping squad outside its stay box; the copy is kept (LentAtRestStrip names the case for the
+   tick's 'kept' line). The value stays for the REPORT's raidLendAsleepAtRestNoWake and the tests. */
 const int kAsleepAtRestNoWake = 5;
 /* the travel object (sleeping object +0x58; F459 / F2366: +0xC4 position, +0xDC destination, +0xF8 road follower, its state +0x18 -
    store.cpp SleepMoveReadPod): read = the sleeping object read; haveMb = a travel object; ddx..ddz = destination minus position; road =
@@ -891,18 +942,39 @@ inline int LentIdleConfirm(int* seen, int idleNow)
     *seen = 1;
     return was == 1 ? 1 : 0;
 }
-inline int LentAsleepRule(float heldOutside, int otherArea, int everWoke, int inWake, unsigned long sinceBuiltMs, int wakeBox = -1, int travelIdle = -1)
+/* T-1384 design A: the same keep by destination each tick (LentDestKeeps). destTravel: LentTravelIdle's RAW reading now (not the confirmed
+   idle mark: travelIdle above); destHeld / posForeign as LentKeepRule's. otherArea (another game's area) still gives it back first. */
+const int kAsleepKeepDest = 6;   /* kept by its destination - a keep, never a give-back */
+inline int LentAsleepRule(float heldOutside, int otherArea, int everWoke, int inWake, unsigned long sinceBuiltMs, int wakeBox = -1, int travelIdle = -1,
+                          int destTravel = -1, int destHeld = -1, int posForeign = 0)
 {
-    if (!(heldOutside >= 0.0f)) return kAsleepNotHeld;
+    (void)wakeBox; (void)travelIdle;   /* T-1384 D2: they decided only kAsleepAtRestNoWake, now dropped; kept in the signature for its callers */
+    const int dk = LentDestKeeps(destTravel, destHeld, (otherArea == 1 || posForeign == 1) ? 1 : 0);
+    if (!(heldOutside >= 0.0f)) return dk != 0 ? kAsleepKeepDest : kAsleepNotHeld;
     if (otherArea == 1) return kAsleepOtherArea;
-    if (heldOutside >= kLendGiveBack) return kAsleepOutsideWake;
-    if (heldOutside == 0.0f && wakeBox == 0 && travelIdle == 1) return kAsleepAtRestNoWake;
+    if (heldOutside >= kLendGiveBack) return dk != 0 ? kAsleepKeepDest : kAsleepOutsideWake;
     if (everWoke == 0 && inWake == 1 && sinceBuiltMs > kLendAsleepMaxMs) return kAsleepNeverWoke;
     return kAsleepKeep;
 }
 /* fold 2 (re-check LOW): a KEPT copy that woke here before (everWoke), asleep inside this game's wake box (inWake) longer than the game takes to
    wake one there (asleepMs past kLendAsleepMaxMs): the unknown cause of T1967 - counted and said once per copy, never given back by a clock */
 inline int LentKeptNoWake(int kept, int everWoke, int inWake, unsigned long asleepMs) { return (kept == 1 && everWoke != 0 && inWake == 1 && asleepMs > kLendAsleepMaxMs) ? 1 : 0; }
+/* T-1384 fold (review of b009c9d44): THE BAND ROAD of a KEPT lent copy asleep (store.cpp LentBandUpdate, on its band list). The fact is
+   'not loaded here', not 'not held here': a copy whose road runs into an area this game HOLDS but has not loaded (F2387: 18,33) got no
+   engine update on a game that is not the world authority (the area is not loaded, so the 'mine' road skips it) and the per-tick rule
+   keeps it there (no wake box) - frozen while the area stays unloaded. sectorRead: its sleeping area read; loadedHere: that area loaded
+   here (SectorLoadedHereTS == 1); heldByOther / otherLoaded: another game holds / has loaded it (HeldByOtherTS / OtherLoadedTS, 0 = no;
+   anything else - yes or no fresh map - refuses). kBandNotMine = not this road's (loaded here: this game's engine runs it and wakes it in
+   its box; or its area not read); kBandHold = held still, its clock kept fresh (another game's area, or no fresh map: the tick gives it
+   back there - kAsleepOtherArea); kBandTravel = this game's own off-screen update travels it (outside this game's areas within the band,
+   or in an area this game holds and has not loaded). One update either way: the band road returns before the authority's road. */
+enum { kBandNotMine = 0, kBandHold = 1, kBandTravel = 2 };
+inline int LentBandDecide(int sectorRead, int loadedHere, int heldByOther, int otherLoaded)
+{
+    if (sectorRead != 1 || loadedHere == 1) return kBandNotMine;
+    if (heldByOther != 0 || otherLoaded != 0) return kBandHold;
+    return kBandTravel;
+}
 
 /* T-1122 fix (H-T1122-emptylend, proven by run T1957): WHAT A LEND SAVES. A raid squad the campaign makes asleep has an EMPTY own
    sleeping container - no records at all; its state lives only in the shared type-0x22 record it points to (+0x40), outside the

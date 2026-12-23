@@ -186,6 +186,7 @@ const int kZaLinkDropped = 2;     /* the link dropped (a new generation) since t
 const int kZaNotHolder = 3;       /* this game does not hold the area now (or its slot or the holder is unknown) */
 const int kZaOwnRecord = 4;       /* the record now held was written by this game's own slot, or its writer is unknown */
 const int kZaNotLoadedSince = 5;  /* no load time, or this game's load of the copy came after the newer record landed (or sinceLimit is 0: no time to judge by) */
+const int kZaWrittenSince = 6;    /* only for the last game in charge (ZoneLeaverAdoptJudge): another game's record landed after the area was given up (or no time to judge by) */
 inline int ZoneKeptAdoptJudge(int hasMark, long markGen, long linkGen, int holderSlot, int mySlot, int recordSlot, double loadedSince, double sinceLimit)
 {
     if (hasMark == 0) return kZaNoMark;
@@ -205,8 +206,70 @@ inline const char* ZoneKeptAdoptWhy(int why)
     case kZaNotHolder: return "this game does not hold the area";
     case kZaOwnRecord: return "the record is this game's own (or its writer is unknown)";
     case kZaNotLoadedSince: return "this game's load of the area was not from before the record landed (or no landed time)";
+    case kZaWrittenSince: return "another game wrote the area after this game gave it up (or no time to judge by)";
     }
     return "unknown";
+}
+/* T-1322: WHO WAS LAST IN CHARGE OF AN AREA NOBODY HOLDS. A game stops naming an area in its report when the engine starts to unload it,
+   so the area map names nobody some seconds before the engine writes the area for the last time. That last save is the work of the game
+   that was in charge, and it is the only one that belongs in the record.
+     mapKnown  - 1 = an area map of this link, no older than the 5 s every area answer has.
+     namedNow  - the slot that map names (< 0 nobody); frozen: that slot's player is not in the world.
+     lastNamed - the last slot any area map of this link named for the area (groundsync.h GsHolderStep; -1 none).
+     mySlot    - this game's slot (-1 unknown). */
+const int kLhNotKnown = 0;      /* no fresh area map, a frozen area, or this game's slot unknown: nothing is decided from who was last */
+const int kLhHeld = 1;          /* a game is in charge now */
+const int kLhNobodyNever = 2;   /* nobody is, and no game was named on this link */
+const int kLhNobodyMine = 3;    /* nobody is, and this game was the last one named */
+const int kLhNobodyOther = 4;   /* nobody is, and another game was the last one named */
+inline int ZoneLastHolderState(int mapKnown, int namedNow, int frozen, int lastNamed, int mySlot)
+{
+    if (mapKnown == 0 || frozen != 0) return kLhNotKnown;
+    if (namedNow >= 0) return kLhHeld;
+    if (lastNamed < 0) return kLhNobodyNever;
+    if (mySlot < 0) return kLhNotKnown;
+    return lastNamed == mySlot ? kLhNobodyMine : kLhNobodyOther;
+}
+inline const char* ZoneLastHolderName(int state)
+{
+    switch (state)
+    {
+    case kLhNotKnown: return "who is in charge is not known (no fresh area map, or the holder is not in the world)";
+    case kLhHeld: return "a game is in charge";
+    case kLhNobodyNever: return "nobody is in charge and no game was named on this link";
+    case kLhNobodyMine: return "nobody is in charge and this game was the last one named";
+    case kLhNobodyOther: return "nobody is in charge and another game was the last one named";
+    }
+    return "unknown";
+}
+/* when an area was given up, stepped at every area map after the last-named step: the time of the first map that names nobody after one
+   that named a game; 0 = a game is named, or none was */
+inline double ZoneGivenUpAt(int namedNow, int lastNamed, double givenUpAt, double now)
+{
+    if (namedNow >= 0 || lastNamed < 0) return 0.0;
+    return givenUpAt > 0.0 ? givenUpAt : now;
+}
+/* May a save that is NOT behind any newer record go up? Refused only when nobody is in charge and another game was the last one named:
+   that game's last save is still to come and carries the area on from the hand-over, and this one, landing between the two, would make
+   that game's save the refused one. That holds only for a copy loaded while the other game was still in charge (copyLoadedAt before
+   givenUpAt, one clock): a game that loads the area after it was given up is a newcomer not named yet, and nobody else saves its work.
+   A time not known (0) holds nothing back. With no record held the save is the area's first copy and always goes up. 1 = it goes up. */
+inline int ZoneSaveMayGoUp(int state, int recordHeld, double copyLoadedAt, double givenUpAt)
+{
+    if (recordHeld == 0 || state != kLhNobodyOther) return 1;
+    return (copyLoadedAt > 0.0 && givenUpAt > 0.0 && copyLoadedAt < givenUpAt) ? 0 : 1;
+}
+/* ZoneKeptAdoptJudge for a copy that IS behind a newer record, with the last game in charge let through: while nobody holds the area and
+   this game was the last one named, it is judged as the holder it was - unless another game's record landed at or after the moment the
+   area was given up (that work is newer). otherLandedAt: when the newest record of another slot, newer than the loaded copy, landed here;
+   givenUpAt: ZoneGivenUpAt; both on loadedSince's clock, 0 = not known. Every other state is judged as before. */
+inline int ZoneLeaverAdoptJudge(int state, int hasMark, long markGen, long linkGen, int holderSlot, int mySlot, int recordSlot, double loadedSince, double sinceLimit,
+                                double otherLandedAt, double givenUpAt)
+{
+    const int leaver = (state == kLhNobodyMine) ? 1 : 0;
+    const int why = ZoneKeptAdoptJudge(hasMark, markGen, linkGen, leaver != 0 ? mySlot : holderSlot, mySlot, recordSlot, loadedSince, sinceLimit);
+    if (why != kZaAdopt || leaver == 0) return why;
+    return (otherLandedAt > 0.0 && givenUpAt > 0.0 && otherLandedAt < givenUpAt) ? kZaAdopt : kZaWrittenSince;
 }
 /* T-1351: is a record (curWrittenAt, curSeq) NEWER than the copy loaded from record (loadedWrittenAt, loadedSeq)? The save gate's own
    test (store.cpp ZoneLoadedCopyOlder calls this): a later stamp, or the same stamp and a higher notebook seq when the loaded seq is
@@ -227,6 +290,54 @@ inline int ZoneUploadMakesLoadedOwn(int hasFromEntry, long long loadedWrittenAt,
     if (hasFromEntry == 0 || loadedSeq == 0) return 0;
     return (loadedWrittenAt == sentWrittenAt) ? 1 : 0;
 }
+/* T-1582 (F2497, run T3359): this game's own area save, held back at world start (no fresh holder answer - an outage for the writer
+   decision, store.cpp ZoneSaveApplyImpl) and queued, is resent and TAKEN by the world server, which makes the area's record from it. Is
+   the copy loaded here the one that made that save, so that it is now loaded from the record just made? store.cpp ZoneMirrorCommit
+   (kZoneWriteReplay). Without the note every later own save of the area is refused (the stale-copy gate, then ZoneKeptAdoptJudge's
+   kZaOwnRecord) until the area is unloaded.
+   afterLoadWait: the write waited for a load of the area (deferred) - the copy loaded now is that load's, and its own facts set its mark,
+   as for a normal save written after a load. hasFromEntry: the copy is already noted as loaded from a record - that note moves to this
+   record (the rule before T-1582). nothingLoaded: a teardown or the quit drain. hasNoRecordMark / loadedAt: the kept mark of a read that
+   found no record (store.cpp ZoneKeptMark: the read's own time, performance clock, seconds); queuedAt: when this game queued the save the
+   resend carries (the newest of a superseded run), same clock - 0 when not known (an entry loaded from the journal, or one queued in an
+   earlier world: the times are cleared at a world teardown). The copy made the save only when it was read BEFORE the save was queued: a
+   read at or after the queueing is a reload, whose copy is not the save. kZrmMade = note the copy as loaded from the record now made.
+   NO LINK TEST (review fold): the mark keeps the link of its read and nothing renews it at a reconnect, so a real outage would never be
+   marked. The guard is the world server's take: the resend goes up with version 0, which areafresh::ServerBaseJudge takes only when the
+   world server holds no stored copy or the stored copy is this connection's own last upload - so a take proves no other game made the
+   area in between; a holder change is refused there too (recNotHolder / recLease). */
+const int kZrmMade = 0;
+const int kZrmAlready = 1;
+const int kZrmReloaded = 2;
+const int kZrmNoMark = 3;
+const int kZrmNoTime = 4;
+const int kZrmAfterLoadWait = 5;
+const int kZrmNothingLoaded = 6;
+const int kZrmCount = 7;
+inline int ZoneResendMakesLoadedOwn(int afterLoadWait, int hasFromEntry, int nothingLoaded, int hasNoRecordMark, double loadedAt, double queuedAt)
+{
+    if (afterLoadWait != 0) return kZrmAfterLoadWait;
+    if (hasFromEntry != 0) return kZrmAlready;
+    if (nothingLoaded != 0) return kZrmNothingLoaded;
+    if (hasNoRecordMark == 0) return kZrmNoMark;
+    if (!(loadedAt > 0.0) || !(queuedAt > 0.0)) return kZrmNoTime;
+    if (loadedAt >= queuedAt) return kZrmReloaded;
+    return kZrmMade;
+}
+inline const char* ZoneResendMarkWhy(int v)
+{
+    switch (v)
+    {
+    case kZrmMade: return "marked";
+    case kZrmAlready: return "it was already noted as loaded from a record - that note now names the record just made";
+    case kZrmReloaded: return "the area was read again at or after the save was queued - the copy loaded now is not the one that made it";
+    case kZrmNoMark: return "no mark of a read that found no record (not read on this link with the record list known, or the mark was dropped)";
+    case kZrmNoTime: return "no time of the read or of the queueing (an entry loaded from the journal, or queued in an earlier world)";
+    case kZrmAfterLoadWait: return "the write waited for a load of the area - that load's own facts set its mark, as for a normal save";
+    case kZrmNothingLoaded: return "a teardown or the quit drain - nothing is loaded";
+    }
+    return "unknown";
+}
 /* T-1351 (run T2381): may a record of a zone with a kept mark, written by ANOTHER slot, set the mark's "a newer record landed" time
    (the sinceLimit ZoneKeptAdoptJudge is given)? hasFromEntry: this game holds a loaded-from-record entry for the zone (the record its
    copy was loaded from, or adopted as); then only a record NEWER than that one sets it - a re-publish of the same record (the
@@ -241,15 +352,18 @@ inline int ZoneRecordLandedSets(int hasFromEntry, long long loadedWrittenAt, uns
 
 /* T-1279 (owner decision 1580, 2026-11-09: "a save of your own area that gets refused will be logged as a fault rather than only
    counted"; owner rule 1556: a game is in charge of an area it has loaded). Does NO OTHER game hold the area a zone save was refused
-   for: this game holds it, or nobody / an unknown game does? Refused while another game holds the area is the holder rule working (a
-   debug line, as before). holderSlot: the area's holder on this game's AREAMAP (< 0 unknown, nobody or frozen); mySlot: this game's
-   slot (-1 unknown). 1 = no other game holds it. The counter (zoneStaleCopyRefused) counts both, as before.
+   for, and was the area in this game's charge? Refused while another game holds the area is the holder rule working (a debug line, as
+   before). holderSlot: the area's holder on this game's AREAMAP (< 0 unknown, nobody or frozen); lastNamed: the last slot named for it on
+   this link (-1 none); mySlot: this game's slot (-1 unknown). The counter (zoneStaleCopyRefused) counts every refusal, as before.
+   T-1322: with no holder, a refusal after ANOTHER game was named last is that game's area: an ordinary line. With no game named on this
+   link (a new link has no names yet), or this game's slot unknown, nothing says the area was another game's, so it stays a fault - a loss
+   is never left unsaid. 1 = this game's own area, or not known to be another's.
    T-1391 (F1577, 2026-11-20): this alone no longer makes a FAULT - ZoneRefusedSaveLabel below decides from the comparison too
    (T2677: B threw away its own OLD copies after the holder left; all 9 'FAULT' lines compared 'No difference in the kinds compared'). */
-inline int ZoneRefusedSaveIsFault(int holderSlot, int mySlot)
+inline int ZoneRefusedSaveIsFault(int holderSlot, int lastNamed, int mySlot)
 {
-    if (holderSlot < 0) return 1;
-    return (mySlot >= 0 && holderSlot == mySlot) ? 1 : 0;
+    if (holderSlot >= 0) return (mySlot >= 0 && holderSlot == mySlot) ? 1 : 0;
+    return (lastNamed < 0 || mySlot < 0 || lastNamed == mySlot) ? 1 : 0;
 }
 /* T-1391 (F1577 / F1578): the outcome of comparing a zone copy with a record's copy (zonediff.h CompareLine) */
 const int kZcSame = 0;      /* no difference in the kinds compared */
@@ -261,14 +375,17 @@ const int kZcUnread = 2;    /* a copy could not be read (or compared): not known
    (an error line of its own - a loss is not ruled out). Another game holding the area is the holder rule, whatever the comparison.
    T-1391 (F1611, 2026-11-20): `compared` is now the outcome of THIS game's own work since its loaded copy (zonediff.h OwnWorkOf, via
    store.cpp ZoneOwnWorkSay): kZcDiffers = the refused copy has things added or changed since this game's loaded copy, kZcSame = none,
-   kZcUnread = not known - no longer the comparison with the newest record (T2689: its extra things and engine noise read as a loss). */
-const int kZrlHolderRule = 0;   /* another game holds the area: a debug line, as before */
+   kZcUnread = not known - no longer the comparison with the newest record (T2689: its extra things and engine noise read as a loss).
+   T-1587 (T3476, 2026-12-14): the own work is measured one way only (added or changed) beyond the newest record this game holds, and
+   from its loaded copy only when that record's copy cannot be read (zonediff.h OwnWorkBasePick): a first loaded copy older than another
+   game's newer copy read that game's things as this game's work. */
+const int kZrlHolderRule = 0;   /* another game holds the area, or was the last one named for it: a debug line */
 const int kZrlFault = 1;        /* no other game holds it and a compared kind differs: the FAULT line */
 const int kZrlNothingLost = 2;  /* no other game holds it and no difference in the kinds compared: nothing was lost */
 const int kZrlUncompared = 3;   /* no other game holds it and a copy could not be read: whether anything was lost is not known */
-inline int ZoneRefusedSaveLabel(int holderSlot, int mySlot, int compared)
+inline int ZoneRefusedSaveLabel(int holderSlot, int lastNamed, int mySlot, int compared)
 {
-    if (ZoneRefusedSaveIsFault(holderSlot, mySlot) == 0) return kZrlHolderRule;
+    if (ZoneRefusedSaveIsFault(holderSlot, lastNamed, mySlot) == 0) return kZrlHolderRule;
     if (compared == kZcDiffers) return kZrlFault;
     if (compared == kZcSame) return kZrlNothingLost;
     return kZrlUncompared;

@@ -397,6 +397,81 @@ inline int JobCraftParse(const std::string& arg, JobCraft* out) { return JobCraf
    window's own add 0x2B9730 called with that row through its hooked entry (so the T-1192 window route runs), then the window
    closed. One click per line (a second click on a game that asks is held as a duplicate until the answer). 1 parsed, 0 not. */
 inline int JobCraftWinParse(const std::string& arg, JobCraft* out) { return JobCraftParseVerb(arg, "craftwin", 0, out); }
+/* T-1558 TEST-ONLY (dev build) `craftread <buildingKey>`: what the crafting window's description panel shows for the bench's head order
+   - smith, skill, predicted result, critical-success chance, material costs - read through the panel's own calls (items.cpp
+   JobCraftReadRun). Exactly two words. 1 parsed, 0 not. */
+inline int JobCraftReadParse(const std::string& arg, std::string* key)
+{
+    key->clear();
+    std::string tok[2];
+    int n = 0;
+    for (size_t i = 0; i < arg.size(); )
+    {
+        while (i < arg.size() && (arg[i] == ' ' || arg[i] == '\t')) ++i;
+        if (i >= arg.size()) break;
+        if (n == 2) return 0;
+        const size_t s = i;
+        while (i < arg.size() && arg[i] != ' ' && arg[i] != '\t') ++i;
+        tok[n++] = arg.substr(s, i - s);
+    }
+    if (n != 2 || tok[0] != "craftread") return 0;
+    *key = tok[1];
+    return 1;
+}
+/* T-1558 TEST-ONLY (dev build) `craftmade <buildingKey> <productSid>`: each stack of that product in the bench's inventory with the
+   quality and the crafter's name the item carries (items.cpp JobCraftMadeRun). 1 parsed, 0 not. */
+inline int JobCraftMadeParse(const std::string& arg, JobCraft* out) { return JobCraftParseVerb(arg, "craftmade", 0, out); }
+/* T-1558: THE PANEL'S PREDICTED RESULT FOR AN ARMOUR ORDER - the quality 0x82D7E0 (1.0.65) answers for the smith's skill, which the
+   panel passes as (int) with its last argument false: 5 below 20, then 20 / 40 / 60 / 80 from 20 / 40 / 60 / 80 (Read: build/decomp_82d7e0.txt,
+   its jump table's five answers read in the 1.0.65 executable - mov eax,5 / 0x14 / 0x28 / 0x3C / 0x50; the sixth, 0x5F, only with the
+   last argument true) */
+inline int CraftArmourPredicted(int skill)
+{
+    int tier = (skill > 0x13) ? 1 : 0;
+    if (skill > 0x27) tier = 2;
+    if (skill > 0x3B) tier = 3;
+    if (skill > 0x4F) tier = 4;
+    static const int kQuality[5] = { 5, 20, 40, 60, 80 };
+    return kQuality[tier];
+}
+/* T-1558: THE PANEL'S CHANCE LINE - (int)(chance x 100.0), 101 or more shown as 100, below 0 as 0 (decomp_2bd2a2.txt: the
+   critical-success block; the factor 100.0 read in the 1.0.65 executable). A NaN shows 0. */
+inline int CraftChancePercent(float f)
+{
+    const float x = f * 100.0f;
+    if (!(x == x) || x < 0.0f) return 0;
+    if (x >= 101.0f) return 100;
+    const int v = (int)x;
+    return v > 100 ? 100 : v;
+}
+/* T-1559: THE SMITH'S ARMOUR DARKNESS FACTOR - 0.25 + 0.75 x clamp(2.5 x light, 0, 1), the multiplier 0x644D50 (1.0.65) puts on the
+   smith's armour skill from the character's light level (Read: build/decomp_644d50.txt ~185-196; the 2.5 byte-checked equal in 1.0.68).
+   A NaN light counts as dark. */
+inline float CraftArmourDarkFactor(float light)
+{
+    float x = 2.5f * light;
+    if (!(x == x) || x < 0.0f) x = 0.0f;
+    if (x > 1.0f) x = 1.0f;
+    return 0.25f + 0.75f * x;
+}
+/* a value to three decimals ("0.125", "-1.000"); a NaN or a value beyond 1e6 either way shows "unread" */
+inline std::string CraftMilliText(float v)
+{
+    if (!(v == v) || v < -1.0e6f || v > 1.0e6f) return "unread";
+    long long m = (long long)(v * 1000.0f + (v < 0.0f ? -0.5f : 0.5f));
+    const std::string sign = (m < 0) ? "-" : "";
+    if (m < 0) m = -m;
+    std::string frac = std::to_string(m % 1000);
+    while (frac.size() < 3) frac = "0" + frac;
+    return sign + std::to_string(m / 1000) + "." + frac;
+}
+/* T-1559: THE CRAFTREAD LIGHT WORDS - the smith's light level (Character +0xD8), the 'fresh light asked' byte (+0xDC: 1 = a darkness
+   query asked since the last update) and the armour darkness factor that light gives. ok 0 (a read faulted) or an unusable light: unread */
+inline std::string CraftLightText(int ok, float light, int asked)
+{
+    if (ok == 0 || !(light == light) || light < -1.0e6f || light > 1.0e6f) return " light=unread";
+    return " light=" + CraftMilliText(light) + " lightAsked=" + std::to_string((long long)asked) + " armourDark=" + CraftMilliText(CraftArmourDarkFactor(light));
+}
 /* Why `jobtest craftwin` did not click (0 = it clicked) - the refusal words of its [JOB] line */
 enum { kCwOk = 0, kCwNoAddress = 1, kCwNoHook = 2, kCwOpenFaulted = 3, kCwNoWindow = 4, kCwOtherBench = 5, kCwNoRow = 6, kCwAddFaulted = 7 };
 inline const char* JobCraftWinWhy(int code)
@@ -430,6 +505,17 @@ inline const char* JobCraftWinRoute(long long listDelta, long long askedDelta)
 }
 /* The class a crafting bench's vtable names through RTTI (keptwire.h's production class list) - exactly, not a part of it */
 inline int JobCraftClassOk(const std::string& cls) { return cls == ".?AVCraftingBuilding@@" ? 1 : 0; }
+/* T-1587 (T3575 keyHits=0): the object `jobtest input / craftwin / craft` take (JobFindBuilding), in this order - the outer walk's
+   building, else the furniture piece the lever pick chose (a town bench is a furniture piece, never in the outer walk), else the
+   build registry's piece placed inside a building. Each argument is 1 when that search found one. */
+enum { kJfNone = -1, kJfOuter = 0, kJfFurniture = 1, kJfRegistry = 2 };
+inline int JobFindChoice(int outerFound, int furniturePicked, int registryFound)
+{
+    if (outerFound != 0) return kJfOuter;
+    if (furniturePicked != 0) return kJfFurniture;
+    if (registryFound != 0) return kJfRegistry;
+    return kJfNone;
+}
 /* Why `jobtest craft` did not call the engine (0 = it did) - the refusal words of its [JOB] line */
 enum { kCraftOk = 0, kCraftNoBuilding = 1, kCraftNotBench = 2, kCraftNoRecord = 3, kCraftNoFunction = 4, kCraftNoSlot = 5, kCraftFaulted = 6 };
 inline const char* JobCraftWhy(int code)

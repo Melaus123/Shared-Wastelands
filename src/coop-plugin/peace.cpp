@@ -522,8 +522,8 @@ void PeaceWalk()
              + " or the entry's atWar flag (FactionRelations::_isEnemy 0x6B2280, threshold .rdata 0x16CBCFC)."
                " These are the values the lever MASKS at read time. Nothing was SENT and nothing reached the"
                " save, and a second reading after the lever is on is identical by construction."
-               " WHAT THIS WALK DOES WRITE, stated here because this line used to deny it (F617 /"
-               " review-p7x H-1): it reads every pair through the engine's own"
+               " WHAT THIS WALK DOES WRITE, stated here because this line used to deny it"
+               ": it reads every pair through the engine's own"
                " FactionRelations::getRelationData 0x6B4910, and that call is NOT an accessor - on a MISS"
                " it INSERTS an entry initialised from the faction's own defaultRelation (+0x60) and returns"
                " that. So up to relationPairsRead entries can be created in the two FactionRelations maps by"
@@ -598,7 +598,7 @@ void InstallHooks()
             g_planHook = 0;
             ErrorLog("[PEACE] treatsAsEnemy (planner) hook=NOT-INSTALLED at row AI_treatsAsEnemy: the prologue is not the"
                      " 48 89 5C 24 08 57 48 83 EC 20 this build was read against. An attack ordered by another road (a"
-                     " bandit's conversation, T1804 / T1943) will still be carried out under peace.");
+                     " bandit's conversation) will still be carried out under peace.");
         }
         else
         {
@@ -636,7 +636,7 @@ void InstallHooks()
              " 0x59F112 (AI::findMeleeOpponent 0x59EFE0), the two consumers that pick a fight target by"
              " NOT-ALLY. Every other isAllyOf caller - medics, body carrying, looting, trespass, turrets,"
              " stealth scoring, squad bookkeeping and the map's marker colours - gets the ENGINE's own answer"
-             " and is counted as allyPassedThrough (F619). Widening this list walks a run's characters away"
+             " and is counted as allyPassedThrough. Widening this list walks a run's characters away"
              " from where it parked them, so it is a decision and not a default.");
     DebugLog("[PEACE] hooks: isEnemyOf 0x79BDB0=" + S((long long)g_enemyHook)
              + " isAllyOf 0x791830=" + S((long long)g_allyHook)
@@ -788,7 +788,7 @@ std::string PeaceFightLever(const std::string& listIn)
     ::InterlockedExchange(&g_peaceExemptHeld, (LONG)held);
     if (g_peaceFight == 0) ++g_fightEdges;
     ::InterlockedExchange(&g_peaceFight, 1);
-    DebugLog("[PEACE] fight form on (TEST-ONLY, owner 1205 a): exempt=" + S((long long)held) + " [" + listed + "]."
+    DebugLog("[PEACE] fight form on (TEST-ONLY): exempt=" + S((long long)held) + " [" + listed + "]."
              " Covered as plain peace EXCEPT two player-side characters (they fight as the engine decides) and a pair whose"
              " non-player side's faction is exempt (the run's own opponent).");
     SetPeaceOnImpl(true);
@@ -841,27 +841,27 @@ void ReportPeace()
              + " fight[on,exempt,players,exemptPairs,edges]=" + S((long long)(g_peaceFight != 0 ? 1 : 0)) + "," + S((long long)g_peaceExemptHeld)
              + "," + S((long long)g_fightPlayers) + "," + S((long long)g_fightExempt) + "," + S(g_fightEdges)
              + PeaceTeamTokens()
-             + "  |  plan[...]: T-1194, the planner's attack test AI::treatsAsEnemy 0x5993A0 (relation below -1), which an attack"
+             + "  |  plan[...]: the planner's attack test AI::treatsAsEnemy 0x5993A0 (relation below -1), which an attack"
                " ordered by another road (a bandit's conversation) passes without asking isEnemyOf; asked = its 'enemy' answers while the"
                " lever was on, suppressed = of those, turned to 'not an enemy' (the answers changed), doubt = a read failed and the"
                " engine's answer stood. hooks(treatsAsEnemy,...) names isEnemyOf, an older label."
-             + "  |  talk[...]: T-1194 (T2029), a talk line carrying attack action 6 / 55 / 57 (a direct attack order that never asks the"
+             + "  |  talk[...]: a talk line carrying attack action 6 / 55 / 57 (a direct attack order that never asks the"
                " planner test) while the lever was on; dropped = its results did not run (the speaker / target pair covered), doubt = a"
                " read failed and the line ran, asked - dropped - doubt = pairs not covered (the line ran), unread = a line whose actions"
                " would not read (the line ran), offMain = dropped lines run off the main thread. The talk itself is not ended."
-             + "  |  fight[...]: the TEST-ONLY fight form (owner 1205 a); players and exemptPairs are gate answers 'not covered' for two"
+             + "  |  fight[...]: the TEST-ONLY fight form; players and exemptPairs are gate answers 'not covered' for two"
                " player-side characters and for a pair whose non-player side is exempt - both are inside neitherSidePlayer."
              + "  |  team[...]: this game's player faction and its teammates' factions are answered ally / not-enemy for each other"
-               " before the engine is asked, as it answers one faction (T-546, owner 512); held = factions in the team set (0 = no team)."
+               " before the engine is asked, as it answers one faction; held = factions in the team set (0 = no team)."
              + "  |  peace[on,queriesAnswered,hostileSuppressed,allyForced,fallthrough]."
                " queriesAnswered counts EVERY isEnemyOf/isAllyOf call made while the lever was on - including"
                " the ones it left to the engine (neitherSidePlayer + fallthrough) - and NOT the ones whose answer"
                " it changed. hostileSuppressed and allyForced are the answers it actually FLIPPED."
                " fallthrough is doubt: a faction pointer would not read, so the engine's own answer stood."
                " allyGatedByRet + allyPassedThrough = allyCalls: the ally answer is forced ONLY at the two"
-               " fight-picking return addresses (F619) and passedThrough is every other caller, which now"
+               " fight-picking return addresses and passedThrough is every other caller, which now"
                " gets the engine's own answer - a LARGE passedThrough is the design working, not a miss."
-               " P8a (F639): BUT gatedByRet = 0 WITH allyCalls > 0 IS THE ALLOWLIST MISSING, not the design -"
+               " BUT gatedByRet = 0 WITH allyCalls > 0 IS THE ALLOWLIST MISSING, not the design -"
                " read allyRetSites, which is how many of the two call sites still carry FF 90 F0 03 00 00 six bytes"
                " before the allowlisted return address. peaceAllowlistMissing=1 means the COMBAT HALF OF THIS LEVER IS"
                " OFF: the two melee finders pick by NOT-ALLY, so they go back to choosing player characters, and"
@@ -869,7 +869,7 @@ void ReportPeace()
                " hostileSuppressedVsVanilla is hostileSuppressed measured against an engine with BOTH hooks"
                " bypassed on the calling thread, which is the number hostileSuppressed cannot give on its own:"
                " isEnemyOf asks the ally question twice through iShouldntAggravateThisTarget 0x855AD0, so a"
-               " hostileSuppressed of 0 could always have meant 'the ally hook did it upstream' (F618)."
+               " hostileSuppressed of 0 could always have meant 'the ally hook did it upstream'."
                " It costs a SECOND orig_isEnemy call, taken only while the lever is on, only where the gate"
                " passed and the engine already said no, and only for the first " + S((long long)kVanillaProbeCap)
              + " such calls - vanillaProbeCalls is that cost and vanillaProbeCapped=1 means the counter covers"

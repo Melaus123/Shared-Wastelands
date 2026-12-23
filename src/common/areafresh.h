@@ -53,11 +53,13 @@
 
 #include <cstddef>
 #include <vector>
+#include <algorithm>   /* std::sort: the settle set's distance ranking */
+#include <utility>     /* std::pair */
 
 namespace areafresh {
 
 const unsigned int kMsgAreaFresh = 89u;   /* 28-87 are taken on the world-server link (store_main.cpp's enum and constants); 88 is CHUNK on effort/t1118f / t1118g (part 3) */
-const unsigned int kProtocol = 187u;      /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries AREA_FRESH (127 since part 3 moved it to 89; 149: T-1279 - an ASK no live holder can answer is answered from the world server's records; 165-168 (T-1429 on its branch, never reused): 165: T-1429 s2 - LEASE / WAIT and the world-load claim; 166: s2 fold 1 - the ASK why=settle before the world load; 167: s2 fold 2 - the settle ask carries the whole ordered area list, and why worldFirst; 168: s2 fold 3 - an area RECORD carries its base (the stored copy's seq it was made from) and a stale one is answered CANT staleBase; 169: the merge of those with main's 165, T-1427 - a piece record may carry the builder's town; 170: the merge of 169 with effort/t1408a's wall group facts in a piece record's STATE, T-1408; 175 (unreleased): T-1429 F1622 - HELD carries the holder-only camp layer rule; 176 (unreleased): T-1429 F1753 design a - camplaid record format 3, each camp piece carries its inside byte; 177 (unreleased): T-1429 F1796 design b - ground record format 3, gone rows) */
+const unsigned int kProtocol = 227u;      /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft), and a crafting bench's box record's ledger may end (last) with ledger flag 4 kBlFlagCraftWork, the bench's work section: u32 work flags | f32 bar | f32 head order's progress | u32 head order's product | u32 n | n x f32 input amount - 20 + 4n bytes, at most 84 (the section grew from 16 + 4n, with no head product, inside 220: a world written by a build with the shorter section is not read - runs start on a fresh world): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries AREA_FRESH (127 since part 3 moved it to 89; 149: T-1279 - an ASK no live holder can answer is answered from the world server's records; 165-168 (T-1429 on its branch, never reused): 165: T-1429 s2 - LEASE / WAIT and the world-load claim; 166: s2 fold 1 - the ASK why=settle before the world load; 167: s2 fold 2 - the settle ask carries the whole ordered area list, and why worldFirst; 168: s2 fold 3 - an area RECORD carries its base (the stored copy's seq it was made from) and a stale one is answered CANT staleBase; 169: the merge of those with main's 165, T-1427 - a piece record may carry the builder's town; 170: the merge of 169 with effort/t1408a's wall group facts in a piece record's STATE, T-1408; 175 (unreleased): T-1429 F1622 - HELD carries the holder-only camp layer rule; 176 (unreleased): T-1429 F1753 design a - camplaid record format 3, each camp piece carries its inside byte; 177 (unreleased): T-1429 F1796 design b - ground record format 3, gone rows) */
 
 
 
@@ -289,6 +291,12 @@ inline unsigned int HolderGate(int worldRunning, int busy, int mySlot, int holde
     if (hooked == 0) return (unsigned int)kWhyNoHook;
     return (unsigned int)kWhyNone;
 }
+/* THE AREA SAVES' TIME IN ONE FRAME (store.cpp AfHolderStep): the frame's first area save (a WRITE's or a lease's) always runs; a
+   further one only while the frame's AfHolderStep time so far is under kHolderStepBudgetMs. The rest stay queued in their order and are
+   gated again next frame (as kRetryLater): an area still loaded is written then; one unloaded meanwhile is answered CANT notLoaded for a
+   WRITE (as a late ask is) or waits up to kLeaseWriteLimitMs for a lease - the unload's own engine save keeps this game's copy. */
+const double kHolderStepBudgetMs = 8.0;
+inline int HolderStepWriteNow(int writesThisFrame, double stepMs) { return (writesThisFrame <= 0 || stepMs < kHolderStepBudgetMs) ? 1 : 0; }
 /* after the engine's one-area save: called = 1 returned, else faulted; the publish road's counters moved by writtenDelta (sent now)
    or parkedDelta (sent when a load of that mirror file ends) - either way a record comes */
 inline unsigned int HolderWriteWhy(int called, long long writtenDelta, long long parkedDelta)
@@ -644,7 +652,7 @@ inline int LeaseDropTells(int leaseHeld) { return leaseHeld != 0 ? 1 : 0; }
       in that order with the 20-byte answers (FRESH / LEASE / WAIT) and STOPS at the first WAIT - the leases it grants are all below the
       area this game then waits for, so the order that rules out two games waiting for each other is kept. The areas after the WAIT are
       not answered: the game asks them again (kSetNone) once the waited area settles. */
-const size_t kSettleListMax = 256;
+const size_t kSettleListMax = 4096;   /* T-1587 (protocol 208): the whole 64 x 64 grid - one list always carries a load's whole settle set (u16 count; 8 KB at most) */
 inline bool EncodeSettleList(std::vector<char>* b, const int* keys, int n)
 {
     if (keys == 0 || n < 1 || n > (int)kSettleListMax) return false;
@@ -679,6 +687,72 @@ inline bool DecodeSettleList(const char* p, size_t n, Msg* m, std::vector<int>* 
 inline int SettleListGoesOn(int d) { return d == kStWait ? 0 : 1; }
 /* THE GAME, a WAIT for one area of its list: every LATER area still kSetAsked was not answered (the server stopped) - kSetNone */
 inline int SettleAfterWait(int st) { return st == kSetAsked ? (int)kSetNone : st; }
+/* T-1587 (owner 2078: the server always wins; F2544 rule 15): THE SETTLE SET - every area the world load reads, settled before it reads
+   them (no road reloads an area already loaded, so an area missed here loads this game's own copy). listXY: the download step's area list
+   (x,y pairs: the exchange's list - the live lists, the last save's list and the areas of the player's own records the world server
+   named); posXY: the areas where this load puts this player's characters, as far as they are known before the load (x,y pairs, may be
+   empty); ring: the download step's ring (cooppre::kPreRing); cap: the most areas kept, 0 = no cap.
+   Every on-grid area within `ring` of a listed or a position area, once, ranked by its distance (in areas, the larger of the two axis
+   gaps) from the nearest position area - from the nearest listed area when no position is known - nearest first, key order among equals.
+   A cap keeps the nearest; *cut gets the rest, nearest first. *keys comes back in ASCENDING KEY ORDER: that is the ask order which keeps
+   two games from waiting for each other (SettleListGoesOn, SettleLostGivesBack), so distance decides only what a cap cuts, never the
+   ask order. */
+inline void SettleSetBuild(const std::vector<int>& listXY, const std::vector<int>& posXY, int ring, size_t cap, std::vector<int>* keys, std::vector<int>* cut)
+{
+    keys->clear(); cut->clear();
+    std::vector<unsigned char> seen((size_t)4096, (unsigned char)0);
+    std::vector<int> cand;
+    for (int s = 0; s < 2; ++s)
+    {
+        const std::vector<int>& xy = s == 0 ? listXY : posXY;
+        for (size_t i = 0; i + 1 < xy.size(); i += 2)
+            for (int dy = -ring; dy <= ring; ++dy)
+                for (int dx = -ring; dx <= ring; ++dx)
+                {
+                    const int k = Key(xy[i] + dx, xy[i + 1] + dy);
+                    if (k < 0 || seen[(size_t)k] != 0) continue;
+                    seen[(size_t)k] = 1; cand.push_back(k);
+                }
+    }
+    const std::vector<int>& from = posXY.size() >= 2 ? posXY : listXY;
+    std::vector<std::pair<int, int> > ranked;
+    ranked.reserve(cand.size());
+    for (size_t c = 0; c < cand.size(); ++c)
+    {
+        int best = 0x7FFFFFFF;
+        for (size_t i = 0; i + 1 < from.size(); i += 2)
+        {
+            const int gx = KeyX(cand[c]) - from[i], gy = KeyY(cand[c]) - from[i + 1];
+            const int ax = gx < 0 ? -gx : gx, ay = gy < 0 ? -gy : gy;
+            const int d = ax > ay ? ax : ay;
+            if (d < best) best = d;
+        }
+        ranked.push_back(std::make_pair(best, cand[c]));
+    }
+    std::sort(ranked.begin(), ranked.end());
+    for (size_t i = 0; i < ranked.size(); ++i)
+    {
+        if (cap == 0 || keys->size() < cap) keys->push_back(ranked[i].second);
+        else cut->push_back(ranked[i].second);
+    }
+    std::sort(keys->begin(), keys->end());
+}
+/* T-1587: why an area the world load read was not settled before it (the SETTLE MISS line): no settle ran before this load; the
+   world-first lease's load (no area list - its reads take the claim road by design); cut by the settle set's cap; in the set but not
+   settled when read (its lease lost after the settle); or outside the set */
+enum { kSmNoSettle = 0, kSmWorldFirst = 1, kSmCut = 2, kSmUnsettled = 3, kSmOutside = 4 };
+inline int SettleMissWhy(int settleRan, int worldFirst, int inSet, int wasCut)
+{
+    if (settleRan == 0) return kSmNoSettle;
+    if (worldFirst != 0) return kSmWorldFirst;
+    if (wasCut != 0) return kSmCut;
+    return inSet != 0 ? (int)kSmUnsettled : (int)kSmOutside;
+}
+inline const char* SettleMissName(int w)
+{
+    return w == kSmNoSettle ? "no settle ran before this load" : w == kSmWorldFirst ? "the world-first lease's load, no area list"
+         : w == kSmCut ? "cut by the settle set's cap" : w == kSmUnsettled ? "in the set, not settled when read (its lease lost)" : "outside the set";
+}
 /* A. a lease lost while the settle runs: the area is asked again; every lease this game holds ABOVE it is given back (CANT notLoaded)
    and asked again too, so it never waits for a lower area while holding a higher one (the no-waiting-circle order) */
 inline int SettleLostGivesBack(int lostKey, int key, int st) { return (key > lostKey && st == kSetLease) ? 1 : 0; }
@@ -954,6 +1028,51 @@ inline int UnsentSideClears(int pushVerdict) { return (pushVerdict == kPushSkipC
    that save; a copy as old or older (the holder's 'taken although not newer' road) does not replace it - the save keeps waiting ('not
    holder' waits, the push carries it). ownUnsent: the area has an own unsent save; 1 = the received copy may replace it */
 inline int RecvEndsUnsent(int ownUnsent, long long recvAt, long long ownAt) { return (ownUnsent == 0 || recvAt > ownAt) ? 1 : 0; }
+/* T-1587 #31 (owner 2078: the server always wins; F2544): A COPY FROM THE WORLD SERVER AGAINST THIS GAME'S OWN UNCONFIRMED SAVE of the area,
+   decided on the world server's version numbers, not the PC clocks. recvSeq: the world server's version of the copy (0 = not known: an
+   old .meta line, a copy that came with none); ownBaseKnown / ownBase: the version of the world copy the own save was made from (ownBase 0
+   with ownBaseKnown = made from no world copy). Both known: the copy wins when its version is newer than that base (the world server
+   stored a copy the save never saw), whatever the clocks say; the same version or older keeps the save. A version missing on either side
+   (old files, a copy with seq 0): T-1587 (32b; owner 2078: where unsure, the server's copy wins) the copy wins, never the PC clocks, and
+   *verMissing = 1 - the caller's commit runs the own-work check first (the save's work set aside in recover\ when no record carries it).
+   recvAt / ownAt decide nothing (kept for the callers' lines). No own unsent save: the copy wins. 1 = the copy wins. */
+inline int RecvBeatsOwn(int ownUnsent, unsigned long long recvSeq, int ownBaseKnown, unsigned long long ownBase, long long recvAt, long long ownAt, int* verMissing)
+{
+    (void)recvAt; (void)ownAt;
+    if (verMissing != 0) *verMissing = 0;
+    if (ownUnsent == 0) return 1;
+    if (recvSeq != 0ULL && ownBaseKnown != 0) return recvSeq > ownBase ? 1 : 0;
+    if (verMissing != 0) *verMissing = 1;
+    return 1;
+}
+/* T-1587 #31: THE DOWNLOAD STEP'S CHOICE (preload, before the load) of an area record while this game holds an own unconfirmed save of it -
+   RecvBeatsOwn on the index row's version, so the fetch, the 'not newer' gate and the commit decide alike. clockWant: PreWant's answer
+   (the row's version against the record held, else the clocks - cooppre::PreWant); ownCopy: the row is this game's own save (its stamp,
+   or an upload of it still waiting for its echo) - never fetched over itself. No own unsent save: clockWant. 1 = fetch. */
+inline int PreWantOverOwn(int ownUnsent, int ownCopy, int clockWant, unsigned long long srvSeq, int ownBaseKnown, unsigned long long ownBase, long long srvAt, long long ownAt, int* verMissing)
+{
+    if (verMissing != 0) *verMissing = 0;
+    if (ownUnsent == 0) return clockWant;
+    if (ownCopy != 0) return 0;
+    return RecvBeatsOwn(1, srvSeq, ownBaseKnown, ownBase, srvAt, ownAt, verMissing);
+}
+/* T-1587 review fold 1: THIS GAME'S OWN EARLIER UPLOAD NEVER BEATS ITS OWN NEWER SAVE. The world server's echo of an own upload (echoStamp,
+   echoSeq) that is EARLIER than the own save still pending (ownAt) - the pending save was made on top of it in this game, so the version it
+   was made from rises to the echo's (never falls); with no rise, that upload's stored copy would read as newer by version and be fetched or
+   taken over the later save. The same holds for an area this game made fresh (made from no world copy: base 0, known). ownBaseKnown 0: the
+   clocks decide that save (nothing to raise). 1 = raise, *out the new base. */
+inline int OwnBaseRaiseOnEcho(int ownPending, int ownBaseKnown, unsigned long long ownBase, long long ownAt, long long echoStamp, unsigned long long echoSeq, unsigned long long* out)
+{
+    if (ownPending == 0 || ownBaseKnown == 0 || echoSeq == 0ULL || echoStamp <= 0 || echoStamp >= ownAt || echoSeq <= ownBase) return 0;
+    *out = echoSeq;
+    return 1;
+}
+/* T-1587 review fold 2: the settle's FRESH names a copy newer than the one fetched (the exchange runs once more) only by its stamp being later
+   AND the download step's version rule not having declined that area's copy (keptByVersion: this game's own unconfirmed save stays by version) */
+inline int SettleFreshNewer(int isFresh, long long stamp, long long have, int keptByVersion)
+{
+    return (isFresh != 0 && stamp > have && keptByVersion == 0) ? 1 : 0;
+}
 /* where a loaded copy came from (store.cpp ZoneLoadedCopy.road - the log-only own-work line and the held save's load count read it; F1677:
    never the base of a check) */
 enum { kLcFromNone = 0, kLcFromOwnSave = 1, kLcFromRecord = 2, kLcFromKenshiFile = 3 };

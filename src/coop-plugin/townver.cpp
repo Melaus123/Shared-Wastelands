@@ -145,7 +145,7 @@ long long g_tvOffThread = 0, g_tvNoHook = 0, g_tvFaults = 0, g_tvPlayerTown = 0,
 long long g_tvApplied = 0, g_tvAppliedLoad = 0, g_tvAppliedActivate = 0, g_tvAppliedSweep = 0, g_tvFacApplied = 0, g_tvFacMissing = 0, g_tvNoData = 0;
 long long g_tvDecided = 0, g_tvPublished = 0, g_tvPublishNoLink = 0, g_tvSendFailed = 0, g_tvEncodeFailed = 0;
 long long g_tvStoredIn = 0, g_tvStale = 0, g_tvRefusedByServer = 0, g_tvMalformed = 0, g_tvFeedBegins = 0;
-long long g_tvNonHolderSkipped = 0, g_tvRebuildByNote = 0, g_tvKeptNoNote = 0, g_tvKeptSame = 0, g_tvRebuildDeferredLoad = 0, g_tvSweepNoTown = 0, g_tvSweepDeferredLoaded = 0;
+long long g_tvNonHolderSkipped = 0, g_tvRebuildByNote = 0, g_tvRebuildByCount = 0, g_tvKeptNoNote = 0, g_tvKeptSame = 0, g_tvRebuildDeferredLoad = 0, g_tvSweepNoTown = 0, g_tvSweepDeferredLoaded = 0;
 long long g_tvStandingOnly = 0, g_tvStandingStripped = 0, g_tvScratchMiss = 0, g_tvQueryFault = 0;
 long long g_tvRefusedNotHolder = 0;   /* T-1429 F2380 A: REFUSED_NOT_HOLDER answers (the REPORT's townOv notHolder) */
 long long g_tvHeldMade = 0, g_tvHeldFromRefusal = 0, g_tvHeldSent = 0, g_tvHeldApplied = 0, g_tvHeldLoadDropped = 0;   /* T-1429 review fold 1 (townOv held[...]) */
@@ -308,7 +308,7 @@ int TvApply(void* town, void* base, const cooptv::TownVer& rec, const TvPlaced& 
 
 /* A version and owner for this town to the world server when they differ from the record, with a fresh revision (stored + 1).
    `why` is logged; fromSave 1 the seed (its line), 2 a held change - both write revision 1 for a town with no record. cooptv::kTvPubSent / kTvPubNothing (nothing to say, or the town is stopped) / kTvPubCannot (no link, encode or send). */
-int TvPublishState(const std::string& key, const std::string& ver, const std::string& fac, const char* why, int fromSave = 0)
+int TvPublishState(const std::string& key, const std::string& ver, const std::string& fac, const char* why, int fromSave = 0, unsigned int noRecResets = 0)
 {
     if (g_tvNoRepublish.count(key) != 0) return cooptv::kTvPubNothing;   /* the world server cannot store this town: no rewrite on every visit */
     std::map<std::string, cooptv::TownVer>::const_iterator it = g_tvCache.find(key);
@@ -317,11 +317,12 @@ int TvPublishState(const std::string& key, const std::string& ver, const std::st
     if (rev == 0) return cooptv::kTvPubNothing;
     if (!coop::StoreTownVerLinkUp()) { ++g_tvPublishNoLink; return cooptv::kTvPubCannot; }
     cooptv::TownVer w; w.key = key; w.ver = ver; w.fac = fac; w.rev = rev; w.slot = coop::StoreMySlot();
+    w.resets = cooptv::TvResetsFor(have, have ? it->second : cooptv::TownVer(), ver, noRecResets);   /* T-1575 G4: raised with a new version */
     std::vector<char> b;
     if (!cooptv::TvEncode(&b, cooptv::kTvWrite, w)) { ++g_tvEncodeFailed; return cooptv::kTvPubCannot; }
     if (!coop::StoreSendTownVer(b)) { ++g_tvSendFailed; return cooptv::kTvPubCannot; }
     g_tvCache[key] = w; g_tvMine[key] = w; ++g_tvPublished;   /* pending until the world server is seen to hold it */
-    TvLog("published town='" + key + "' ver=" + TvQ(w.ver) + " fac=" + TvQ(w.fac) + " rev=" + TvN(w.rev) + " slot=" + TvN(w.slot) + " by=holder (" + why + ")");
+    TvLog("published town='" + key + "' ver=" + TvQ(w.ver) + " fac=" + TvQ(w.fac) + " rev=" + TvN(w.rev) + " resets=" + TvN(w.resets) + " slot=" + TvN(w.slot) + " by=holder (" + why + ")");
     if (fromSave == 1)   /* T-1429 F2380 A: about 5 full lines a minute per town, refilling - never a whole-run cap (TvLog's budget is one) */
         SW_RATELOG(s_rlTvSeedSave, "[TOWNOV] TOWN_VER published from the save", swlogbudget::KeyOf(key.c_str()), key.c_str(),
                    "[TOWNOV] TOWN_VER published from the save " + key + " (no record) ver=" + TvQ(w.ver) + " fac=" + TvQ(w.fac) + " rev=" + TvN(w.rev) + " slot=" + TvN(w.slot));
@@ -366,7 +367,7 @@ void TvHeldApplied(const std::string& key)
 /* T-1429 review fold 1: THIS GAME'S CHANGE TO A TOWN (version and owner as the engine left it), written only when the area map names
    this game the holder of the town's write area. Nobody named (the load window) -> HELD, decided by the next area map (TownVerTick);
    another game named -> nothing written and the stored record goes on. */
-void TvWriteAsHolder(void* town, const std::string& key, const char* why)
+void TvWriteAsHolder(void* town, const std::string& key, const char* why, int decided = 0)   /* decided 1: the chooser just switched the version here */
 {
     TvPlaced now;
     if (!TvRead(town, &now) || now.key != key || g_tvNoRepublish.count(key) != 0) return;
@@ -376,8 +377,9 @@ void TvWriteAsHolder(void* town, const std::string& key, const char* why)
     int me = 0, other = 0; TvMapNames(key, &me, &other);
     const int step = cooptv::TvHeldStep(me, other);
     if (step == cooptv::kTvHeldApply) { g_tvHeld.erase(key); TvHeldApplied(key); return; }
-    if (step == cooptv::kTvHeldSend && TvPublishState(key, now.repl, now.fac, why) == cooptv::kTvPubSent) { g_tvHeld.erase(key); return; }
+    if (step == cooptv::kTvHeldSend && TvPublishState(key, now.repl, now.fac, why, 0, decided ? 1u : 0u) == cooptv::kTvPubSent) { g_tvHeld.erase(key); return; }
     cooptv::TownVer h; h.key = key; h.ver = now.repl; h.fac = now.fac;   /* nobody named, or named and not sent (no link): held, never dropped */
+    h.resets = decided ? 1u : 0u;   /* the count it carries where no record is stored (TvResetsNow) */
     g_tvHeld[key] = h; ++g_tvHeldMade;
     if (step == cooptv::kTvHeldWait)
         SW_RATELOG(s_rlTvHeldWait, "[TOWNOV] TOWN_VER pending: no holder named yet", swlogbudget::KeyOf(key.c_str()), key.c_str(),
@@ -398,7 +400,7 @@ void TvHeldPass()
         if (step == cooptv::kTvHeldWait) { ++it; continue; }
         if (step == cooptv::kTvHeldApply) { g_tvHeld.erase(it++); TvHeldApplied(key); continue; }
         const cooptv::TownVer h = it->second;
-        const int sent = TvPublishState(key, h.ver, h.fac, "held until the area map named this game", 2);   /* 2: a town with no record gets one even at its normal version (a held seed), no seed line */
+        const int sent = TvPublishState(key, h.ver, h.fac, "held until the area map named this game", 2, h.resets);   /* 2: a town with no record gets one even at its normal version (a held seed), no seed line */
         if (!cooptv::TvQueueEnds(sent)) { ++it; continue; }   /* could not be sent: held for the next area map */
         g_tvHeld.erase(it++);
         if (sent != cooptv::kTvPubSent) continue;   /* the record already says it */
@@ -745,14 +747,52 @@ void TvDrainUnknown()
     for (int a = 0; a < 4096; ++a) if (::InterlockedExchange(&g_tvAreaUnknown[a], 0) != 0) g_tvBook.Forget(a);
 }
 /* THE "BUILT WITH" NOTE of the area read last, for this town: 1 = the chooser's first call for it since that read */
-int TvNoteTake(const std::string& key, int* has, std::string* ver) { TvDrainUnknown(); return g_tvBook.Take(key, has, ver); }
+int TvNoteTake(const std::string& key, int* has, std::string* ver, int* resets = 0) { TvDrainUnknown(); return g_tvBook.Take(key, has, ver, resets); }   /* *resets: the note's count (cooptv::kTvNoCount = none) */
+/* T-1575 G4, MAIN THREAD: the reset count this game knows for the placed town now (cooptv::TvResetsFor) - a change decided here and
+   held counts over the stored record; -1 = no record of the town here */
+int TvResetsNow(const std::string& key)
+{
+    const std::map<std::string, cooptv::TownVer>::const_iterator h = g_tvHeld.find(key);
+    const std::map<std::string, cooptv::TownVer>::const_iterator c = g_tvCache.find(key);
+    if (h != g_tvHeld.end()) return (int)cooptv::TvResetsFor(c != g_tvCache.end() ? 1 : 0, c != g_tvCache.end() ? c->second : cooptv::TownVer(), h->second.ver, h->second.resets);
+    if (c != g_tvCache.end()) return (int)c->second.resets;
+    return -1;
+}
+/* T-1575 G4 review fold 5, MAIN THREAD: the version TvResetsNow's count belongs to (a held change's, else the stored record's); 0 = no
+   record of the town here */
+int TvVerNow(const std::string& key, std::string* ver)
+{
+    const std::map<std::string, cooptv::TownVer>::const_iterator h = g_tvHeld.find(key);
+    if (h != g_tvHeld.end()) { *ver = h->second.ver; return 1; }
+    const std::map<std::string, cooptv::TownVer>::const_iterator c = g_tvCache.find(key);
+    if (c != g_tvCache.end()) { *ver = c->second.ver; return 1; }
+    return 0;
+}
+/* T-1575 G4 review fold 4, MAIN THREAD: the reset count version `ver` carries over the record this game holds (cooptv::TvResetsFor: the
+   stored count, raised by one for another version) - what this holder's copy is built with when it rebuilt the area for a version
+   whose write it skipped (an apply that failed, a town the world server cannot store); a held change or no record here -> TvResetsNow */
+int TvResetsIfWritten(const std::string& key, const std::string& ver)
+{
+    const std::map<std::string, cooptv::TownVer>::const_iterator c = g_tvCache.find(key);
+    if (g_tvHeld.count(key) != 0 || c == g_tvCache.end()) return TvResetsNow(key);
+    return (int)cooptv::TvResetsFor(1, c->second, ver, 0u);
+}
+/* T-1575 G4 review fold 5, MAIN THREAD: the reset count the town's buildings in `area` are built with, read against the count known now
+   (cooptv::TvBuiltResolve: a copy built before any count is count 0 of a count-0 record of its version); 0 = not known */
+int TvBuiltNow(int area, const std::string& key, int* n)
+{
+    if (!g_tvBook.BuiltResets(area, key, n)) return 0;
+    std::string bv, vn;
+    if (*n == cooptv::kTvBuiltBeforeAny && g_tvBook.BuiltVer(area, key, &bv) && TvVerNow(key, &vn)) *n = cooptv::TvBuiltResolve(*n, bv, vn, TvResetsNow(key));
+    return 1;
+}
 /* A chooser call off the version path (the engine alone, another player's town): no rule, the note bookkeeping only. */
 void TvNoteSettle(void* town, const TvPlaced& pl, int rebuilt)
 {
     std::string noteVer; int hasNote = 0;
     if (!TvNoteTake(pl.key, &hasNote, &noteVer)) return;
     TvPlaced fin; if (!TvRead(town, &fin)) fin = pl;
-    g_tvBook.Built(pl.key, rebuilt, hasNote, noteVer, fin.repl);
+    g_tvBook.Built(pl.key, rebuilt, hasNote, noteVer, fin.repl, TvResetsNow(pl.key));
 }
 
 /* The engine's chooser with this game's refusal (or not) in force. */
@@ -831,17 +871,17 @@ bool TownVerChoose(void* zm, void* town, TvChooserFn orig)
     if (cooptv::TvSeedQueue(1, haveRec, pl.repl.empty() ? 0 : 1) && g_tvSeed.insert(pl.key).second) ++g_tvSeedQueued;   /* the world server has no record of the town (T-1429 F2380 A: its normal version too); only the area's runner publishes it (TownVerTick) */
 
     bool r = TvRunChooser(zm, town, orig, mode == cooptv::kTvRefuse ? 1 : 0);
-    std::string noteVer; int hasNote = 0;
-    const int noteFresh = TvNoteTake(pl.key, &hasNote, &noteVer);   /* the "built with" note of the area file this load used, for this town */
+    std::string noteVer; int hasNote = 0, noteResets = cooptv::kTvNoCount;
+    const int noteFresh = TvNoteTake(pl.key, &hasNote, &noteVer, &noteResets);   /* the "built with" note of the area file this load used, for this town */
     if (loadPass)
     {   /* nothing is rebuilt while a save loads: the area stays built with its note's version, so the next visit rebuilds */
         TvPlaced lp; if (!TvRead(town, &lp)) lp = mid;
-        if (!r && cooptv::TvNoteRebuild(hasNote, noteVer, lp.repl))
+        if (!r && cooptv::TvNoteRebuild(hasNote, noteVer, lp.repl, noteResets, TvResetsNow(pl.key)))
         {
             ++g_tvRebuildDeferredLoad;
-            TvLog("town='" + pl.key + "' area file built with " + TvQ(noteVer) + ", the town is now " + TvQ(lp.repl) + " - not rebuilt while a save loads, the next visit rebuilds (townOv rebuildDeferredLoad)");
+            TvLog("town='" + pl.key + "' area file built with " + TvQ(noteVer) + " count " + TvN(noteResets) + ", the town is now " + TvQ(lp.repl) + " count " + TvN(TvResetsNow(pl.key)) + " - not rebuilt while a save loads, the next visit rebuilds (townOv rebuildDeferredLoad)");
         }
-        if (noteFresh) g_tvBook.Built(pl.key, r ? 1 : 0, hasNote, noteVer, lp.repl);
+        if (noteFresh) g_tvBook.Built(pl.key, r ? 1 : 0, hasNote, noteVer, lp.repl, TvResetsNow(pl.key));   /* T-1575 G4: below the count now when the next visit rebuilds */
         return r;
     }
     if (mode == cooptv::kTvDecide)
@@ -854,24 +894,28 @@ bool TownVerChoose(void* zm, void* town, TvChooserFn orig)
             TvLog("decided town='" + pl.key + "' by the engine's chooser on the holder: repl " + TvQ(mid.repl) + " -> " + TvQ(after.repl) + " fac " + TvQ(mid.fac) + " -> " + TvQ(after.fac));
         }
         if (applyFailed) ++g_tvNoPublishApplyFailed;   /* a game missing the record's data must not overwrite the world's record */
-        else if (decidedNow) TvWriteAsHolder(town, pl.key, "the engine switched it");   /* T-1429 review fold 1: only when the area map names this game */
+        else if (decidedNow) TvWriteAsHolder(town, pl.key, "the engine switched it", after.repl != mid.repl ? 1 : 0);   /* T-1429 review fold 1: only when the area map names this game */
         else if (g_tvListComplete && haveRec && !heldNow) TvWriteAsHolder(town, pl.key, "differs from the record");
         /* else: a save's own version with no record yet waits for the whole list (the seed, TownVerTick) */
     }
-    /* THE REBUILD (cooptv::TvNoteRebuild): the area file this load used was built with another version than the town has now -> its
-       buildings and loose items are rebuilt from the applied version; no note for the town -> kept. */
+    /* THE REBUILD (cooptv::TvNoteRebuild): the area file this load used was built with another version than the town has now, or with a
+       lower reset count than this game knows (review fold 1) -> its buildings and loose items are rebuilt from the applied version, and
+       the build noted below at the count now releases the town box writes held for the old copy (coopbrec::BoxTownWriteStamp); no note
+       for the town -> kept. */
     TvPlaced fin; if (!TvRead(town, &fin)) fin = mid;
     if (!r)
     {
-        if (cooptv::TvNoteRebuild(hasNote, noteVer, fin.repl))
+        if (cooptv::TvNoteRebuild(hasNote, noteVer, fin.repl, noteResets, TvResetsNow(pl.key)))
         {
             ++g_tvRebuildByNote; r = true;
-            TvLog("REBUILT town='" + pl.key + "': its area file was built with " + TvQ(noteVer) + ", the town is now " + TvQ(fin.repl) + " (townOv rebuildByNote)");
+            if (noteVer == fin.repl) ++g_tvRebuildByCount;
+            TvLog("REBUILT town='" + pl.key + "': its area file was built with " + TvQ(noteVer) + " count " + TvN(noteResets) + ", the town is now " + TvQ(fin.repl) + " count " + TvN(TvResetsNow(pl.key)) + " (townOv rebuildByNote" + (noteVer == fin.repl ? " rebuildByCount)" : ")"));
         }
         else if (!hasNote) ++g_tvKeptNoNote;
         else ++g_tvKeptSame;
     }
-    if (noteFresh) g_tvBook.Built(pl.key, r ? 1 : 0, hasNote, noteVer, fin.repl);
+    const int writeSkipped = (applyFailed || (mode == cooptv::kTvDecide && g_tvNoRepublish.count(pl.key) != 0)) ? 1 : 0;   /* review fold 4: the holder's write skipped */
+    if (noteFresh) g_tvBook.Built(pl.key, r ? 1 : 0, hasNote, noteVer, fin.repl, writeSkipped ? TvResetsIfWritten(pl.key, fin.repl) : TvResetsNow(pl.key));   /* T-1575 G4: the reset count this copy is built with (after a decision here: the new one) */
     if (r)
     {   /* the town's saved buildings were replaced: the area's door records that name no door are removed by its holder (doors.cpp) */
         const Sector ts = SectorOf(pl.x, pl.z);
@@ -899,7 +943,7 @@ void TownVerArrive(const std::vector<char>& payload)
     if (hadMine && !cooptv::TvMineKeep(m.kind, m.rec.rev, mine->second.rev)) { g_tvMine.erase(mine); ++g_tvMineSettled; }   /* the world server holds it or a later write, or refused it (a not-holder refusal always - review fold 2) */
     if (cooptv::TvRefusalHolds(m.kind, hadMine))
     {   /* T-1429 review fold 1: never dropped - HELD as written, until the area map names a holder (TvHeldPass) */
-        cooptv::TownVer h; h.key = key; h.ver = mineRec.ver; h.fac = mineRec.fac;
+        cooptv::TownVer h; h.key = key; h.ver = mineRec.ver; h.fac = mineRec.fac; h.resets = mineRec.resets;
         g_tvHeld[key] = h; ++g_tvHeldFromRefusal; g_tvHeldMapDue = 0;   /* the NEXT area map decides it, not one that came before the refusal */
         SW_RATELOG(s_rlTvHeldWait, "[TOWNOV] TOWN_VER pending: no holder named yet", swlogbudget::KeyOf(key.c_str()), key.c_str(),
                    "[TOWNOV] TOWN_VER pending " + key + ": no holder named yet - the world server refused rev=" + TvN(mineRec.rev) + " as not the holder; ver=" + TvQ(h.ver) + " fac=" + TvQ(h.fac) + " held until the area map names a holder");
@@ -1019,13 +1063,16 @@ void TownVerTick()
 }
 
 /* THE "BUILT WITH" NOTE (store.cpp TownNote*): what an area's next write notes (cooptv::TvNoteBook::For) - no live town list is needed */
-int TownVerNoteTowns(int sx, int sy, std::vector<std::pair<std::string, std::string> >* out)
+int TownVerNoteTowns(int sx, int sy, std::vector<std::pair<std::string, std::string> >* out, std::vector<int>* resets)
 {
     out->clear();
+    if (resets != 0) resets->clear();
     const int area = cooptv::TvAreaIndex(sx, sy);
     if (!TvOnMain() || area < 0) return -1;
     TvDrainUnknown();
     g_tvBook.For(area, out);
+    if (resets != 0)
+        for (size_t i = 0; i < out->size(); ++i) { int n = cooptv::kTvNoCount; if (!TvBuiltNow(area, (*out)[i].first, &n)) n = cooptv::kTvNoCount; resets->push_back(n); }   /* T-1575 G4: "c<i>" */
     return (int)out->size();
 }
 void TownVerNoteWritten(const std::string& zoneId, int ok, int reused, const std::vector<std::pair<std::string, std::string> >& towns)
@@ -1054,11 +1101,12 @@ void TownVerNoteOffThreadRead(int sx, int sy)
     ::InterlockedExchange(&g_tvAreaUnknown[area], 1);
     ::InterlockedExchange(&g_tvUnknownPending, 1);
 }
-void TownVerNoteRead(int sx, int sy, const std::string& zoneId, int loaded, int source, int unreadable, const std::vector<std::pair<std::string, std::string> >& notes, const std::string& path)
+void TownVerNoteRead(int sx, int sy, const std::string& zoneId, int loaded, int source, int unreadable, const std::vector<std::pair<std::string, std::string> >& notes, const std::string& path,
+                     const std::vector<int>* resets)
 {
     if (!TvOnMain()) return;
     TvDrainUnknown();
-    g_tvBook.Read(cooptv::TvAreaIndex(sx, sy), loaded, source, notes);
+    g_tvBook.Read(cooptv::TvAreaIndex(sx, sy), loaded, source, notes, resets);
     if (!loaded) return;
     if (source == cooptv::kTvNoteBase) ++g_tvNotesBase; else if (source == cooptv::kTvNoteFile) ++g_tvNotesRead; else ++g_tvNotesMissing;
     if (source != cooptv::kTvNoteFile || g_tvNoteLogBudget <= 0) return;
@@ -1158,7 +1206,7 @@ std::string TownVerReportToken()
       << " sendFailed=" << g_tvSendFailed << " storedIn=" << g_tvStoredIn << " stale=" << g_tvStale << " refusedByServer=" << g_tvRefusedByServer
       << " applied=" << g_tvApplied << " appliedLoad=" << g_tvAppliedLoad << " appliedActivate=" << g_tvAppliedActivate << " appliedSweep=" << g_tvAppliedSweep
       << " facApplied=" << g_tvFacApplied << " facMissing=" << g_tvFacMissing << " noData=" << g_tvNoData << " nonHolderSkipped=" << g_tvNonHolderSkipped
-      << " rebuildByNote=" << g_tvRebuildByNote << " keptNoNote=" << g_tvKeptNoNote << " keptSame=" << g_tvKeptSame << " rebuildDeferredLoad=" << g_tvRebuildDeferredLoad
+      << " rebuildByNote=" << g_tvRebuildByNote << " rebuildByCount=" << g_tvRebuildByCount << " keptNoNote=" << g_tvKeptNoNote << " keptSame=" << g_tvKeptSame << " rebuildDeferredLoad=" << g_tvRebuildDeferredLoad
       << " notesWritten=" << g_tvNotesWritten << " notesOffThread=" << (long long)::InterlockedCompareExchange64(&g_tvNotesOffThread, 0, 0) << " notesFailed=" << g_tvNotesFailed
       << " notesRead=" << g_tvNotesRead << " notesMissing=" << g_tvNotesMissing << " notesBase=" << g_tvNotesBase << " notesReadOffThread=" << (long long)::InterlockedCompareExchange64(&g_tvNotesReadOffThread, 0, 0) << " asBuilt=" << g_tvBook.built.size() << " pending=" << g_tvPending.size()
       << " sweepNoTown=" << g_tvSweepNoTown << " sweepDeferredLoaded=" << g_tvSweepDeferredLoaded
@@ -1181,6 +1229,42 @@ std::string TownVerReportToken()
     }
     o << "]";
     return o.str();
+}
+
+int TownVerResetsNow(const std::string& key, unsigned int* n)
+{
+    *n = 0u;
+    if (!TvOnMain()) return 0;
+    const int r = TvResetsNow(key);
+    if (r < 0) return 0;
+    *n = (unsigned int)r;
+    return 1;
+}
+int TownVerBuiltResets(int sx, int sy, const std::string& townKey, int* builtWith)
+{
+    *builtWith = -1;
+    const int area = cooptv::TvAreaIndex(sx, sy);
+    if (!TvOnMain() || area < 0 || townKey.empty()) return 0;
+    TvDrainUnknown();
+    return TvBuiltNow(area, townKey, builtWith);
+}
+void* TownOfBuilding(void* building);   /* spawn.cpp: the engine's BuildingGetTown, guarded */
+int TvBldTownTypePod(const void* b, unsigned int* type)
+{
+    __try { *type = *(const unsigned int*)((const char*)b + 0x1D8); return 1; }   /* Building +0x1D0 its town hand, five words at +0x1D8, type first (build.cpp kBdTownHandWords) */
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int TownVerTownOfBuilding(void* building, std::string* townKey)
+{
+    townKey->clear();
+    if (!TvOnMain() || building == 0) return 0;
+    unsigned int type = 0;
+    if (!TvBldTownTypePod(building, &type) || type == 0xBu) return 0;   /* 0xB = no town: the engine's position fallback is never asked */
+    void* const town = TownOfBuilding(building);
+    TvPlaced p;
+    if (town == 0 || !TvRead(town, &p)) return 0;
+    *townKey = p.key;
+    return 1;
 }
 
 /* T-1391 fold (F1754): the own-work check reads a town note against the placed town's TOWN_VER record (zonediff OwnNoteCarried) */

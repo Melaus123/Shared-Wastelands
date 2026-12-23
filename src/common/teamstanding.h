@@ -117,6 +117,76 @@ inline int DecodePreJoin(const std::vector<char>& b, PreJoin* p)
     *p = o; return kPjOk;
 }
 
+/* T-1592 fold (review HIGH 1; decision 2081): RESET WORLD with its relations box unticked - every player's standings start over, the
+   teams' too. A kept pre-join snapshot (a member's, a founder's, a restore row's) keeps its form with no NPC rows and no player sides:
+   1 = emptied, 0 = left as it is (none, or broken bytes - a game never writes those, ApplyRestore), -1 = a version this build does not
+   know (cannot be emptied: the reset is refused). */
+inline int ResetStripSnap(std::vector<char>* snap)
+{
+    if (snap->empty()) return 0;
+    PreJoin pj;
+    const int k = DecodePreJoin(*snap, &pj);
+    if (k == kPjVersion) return -1;
+    if (k != kPjOk) return 0;
+    pj.npc.rows.clear(); pj.players.clear();
+    EncodePreJoin(pj, snap);
+    return 1;
+}
+/* teams.txt for the reset world, read as the world server reads it (BookParseLine per line; a refused line is dropped as its load drops
+   it): every team's standing record emptied and unseeded (no R line - the founder's game seeds it again from its own standing after
+   the import, SeedDecide), every pre-join snapshot emptied (members, founder, restore rows) and every side kept from before the pin
+   dropped (the team's and the restore rows'). Membership, names, research, levels and the numbers stay. false = *why. */
+inline bool ResetStripTeams(const std::string& text, std::string* out, long long* teams, long long* snaps, std::string* why)
+{
+    Book b;
+    std::string::size_type from = 0;
+    while (from <= text.size())
+    {
+        std::string::size_type nl = text.find('\n', from);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = text.substr(from, nl - from);
+        from = nl + 1;
+        if (line.empty() || line == "\r") continue;
+        int w = 0; BookParseLine(line, &b, &w);
+    }
+    b.loadRefused.clear();
+    for (size_t t = 0; t < b.teams.size(); ++t)
+    {
+        Team& x = b.teams[t];
+        x.rec.rows.clear(); x.rec.stances.clear(); x.rec.seeded = 0;
+        x.sides.clear();
+        const int f = ResetStripSnap(&x.founderSnap);
+        if (f < 0) { *why = "team " + U(x.no) + "'s founder standing is of a version this build does not know"; return false; }
+        if (f > 0) { x.founderSnapRows = 0; ++*snaps; }
+        for (size_t m = 0; m < x.members.size(); ++m)
+        {
+            const int s = ResetStripSnap(&x.members[m].snap);
+            if (s < 0) { *why = "a member's pre-join standing in team " + U(x.no) + " is of a version this build does not know"; return false; }
+            if (s > 0) { x.members[m].snapRows = 0; ++*snaps; }
+        }
+        ++*teams;
+    }
+    for (size_t i = 0; i < b.owed.size(); ++i)
+    {
+        const int s = ResetStripSnap(&b.owed[i].snap);
+        if (s < 0) { *why = "restore row " + U(b.owed[i].no) + "'s standing is of a version this build does not know"; return false; }
+        if (s > 0) { b.owed[i].snapRows = 0; ++*snaps; }
+        b.owed[i].sides.clear();
+    }
+    *out = BookFile(b);
+    return true;
+}
+
+/* T-1592 fold A: THE HELD TEAM RECORD BELONGS TO THE WORLD IT CAME FROM (recWorld: the linked world's id when it arrived). It is dropped
+   once this game is welcomed into ANOTHER world (a reset world has a new id: its teams.txt holds the record emptied and unseeded, which
+   the world server never sends - so the old one would be written onto the fresh faction and the founder would never seed again). No
+   link, or a link not yet welcomed (linkWorld ""), keeps it: an ordinary reconnect to the same world keeps its record, which the world
+   server sends again anyway. */
+inline bool TeamRecDrop(bool held, const std::string& recWorld, const std::string& linkWorld)
+{
+    return held && !linkWorld.empty() && recWorld != linkWorld;
+}
+
 /* --------------------------------------------------------- ROLES --------------------------------------------------------- */
 /* role on this game's copy of the table: -1 in no team, 0 a member, 1 the founder */
 inline int RoleOf(const std::vector<WireTeam>& t, unsigned me)

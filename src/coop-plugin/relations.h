@@ -82,6 +82,17 @@ int RelationsPinAlly(int slot, float* before, std::string* why);
    pp.faction record, and laid back after a load (setRelation 0x6B4A30 + direct trust stores; platoonIDs never steps back). */
 bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why);
 bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::string* detail);
+/* T-1580 (F2548 a), ANY THREAD (SEH): this player's rank in the faction of a Dialogue's own character (+0x150) - read before a line's
+   actions run (hire.cpp DoActionsWithLocks); read again by faction after them; a move marks the pp.faction record due. */
+int RelationsRankOfDlgPod(void* dlg, void** fac, int* rank);
+int RelationsRankOfFactionPod(void* f, int* rank);
+void RelationsRankMoved(void* f, int before, int after);
+/* T-1580 piece 2: MAIN THREAD. The player faction's 'known' set looked at once a second: > 0 = NPC factions met since the last
+   look (the pp.faction record is due); Forget = the next look only takes the set as it is (a new world). The REPORT line. */
+int RelationsKnownTick();
+std::string GlobalTrustCommand(const std::string& args);   /* T-1580 TEST-ONLY (DEV build) `globaltrust set <value> | get` - this player's faction's global trust. MAIN THREAD */
+void RelationsKnownForget();
+void ReportFactionKnown();
 /* T-546 step 5, SHARED STANDING (src/common/teamstanding.h; the record: teamwire.h TeamRec). MAIN THREAD.
    RelationsNpcRecordOf: player `slot`'s standing with every NPC faction, both directions - this game's own (slot = this game's,
    or -1) or that player's faction here. RelationsTeamSet: those rows written onto this game's own faction outright as the

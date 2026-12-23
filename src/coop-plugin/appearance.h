@@ -49,7 +49,7 @@ bool AppearanceSettled(::Character* c);
 // ---- T240: can the engine ORIENT this body? -------------------------------------------
 
 // What AppearanceBodyChain found. 0..5 are the reasons a hit must NOT be played and are
-// the index of the [M3] skip counters, so their order and their count are load-bearing;
+// the index of the [ATTACK] skip counters, so their order and their count are load-bearing;
 // 6 and 7 are the two ways a body IS playable. AppearanceBodyChain itself never answers 5 -
 // combat.cpp assigns it when the ATTACKER's chain fails (C1-b, review 2026-09-22 H4).
 enum HitBodyReason
@@ -133,11 +133,11 @@ void FirstBuildOwnerChanged(unsigned int uid);
 
 // R1-a / R1-a-b (review-r1a LOW-3): cumulative count of remote APPEARANCE / CLOTHING entries that
 // ENTERED a wait because the character was settled but not yet built - once per uid per wait, not
-// once per frame. For the [M1] REPORT line.
+// once per frame. For the [LIFE] REPORT line.
 long long AppearanceWaitNotBuiltCount();
 
 // R1-a-b (review-r1a M3): cumulative count of remote CLOTHING entries that entered a wait because
-// the same uid still had a remote APPEARANCE entry pending (once per uid per wait). [M1] REPORT.
+// the same uid still had a remote APPEARANCE entry pending (once per uid per wait). [LIFE] REPORT.
 long long ClothingWaitAppearanceCount();
 
 // ---- R1-a-b: may the PRONE write run on this character now? ---------------------------
@@ -216,7 +216,12 @@ void QueueRemoteGarments(unsigned int uid, const GarmentSet& set);
 // Register a locally-owned uid whose record should be captured and sent once it settles.
 void WatchLocalRoll(unsigned int uid);
 
-// Counters for the [P019] REPORT line: nothing here is allowed to read zero without an
+// T-1556: the character editor closed (store.cpp OwnCreatedSaveTick; newGame = the new-game editor, else an in-game one): each of
+// this game's own player characters gets a look change check - its look, read once it has settled, is sent with its kit when it
+// differs from the last look sent for it (src/common/lookchange.h); an unchanged look is not sent. MAIN THREAD.
+void AppearanceEditorClosed(bool newGame);
+
+// Counters for the [LOOKRES] REPORT line: nothing here is allowed to read zero without an
 // explanation (the `puppets=0` lesson, F155).
 void ReportAppearanceCounters();
 
@@ -235,8 +240,11 @@ std::string KoSelfShortLever(unsigned int uid);
 // looktest <uid> / looktest restore <uid> - TEST-ONLY lever (appearance.cpp): the driven character's look alternates between its
 // original + 0.1 and its original (restore: back to the original) and is sent to the other games at once; its own apply waits
 // until it stands out of ragdoll and its get-up blend has ended. MAIN THREAD.
-std::string LookTestLever(unsigned int uid, bool restore);
-// looktest show <uid> - the lever's read half, any game: the character's look as this game shows it. MAIN THREAD.
+// looktest quiet <uid> (T-1556): the same change on the owner with nothing sent by the lever - the look changes on this game, as a
+// look changed by the game would; its own apply then asks the look change check, which sends it (lookSend[change]).
+std::string LookTestLever(unsigned int uid, bool restore, bool quiet);
+// looktest show <uid> - the lever's read half, any game: the character's look as this game shows it, and the record values the
+// lever can change (leverKeys[...]: every float key whose name holds "height", else the first float key). MAIN THREAD.
 std::string LookTestShow(unsigned int uid);
 // bodytest pending <copyUid> - TEST-ONLY lever (appearance.cpp): forces a copy's queued body rebuild into the engine's ragdoll
 // pass at the end of its get-up blend (the window the copy body-rebuild guard holds). bodytest ragdoll <copyUid> - the same
@@ -254,6 +262,9 @@ unsigned int KoSelfLastUid();
 // 1 = an animal (the appearance vtable holds AppearanceAnimal::createBody 0x539C50), 0 = another class, -1 = unreadable.
 int GroundAnimalAppPod(::Character* c);
 std::string GroundRaceName(::Character* c);   // the appearance's race record name, "?" = unreadable
+#ifdef SW_DEV_BUILD
+int RaceBoolOf(::Character* c, const char* field);   // TEST-ONLY (`waytest`): a yes / no field of the race record ("swims"); 1 / 0, -1 no race or no such field
+#endif
 int KapiRaceSidOf(::Character* c, char* out, int cap);   // per-race rules: the race record's string ID; 1 copied, 0 none, 2 too long
 
 } // namespace coop

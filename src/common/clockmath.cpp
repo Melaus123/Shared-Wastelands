@@ -14,7 +14,6 @@ ClockTuning ClockDefaultTuning()
     t.throttleFraction  = 0.5;
     t.forwardSetMinutes = 30.0;
     t.forwardBoundHours = 24.0;
-    t.joinBoundMinutes  = 7.0 * 24.0 * 60.0;   /* P8a (F637): the same seven in-game days the notebook's seed bound uses; clock1 (46c): BACKWARD jumps only */
     return t;
 }
 
@@ -31,25 +30,11 @@ ClockAct ClockDecide(double localAbs, double sharedAbs, double prevLocalAbs,
     /* THE JOIN JUMP. EITHER DIRECTION - decision 46, and it is what SaveManager::loadGame 0x373DC0 does itself
        at decomp_373dc0.txt:212 (Clock::restore 0x66D0C0) one line below resetGame. It is exempt from
        forwardBoundHours BY CONSTRUCTION: that bound is tested only below this line.
-       P8a (F637 / review-p7y HIGH-1) - IT IS NOT EXEMPT FROM joinBoundMinutes.  Seven in-game days is the width
-       amendment 46b already refuses a seed offer at, and until P8a the two disagreed: the notebook refused the
-       offer and one second later this jump took the refused game to the world's clock regardless, backward by
-       the whole gap.  Over the bound NOTHING IS WRITTEN - writeAbs is set to localAbs, so a caller that ignores
-       the kind still cannot move this clock - and the caller books the refusal and names both clocks.
-       clock1 (user 2026-09-26, AMENDMENT 46c) - THE BOUND BINDS ONLY A BACKWARD JUMP, i.e. a joining game AHEAD
-       of the world by more than joinBoundMinutes.  A backward jump parks every pending engine timer ("at hour X")
-       until the clock climbs back past it; that is the harm the bound exists for, and it is also the only gap
-       the notebook refuses (kPullSeedOverBound is an offer AHEAD of the world), so the two sides still never
-       disagree about one gap.  A FORWARD jump - this game BEHIND the world - is what the engine's own load does
-       and only makes due timers fire, and the notebook never refuses that direction (an offer behind the world
-       is kPullIgnore), so it is taken at ANY size: a new character, or any late joiner whose save is behind,
-       can join a world of any age. */
-    if (joinJumpOwed)
-    {
-        /* gapMinutes < 0 means this game is AHEAD, so the jump would be BACKWARD by -gapMinutes */
-        if (-out.gapMinutes > t.joinBoundMinutes) { out.kind = kClockJumpOverBound; out.writeAbs = localAbs; return out; }
-        out.kind = kClockJump; out.writeAbs = sharedAbs; return out;
-    }
+       Owner 2078 (2026-12-09): THE WORLD SERVER'S DAY ALWAYS DECIDES, at any distance and in either direction.
+       The save is only a backup, so a joining game AHEAD of the world steps back to the world's day exactly as
+       one behind it steps forward; the seven-day refusal of a backward jump (P8a / amendment 46c,
+       kClockJumpOverBound) is retired. */
+    if (joinJumpOwed) { out.kind = kClockJump; out.writeAbs = sharedAbs; return out; }
 
     {
         const double absGap = (out.gapMinutes < 0.0) ? -out.gapMinutes : out.gapMinutes;
@@ -193,34 +178,21 @@ int ClockParseDown(const char* p, std::size_t n, double* hours, float* speed,
     return 1;
 }
 
-int ClockPullDecide(double shared, int seeded, int windowOpen, double fromGame,
-                    double pullBoundMinutes, double mismatchBoundMinutes, double seedBoundMinutes,
-                    double* newSharedOut)
+int ClockPullDecide(double shared, int seeded, int joinTime, double fromGame,
+                    double pullBoundMinutes, double mismatchBoundMinutes, double* newSharedOut)
 {
     /* A world with no time at all is worse than any other outcome here: this arm is what gives an empty
-       notebook folder a clock, whatever the window says. P7w: this is ALSO the arm T235 needed and never
-       reached - an unseeded notebook takes the FIRST offer whenever it arrives, and the window governs
-       only what happens to the offers AFTER it. */
+       notebook folder a clock. An unseeded notebook takes the FIRST offer whenever it arrives. */
     if (!seeded) { *newSharedOut = fromGame; return kPullSeed; }
+    /* Owner 2078 (2026-12-09): no data is pulled from a save. A clock a game brings TO a join (the HELLO-carried
+       one) never moves a seeded world; that game takes this world's day in its own join jump. The seed window's
+       forward advance and the seven-day seed bound are retired with it. */
+    if (joinTime) return kPullIgnore;
     {
         const double delta = fromGame - shared;
         if (delta <= 0.0) return kPullIgnore;                  /* FORWARD ONLY, ALWAYS - decision 46 */
-        /* P7y (amendment 46b, and F612 / review-p7w M-2): THE WIDTH TEST COMES BEFORE THE WINDOW. Until
-           P7y an offer inside the seed window was adopted whatever its size, because this test sat BELOW
-           the windowOpen arm - so two games pointed at saves 300 days apart moved the shared world 299
-           days forward on the first offer pair, with nothing refusing it and nothing written down that
-           the window suspended the refusal. Seven in-game days is the amendment's own width: by
-           construction no game can DRIFT that far from the others (there is no single-player mode and no
-           relative speed), so a gap this wide is a bug, a tampered save or two saves in one folder.
-           NOTHING IS WRITTEN on this arm: the offering game keeps its own clock, counted. */
-        /* clock1 (user 2026-09-26, amendment 46c; review-clock1 D1): INSIDE the first-players window the furthest
-           offer wins at ANY distance (decision 46a's own rule). A brand-new character starts on day 1, so a world's
-           first sitting can legitimately pair day 1 with day 300 - and if the day-1 game's offer seeded first, the
-           P7y order refused the real world's clock and left the world on day 1 all sitting. Outside the window the
-           seven-day width still refuses: a game that far ahead of a running world is a bug or a wrong save. */
-        if (windowOpen) { *newSharedOut = fromGame; return kPullWindowAdvance; }
-        if (delta * 60.0 > seedBoundMinutes) return kPullSeedOverBound;
-        /* 24 in-game hours is not drift, and moving a world by a day on a guess is worse than not
+        /* PLAY-TIME DRIFT (owner rule 1858, kept): a running game's live clock ahead of this world.
+           24 in-game hours is not drift, and moving a world by a day on a guess is worse than not
            converging. Refused, and counted apart from the rate limit below (review-p7j H-3). */
         if (delta * 60.0 > mismatchBoundMinutes) return kPullOverBound;
         /* P7w (F583): BOUNDED PER PASS, UNBOUNDED IN TOTAL. The write is at most pullBoundMinutes and the
@@ -419,6 +391,10 @@ std::string SpeedChangedLine(int kind, const std::string& name, float speed)
 }
 
 int UnpauseSendsResume(int linked, int clockSeenThisLink, int mode) { return (linked && clockSeenThisLink && mode == kTimeModeLatest) ? 1 : 0; }
+int PressLiftsPauseFlag(int linked, int inWorld, int flag, float srvSpeed, int loadField, int hostLeftHold)
+{
+    return (linked && inWorld && flag == 1 && srvSpeed > 0.0f && loadField == 0 && hostLeftHold == 0) ? 1 : 0;
+}
 int SpeedChangedShown(int mode, int worldOpen) { return (mode == kTimeModeLatest && worldOpen) ? 1 : 0; }
 int MenuRestoreSends(int mode) { return mode == kTimeModeLatest ? 0 : 1; }
 int LatestLeftRepublish(int oldMode, int newMode) { return (oldMode == kTimeModeLatest && newMode != kTimeModeLatest) ? 1 : 0; }

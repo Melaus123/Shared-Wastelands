@@ -12,7 +12,7 @@
 #         not found or not matching, ONLY that feature is off (its address 0) and the mod runs - logged '[ADDR] optional row ...'
 !fingerprint 65D604D7-0232C000-B914BEE3-02303600
 !version Steam_1.0.65
-!count 863
+!count 889
 AbstractMovementBase_pathGoal            code 0065DD40 0065DD40 8B81DC00000089028B81E00000008942
 AbstractMovementBase_headingVector        code 002AE000 002AE000 488D81D0000000C3CCCCCCCCCCCCCCCC
 AbstractMovementBase_orderMoveSpeed     code 003320D0 003320D0 83FA047403895120F3C3CCCCCCCCCCCC
@@ -305,6 +305,8 @@ IsTradingForMoney                              code 0070F340 0070F340 48895C2418
 IsUnique                                       code 00505ED0 00505ED0 40534883EC6048C7442420FEFFFFFF48
 IsZoneLoadedT                                  code 00A0D560 00A0D560 40534883EC20F30F105208F30F100A48
 Item_saveIntoInventoryRecord                      code 0075CBA0 0075CBA0 488B0141B82A00000048FFA058020000
+Item_saveToRecord                              code 0075FEA0 0075FEA0 405556574154415541564157488D6C24 optional:groundid
+Item_loadFromRecord                            code 00760A10 00760A10 488BC45557415441554156488D68C848 optional:groundid
 ItemActivate                                   code 0075CE70 0075CE70 48895C2408574883EC200FB64424604D
 ItemLockedCheck                                code 0070C4A0 0070C4A0 40534883EC20488BD94885C9750832C0
 LoadFromDisk                                   code 0036B490 0036B490 48895C2408574883EC6080790800498B
@@ -841,6 +843,10 @@ GameFreeStub                                   code 00ED5628 00ED5628 FF25323F37
 ZoneWalkMapRebuild                             code 003AB700 003AB700 488BC456574154415541564881ECB000
 NavMeshManagerPtr                              var  02133560 02133560 -
 NavPlaceOnFloor                                code 003A1F70 003A1F70 40555356574154488D6C24D04881EC30
+NavRouteTest                                   code 003A5D40 003A5D40 40574883EC5048C7442420FEFFFFFF48 optional:wayout
+NavNearestOutside                              code 003A2F50 003A2F50 4883EC6848C7442448FEFFFFFFC74424 optional:wayout
+NavNearestAny                                  code 003A2E60 003A2E60 48895C24084889742410574883EC6048 optional:wayout
+NavEnclosureCode                               code 003A2FB0 003A2FB0 40555657488D6C24C04881EC40010000 optional:wayout
 NavWalkPlaceReach                              ro   0168AF24 0168AF24 0000804000007A4400000000
 WallJoinArea                                   code 0029AC10 0029AC10 4885D20F8426010000488BC4574881EC
 WallJoinTo                                     code 0029A850 0029A850 4889742418574883EC40488BF2488BF9
@@ -867,8 +873,8 @@ NavFileRetAreaResult1                          ret  003AD9CC 003AD9C7 E84DA5C9FF
 NavFileRetAreaResult2                          ret  003ADBB7 003ADBB2 E862A3C9FF optional:navlist
 NavJobRetDrain                                 ret  004E3727 004E3722 E8830CB6FF optional:navlist
 NavJobRetDirect                                ret  00556E7F 00556E7A E82BD5AEFF optional:navlist
-NavPassFileStep                                code 003C8B70 003C8B70 488BC4554154415541564157488DA8D8 optional:navlist
-NavPassRetPass                                 ret  003AE45B 003AE456 E8A477C5FF optional:navlist
+NavStitchJobMake                               code 003C7080 003C7080 488BC4555657415441554881ECC00000 optional:navlist
+NavPartialJobMake                              code 003C68E0 003C68E0 405556574883EC7048C7442420FEFFFF optional:navlist
 OrdersReceiver_addJob                          code 00507C40 00507C40 488BC448895820554154415541564157
 DialogueLockMapIndex                           code 006A3AA0 006A3AA0 48895C2410574883EC30488B5908488B optional:dlglock
 AbstractMovementBase_planRoad                  code 0065EEB0 0065EEB0 488BC4574881ECD000000048C7842490 optional:sleeproad
@@ -876,3 +882,23 @@ LoaderPauseRet                                 ret  00A0EF0A 00A0EF05 E8F52664FF
 TownListAddCoverage                             code 00928E70 00928E70 488974242055574154488BEC4883EC50 optional:townmove
 WarCampaignUpdate                              code 009C6220 009C6220 488BC4554154415541564157488DA8C8
 WarCampaignRemove                              code 009D1790 009D1790 4883EC284C8B41304533D24C8BDA498B
+WarCampaignQueue                               code 009C8540 009C8540 4885D20F840F04000053555657415441
+ActivePlatoon_saveToFile                       code 004FEB10 004FEB10 48895C2408574883EC200FB6DA488BF9
+ActivePlatoon_serialiseCharacterData           code 004FE980 004FE980 488BC455488D68A14881ECC000000048
+MedicalSystem_periodicUpdate                   code 0064CFE0 0064CFE0 48895C2410574883EC40488BD94883C1
+ShopDropCellAt                                 code 0070CB60 0070CB60 48895C240848896C2418565741544883 optional:shopdrop
+ShopDropCellFit                                code 0074B380 0074B380 48895C24185556574883EC2080B9D000 optional:shopdrop
+MouseTakeItem                                  code 00712990 00712990 405356574883EC20498BD8498BF94889 optional:shopdrop
+LockIsLocked                                   code 002AA550 002AA550 40534883EC2080792000488BD9741D48 optional:shopdrop
+WearRulesGet                                   code 005935C0 005935C0 4883EC3848C7442420FEFFFFFF8B05E9 optional:shopdrop
+ItemStackCompat                                code 0075C930 0075C930 48895C2410564883EC20488B01488BF2 optional:shopdrop
+GuiSplitNote                                   code 0070E500 0070E500 48896C24184889742420574883EC304C optional:shopdrop
+GuiSplitMap                                    var  02131BC8 02131BC8 - optional:shopdrop
+BlackboardSetPackage                           code 002723F0 002723F0 4885D20F842201000048896C24205748
+DoorSenseHandRead                               code 0033D6D5 0033D6D5 4D8B4500488D55EB498BCD488BD841FF optional:doorsense
+ForgottenGui_changeFontSize                    code 003E8060 003E8060 40535556574883EC5848C7442420FEFF optional:fontheaders
+Inventory_dtor                                 code 0074AB20 0074AB20 4C8BDC49894B08555657415441554156
+GetFoodCheck                                   code 0059B140 0059B140 48896C242056415441554883EC30488B optional:foodlog
+FoodNeedHungerLimit                            ro   016EECA0 016EECA0 9A9919406666064000000C4300000000 optional:foodlog
+TownAreaAtSpot                                 code 009279C0 009279C0 48895C24085556574154415541564157
+TownListWilderness                             code 00926470 00926470 488B81F8800100C3CCCCCCCCCCCCCCCC

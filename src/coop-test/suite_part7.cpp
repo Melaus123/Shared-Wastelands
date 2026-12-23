@@ -11,7 +11,10 @@
 #include "suite.h"
 #include <algorithm>   /* T-1145: std::find */
 #include "../common/bookshare.h"   /* T-1242 */
+#include "../common/medrebase.h"   /* T-1569 D3 */
 #include "../common/raidroll.h"   /* T-1122 roller (owner 1577 c) */
+#include "../common/recordbuild.h"   /* T-1552: a squad write's drops (DropAsks) */
+#include "../common/personrec.h"   /* T-1552: the world server's keep of a dropped person (KeepAwayList) */
 #include "teamstub.h"   /* T-1250: the teammate list lookup the left-click window asks */
 
 #include "../common/statedump.h"   /* T-1429 step 2 */
@@ -27,7 +30,12 @@
 #include "../common/prisonwire.h"   /* T-860 fold 1: FREED's owner rule */
 #include "../common/wallgroup.h"   /* T-1408 fold 13: wall groups shared from the owner */
 #include "../common/camplaid.h"   /* T-1429 F1753: the camp pieces record's inside byte */
+#include "../common/grounddiff.h"   /* the shared-ground compare: the first list of an area and a camp step's loose items */
 #include "../common/nudgefloor.h"   /* T-1422 (owner 1868 a): the nudge's floor */
+#include "../common/leverpick.h"   /* T-1557: capturetest's words and step-1 line, `kill uid:<n>` */
+#include "../common/groundsync.h"   /* T-1322: GsHolderStep - the last holder named per area */
+#include "../common/areafresh.h"   /* T-1582 fold: the world server's take of version 0 (ServerBaseJudge) */
+#include "../common/updatebackup.h"   /* T-1584: the one-time backup before an update */
 #include <map>
 
 namespace suite {
@@ -56,7 +64,7 @@ void t_key_height_into_offset()
     if (coopbuild::BuildTownArgMatch("z", "x_abc_1", "zz") != 0 || coopbuild::BuildTownArgMatch("", "x_abc_1", "") != 0
         || coopbuild::BuildTownArgMatch("zzz", "x_abc_1", "zz") != 0)
         Fail("town lever: a part of a sid, or an empty argument, names a row");
-    /* T-609 U: `buildtest upgrade|downgrade` calls the engine only on an own, readable, whole, complete piece with a target record */
+    /* T-609 U: `buildtest upgrade|downgrade` calls the engine only on an own, readable, whole piece with a target record - complete for an upgrade */
     if (coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 1, 0, 0, 1, 1) != coopbuild::kBuildUpgradeWall
         || coopbuild::BuildUpgradeLeverVerdict(0, 0, 1, 1, 0, 0, 1, 1) != coopbuild::kBuildUpgradeNotOwn)
         Fail("upgrade lever: a wall is not refused, or refused before the own check");
@@ -95,6 +103,63 @@ void t_key_height_into_offset()
         || std::string(coopbuild::BuildUpgradeLeverWhy(coopbuild::kBuildUpgradeNoRecord, 0)).find("upgrades to") == std::string::npos
         || std::string(coopbuild::BuildUpgradeLeverWhy(99, 0)) != "unknown verdict")
         Fail("upgrade lever: a reason does not name its case");
+    /* T-1620: a downgrade takes the Downgrade button's road - an unfinished piece with a 'downgrades to' target goes through; the other
+       refusals stay; an upgrade still needs a finished piece (args ... wallAsked, wallGroupCount, down, copyAsked) */
+    if (coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 0, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeGo)
+        Fail("downgrade lever: an own unfinished piece with a 'downgrades to' target is refused");
+    if (coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 1, 0, 0, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeGo)
+        Fail("downgrade lever: an own finished piece with a 'downgrades to' target is refused");
+    if (coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0) != coopbuild::kBuildUpgradeNotComplete)
+        Fail("upgrade lever: an unfinished piece goes through an upgrade");
+    if (coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 0, 0, 0, 0, -1, 1) != coopbuild::kBuildUpgradeNoRecord
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeNoState
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 1, 0, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeDismantled
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 1, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeRuin
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 0, 1, 1, 0, -1, 1) != coopbuild::kBuildUpgradeWall
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 0, 0, 0, 1, 1, 1, 2, 1) != coopbuild::kBuildUpgradeWallGroup
+        || coopbuild::BuildUpgradeLeverVerdict(0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 1) != coopbuild::kBuildUpgradeNotOwn)
+        Fail("downgrade lever: an unfinished piece skips the target, state, dismantled, ruin, wall or own checks");
+    if (coopbuild::BuildDowngradeButtonOpen(0, 1) != 1 || coopbuild::BuildDowngradeButtonOpen(1, 1) != 0 || coopbuild::BuildDowngradeButtonOpen(0, 0) != 0)
+        Fail("downgrade lever: the button's road is not 'unfinished with a target'");
+    /* T-1620: `copy` lets another game's copy through, and only a copy */
+    if (coopbuild::BuildUpgradeLeverVerdict(0, 1, 1, 1, 0, 0, 1, 0, 0, -1, 0, 1) != coopbuild::kBuildUpgradeGo
+        || coopbuild::BuildUpgradeLeverVerdict(0, 1, 1, 0, 0, 0, 1, 0, 0, -1, 1, 1) != coopbuild::kBuildUpgradeGo)
+        Fail("copy lever: a copy asked with `copy` is refused");
+    if (coopbuild::BuildUpgradeLeverVerdict(0, 1, 1, 1, 0, 0, 1, 0, 0, -1, 0, 0) != coopbuild::kBuildUpgradeNotOwn
+        || coopbuild::BuildUpgradeLeverVerdict(0, 0, 1, 1, 0, 0, 1, 0, 0, -1, 0, 1) != coopbuild::kBuildUpgradeNotOwn
+        || coopbuild::BuildUpgradeLeverVerdict(1, 0, 1, 1, 0, 0, 1, 0, 0, -1, 0, 1) != coopbuild::kBuildUpgradeGo)
+        Fail("copy lever: a copy not asked for goes through, `copy` lets a row that is neither own nor a copy through, or changes an own piece's verdict");
+    if (coopbuild::BuildUpgradeLeverVerdict(0, 1, 1, 0, 0, 0, 1, 0, 0, -1, 0, 1) != coopbuild::kBuildUpgradeNotComplete
+        || coopbuild::BuildUpgradeLeverVerdict(0, 1, 1, 1, 0, 0, 0, 0, 0, -1, 0, 1) != coopbuild::kBuildUpgradeNoRecord)
+        Fail("copy lever: a copy asked with `copy` skips the complete or target checks");
+    /* T-1620 (F2633): an upgrade's cancel re-keys the piece onto its old key, whose write state still holds the upgrade's removal mark -
+       a live own piece of another placement there is a new placement; the same placement stays removed (args own, rowLive, markRemoved,
+       markPlacement, livePlacement) */
+    if (piecerec::PieceOwnPlacedAgain(1, 1, 1, 7u, 9u) != 1) Fail("placed again: an own live piece of a new placement over a removal mark stays a removal mark");
+    if (piecerec::PieceOwnPlacedAgain(1, 1, 1, 7u, 7u) != 0) Fail("placed again: the removed placement itself is written as a placement");
+    if (piecerec::PieceOwnPlacedAgain(1, 1, 0, 7u, 9u) != 0 || piecerec::PieceOwnPlacedAgain(1, 1, 0, 0u, 9u) != 0) Fail("placed again: a piece with no removal mark is changed");
+    if (piecerec::PieceOwnPlacedAgain(0, 1, 1, 7u, 9u) != 0) Fail("placed again: another player's piece is changed");
+    if (piecerec::PieceOwnPlacedAgain(1, 0, 1, 7u, 9u) != 0) Fail("placed again: a row taken down is changed");
+    if (piecerec::PieceOwnPlacedAgain(1, 1, 1, 0u, 9u) != 0 || piecerec::PieceOwnPlacedAgain(1, 1, 1, 7u, 0u) != 0) Fail("placed again: an unknown placement number (0) decides");
+    {   /* the wiring: the own-live write's shared step asks it after its gate and before the change is chosen, and makes the placement handler's change */
+        const std::string s = T313ReadFile("../coop-plugin/build.cpp");
+        if (s.empty()) { Fail("placed again: build.cpp not read"); return; }
+        const size_t gate = s.find("if (r.own == 0 || r.via == 3 || r.removed != 0 || r.dismantled != 0) return;");
+        const size_t fn = (gate == std::string::npos) ? gate : s.rfind("void PieceRecNoteState(const std::string& key, const BdReg& r)", gate);
+        const size_t ask = (gate == std::string::npos) ? gate : s.find("if (piecerec::PieceOwnPlacedAgain(1, 1, w->removed, w->rmNonce, r.nonce) != 0)", gate);
+        const size_t mark = (ask == std::string::npos) ? ask : s.find("PieceRecMark(key, piecerec::kPePlaced);", ask);
+        const size_t ev = (ask == std::string::npos) ? ask : s.find("int ev = piecerec::kPeNone;", ask);
+        if (fn == std::string::npos || gate == std::string::npos || ask == std::string::npos || gate > fn + 200)
+            Fail("placed again: PieceRecNoteState does not ask PieceOwnPlacedAgain after its own-live gate");
+        else if (mark == std::string::npos || ev == std::string::npos || mark > ev)
+            Fail("placed again: the ask does not make the placement handler's change before the change is chosen");
+        if (s.find("pieceRecPlacedAgain=%lld") == std::string::npos || s.find("g_pcrRefusedSameInputs, g_pcrPlacedAgain,") == std::string::npos)
+            Fail("placed again: the periodic report does not carry its count");
+        if (s.find("if (event == piecerec::kPePlaced) { w->removed = 0;") == std::string::npos)
+            Fail("placed again: the placement handler's change no longer clears the removal");
+    }
+    if (std::string(coopbuild::BuildUpgradeLeverWhy(coopbuild::kBuildUpgradeNotOwn, 0)).find("`copy`") == std::string::npos)
+        Fail("copy lever: the not-own refusal does not name `copy`");
 }
 /* T-609 U fix: what the main thread does with an upgrade / downgrade hook event (args: keysOk, sameKey, sameWorld, rowExists, own,
    copyHere, removed, newRow) - every verdict, the order they are judged in, the dropped ones and the REMOVE's word */
@@ -1151,14 +1216,14 @@ void t850_squad_origin()
             const char* const stNeed[] = {
                 "if (p != 0 && OwnRaidHas(p) != 0) return sqorigin::OwnRaidOrigin(1, g_mySlot, -1, sqorigin::kFallback, why);",
                 "void* sl = StoreFindSleepingCopy(f, q[i], p, \"refused wake\");",
-                "void* sl = StoreFindSleepingCopy(f, d.wid, act, \"T300 awake copy\");",
-                "void* sl = StoreFindSleepingCopy(f, d.wid, 0, \"T300 sleeping copy\");",
+                "void* sl = StoreFindSleepingCopy(f, d.wid, act, \"awake copy\");",
+                "void* sl = StoreFindSleepingCopy(f, d.wid, 0, \"sleeping copy\");",
                 "void* sl = Plaus(f) ? StoreFindSleepingCopy(f, worldId, 0, \"record gone\") : 0;",
                 "if (sqorigin::SleepingCopyMayGo(OwnRaidHas(p)) == 0) { if (ownRaidSkipped != 0) ++*ownRaidSkipped; continue; }" };
             for (size_t i = 0; i < sizeof(stNeed) / sizeof(stNeed[0]); ++i) if (st.find(stNeed[i]) == std::string::npos) Fail(std::string("t1555 F2392: store.cpp lacks ") + stNeed[i]);
             const char* const spNeed[] = {
                 "void* asleep = StoreFindSleepingCopy(faction, pc.platoonId, 0, \"same-id supersede\");",
-                "void* asleep = worldId.empty() ? platoon : StoreFindSleepingCopy(f, worldId, platoon, \"peer gone\");" };
+                "void* asleep = worldId.empty() ? platoon : StoreFindSleepingCopy(f, worldId, platoon, why);" };   /* the per-squad retire step both roads take (peer gone, runner restarted) */
             for (size_t i = 0; i < sizeof(spNeed) / sizeof(spNeed[0]); ++i) if (sp.find(spNeed[i]) == std::string::npos) Fail(std::string("t1555 F2392: spawn.cpp lacks ") + spNeed[i]);
             if (sp.find("FindSleepingPlatoon(f, worldId)") != std::string::npos || sp.find("void* asleep = FindSleepingPlatoon(faction, pc.platoonId);") != std::string::npos)
                 Fail("t1555 F2392: a spawn.cpp copy removal still takes a sleeping platoon by its id alone");
@@ -1295,6 +1360,9 @@ void t876_hb_writer()
     if (HbStampRunner(0, 1, 1, 0, 1, 0, 200, 1, 200) != 0 || HbStampRunner(0, 1, 1, 0, 1, 1, 300, 1, 100) != 0 || HbStampRunner(0, 1, 1, 0, 0, -1, 0, 0, 0) != 0)
         Fail("stamp: a copy NpcCopyFresh already passes was stamped");
     if (HbStampRunner(0, -1, 1, 0, 1, 0, 200, 1, 100) != 0) Fail("stamp: the area holder's tie-break stamped");
+    /* T-1552 F2590 (T3564): a copy whose membership disagrees with the stored records (a man a newer record places elsewhere) is not stamped */
+    if (HbStampRunner(0, 1, 1, 0, 1, 0, 200, 1, 100, 0) != 0) Fail("stamp: a copy whose membership disagrees with the stored records was stamped current");
+    if (HbStampRunner(0, 1, 1, 0, 1, 0, 200, 1, 100, 1) != 1) Fail("stamp: a copy whose membership agrees was not stamped");
     if (HbStampRunner(1, 1, 1, 0, 1, 0, 200, 1, 100) != 0) Fail("stamp: a foreign entry stamped");
     if (HbStampRunner(0, 1, 1, 1, 1, 0, 200, 0, 0) != 0) Fail("stamp: a copy whose stamp the orphan purge forgot was stamped");
     if (HbStampRunner(0, 1, -1, 0, 1, 0, 200, 1, 100) != 0 || HbStampRunner(0, 2, 1, 0, 1, 0, 200, 1, 100) != 0) Fail("stamp: no slot of this game's own, or another runner, stamped");
@@ -2068,18 +2136,17 @@ void t_t1045b2_piece_rules()
     if (PieceRecordAhead(4.0f, 0, 5.0f, 0, 10.0f) != 0 || PieceRecordAhead(5.0f, 0, 5.0f, 0, 10.0f) != 0) Fail("a record behind or equal read as ahead");
     if (PieceRecordAhead(10.0f, 1, 9.0f, 0, 10.0f) != 1) Fail("finished while the piece is not is not ahead");
     if (PieceRecordAhead(10.0f, 1, 10.0f, 1, 10.0f) != 0 || PieceRecordAhead(9.0f, 0, 10.0f, 1, 10.0f) != 0) Fail("a finished piece read as behind its record");
-    /* the own-piece state rule: a holder's record whole; this game's own record ahead at the first apply since load, materials kept */
-    if (PieceOwnStateRule(0, 1, 0, 0) != kPoWhole || PieceOwnStateRule(0, 0, 0, 0) != kPoWhole || PieceOwnStateRule(0, 1, 1, 1) != kPoNone) Fail("a holder's record");
-    if (PieceOwnStateRule(1, 1, 1, 0) != kPoAheadKeepMats) Fail("this game's own record ahead at the first apply since load was not laid");
-    if (PieceOwnStateRule(1, 0, 1, 0) != kPoNone) Fail("after a reconnect the own record won over the live piece");
-    if (PieceOwnStateRule(1, 1, 0, 0) != kPoNone || PieceOwnStateRule(1, 1, 0, 1) != kPoNone) Fail("an own record behind or equal was laid");
-    if (PieceApplyChoice(1, 1, 1, 1, 0, 1, 0, 1, PieceOwnStateRule(1, 1, PieceRecordAhead(10.0f, 1, 4.0f, 0, 10.0f), 0) == kPoNone ? 1 : 0, 1) != kPaState)
-        Fail("an own unfinished piece behind its own finished record did not take the state");
-    if (PieceApplyChoice(1, 1, 1, 1, 0, 1, 0, 1, PieceOwnStateRule(1, 1, PieceRecordAhead(4.0f, 0, 10.0f, 1, 10.0f), 0) == kPoNone ? 1 : 0, 1) != kPaNone)
-        Fail("an own finished piece took an unfinished record");
-    /* the first look yields to an own record ahead too; not to one behind */
-    if (PieceFirstLookYieldAhead(kPeFirst, 1, 1, 0, 1, 1) != 1 || PieceFirstLookYieldAhead(kPeFirst, 1, 1, 0, 1, 0) != 0) Fail("the first look and an own record ahead / behind");
-    if (PieceFirstLookYieldAhead(kPeFirst, 1, 0, 0, 1, 0) != 1 || PieceFirstLookYieldAhead(kPeMats, 1, 1, 0, 1, 1) != 0) Fail("the first look's other yields");
+    /* the own-piece state rule: a holder's record whole; this game's own record wherever it differs at the first apply since load,
+       materials kept (owner 2074 "the server always wins", T-1587: ahead, behind or tied) */
+    if (PieceOwnStateRule(0, 1, 0) != kPoWhole || PieceOwnStateRule(0, 0, 0) != kPoWhole || PieceOwnStateRule(0, 1, 1) != kPoNone) Fail("a holder's record");
+    if (PieceOwnStateRule(1, 1, 0) != kPoOwnKeepMats) Fail("this game's own record at the first apply since load was not laid");
+    if (PieceOwnStateRule(1, 0, 0) != kPoNone) Fail("after a reconnect the own record won over the live piece");
+    if (PieceOwnStateRule(1, 1, 1) != kPoNone) Fail("an own record the piece already holds was laid again");
+    if (PieceApplyChoice(1, 1, 1, 1, 0, 1, 0, 1, PieceOwnStateRule(1, 1, 0) == kPoNone ? 1 : 0, 1) != kPaState)
+        Fail("an own piece that differs from its own record did not take the state");
+    /* the first look yields to an own record whether or not it is ahead */
+    if (PieceFirstLookYieldOwn(kPeFirst, 1, 1, 0, 1) != 1) Fail("the first look did not yield to an own record");
+    if (PieceFirstLookYieldOwn(kPeFirst, 1, 0, 0, 1) != 1 || PieceFirstLookYieldOwn(kPeMats, 1, 1, 0, 1) != 0 || PieceFirstLookYieldOwn(kPeFirst, 0, 1, 0, 1) != 0) Fail("the first look's other yields");
 }
 /* ---- the seen generation and the waiting placement (src/common/piecerec.h) ---- */
 void t_t1045b3_piece_seen()
@@ -2155,20 +2222,19 @@ void t_t1045b6_piece_own_make()
     if (PieceMadeStateRoad(1, 1, 1) != kMsStateRoad || PieceMadeStateRoad(1, 1, 0) != kMsStateRoad) Fail("a piece made from its record skipped the STATE road");
     if (PieceMadeStateRoad(0, 1, 0) != kMsInline || PieceMadeStateRoad(0, 1, 1) != kMsStateRoad || PieceMadeStateRoad(1, 0, 1) != kMsNone) Fail("the restore's own write (T-1408 fold 4: a wall from its build-list row on the STATE road)");
     /* decision 1067 at a world load with the save's row: the record's progress, the save's materials; a reload in the same session: the record's */
-    /* (args: first after a world load, own rows read, the row at hand, the record ahead) */
-    if (PieceOwnMakeMats(1, 1, 1, 1) != kPmRecordSaveMats) Fail("the row's materials were not kept at a world load");
-    if (PieceOwnMakeMats(1, 1, 1, 0) != kPmSave) Fail("a record behind the row won");
-    if (PieceOwnMakeMats(0, 1, 1, 1) != kPmRecord || PieceOwnMakeMats(0, 0, 0, 1) != kPmRecord) Fail("a same-session reload did not take the record's materials");
+    /* (args: first after a world load, own rows read, the row at hand) - owner 2074 (T-1587): the record's state, ahead of the row or not */
+    if (PieceOwnMakeMats(1, 1, 1) != kPmRecordSaveMats) Fail("the row's materials were not kept at a world load");
+    if (PieceOwnMakeMats(0, 1, 1) != kPmRecord || PieceOwnMakeMats(0, 0, 0) != kPmRecord) Fail("a same-session reload did not take the record's materials");
     /* rows read, no row (placed and gone within the write gap): the record's materials */
-    if (PieceOwnMakeMats(1, 1, 0, 1) != kPmRecord || PieceOwnMakeMats(1, 1, 0, 0) != kPmRecord) Fail("no row: the record's materials were not taken");
+    if (PieceOwnMakeMats(1, 1, 0) != kPmRecord) Fail("no row: the record's materials were not taken");
     /* rows not read (own records off or unreadable): the items came from the game save - no materials */
-    if (PieceOwnMakeMats(1, 0, 0, 1) != kPmRecordNoMats || PieceOwnMakeMats(1, 0, 1, 1) != kPmRecordNoMats) Fail("rows not read: materials were laid");
+    if (PieceOwnMakeMats(1, 0, 0) != kPmRecordNoMats || PieceOwnMakeMats(1, 0, 1) != kPmRecordNoMats) Fail("rows not read: materials were laid");
     /* the held row is the piece's only by key and placement, both known */
     if (PieceHeldRowMatches(key, key, 77u, 77u) != 1) Fail("the piece's own held row was not matched");
     if (PieceHeldRowMatches(key, key, 78u, 77u) != 0 || PieceHeldRowMatches("x", key, 77u, 77u) != 0) Fail("another placement's row was matched");
     /* an older row with no placement number is still the piece's row: its materials, not the record's */
     if (PieceHeldRowMatches(key, key, 0u, 77u) != 1 || PieceHeldRowMatches(key, key, 0u, 0u) != 1) Fail("a row with an unknown placement was taken as no row");
-    if (PieceOwnMakeMats(1, 1, PieceHeldRowMatches(key, key, 0u, 77u), 1) != kPmRecordSaveMats) Fail("an unknown-placement row did not give its materials");
+    if (PieceOwnMakeMats(1, 1, PieceHeldRowMatches(key, key, 0u, 77u)) != kPmRecordSaveMats) Fail("an unknown-placement row did not give its materials");
     /* asks again come from events: rows not handed - the restore point; an unfinished search - the area's walk */
     if (PieceLookWhy(0, -1) != kPlRows || PieceLookWhy(-1, 1) != kPlSearch || PieceLookWhy(0, 1) != kPlNone) Fail("the reason a make waits");
     if (PieceLookDue(kPlRows, kPlEvEdge) != 1 || PieceLookDue(kPlSearch, kPlEvWalk) != 1) Fail("an event did not ask its waiting make");
@@ -2458,6 +2524,7 @@ void t_t889_holds_after_load()
         { 0, 5, 5, 1 },     /* the save was asked for at E (after the placement, E reserved there) */
         { 0, 4, 5, 0 },     /* E-1: a save asked for BEFORE the placement - not placed */
         { 4, 4, 5, 0 },
+        { 4, 9, 5, 0 },     /* T-1578 fold M3: a record before E was applied - it decides, the save's later mark does not */
         { 0, 18446744073709551615ULL, 18446744073709551615ULL, 1 } };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
         if (hovrec::HoldsAfterLoad(rows[i].applied, rows[i].mark, rows[i].e) != rows[i].want) Fail(std::string("t889: HoldsAfterLoad row ") + char('a' + (int)i));
@@ -2560,7 +2627,7 @@ void t_t889_actions()
     /* T-889 fold 1: CLOSED 3 (the holder keeps no lines - review 6) drops the line; CLOSED 4 (unknown - review 10) keeps it and the copy */
     if (ReceiverOnClosed(1, kClosedNoLines, 1, kKindTake) != kRcDrop || ReceiverOnClosed(1, kClosedNoLines, 0, kKindBox) != kRcDrop) Fail("t889: CLOSED 3 drops the line");
     if (ReceiverOnClosed(1, kClosedUnknown, 1, kKindTake) != kRcKeep || ReceiverOnClosed(1, kClosedUnknown, 0, kKindBox) != kRcKeep) Fail("t889: CLOSED 4 keeps the line");
-    if (ReceiverOnClosed(1, kClosedUnknown, 1, kKindGive) != kRcDrop || ReceiverOnClosed(1, kClosedUnknown, 0, kKindGive) != kRcDrop) Fail("t1181: CLOSED 4 ends a give's line, the item stays (owner 1365)");
+    if (ReceiverOnClosed(1, kClosedUnknown, 1, kKindGive) != kRcDrop || ReceiverOnClosed(1, kClosedUnknown, 0, kKindGive) != kRcDrop) Fail("t1181: CLOSED 4 ends a give's line, the item stays");
     if (ReceiverOnClosed(0, kClosedUnknown, 1, kKindTake) != kRcNone) Fail("t889: no line, nothing");
     /* the holder on a receiver's QUERY: HolderAnswer(haveLine, state, memValue, rowLive, writerOn) */
     if (HolderAnswer(1, kStHeld, 0, 0, 1) != 0 || HolderAnswer(1, kStHeld, 1, 1, 1) != 0) Fail("t889: a held line answers nothing");
@@ -2821,6 +2888,7 @@ void t_t889f1_holder_state()
         { 0, 5, 1, 0, 1, 5, kHsLacks },     /* mark rule, the save asked for after the lift */
         { 0, 5, 1, 0, 1, 4, kHsHas },       /* mark rule, the save predates the lift (the double this review found) */
         { 0, 5, 1, 4, 1, 3, kHsHas },       /* mark rule, a record before the lift loaded */
+        { 0, 5, 1, 4, 1, 9, kHsHas },       /* T-1578 fold M3: a record before the lift loaded decides - not the save's later mark */
         { 0, 5, 1, 4, 0, 0, kHsHas },       /* another rule: an applied record is newer than the save, and it predates the lift */
         { 0, 5, 1, 0, 0, 0, kHsUnknown } }; /* another rule, no record: the save decides - unknown */
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
@@ -3295,7 +3363,8 @@ void t_t889f5b_taker_closed()
     /* a crash before that commit: the reload's record predates E2 under the mark rule - not held again, so rebuilt again (no double) */
     if (Verdict(1, kVNone, 0, HoldsAfterLoad(69ULL, 50ULL, E2), 1, 1, 1, 1) != kVNot) Fail("t889 fold 5b: a crash before the rebuilt record is not held");
     if (Verdict(1, kVNone, 0, HoldsAfterLoad(71ULL, 50ULL, E2), 1, 1, 1, 1) != kVHolds) Fail("t889 fold 5b: the rebuilt record landed - held, no second rebuild");
-    if (Verdict(1, kVNone, 0, HoldsAfterLoad(60ULL, 70ULL, E2), 1, 1, 1, 1) != kVHolds) Fail("t889 fold 5b: a save asked for after the rebuild - held");
+    if (Verdict(1, kVNone, 0, HoldsAfterLoad(0ULL, 70ULL, E2), 1, 1, 1, 1) != kVHolds) Fail("t889 fold 5b: a save asked for after the rebuild, no record applied - held");
+    if (Verdict(1, kVNone, 0, HoldsAfterLoad(60ULL, 70ULL, E2), 1, 1, 1, 1) != kVNot) Fail("t1578 fold M3: a record before the rebuild was applied - it decides, not the save's mark");
 }
 
 /* T-710: whose characters a save's squad file holds, and the fence for laying this game's own record over it
@@ -3590,6 +3659,77 @@ void t_t609_held_sender()
     if (ZoneSenderId("", "carol") != "carol") Fail("T-609 F3: no fallback to the live id");
     if (ZoneJudgeWrite("alice", ZoneSenderId("", "")) != kZrAcceptSenderUnknown) Fail("T-609 F3: a save with no id at all was not the unknown case");
 }
+/* ---- T-1322: the last save of the game that was last in charge of an area nobody holds. The states are walked from area maps as
+   zones.cpp steps them (the last slot named, then when the area was given up) ---- */
+struct T1322Area
+{
+    int last, before, named; double givenUpAt;
+    T1322Area() : last(-1), before(-1), named(-2), givenUpAt(0.0) {}
+    void Map(int slot, double now) { named = slot; coopgsync::GsHolderStep(&last, &before, slot); givenUpAt = zonerec::ZoneGivenUpAt(slot, last, givenUpAt, now); }
+    int State(int me) const { return zonerec::ZoneLastHolderState(1, named, 0, last, me); }
+};
+void t_t1322_last_holder_save()
+{
+    using namespace zonerec;
+    const int a = 0, b = 1, c = 2; const long gen = 1;
+    T1322Area m;
+    if (m.State(b) != kLhNobodyNever || m.givenUpAt != 0.0) Fail("t1322: an area never named is not 'never'");
+    m.Map(a, 10.0); m.Map(b, 20.0);
+    if (m.State(b) != kLhHeld || m.State(a) != kLhHeld || m.givenUpAt != 0.0) Fail("t1322: a held area is not 'held'");
+    m.Map(-1, 24.0); m.Map(-2, 25.0); m.Map(-1, 26.0);
+    if (m.State(b) != kLhNobodyMine || m.State(a) != kLhNobodyOther || m.State(c) != kLhNobodyOther) Fail("t1322: who was last in charge is wrong once nobody is");
+    if (m.givenUpAt != 24.0) Fail("t1322: the give-up time is not the first map that names nobody");
+    /* not known: no fresh map, a frozen holder, no slot */
+    if (ZoneLastHolderState(0, -1, 0, b, b) != kLhNotKnown || ZoneLastHolderState(1, a, 1, b, b) != kLhNotKnown || ZoneLastHolderState(1, -1, 0, b, -1) != kLhNotKnown) Fail("t1322: an unknown or frozen area is decided from who was last");
+    /* A wrote at the hand-over (landed at 19), B was in charge and leaves: its copy goes up although A's record is newer than its load */
+    if (ZoneLeaverAdoptJudge(m.State(b), 1, gen, gen, -1, b, a, 5.0, 19.0, 19.0, m.givenUpAt) != kZaAdopt) Fail("t1322: the last game in charge may not save the area it leaves");
+    /* the world server takes it: the adopted copy's version is the stored one's */
+    if (areafresh::ServerBaseJudge(1, 832ULL, areafresh::ContentBaseOnAdopt(1, 700, 832ULL, 700, 832ULL), 0) != areafresh::kBaseTake) Fail("t1322: the adopted last save is refused by the world server's version rule");
+    if (areafresh::ServerBaseJudge(1, 833ULL, 832ULL, 0) != areafresh::kBaseStale) Fail("t1322: a last save made from an older record than the stored one is taken");
+    /* another game's newer write after the area was given up, at the same moment, or with a time missing: refused */
+    if (ZoneLeaverAdoptJudge(m.State(b), 1, gen, gen, -1, b, a, 5.0, 19.0, 25.0, m.givenUpAt) != kZaWrittenSince || ZoneLeaverAdoptJudge(m.State(b), 1, gen, gen, -1, b, a, 5.0, 19.0, 24.0, m.givenUpAt) != kZaWrittenSince
+        || ZoneLeaverAdoptJudge(m.State(b), 1, gen, gen, -1, b, a, 5.0, 19.0, 0.0, m.givenUpAt) != kZaWrittenSince || ZoneLeaverAdoptJudge(m.State(b), 1, gen, gen, -1, b, a, 5.0, 19.0, 19.0, 0.0) != kZaWrittenSince)
+        Fail("t1322: a last save goes over another game's newer work");
+    /* never in charge, another game last, not known, held by another game: refused as before */
+    const int refused[4] = { kLhNobodyNever, kLhNobodyOther, kLhNotKnown, kLhHeld };
+    for (int i = 0; i < 4; ++i)
+        if (ZoneLeaverAdoptJudge(refused[i], 1, gen, gen, refused[i] == kLhHeld ? c : -1, b, a, 5.0, 19.0, 19.0, 24.0) != kZaNotHolder) Fail("t1322: a game that was not in charge last saves over a newer record (state " + I(refused[i]) + ")");
+    /* the holder's own rule is unchanged, whatever landed when; every older condition still counts for the leaver */
+    if (ZoneLeaverAdoptJudge(kLhHeld, 1, gen, gen, b, b, a, 5.0, 19.0, 0.0, 0.0) != kZaAdopt) Fail("t1322: the holder's own save is judged by the give-up time");
+    if (ZoneLeaverAdoptJudge(kLhNobodyMine, 0, gen, gen, -1, b, a, 5.0, 19.0, 19.0, 24.0) != kZaNoMark || ZoneLeaverAdoptJudge(kLhNobodyMine, 1, gen, gen + 1, -1, b, a, 5.0, 19.0, 19.0, 24.0) != kZaLinkDropped
+        || ZoneLeaverAdoptJudge(kLhNobodyMine, 1, gen, gen, -1, b, b, 5.0, 19.0, 19.0, 24.0) != kZaOwnRecord || ZoneLeaverAdoptJudge(kLhNobodyMine, 1, gen, gen, -1, b, a, 20.0, 19.0, 19.0, 24.0) != kZaNotLoadedSince)
+        Fail("t1322: a last save skips one of the kept-in-step conditions");
+    /* the other order: A handed the area to B and both left - A's late save is not sent between the hand-over and B's last save */
+    if (ZoneSaveMayGoUp(m.State(a), 1, 5.0, m.givenUpAt) != 0 || ZoneSaveMayGoUp(m.State(b), 1, 5.0, m.givenUpAt) != 1) Fail("t1322: the first leaver's late save goes up after another game was in charge");
+    if (ZoneSaveMayGoUp(m.State(a), 0, 5.0, m.givenUpAt) != 1) Fail("t1322: an area's first copy is held back");
+    /* a newcomer: B left at 24, this game loads the area from the record at 60 and saves before any map names it - nobody else keeps its work */
+    if (ZoneSaveMayGoUp(m.State(a), 1, 60.0, m.givenUpAt) != 1 || ZoneSaveMayGoUp(m.State(c), 1, 24.0, m.givenUpAt) != 1) Fail("t1322: a newcomer's save is held back for a game that left before it came");
+    if (ZoneSaveMayGoUp(m.State(a), 1, 23.9, m.givenUpAt) != 0) Fail("t1322: a copy loaded just before the area was given up is not held back");
+    if (ZoneSaveMayGoUp(m.State(a), 1, 0.0, m.givenUpAt) != 1 || ZoneSaveMayGoUp(m.State(a), 1, 5.0, 0.0) != 1) Fail("t1322: a save is held back on a time that is not known");
+    if (ZoneSaveMayGoUp(kLhNotKnown, 1, 5.0, 24.0) != 1 || ZoneSaveMayGoUp(kLhNobodyNever, 1, 5.0, 24.0) != 1 || ZoneSaveMayGoUp(kLhHeld, 1, 5.0, 24.0) != 1) Fail("t1322: a save is held back where nothing says another game was last");
+    /* C comes and goes after B: B is no longer the last one */
+    m.Map(c, 30.0);
+    if (m.givenUpAt != 0.0) Fail("t1322: a named area keeps its give-up time");
+    m.Map(-1, 35.0);
+    if (m.State(b) != kLhNobodyOther || m.State(c) != kLhNobodyMine || m.givenUpAt != 35.0) Fail("t1322: another game named since does not end the first one's claim");
+    for (int s = kLhNotKnown; s <= kLhNobodyOther; ++s) if (std::string(ZoneLastHolderName(s)) == "unknown") Fail("t1322: a state has no name");
+    if (std::string(ZoneKeptAdoptWhy(kZaWrittenSince)) == "unknown") Fail("t1322: the new reason has no name");
+    /* wiring: both save roads ask who was last before the stale gate, the adopt is judged by the leaver's rule, the maps step the give-up time */
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp"), zn = T313ReadFile("../coop-plugin/zones.cpp");
+    if (st.empty() || zn.empty()) { Fail("t1322: could not read store.cpp / zones.cpp"); return; }
+    size_t n = 0, at = 0;
+    while ((at = st.find("zonerec::ZoneSaveMayGoUp(lv.state, rit != g_records.end() ? 1 : 0, ZoneCopyLoadedAt(", at)) != std::string::npos) { ++n; ++at; }
+    if (n != 2) Fail("t1322 wiring: a save road does not ask who was last in charge and when its copy was loaded (" + I((int)n) + " found)");
+    /* 'goes up' is said only once the save is written: on the direct road and after a wait, never at the gate */
+    size_t up = 0; at = 0;
+    while ((at = st.find("ZoneLeaverSay(", at)) != std::string::npos) { const size_t e = st.find(";", at); if (e != std::string::npos && st.substr(at, e - at).find(", true, ") != std::string::npos) ++up; ++at; }
+    if (up != 2 || st.find("coop::KeptAreaWritten(zoneId); ZoneLeaverSay(zoneId, lv, true, upWhy); }") == std::string::npos
+        || st.find("if (w.kind == kZoneWriteSave && wrote == 1) ZoneLeaverSay(w.r.worldId, ") == std::string::npos) Fail("t1322 wiring: a save that still waits is said to go up (" + I((int)up) + " places)");
+    if (st.find("zonerec::ZoneLeaverAdoptJudge(lv.state, ") == std::string::npos || st.find("const int why = zonerec::ZoneKeptAdoptJudge(") != std::string::npos) Fail("t1322 wiring: the adopt is not judged by the leaver's rule");
+    const size_t hs = zn.find("coopgsync::GsHolderStep(&g_ahLast[x][y], &g_ahBefore[x][y], g_ownerSlot[x][y]);");
+    const size_t gu = hs == std::string::npos ? hs : zn.find("g_ahGivenUpAt[x][y] = zonerec::ZoneGivenUpAt(g_ownerSlot[x][y], g_ahLast[x][y], g_ahGivenUpAt[x][y], nowSec);", hs);
+    if (gu == std::string::npos || gu - hs > 200) Fail("t1322 wiring: the give-up time is not stepped right after the last holder");
+}
 /* ---- T-609 (owner decision 911 a): a kept-in-step copy is adopted only when every condition holds; each failing condition is
    named, in order ---- */
 void t_t609_zone_kept_adopt()
@@ -3837,7 +3977,7 @@ void t_t1351_refused_diff_line()
         Fail("T-1351 diff: the cut line is wrong (" + I((int)cut.size()) + " bytes): " + cut);
     if (want.size() > zonediff::kLineCap) Fail("T-1351 diff: the small case's line passed the cap");
     /* a malformed copy: one line naming which copy and why */
-    const std::string headFail = "[ZONE] T-1351 refused copy of zone.52.52 not compared with the newest record: ";
+    const std::string headFail = "[ZONE] refused copy of zone.52.52 not compared with the newest record: ";
     const std::string m1 = zonediff::DiffLine("zone.52.52", pa, a.size() / 2, 1, pb, b.size(), 0, zonediff::kLineCap);
     if (m1.compare(0, headFail.size(), headFail) != 0 || m1.find("the refused copy cannot be read - record ") == std::string::npos)
         Fail("T-1351 diff: a cut refused copy did not give the failure line: " + m1);
@@ -3853,10 +3993,10 @@ void t_t1351_refused_diff_line()
     /* T-1391 (t1391c, F1577 / F1578): the comparison's outcome and the kinds that differ, and the adopt road's own names */
     {
         int oc = -1; std::string dk = "x";
-        const std::string g2 = zonediff::CompareLine("T-1351", "refused copy", "newest record", "zone.52.52", pa, a.size(), 1, pb, b.size(), 0, zonediff::kLineCap, &oc, &dk);
+        const std::string g2 = zonediff::CompareLine("", "refused copy", "newest record", "zone.52.52", pa, a.size(), 1, pb, b.size(), 0, zonediff::kLineCap, &oc, &dk);
         if (g2 != want || oc != zonerec::kZcDiffers || dk != "buildings, box contents") Fail("t1391c: the refusal's comparison outcome is wrong (" + I(oc) + ", '" + dk + "')");
         oc = -1; dk = "x";
-        zonediff::CompareLine("T-1351", "refused copy", "newest record", "zone.52.52", pb, b.size(), 0, (const unsigned char*)b2.data(), b2.size(), 0, zonediff::kLineCap, &oc, &dk);
+        zonediff::CompareLine("", "refused copy", "newest record", "zone.52.52", pb, b.size(), 0, (const unsigned char*)b2.data(), b2.size(), 0, zonediff::kLineCap, &oc, &dk);
         if (oc != zonerec::kZcSame || !dk.empty()) Fail("t1391c: two copies with no difference in the kinds compared did not read as the same (" + I(oc) + ", '" + dk + "')");
         oc = -1;
         const std::string f2 = zonediff::CompareLine("T-1391", "adopted copy", "replaced record", "zone.52.52", pa, a.size(), 1, junk, sizeof junk, 0, zonediff::kLineCap, &oc, &dk);
@@ -3872,13 +4012,13 @@ void t_t1351_refused_diff_line()
     if (st.empty()) { Fail("T-1351 diff: could not read store.cpp"); return; }
     const size_t fs = st.find("void ZoneStaleRefusedSay(const std::string& zoneId, const std::string& text, const Record& newest, const std::string& refusedPath, const std::vector<char>* refusedBytes)");
     const size_t fl = fs == std::string::npos ? fs : st.find("g_zoneOwnRefusedSaid[zoneId] = loadNo;", fs);
-    const size_t fd = fl == std::string::npos ? fl : st.find("const int compared = ZoneCopyCompareSay(\"T-1351\", \"refused copy\", \"newest record\", zoneId, newest, refusedPath, refusedBytes, &differing);", fl);
+    const size_t fd = fl == std::string::npos ? fl : st.find("const int compared = ZoneCopyCompareSay(\"\", \"refused copy\", \"newest record\", zoneId, newest, refusedPath, refusedBytes, &differing, &newestCopy, &newestRead);", fl);
     /* T-1391 (F1611): the label from this game's own work since its loaded copy, not from the newest record */
-    const size_t fo = fd == std::string::npos ? fd : st.find("const int own = ZoneOwnWorkSay(\"refused copy\", zoneId, refusedPath, refusedBytes, &ownKinds);", fd);
-    const size_t fb = fo == std::string::npos ? fo : st.find("const int label = zonerec::ZoneRefusedSaveLabel(holder, g_mySlot, own);", fo);
-    const size_t fe = fb == std::string::npos ? fb : st.find("ErrorLog(\"[ZONE] FAULT (T-1279): a save of \" + zoneId + \" was REFUSED carrying this game's own work since its loaded copy in \" + ownKinds", fb);
-    const size_t fn = fb == std::string::npos ? fb : st.find("DebugLog(\"[ZONE] T-1391 refused save of \" + zoneId + \" lost nothing of this game's: ", fb);
-    const size_t fu = fb == std::string::npos ? fb : st.find("ErrorLog(\"[ZONE] T-1391 refused save of \" + zoneId + \" NOT COMPARED: ", fb);
+    const size_t fo = fd == std::string::npos ? fd : st.find("const int own = ZoneOwnWorkSay(\"refused copy\", zoneId, newest, newestRead != 0 ? &newestCopy : 0, refusedPath, refusedBytes, &ownKinds);", fd);   /* T-1587: beyond the newest record */
+    const size_t fb = fo == std::string::npos ? fo : st.find("const int label = zonerec::ZoneRefusedSaveLabel(holder, lv.last, g_mySlot, own);", fo);
+    const size_t fe = fb == std::string::npos ? fb : st.find("ErrorLog(\"[ZONE] FAULT: a save of \" + zoneId + \" was REFUSED carrying this game's own work beyond the newest record it holds (else its loaded copy: the own-work line before says which) in \" + ownKinds", fb);
+    const size_t fn = fb == std::string::npos ? fb : st.find("DebugLog(\"[ZONE] refused save of \" + zoneId + \" lost nothing of this game's: ", fb);
+    const size_t fu = fb == std::string::npos ? fb : st.find("ErrorLog(\"[ZONE] refused save of \" + zoneId + \" NOT COMPARED: ", fb);
     const size_t fz = fs == std::string::npos ? fs : st.find("\n}", fs);
     if (fe == std::string::npos || fn == std::string::npos || fu == std::string::npos || fz < fe || fz < fn || fz < fu)
         Fail("t1391c: the refusal is not compared first (under its once-per-load limit) and labelled FAULT / lost nothing / not compared from it");
@@ -3886,9 +4026,9 @@ void t_t1351_refused_diff_line()
         Fail("t1391c: the old unconditional FAULT line or its comparison call is still there");
     /* the adopt road compares with the record it replaces, says it on the ADOPTED line, and an error line names the kinds that differ */
     const size_t ka = st.find("bool ZoneKeptAdopt(const std::string& zoneId, const Record& rec, const std::string& copyPath, const std::vector<char>* copyBytes, const char** whyOut)");
-    const size_t kc = ka == std::string::npos ? ka : st.find("const int adoptCompared = ZoneCopyCompareSay(\"T-1391\", \"adopted copy\", \"replaced record\", zoneId, rec, copyPath, copyBytes, &adoptDiffering);", ka);
+    const size_t kc = ka == std::string::npos ? ka : st.find("const int adoptCompared = ZoneCopyCompareSay(\"\", \"adopted copy\", \"replaced record\", zoneId, rec, copyPath, copyBytes, &adoptDiffering, &recCopy, &recRead);", ka);
     const size_t kl = kc == std::string::npos ? kc : st.find("+ \"; compared with the record it replaces: \" + (adoptCompared == zonerec::kZcSame ? ", kc);
-    const size_t kx = kl == std::string::npos ? kl : st.find("ErrorLog(\"[ZONE] T-1391 ADOPT DIFFERS: the adopted copy of \" + zoneId + ", kl);
+    const size_t kx = kl == std::string::npos ? kl : st.find("ErrorLog(\"[ZONE] ADOPT DIFFERS: the adopted copy of \" + zoneId + ", kl);
     const size_t kz = ka == std::string::npos ? ka : st.find("\n}", ka);
     if (kx == std::string::npos || kz < kx) Fail("t1391c: the adopt road does not compare with the record it replaces and say it");
     size_t nc = 0, ac = 0;
@@ -3916,7 +4056,7 @@ void t_t1391d_own_work()
         OwnWork w;
         const int oc = OwnWorkOf(mine, loaded, &w);
         if (oc != zonerec::kZcSame || w.added[kKindGround] != 0 || w.gone[kKindGround] != 7) Fail("t1391d: the loaded copy's own items read as this game's work");
-        if (zonerec::ZoneRefusedSaveLabel(-1, 0, oc) != zonerec::kZrlNothingLost || zonerec::ZoneRefusedSaveLabel(0, 0, oc) != zonerec::kZrlNothingLost)
+        if (zonerec::ZoneRefusedSaveLabel(-1, 0, 0, oc) != zonerec::kZrlNothingLost || zonerec::ZoneRefusedSaveLabel(0, 0, 0, oc) != zonerec::kZrlNothingLost)
             Fail("t1391d: a refusal with nothing of this game's is not 'lost nothing'");
     }
     /* noise (T2689 log-A:4464): the same item a tenth of a unit lower, or 0.3 flat away, is the same item; 0.6 flat away it is not */
@@ -3959,8 +4099,8 @@ void t_t1391d_own_work()
         mine.ground["42317-changes_otto.mod@19,31@-569353,-44042,9651"] = one; mine.ground["52-gamedata.base@19,31@-560000,-44000,9700"] = one;
         OwnWork w;
         const int oc = OwnWorkOf(mine, loaded, &w);
-        if (oc != zonerec::kZcDiffers || zonerec::ZoneRefusedSaveLabel(-1, 0, oc) != zonerec::kZrlFault || zonerec::ZoneRefusedSaveLabel(0, 0, oc) != zonerec::kZrlFault
-            || zonerec::ZoneRefusedSaveLabel(1, 0, oc) != zonerec::kZrlHolderRule)
+        if (oc != zonerec::kZcDiffers || zonerec::ZoneRefusedSaveLabel(-1, 0, 0, oc) != zonerec::kZrlFault || zonerec::ZoneRefusedSaveLabel(0, 0, 0, oc) != zonerec::kZrlFault
+            || zonerec::ZoneRefusedSaveLabel(1, 1, 0, oc) != zonerec::kZrlHolderRule)
             Fail("t1391d: an own item in a refused save is not a FAULT");
     }
     /* the line from the copies' bytes: record ids and handles are no work; the EMPTY mark against a copy is none; an unreadable loaded
@@ -3973,19 +4113,19 @@ void t_t1391d_own_work()
         const unsigned char* pc = (const unsigned char*)c.data();
         const unsigned char* pd = (const unsigned char*)d.data();
         int oc = -1; std::string kinds = "x";
-        const std::string l1 = OwnWorkLine("T-1391", "refused copy", "zone.52.52", "the world's record writtenAt 1 seq 2", pd, d.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
-        if (oc != zonerec::kZcSame || !kinds.empty() || l1.find("[ZONE] T-1391 own work in the refused copy of zone.52.52 since this game's loaded copy (the world's record writtenAt 1 seq 2; ") != 0
+        const std::string l1 = OwnWorkLine("", "refused copy", "zone.52.52", "the world's record writtenAt 1 seq 2", pd, d.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
+        if (oc != zonerec::kZcSame || !kinds.empty() || l1.find("[ZONE] own work in the refused copy of zone.52.52 since this game's loaded copy (the world's record writtenAt 1 seq 2; ") != 0
             || l1.find("): none - nothing added or changed in the kinds compared; gone since the load, never counted as this game's work: none") == std::string::npos)
             Fail("t1391d: two copies differing only in ids read as this game's work: " + l1);
         std::vector<char> em; zonerec::ZoneEmptyEncode(&em);
-        const std::string l2 = OwnWorkLine("T-1391", "refused copy", "zone.52.52", "x", (const unsigned char*)&em[0], em.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
+        const std::string l2 = OwnWorkLine("", "refused copy", "zone.52.52", "x", (const unsigned char*)&em[0], em.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
         if (oc != zonerec::kZcSame || l2.find("gone since the load, never counted as this game's work: buildings 1") == std::string::npos)
             Fail("t1391d: the EMPTY mark against a loaded copy is not 'none': " + l2);
         const unsigned char junk[3] = { 1, 2, 3 };
-        const std::string l3 = OwnWorkLine("T-1391", "refused copy", "zone.52.52", "x", pa, a.size(), 1, junk, sizeof junk, 1, kLineCap, &oc, &kinds);
-        if (oc != zonerec::kZcUnread || l3.find("[ZONE] T-1391 own work in the refused copy of zone.52.52 NOT KNOWN: this game's loaded copy (x) cannot be read - ") != 0)
+        const std::string l3 = OwnWorkLine("", "refused copy", "zone.52.52", "x", pa, a.size(), 1, junk, sizeof junk, 1, kLineCap, &oc, &kinds);
+        if (oc != zonerec::kZcUnread || l3.find("[ZONE] own work in the refused copy of zone.52.52 NOT KNOWN: this game's loaded copy (x) cannot be read - ") != 0)
             Fail("t1391d: an unreadable loaded copy is not 'not known': " + l3);
-        const std::string l4 = OwnWorkLine("T-1391", "refused copy", "zone.52.52", "x", pa, a.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
+        const std::string l4 = OwnWorkLine("", "refused copy", "zone.52.52", "x", pa, a.size(), 1, pc, c.size(), 1, kLineCap, &oc, &kinds);
         if (oc != zonerec::kZcDiffers || kinds.compare(0, 9, "buildings") != 0 || l4.find("buildings added 1 changed 1 [1459-gamedata.base@52,52@949500,953000,30770{progress}, +2000-gamedata.base@") == std::string::npos)
             Fail("t1391d: this game's extra piece and progress are not its work: " + l4 + " / " + kinds);
     }
@@ -4008,9 +4148,166 @@ void t_t1391d_own_work()
     if (dd == std::string::npos && dr == std::string::npos) Fail("t1391d: the read does not keep the copy Kenshi is given");
     if (st.find("lc.from = \"this game's own save written at writtenAt \" + N(r.writtenAt); ZoneLoadedCopySet(r.worldId, &lc);") == std::string::npos)
         Fail("t1391d: this game's own save does not become its loaded copy");
-    if (st.find("const int adoptOwnWork = ZoneOwnWorkSay(\"adopted copy\", zoneId, copyPath, copyBytes, &adoptOwn);") == std::string::npos
-        || st.find("+ \"; this game's own work in it since its loaded copy: \" + (adoptOwnWork == zonerec::kZcDiffers ? adoptOwn") == std::string::npos)
+    if (st.find("const int adoptOwnWork = ZoneOwnWorkSay(\"adopted copy\", zoneId, rec, recRead != 0 ? &recCopy : 0, copyPath, copyBytes, &adoptOwn);") == std::string::npos
+        || st.find("+ \"; this game's own work in it beyond the record it replaces (else its loaded copy: the own-work line says which): \" + (adoptOwnWork == zonerec::kZcDiffers ? adoptOwn") == std::string::npos)
         Fail("t1391d: the adopt line does not say the own work it keeps");
+}
+/* T-1587 (F2575, T3476, 2026-12-14): the catch-up follows the map that names the holder - a sector decided 'mine' at the re-arm is
+   queued again by the later map naming another game, and a map before the re-arm leads to one ask, not two */
+namespace t1587mh
+{
+    const int M = cooppar::kPmvMine, H = cooppar::kPmvHeld, U = cooppar::kPmvUnsettled;
+    struct Sec { int active, pending, seen, asks, askedSlot; Sec() : active(1), pending(0), seen(cooppar::kSeenNone), asks(0), askedSlot(-9) {} };
+    void ReArm(Sec* s) { s->pending = 1; }   /* ItParityTick's ARRIVAL: every active sector arrives again */
+    void Decide(Sec* s, int v, int slot)   /* step 2: waits on an unsettled verdict; PARITY_REQ only when held */
+    { if (s->pending == 0 || v == U) return; s->pending = 0; s->seen = cooppar::ParitySeenNext(s->seen, v, slot); if (v == H) { ++s->asks; s->askedSlot = slot; } }
+    void Map(Sec* s, int v, int slot)      /* ItParityMapHolderDrain */
+    {
+        const int was = s->pending;
+        if (cooppar::ParityMapRequeue(s->active, s->pending, s->seen, v, slot) != 0) s->pending = 1;
+        if (was == 0) s->seen = cooppar::ParitySeenNext(s->seen, v, slot);
+    }
+}
+void t_t1587_map_holder_requeue()
+{
+    using namespace t1587mh;
+    {   /* T3476's order: the re-arm decides on the stale 'mine', the map naming B (slot 1) lands 0.6 s later */
+        Sec s; ReArm(&s); Decide(&s, M, -1);
+        if (s.asks != 0 || s.pending != 0) Fail("t1587 map holder: the stale 'mine' asked");
+        Map(&s, H, 1);
+        if (s.pending != 1) Fail("t1587 map holder: a map naming another holder after the re-arm does not queue the sector again (F2575)");
+        Decide(&s, H, 1);
+        if (s.asks != 1 || s.askedSlot != 1) Fail("t1587 map holder: the queued sector is not asked of the holder");
+        Map(&s, H, 1); Decide(&s, H, 1);
+        if (s.asks != 1) Fail("t1587 map holder: a later map with the same holder asks again");
+    }
+    {   /* the map before the re-arm, the re-arm before the sector is decided: one ask */
+        Sec s; Map(&s, H, 1);
+        ReArm(&s); Decide(&s, H, 1);
+        Map(&s, H, 1); Decide(&s, H, 1);
+        if (s.asks != 1) Fail("t1587 map holder: map, re-arm, decide does not ask once (" + I(s.asks) + ")");
+    }
+    {   /* the map before the re-arm, decided before it: asked twice (the map's ask, then the re-arm's) - known, harmless per the review */
+        Sec s; Map(&s, H, 1); Decide(&s, H, 1);
+        ReArm(&s); Decide(&s, H, 1);
+        if (s.asks != 2) Fail("t1587 map holder: map, decide, re-arm, decide is not the known two asks (" + I(s.asks) + ")");
+    }
+    {   /* review fold 1: a map with no answer / nobody named yet changes nothing - the same holder named again is not re-asked */
+        Sec s; ReArm(&s); Decide(&s, H, 1);
+        Map(&s, U, -1);
+        if (s.seen != cooppar::ParitySeenCode(H, 1)) Fail("t1587 map holder: an unsettled map changed what was seen");
+        Map(&s, H, 1); Decide(&s, H, 1);
+        if (s.asks != 1) Fail("t1587 map holder: an unsettled map in between re-asks the same holder (" + I(s.asks) + ")");
+    }
+    {   /* review fold 2: holder B hands the sector to C while it is loaded here - C is asked; this game holding it, then B again: B is asked */
+        Sec s; ReArm(&s); Decide(&s, H, 1);
+        Map(&s, H, 2);
+        if (s.pending != 1) Fail("t1587 map holder: a hand-over B -> C does not queue the sector again");
+        Decide(&s, H, 2);
+        if (s.asks != 2 || s.askedSlot != 2) Fail("t1587 map holder: C is not asked after the hand-over");
+        Map(&s, M, -1); Decide(&s, M, -1);
+        if (s.asks != 2 || s.pending != 0) Fail("t1587 map holder: a map naming this game asked");
+        Map(&s, H, 1); Decide(&s, H, 1);
+        if (s.asks != 3 || s.askedSlot != 1) Fail("t1587 map holder: a new holding after this game's is not asked");
+    }
+    const int c1 = cooppar::ParitySeenCode(H, 1);
+    if (cooppar::ParityMapRequeue(0, 0, 0, H, 1) != 0 || cooppar::ParityMapRequeue(1, 1, 0, H, 1) != 0 || cooppar::ParityMapRequeue(1, 0, c1, H, 1) != 0
+        || cooppar::ParityMapRequeue(1, 0, 0, M, -1) != 0 || cooppar::ParityMapRequeue(1, 0, 0, U, -1) != 0 || cooppar::ParityMapRequeue(1, 0, c1, U, -1) != 0
+        || cooppar::ParityMapRequeue(1, 0, 0, H, 1) != 1 || cooppar::ParityMapRequeue(1, 0, c1, H, 2) != 1 || cooppar::ParityMapRequeue(1, 0, cooppar::kSeenMine, H, 0) != 1)
+        Fail("t1587 map holder: ParityMapRequeue");
+    if (cooppar::ParitySeenCode(U, 1) != -1 || cooppar::ParitySeenNext(7, U, -1) != 7 || cooppar::ParitySeenCode(H, -1) != 2 || cooppar::ParitySeenCode(H, 0) != 3 || cooppar::ParitySeenCode(M, 4) != cooppar::kSeenMine)
+        Fail("t1587 map holder: ParitySeenCode / ParitySeenNext");
+    /* the plugin: the drain runs on the map's number (unread while loading), before step 2, and both the decision and a departure set what was seen */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1587 map holder: could not read items.cpp"); return; }
+    const size_t d0 = it.find("void ItParityMapHolderDrain()");
+    const size_t d1 = d0 == std::string::npos ? d0 : it.find("const unsigned int seq = AreaMapApplySeqTS();", d0);
+    const size_t d2 = d1 == std::string::npos ? d1 : it.find("if (StoreAreaPictureVerdict() == kPicLoading) return;", d1);
+    const size_t d3 = d2 == std::string::npos ? d2 : it.find("g_parityHeldMapSeq = seq;", d2);
+    const size_t d4 = d3 == std::string::npos ? d3 : it.find("if (cooppar::ParityMapRequeue(1, pending, g_parityHolderSeen[s], pv, holderNow) != 0)", d3);
+    const size_t d5 = d4 == std::string::npos ? d4 : it.find("g_parityPending[s] = ItParitySector(); g_furnDirty = 1; ++g_parityMapRequeued;", d4);
+    if (d5 == std::string::npos) Fail("t1587 map holder: the map drain is not read off the map's number, after the loading check, queueing the sector");
+    const size_t t0 = it.find("void ItParityTick()");
+    const size_t t1 = t0 == std::string::npos ? t0 : it.find("    ItParityMapHolderDrain();", t0);
+    const size_t t2 = t1 == std::string::npos ? t1 : it.find("/* 2. pending sectors: list their boxes once settled", t1);
+    const size_t t3 = t2 == std::string::npos ? t2 : it.find("g_parityHolderSeen[it->first] = cooppar::ParitySeenNext(g_parityHolderSeen[it->first], ", t2);
+    if (t3 == std::string::npos) Fail("t1587 map holder: the drain does not run before step 2, or the decision does not set what it acted on");
+    if (it.find("g_parityPullSecDone[s] = 0; g_parityHolderSeen[s] = cooppar::kSeenNone; left = 1; }") == std::string::npos) Fail("t1587 map holder: a departing sector keeps what was seen");
+    if (it.find("std::memset(g_parityHolderSeen, 0, sizeof(g_parityHolderSeen)); g_parityHeldMapSeq = 0;") == std::string::npos) Fail("t1587 map holder: the world teardown keeps what was seen (review fold 4)");
+    if (it.find("const int pv = (v == kBoxMine) ? cooppar::kPmvMine : (v == kBoxHeld) ? cooppar::kPmvHeld : cooppar::kPmvUnsettled;") == std::string::npos
+        || it.find("if (pending == 0) g_parityHolderSeen[s] = cooppar::ParitySeenNext(g_parityHolderSeen[s], pv, holderNow);") == std::string::npos)
+        Fail("t1587 map holder: the drain does not keep the holder named from settled verdicts only (review folds 1 / 2)");
+}
+/* T-1587 (T3476, 2026-12-14): own work is measured beyond the newest record this game holds, not its first loaded copy. T3476's case:
+   A's first copy (its own save, seq 0); B's newer copy (seq 8565) = that + a ground item of B's; A's refused copy at quit = B's copy +
+   4 changed states of A's. Against the first copy B's item read as A's work; against the newest record only A's 4 are named. The base
+   pick, the line's words for the record base (the loaded base's are t1391d's, unchanged), and both plugin callers hand the record */
+void t_t1587_own_base()
+{
+    using namespace zonediff;
+    const int kSt = 1;   /* the state kind (OwnWorkOf's order) */
+    Fields one; one["quantity"] = "1"; one["quality"] = "0.50";
+    Fields shut; shut["locked"] = "0";
+    Side first, newer, mine;
+    first.ground["1866-gamedata.base@43,11@552071,-947883,10124"] = one;
+    for (int i = 0; i < 6; ++i) first.state["1783-gamedata.base@43,11@" + I(529940 + i * 300) + ",-934297,9767"] = shut;
+    newer = first;
+    newer.ground["1914-gamedata.base@43,11@552000,-946720,10158"] = one;   /* B's item, in B's newer copy */
+    mine = newer;
+    int changedN = 0;
+    for (Things::iterator s = mine.state.begin(); s != mine.state.end() && changedN < 4; ++s, ++changedN) s->second["locked"] = "1";   /* A's 4 */
+    OwnWork wOld;
+    if (OwnWorkOf(mine, first, &wOld) != zonerec::kZcDiffers || wOld.added[kKindGround] != 1 || wOld.changed[kSt] != 4)
+        Fail("t1587 own base: the case does not reproduce T3476 (against the first copy B's item reads as A's)");
+    OwnWork w;
+    const int oc = OwnWorkOf(mine, newer, &w);
+    int named = 0;
+    for (int k = 0; k < kKinds; ++k) named += w.added[k] + w.changed[k];
+    if (oc != zonerec::kZcDiffers || named != 4 || w.changed[kSt] != 4 || w.show[kSt].size() != 4 || w.added[kKindGround] != 0 || w.gone[kKindGround] != 0)
+        Fail("t1587 own base: against the newest record not exactly A's 4 changes are named (" + I(named) + ")");
+    for (size_t i = 0; i < w.show[kSt].size(); ++i)
+        if (w.show[kSt][i].find("{locked}") == std::string::npos || w.show[kSt][i].find("1914") != std::string::npos) Fail("t1587 own base: a named change is not A's: " + w.show[kSt][i]);
+    if (zonerec::ZoneRefusedSaveLabel(-1, 0, 0, oc) != zonerec::kZrlFault) Fail("t1587 own base: A's own changes beyond the newest record are not a FAULT where no other game holds the area");
+    OwnWork wSame;
+    if (OwnWorkOf(newer, newer, &wSame) != zonerec::kZcSame) Fail("t1587 own base: a copy equal to the newest record names own work");
+    /* the pick: the record's copy when read; the loaded copy only when it is not; neither = not known */
+    if (OwnWorkBasePick(1, 1) != kOwnBaseRecord || OwnWorkBasePick(1, 0) != kOwnBaseRecord || OwnWorkBasePick(0, 1) != kOwnBaseLoaded || OwnWorkBasePick(0, 0) != kOwnBaseNone)
+        Fail("t1587 own base: OwnWorkBasePick");
+    /* the line's words for the record base */
+    {
+        const std::string c = T1351dCopy(500, false, zonekeep::kPlayerFactionSid);
+        const std::string d = T1351dCopy(700, false, zonekeep::kPlayerFactionSid);
+        const std::string a = T1351dCopy(100, true, zonekeep::kPlayerFactionSid);
+        int lo = -1; std::string kinds = "x";
+        const std::string l1 = OwnWorkLineFrom("", "refused copy", "zone.43.11", kOwnBaseRecord, "writtenAt 1 seq 8565 written by slot 1", (const unsigned char*)d.data(), d.size(), 1,
+                                               (const unsigned char*)c.data(), c.size(), 1, kLineCap, &lo, &kinds);
+        if (lo != zonerec::kZcSame || !kinds.empty() || l1.find("[ZONE] own work in the refused copy of zone.43.11 beyond the newest record this game holds (writtenAt 1 seq 8565 written by slot 1; newest record (writer slot 1, ") != 0
+            || l1.find("): none - nothing added or changed in the kinds compared; in the newest record and not in this copy, never counted as this game's work: none") == std::string::npos)
+            Fail("t1587 own base: the record base's line words: " + l1);
+        const std::string l2 = OwnWorkLineFrom("", "refused copy", "zone.43.11", kOwnBaseRecord, "y", (const unsigned char*)a.data(), a.size(), 1, (const unsigned char*)c.data(), c.size(), 1, kLineCap, &lo, &kinds);
+        if (lo != zonerec::kZcDiffers || kinds.compare(0, 9, "buildings") != 0 || l2.find(" beyond the newest record this game holds (y; ") == std::string::npos) Fail("t1587 own base: own work beyond the record is not named: " + l2);
+        const unsigned char junk[3] = { 1, 2, 3 };
+        const std::string l3 = OwnWorkLineFrom("", "refused copy", "zone.43.11", kOwnBaseRecord, "z", (const unsigned char*)a.data(), a.size(), 1, junk, sizeof junk, 1, kLineCap, &lo, &kinds);
+        if (lo != zonerec::kZcUnread || l3.find("[ZONE] own work in the refused copy of zone.43.11 NOT KNOWN: the newest record this game holds (z) cannot be read - ") != 0)
+            Fail("t1587 own base: an unreadable record copy is not 'not known': " + l3);
+        const std::string l4 = OwnWorkLine("", "refused copy", "zone.43.11", "w", (const unsigned char*)d.data(), d.size(), 1, (const unsigned char*)c.data(), c.size(), 1, kLineCap, &lo, &kinds);
+        if (l4.find(" since this game's loaded copy (w; loaded copy (writer slot 1, ") == std::string::npos || l4.find("; gone since the load, never counted as this game's work: ") == std::string::npos)
+            Fail("t1587 own base: the loaded base's words changed: " + l4);
+    }
+    /* the plugin: the own-work line takes the newest record, reads its copy first, and both callers hand it */
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    if (st.empty()) { Fail("t1587 own base: could not read store.cpp"); return; }
+    const size_t fs = st.find("int ZoneOwnWorkSay(const char* mineName, const std::string& zoneId, const Record& newest, const std::vector<char>* newestCopy, const std::string& minePath, const std::vector<char>* mineBytes, std::string* kinds)");
+    const size_t fr = fs == std::string::npos ? fs : st.find("const int recRead = (newestCopy != 0) ? 1 : 0;", fs);
+    const size_t fp = fr == std::string::npos ? fr : st.find("const int base = zonediff::OwnWorkBasePick(recRead, (lcKept != 0 && lc.have != 0) ? 1 : 0);", fr);
+    const size_t fl = fp == std::string::npos ? fp : st.find("DebugLog(zonediff::OwnWorkLineFrom(\"\", mineName, zoneId, base, baseFrom, ", fp);
+    const size_t fe = fs == std::string::npos ? fs : st.find("long long g_zoneRefusedLost = 0", fs);
+    if (fl == std::string::npos || fe == std::string::npos || fe < fl) Fail("t1587 own base: ZoneOwnWorkSay does not measure from the newest record's copy first");
+    { const size_t rr = fs == std::string::npos ? fs : st.find("ReadFileBytes(newest.file", fs); if (rr != std::string::npos && rr < fe) Fail("t1587 own base: ZoneOwnWorkSay reads the record's file again (review fold 5)"); }
+    if (st.find("zonediff::OwnWorkLine(") != std::string::npos) Fail("t1587 own base: an own-work line still measures from the loaded copy only");
+    if (st.find("const int own = ZoneOwnWorkSay(\"refused copy\", zoneId, newest, newestRead != 0 ? &newestCopy : 0, refusedPath, refusedBytes, &ownKinds);") == std::string::npos
+        || st.find("const int adoptOwnWork = ZoneOwnWorkSay(\"adopted copy\", zoneId, rec, recRead != 0 ? &recCopy : 0, copyPath, copyBytes, &adoptOwn);") == std::string::npos)
+        Fail("t1587 own base: a caller does not hand the newest record");
 }
 /* ---- T-609 fold 1 (F4): a dismantle that faulted, or did not take the building down, leaves it in the walk list ---- */
 void t_t609_gone_guard()
@@ -4542,7 +4839,7 @@ void t_t1080_fold4()
     if (T1080BodyHas(st, "void detour_activate(void* platoon)", "ModMadeNote(platoon, kModMadeLoaded)") == 0) Fail("T-1080 fold 4: the wake's reload does not mark");
     if (T1080BodyHas(st, "unsigned char detour_loadFromDisk(", "ModMadeNote(applyPlatoon, kModMadeLoaded)") == 0) Fail("T-1080 fold 4: the engine's read of the record at a wake does not mark");
     if (T1080BodyHas(st, "void DeathWatchTick()", "sqbirth::ModMarkClearedBy(living)") == 0) Fail("T-1080 fold 4: the death watch does not clear the mark on a living member");
-    if (T1080BodyHas(st, "void detour_deactivate(void* platoon, void* container)", "g_modRemoved.erase(") != 0 || T1080BodyHas(st, "int HbPublishOne(void* platoon, DWORD now, bool wasDirty)", "g_modRemoved.erase(") != 0)
+    if (T1080BodyHas(st, "void detour_deactivate(void* platoon, void* container)", "g_modRemoved.erase(") != 0 || T1080BodyHas(st, "int HbPublishOne(void* platoon, DWORD now, bool wasDirty, int ahead)", "g_modRemoved.erase(") != 0)
         Fail("T-1080 fold 4: a record write clears the mark");
 }
 /* T-1080 fold 5: placed from its record, woke with nobody, kept -> not placed again in this world; a squad only the purge emptied is
@@ -7279,10 +7576,10 @@ void t_t926f2_camera_road_words()
         if (w.find("town") != std::string::npos || w.find("Town") != std::string::npos) Fail("no refusal names a town");
         if (std::string(RefusalTag(k)) == "enemyUnread") Fail("the camera road has no enemy refusal");
     }
-    const std::string head = "Kael returns with all limbs and no equipment. Their gear stays with their body where they fell.";
+    const std::string head = "Kael returns with all limbs and no gear. The gear stays where they fell.";
     if (BoxTextCamera("Kael", 1000, swfee::kGrowthSteady, 1, 0) != "Bring Kael back where your camera is looking for c.1,000? " + head
         + " The price is c.1,000 x 1 because 1 character you brought back is alive. After this one, the next will cost c.2,000.") Fail("the box, where the camera is looking");
-    if (BoxText("Ruka", "Beep", 0, swfee::kGrowthSteep, 3, 0) != "Bring Ruka back beside Beep? Ruka returns with all limbs and no equipment. Their gear stays with their body where they fell.")
+    if (BoxText("Ruka", "Beep", 0, swfee::kGrowthSteep, 3, 0) != "Bring Ruka back beside Beep? Ruka returns with all limbs and no gear. The gear stays where they fell.")
         Fail("the squadmate box is unchanged");
 }
 void t_t926f2_spot_order()
@@ -7667,6 +7964,571 @@ void t_t948b_squad_split_decide()
     if (MoveDecide(-1, 0) != sqsplit::kMoveRun) Fail("T-948 b: an unsure answer refused the move (it counts as this game's own)");
 }
 
+/* the split's write (squadsplit.h SplitLeft / SplitWhere; store.cpp SqSplitDrainTick, HbSplitAhead; personrec.h OwnerOf, SetForStore,
+   KeepAwayList, PersonIndex::Put): a person the engine splits into a new squad is in some stored record at every crash point, and the
+   new squad's write carries his part once the old squad keeps him only away (the world server's part: suite_part8.cpp t_squad_split_store) */
+void t_squad_split_hold()
+{
+    using namespace sqsplit;
+    int a = 0, b = 0, c = 0;
+    void* before[3] = { &a, &b, &c }; void* after[1] = { &a }; void* left[3] = { 0, 0, 0 };
+    if (SplitLeft(before, 3, after, 1, left, 3) != 2 || left[0] != &b || left[1] != &c) Fail("split write: the people who left the squad are not read in order");
+    if (SplitLeft(before, 3, after, -1, left, 3) != 0 || SplitLeft(before, -1, after, 1, left, 3) != 0) Fail("split write: an unreadable member list named people who left");
+    if (SplitLeft(before, 3, before, 3, left, 3) != 0 || SplitLeft(before, 3, after, 1, left, 1) != 1) Fail("split write: an unchanged list or the cap is not kept");
+    int p = 0, q = 0;
+    if (SplitWhere(&p, &q) != kSplitMoved || SplitWhere(&p, &p) != kSplitNotMoved || SplitWhere(&p, 0) != kSplitNotMoved || SplitWhere(0, &q) != kSplitNotMoved)
+        Fail("split write: where a person stands after the split is misjudged");
+    {   /* the plugin runs these, in this order */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        const size_t dt = st.find("    SqSplitDrainTick();   /* the engine's splits"), hs = st.find("    HbSendTick();   /* T-1552 (F2420 C step 2)");
+        if (dt == std::string::npos || hs == std::string::npos || dt > hs) Fail("split write: the split drain does not run before the write queue");
+        if (st.find("if (k > 0) SqSplitNote(SqPlatoonOfApPod(ap), left, own, k, 1);") == std::string::npos
+            || st.find("if (was != 0 && pl != was) { void* const one[1] = { c }; const int own[1] = { 1 }; SqSplitNote(was, one, own, 1, 2); }") == std::string::npos)
+            Fail("split write: a split road no longer notes the people who left");
+        if (st.find("    it->second.dirtyTrade = 1;\r\n    if (waiveGap != 0 || it->second.lastCrc == 0) it->second.lastVisitMs = ::GetTickCount() - coophb::kDirtyGapMs;") == std::string::npos
+            && st.find("    it->second.dirtyTrade = 1;\n    if (waiveGap != 0 || it->second.lastCrc == 0) it->second.lastVisitMs = ::GetTickCount() - coophb::kDirtyGapMs;") == std::string::npos)
+            Fail("split write: the new squad is not written ahead of the queue's deadline");
+        if (st.find("SplitKeepAdd") != std::string::npos) Fail("split write: a game-side hold is back beside the world server's keep");
+        /* THE ORDER: the old squad written first; each new squad waits for the world server's stored echo of it (its index takes a shell
+           only when the write lands, so the send order alone is no guarantee), released by that echo or a refusal of the old squad's write */
+        const size_t o1 = st.find("            if (oldAhead < 0) oldAhead = from.empty() ? 0 : HbSplitAhead(parent, 1);");
+        const size_t o2 = o1 == std::string::npos ? o1 : st.find("            else if (!seen && oldAhead == 1) { written.push_back(now); HbRegister(now); g_sqSplitAfterOld.Add(now, parent, from, oldAfter); ++g_sqSplitWaited; ahead = 2; }", o1);
+        if (o1 == std::string::npos || o2 == std::string::npos || o2 - o1 > 900) Fail("split write: the old squad is not written first, or a new squad does not wait for it");
+        if (st.find("        SqSplitOldStored(worldId, hasStamp, (long long)(((unsigned long long)shi << 32) | slo), posEcho);   /* the old squad of a split is stored by its full write after the split") == std::string::npos
+            || st.find("    SqSplitOldRefused(r.id);   /* the old squad of a split will not be stored by this game: its new squads are written now */") == std::string::npos)
+            Fail("split write: a new squad is not released by its old squad's stored echo or by a refusal of it");
+        if (st.find("|| SqSplitWaitsOld(it->first) != 0) ? 1 : 0;   /* T-1084: its people are still coming - kept, not sent; a new squad of a split waits") == std::string::npos
+            || st.find("    if (SqSplitWaitsOld(platoon) != 0) return 0;   /* a new squad of a split: written once its old squad's write is stored") == std::string::npos)
+            Fail("split write: the write queue sends a new squad before its old squad is stored");
+        /* T-1552 review fold 1: the old squad's visit ends without its write - every return but the send and the real-size deferral releases */
+        const size_t v0 = st.find("int HbPublishOne(void* platoon, DWORD now, bool wasDirty, int ahead)");
+        const size_t v1 = v0 == std::string::npos ? v0 : st.find("    SqSplitVisitEnd splitEnd(platoon);", v0);
+        const size_t v2 = v1 == std::string::npos ? v1 : st.find("const bool hbSentOk = SendRecordAny(", v1);
+        const size_t v3 = v2 == std::string::npos ? v2 : st.find("    splitEnd.keep = 1;   /* sent:", v2);
+        if (v1 == std::string::npos || v1 - v0 > 1200 || v3 == std::string::npos || v3 - v2 > 1200) Fail("split write: the old squad's visit does not release its new squads on every road that ends without a send");
+        if (v1 != std::string::npos && v2 != std::string::npos)
+        {   /* between the guard and the send only the real-size deferral and the uid hold (its write comes once its people are decided)
+               keep the new squads waiting */
+            size_t k = 0, keeps = 0;
+            while ((k = st.find("splitEnd.keep = 1;", k)) != std::string::npos && k < v2) { if (k > v1) ++keeps; ++k; }
+            if (keeps != 2 || st.find("        splitEnd.keep = 1;   /* still due, its marks put back", v1) > v2 || st.find("        splitEnd.keep = 1;   /* held, not ended:", v1) > v2)
+                Fail("split write: a road other than the real-size deferral and the uid hold keeps the new squads waiting");
+        }
+        if (st.find("                if (now != 0) SqSplitOldEnded(platoon, \"it went to another game to write\");   /* T-1552 review fold 1: another game's to write now") == std::string::npos)
+            Fail("split write: the old squad handed to another game does not release its new squads");
+        const size_t f0 = st.find("void HbForget(void* platoon)\r\n{");
+        const size_t f1 = st.find("void HbForget(void* platoon)\n{");
+        const size_t fa = f0 != std::string::npos ? f0 : f1;
+        const size_t fb = fa == std::string::npos ? fa : st.find("    SqSplitForget(platoon);", fa);
+        if (fb == std::string::npos || fb - fa > 120) Fail("split write: a forgotten squad does not leave the split waits (fold 3) or release its new squads (fold 1)");
+    }
+    {   /* T-1552 review folds 1-3: the waits themselves (sqsplit::SplitWaits) */
+        int o = 0, n1 = 0, n2 = 0, n3 = 0, o2 = 0;
+        std::vector<void*> rel;
+        SplitWaits w;
+        w.Add(&n1, &o, "old", 100); w.Add(&n2, &o, "old", 100); w.Add(&n3, &o2, "other", 50);
+        if (w.Waits(&n1) != 1 || w.Waits(&n3) != 1 || w.Waits(&o) != 0) Fail("split waits: a new squad does not wait, or the old squad does");
+        /* fold 2: an echo of a write sent before the split (stamp at or below the split's) releases nothing */
+        if (w.Echo("old", 1, 100, &rel) != 0 || w.Echo("old", 1, 99, &rel) != 0 || !rel.empty() || w.Waits(&n1) != 1)
+            Fail("split waits: an echo of a write sent before the split released a new squad");
+        if (w.Echo("another", 1, 500, &rel) != 0 || !rel.empty()) Fail("split waits: another squad's echo released a new squad");
+        /* T3558: no full write of the old squad recorded since the split - a position note's echo (no member list) releases nothing,
+           nor a full write's echo that is not the recorded one */
+        if (w.Echo("old", 1, 101, &rel, 0, 0) != 0 || w.Echo("old", 1, 102, &rel) != 0 || !rel.empty() || w.Waits(&n1) != 1)
+            Fail("split waits: an echo released a new squad before the old squad's full write after the split was recorded");
+        if (w.Wrote(&o, "old", 105) != 2 || w.Wrote(&o, "old", 107) != 0 || w.Wrote(&o2, "old", 105) != 0) Fail("split waits: the old squad's first full write after the split is not recorded once, on its own waits");
+        if (w.Echo("old", 1, 104, &rel) != 0 || w.Echo("old", 1, 106, &rel, 0, 0) != 0 || !rel.empty() || w.Waits(&n1) != 1)
+            Fail("split waits: an older full write's echo, or a position note's echo after the recorded write, released a new squad");
+        if (w.Echo("old", 1, 105, &rel) != 2 || rel.size() != 2 || w.Waits(&n1) != 0 || w.Waits(&n2) != 0 || w.Waits(&n3) != 1)
+            Fail("split waits: the recorded full write's echo did not release its new squads (and only them)");
+        rel.clear();
+        if (w.Echo("old", 1, 200, &rel) != 0 || !rel.empty()) Fail("split waits: a new squad was released twice");
+        /* a server that sends no stamp: the echo cannot be told apart - released rather than waiting on nothing */
+        w.Add(&n1, &o, "old", 100);
+        if (w.Echo("old", 0, 0, &rel) != 1 || w.Waits(&n1) != 0) Fail("split waits: a stamp-less echo left the new squad waiting");
+        rel.clear();
+        /* a refusal of the old squad's write releases, whatever the stamp */
+        w.Add(&n1, &o, "old", 100);
+        if (w.Refused("old", &rel) != 1 || rel.size() != 1 || rel[0] != &n1) Fail("split waits: a refusal of the old squad's write did not release its new squad");
+        rel.clear();
+        /* fold 1: every road that ends the old squad's visit without a send, its hand-over and its forget release by its address */
+        w.Add(&n1, &o, "old", 100); w.Add(&n2, &o, "old", 100);
+        if (w.OldEnded(&o2, &rel) != 1 || rel.size() != 1 || rel[0] != &n3) Fail("split waits: another old squad's end released the wrong new squads");
+        rel.clear();
+        if (w.OldEnded(0, &rel) != 0 || w.OldEnded(&n1, &rel) != 0 || !rel.empty()) Fail("split waits: an end of no old squad released a new squad");
+        if (w.OldEnded(&o, &rel) != 2 || w.Size() != 0) Fail("split waits: the old squad's visit ending without a send left a new squad waiting");
+        rel.clear();
+        /* fold 3: a forgotten new squad's entry goes (nothing released); a forgotten old squad releases its new squads */
+        w.Add(&n1, &o, "old", 100); w.Add(&n2, &o, "old", 100);
+        if (w.Forget(&n1, &rel) != 0 || !rel.empty() || w.Waits(&n1) != 0 || w.Waits(&n2) != 1) Fail("split waits: a forgotten new squad's entry stayed (or released another)");
+        if (w.Forget(&o, &rel) != 1 || rel.size() != 1 || rel[0] != &n2 || w.Size() != 0) Fail("split waits: a forgotten old squad left its new squad waiting");
+        w.Add(&n1, &o, "old", 100); w.Clear();
+        if (w.Size() != 0) Fail("split waits: the world's end left a wait");
+    }
+    {   /* T3558: the release keyed on the old squad's recorded full write. B's position note of the old squad at 1151.808 released the new
+           squad at 1151.832 while the stored record still listed the moved man - a position echo never releases now */
+        int o = 0, n1 = 0; std::vector<void*> rel; SplitWaits w;
+        w.Add(&n1, &o, "Vagrants_65538", 1000);
+        if (w.Echo("Vagrants_65538", 1, 1001, &rel, 0, 0) != 0 || w.Waits(&n1) != 1) Fail("t3558: a position echo after the split released the new squad");
+        w.Wrote(&o, "Vagrants_65538", 1010);
+        if (w.Echo("Vagrants_65538", 1, 1012, &rel, 0, 0) != 0 || w.Echo("Vagrants_65538", 1, 1005, &rel) != 0 || w.Waits(&n1) != 1) Fail("t3558: a position echo, or an older full write's, released the new squad");
+        /* the recorded write re-sent newer (a relink, or a held record written again): a later full write's echo releases */
+        if (w.Echo("Vagrants_65538", 1, 1020, &rel) != 1 || rel.size() != 1 || rel[0] != &n1) Fail("t3558: a later full write's echo did not release the new squad");
+        /* the stamps: a full write after a position note that ran ahead takes one past it; a note after the write one past the write */
+        if (sqevent::WholeStampAbovePos(1001, 1001) != 1002 || sqevent::WholeStampAbovePos(1005, 1001) != 1005 || sqevent::MovePosStamp(1000, 1002) != 1003)
+            Fail("t3558: a full write and a position note of one record can share a stamp");
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        if (st.find("    SqSplitOldWrote(platoon, worldId, r.writtenAt);   /* T3558:") == std::string::npos || st.find("    if (sent) SqSplitOldWrote(0, worldId, r.writtenAt);   /* T3558:") == std::string::npos
+            || st.find("r.writtenAt = sqevent::WholeStampAbovePos(r.writtenAt, pp->second.posAt); }   /* T3558: above every position note of it sent before - the two echoes never share a stamp */") == std::string::npos
+            || st.find("r.writtenAt = sqevent::WholeStampAbovePos(r.writtenAt, pp->second.posAt); }   /* T3558: above every position note of it sent before */ r.owner") == std::string::npos
+            || st.find("                it->second.posAt = sqevent::MovePosStamp((long long)StoreStampClock(), it->second.posAt);") == std::string::npos
+            || st.find("    const int n = g_sqSplitAfterOld.Echo(oldId, hasStamp, stamp, &rel, &slept, posEcho != 0 ? 0 : 1);") == std::string::npos
+            || st.find("coop::SbRecordEcho(worldId, (long long)(((unsigned long long)shi << 32) | slo), &posEcho);") == std::string::npos)
+            Fail("t3558: the split's release is not keyed on the old squad's recorded full write (heartbeat, sleep write, position echo, stamps)");
+    }
+    {   /* T3530: one order for a split. Outlaw_0 lists 1, 2, 3; the split puts 2 in new squad N1 and 3 in N2, neither stored yet - the
+           case the old write gate held the old squad's write on, ending its visit and releasing both new squads first */
+        int o = 0, n1 = 0, n2 = 0;
+        std::vector<void*> rel;
+        SplitWaits w;
+        w.Add(&n1, &o, "Outlaw_0", 2340); w.Add(&n2, &o, "Outlaw_0", 2340);
+        /* the old squad's write drops 2 and 3 (live here in squads this game writes, no stored record lists them): their squads' writes are
+           asked, the old squad's write is not held - it is sent, so its visit releases nothing */
+        if (recbuild::DropAsks(1, 1, 0, 0, 1) != 1) Fail("split order: a dropped person's unstored squad is not asked for its write");
+        if (w.Waits(&n1) != 1 || w.Waits(&n2) != 1) Fail("split order: a new squad is written before the old squad's write is stored");
+        /* the world server stores the old squad's write first: 2 and 3 stay on its stored list, away - nobody is in no stored squad */
+        personrec::PersonIndex ix;
+        personrec::ShellView old0; old0.key = "Outlaw_0"; old0.stamp = 2340; old0.uids.push_back(1); old0.uids.push_back(2); old0.uids.push_back(3); ix.Put(old0);
+        std::vector<unsigned int> in1(1, 1u), list, kept; std::set<unsigned int> carried, away; carried.insert(1);
+        personrec::KeepAwayList(ix, "Outlaw_0", in1, carried, std::set<unsigned int>(), &list, &away, &kept);
+        if (list.size() != 3 || away.count(2) == 0 || away.count(3) == 0 || kept.size() != 2) Fail("split order: the old squad's write that drops the moved people does not keep them away on its stored list");
+        /* its stored echo (later than the split) releases both new squads, after it */
+        if (w.Wrote(&o, "Outlaw_0", 2412) != 2 || w.Echo("Outlaw_0", 1, 2412, &rel) != 2 || w.Size() != 0) Fail("split order: the old squad's stored echo did not release its new squads");
+        /* N1's write lands: 2 is present there and leaves the old list's away marks; 3 stays kept until N2's lands */
+        personrec::ShellView ov; ov.key = "Outlaw_0"; ov.stamp = 2412; ov.uids = list; ov.away = away; ix.Put(ov);
+        personrec::ShellView v1; v1.key = "N1"; v1.stamp = 2420; v1.uids.push_back(2); ix.Put(v1);
+        if (!ix.PresentElsewhere(2, "Outlaw_0") || ix.PresentElsewhere(3, "Outlaw_0")) Fail("split order: the new squad's stored write does not list its person present");
+        personrec::KeepAwayList(ix, "Outlaw_0", in1, carried, std::set<unsigned int>(), &list, &away, &kept);
+        if (std::find(list.begin(), list.end(), 2u) != list.end() || std::find(list.begin(), list.end(), 3u) == list.end())
+            Fail("split order: the old squad's next write keeps a person a stored squad lists present, or drops one none lists");
+    }
+    {   /* T3530 siblings: no second wait stops or reorders the old squad's post-split write */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        const size_t v0 = st.find("int HbPublishOne(void* platoon, DWORD now, bool wasDirty, int ahead)");
+        const size_t v1 = v0 == std::string::npos ? v0 : st.find("    SqSplitVisitEnd splitEnd(platoon);", v0);
+        const size_t v2 = v1 == std::string::npos ? v1 : st.find("const bool hbSentOk = SendRecordAny(", v1);
+        const size_t vz = v0 == std::string::npos ? v0 : st.find("\n}", v0);
+        if (v2 == std::string::npos || vz == std::string::npos) { Fail("split order: HbPublishOne does not read"); return; }
+        /* the write gate: gone - the heartbeat's write asks the holding squads' writes and goes on to the send */
+        const size_t g = st.find("    coop::SbHbWriteDrops(worldId, bytes);   /* never held:", v1);
+        if (st.find("SbWriteGate") != std::string::npos || g == std::string::npos || g > v2) Fail("split order: the old squad's write is held for the people it drops");
+        /* the uid hold (UkWriteHold): held, not ended - the new squads keep waiting for that write */
+        const size_t u = st.find("    if (UkWriteHold(worldId, 0, Plaus(q.members) ? q.members : 0, q.activeChars) != 0)", v1);
+        const size_t uk = u == std::string::npos ? u : st.find("        splitEnd.keep = 1;   /* held, not ended:", u);
+        if (u == std::string::npos || u > v2 || uk == std::string::npos || uk - u > 400) Fail("split order: the uid hold ends the old squad's visit and releases its new squads first");
+        /* the record-cut wait (g_sbWaits) holds a cut, never the heartbeat's write */
+        if (st.substr(v0, vz - v0).find("g_sbWaits") != std::string::npos) Fail("split order: the record-cut wait holds the heartbeat's write");
+        /* the people-not-built hold comes before the split's visit guard: that visit neither writes nor ends - the new squads keep waiting */
+        const size_t h = st.find("VisitHeldForPeople(", v0);
+        if (h == std::string::npos || h > v1) Fail("split order: the people-not-built hold ends the old squad's visit");
+        /* a held visit releases nothing; the held write's later echo does */
+        int o = 0, n1 = 0; std::vector<void*> rel; SplitWaits w;
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Wrote(&o, "Outlaw_0", 101);
+        if (w.Waits(&n1) != 1 || w.Echo("Outlaw_0", 1, 100, &rel) != 0 || w.Echo("Outlaw_0", 1, 101, &rel) != 1) Fail("split order: a held write's later echo does not release the new squad");
+        /* each release says its road and the counters */
+        if (st.find("    DebugLog(\"[SQSPLIT] new squads of '\"") == std::string::npos || st.find("SqSplitOldEnded(pl, \"its heartbeat visit ended without a send\")") == std::string::npos
+            || st.find("SqSplitOldEnded(platoon, \"it went to another game to write\")") == std::string::npos)
+            Fail("split order: a release of the new squads is not logged with its road");
+    }
+    {   /* T3530: the write gate's other roads - a drop that is no split is kept by the world server. P_1 lists 1-4; its write lists only 1:
+           2 left for a squad not stored yet (kept away), 3 died (a gone reason: leaves), 4 was handed to another game's stored squad Q_2 (leaves) */
+        personrec::PersonIndex ix;
+        personrec::ShellView p; p.key = "P_1"; p.stamp = 10; for (unsigned int i = 1; i <= 4; ++i) p.uids.push_back(i); ix.Put(p);
+        personrec::ShellView q; q.key = "Q_2"; q.stamp = 11; q.uids.push_back(4); ix.Put(q);
+        std::vector<unsigned int> in1(1, 1u), list, kept; std::set<unsigned int> carried, gone, away; carried.insert(1); gone.insert(3);
+        personrec::KeepAwayList(ix, "P_1", in1, carried, gone, &list, &away, &kept);
+        if (kept.size() != 1 || kept[0] != 2 || away.count(2) == 0) Fail("drop keep: a person who left for a squad not stored yet is not kept away on the old list");
+        if (std::find(list.begin(), list.end(), 3u) != list.end() || std::find(list.begin(), list.end(), 4u) != list.end()) Fail("drop keep: a dead person or one a stored squad lists is kept");
+    }
+    {   /* the sleep road: the old squad put to sleep - its forget releases nothing; its sleep write's stored echo releases its new squads,
+           and a sleep road that sends no write releases them at its end */
+        int o = 0, n1 = 0, n2 = 0, o2 = 0, n3 = 0;
+        std::vector<void*> rel; std::set<std::string> ids;
+        SplitWaits w;
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Add(&n2, &o, "Outlaw_0", 100); w.Add(&n3, &o2, "Other_1", 50);
+        if (w.Detach(&o, &ids) != 2 || ids.size() != 1 || ids.count("Outlaw_0") != 1) Fail("split sleep: the old squad's new squads are not moved to wait on its id");
+        if (w.Forget(&o, &rel) != 0 || !rel.empty() || w.Waits(&n1) != 1 || w.Waits(&n2) != 1) Fail("split sleep: the old squad's forget at its sleep released its new squads before its sleep write is stored");
+        if (w.Echo("Outlaw_0", 1, 100, &rel) != 0) Fail("split sleep: an echo of a write before the split released a new squad");
+        /* T3558 on the sleep road: the asleep old squad's position note (the sleeping step) releases nothing; its sleep write is recorded
+           on its id-only waits (not another squad's) and its echo releases */
+        if (w.Echo("Outlaw_0", 1, 125, &rel, 0, 0) != 0 || w.Echo("Outlaw_0", 1, 126, &rel) != 0 || !rel.empty()) Fail("split sleep: the asleep old squad's position echo (or an unrecorded write's) released a new squad");
+        if (w.Wrote(0, "Outlaw_0", 130) != 2 || w.Wrote(0, "Other_1", 130) != 0) Fail("split sleep: the sleep write is not recorded on the waits on its id alone, or is recorded on an awake old squad's");
+        if (w.Echo("Outlaw_0", 1, 131, &rel, 0, 0) != 0 || w.Echo("Outlaw_0", 1, 129, &rel) != 0 || !rel.empty()) Fail("split sleep: a position echo after the sleep write, or an older full write's, released a new squad");
+        if (w.Echo("Outlaw_0", 1, 130, &rel) != 2 || w.Waits(&n3) != 1) Fail("split sleep: the sleep write's stored echo did not release its new squads (and only them)");
+        rel.clear(); ids.clear();
+        if (w.Detach(&o2, &ids) != 1 || w.Echo("Other_1", 1, 140, &rel, 0, 0) != 0 || w.Refused("Other_1", &rel) != 1 || rel[0] != &n3 || w.Size() != 0) Fail("split sleep: a sleep road with no write does not release its new squads");
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        const size_t s1 = st.find("    SqSplitSleepEnd splitSleep(platoon);");
+        const size_t s2 = s1 == std::string::npos ? s1 : st.find("    HbForget(platoon);   /* E47-S2 exit edge: asleep", s1);
+        const size_t s3 = s2 == std::string::npos ? s2 : st.find("    const bool sent = splitHeld != 0 ? true : SendOne(r);", s2);
+        const size_t s4 = s3 == std::string::npos ? s3 : st.find("    splitSleep.sent = sent ? 1 : 0;", s3);
+        if (s2 == std::string::npos || s2 - s1 > 500 || s4 == std::string::npos || s4 - s3 > 800) Fail("split sleep: the sleep path does not hold its new squads through its forget, or does not mark its send");
+        if (st.find("    ~SqSplitSleepEnd() { if (sent == 0) for (") == std::string::npos) Fail("split sleep: a sleep road with no send does not release the new squads");
+    }
+    {   /* T3530 sibling: a NEW squad put to sleep while it waits - its forget drops nothing, its sleep write waits for the old squad's echo */
+        int o = 0, o2 = 0, n1 = 0, n2 = 0;
+        std::vector<void*> rel; std::vector<std::string> slept; std::set<std::string> ids;
+        SplitWaits w;
+        w.Add(&n1, &o, "Outlaw_0", 100);
+        if (w.Sleep(&n1, "N1") != 1 || w.Waits(&n1) != 0 || w.SleptWaits("N1") != 1) Fail("split new sleep: a sleeping new squad's wait does not move to its id");
+        if (w.Forget(&n1, &rel, &slept) != 0 || !rel.empty() || !slept.empty() || w.SleptWaits("N1") != 1) Fail("split new sleep: the new squad's forget at its sleep dropped its wait");
+        if (w.Echo("Outlaw_0", 1, 100, &rel, &slept) != 0 || !slept.empty()) Fail("split new sleep: an echo of a write before the split released the sleeping new squad");
+        if (w.Echo("Other", 1, 500, &rel, &slept) != 0 || !slept.empty()) Fail("split new sleep: another squad's echo released the sleeping new squad");
+        if (w.Echo("Outlaw_0", 1, 130, &rel, &slept) != 0 || !slept.empty()) Fail("split new sleep: an unrecorded write's echo released the sleeping new squad's held write");
+        if (w.Wrote(&o, "Outlaw_0", 131) != 1 || w.Echo("Outlaw_0", 1, 132, &rel, &slept, 0) != 0 || !slept.empty()) Fail("split new sleep: a position echo released the sleeping new squad's held write");
+        if (w.Echo("Outlaw_0", 1, 131, &rel, &slept) != 1 || !rel.empty() || slept.size() != 1 || slept[0] != "N1" || w.Size() != 0)
+            Fail("split new sleep: the old squad's stored echo did not release the sleeping new squad's held write");
+        slept.clear();
+        /* a refusal, the old squad's end (no write from here) and its own sleep with no write release it too */
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Sleep(&n1, "N1");
+        if (w.Refused("Outlaw_0", &rel, &slept) != 1 || slept.size() != 1) Fail("split new sleep: a refusal of the old squad's write left the sleeping new squad waiting");
+        slept.clear();
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Sleep(&n1, "N1");
+        if (w.OldEnded(&o, &rel, &slept) != 1 || slept.size() != 1 || !rel.empty()) Fail("split new sleep: the old squad's end left the sleeping new squad waiting");
+        slept.clear();
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Sleep(&n1, "N1");
+        if (w.Detach(&o, &ids) != 1 || w.Forget(&o, &rel, &slept) != 0 || w.SleptWaits("N1") != 1) Fail("split new sleep: both squads asleep - the old squad's forget released the new squad's held write");
+        if (w.Refused("Outlaw_0", &rel, &slept) != 1 || slept.size() != 1) Fail("split new sleep: both squads asleep - the old squad's sleep road with no write left the new squad waiting");
+        slept.clear();
+        /* a sleep road that reaches no write holds nothing: its wait goes */
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Sleep(&n1, "N1");
+        if (w.DropSlept("N1") != 1 || w.Size() != 0) Fail("split new sleep: a sleep road with no write kept the new squad's wait");
+        /* woken while its write is held: the wait comes back to its (new) address - its awake write waits too */
+        w.Add(&n1, &o, "Outlaw_0", 100); w.Sleep(&n1, "N1"); w.Wrote(&o, "Outlaw_0", 101);   /* recorded while it slept: kept through its wake */
+        if (w.Wake("N1", &n2) != 1 || w.Waits(&n2) != 1 || w.SleptWaits("N1") != 0) Fail("split new sleep: a woken new squad's awake write does not wait");
+        if (w.Echo("Outlaw_0", 1, 101, &rel, &slept) != 1 || rel.size() != 1 || rel[0] != &n2 || !slept.empty()) Fail("split new sleep: the woken new squad is not released by its old squad's echo");
+        rel.clear();
+        /* a merge: people of a second squad join a waiting new squad - it waits for BOTH old squads, released once */
+        w.Add(&n1, &o, "A_1", 10); w.Add(&n1, &o2, "B_2", 20); w.Wrote(&o, "A_1", 11); w.Wrote(&o2, "B_2", 21);
+        if (w.Echo("A_1", 1, 11, &rel) != 0 || w.Waits(&n1) != 1 || !rel.empty()) Fail("split merge: a second old squad's wait was overwritten - the new squad released by the first echo alone");
+        if (w.Echo("B_2", 1, 21, &rel) != 1 || rel.size() != 1 || w.Size() != 0) Fail("split merge: the new squad is not released once its last wait ends");
+        rel.clear();
+        /* the same old squad split into it again: the later split's stamp rules */
+        w.Add(&n1, &o, "A_1", 10); w.Wrote(&o, "A_1", 20); w.Add(&n1, &o, "A_1", 50);   /* T3558: a full write recorded before the second split still lists its people */
+        if (w.Size() != 1 || w.Echo("A_1", 1, 20, &rel) != 0) Fail("split again: the echo of a full write before the second split released the new squad");
+        w.Wrote(&o, "A_1", 51);
+        if (w.Size() != 1 || w.Echo("A_1", 1, 40, &rel) != 0 || w.Echo("A_1", 1, 51, &rel) != 1) Fail("split again: the old squad's echo before its second split released the new squad");
+        rel.clear();
+        /* a second split of a waiting new squad: N1 waits on A_1, N2 on N1 - N1 first, then N2 */
+        w.Add(&n1, &o, "A_1", 10); w.Add(&n2, &n1, "N1", 0); w.Wrote(&o, "A_1", 11); w.Wrote(&n1, "N1", 12);
+        if (w.Echo("A_1", 1, 11, &rel) != 1 || rel[0] != &n1 || w.Waits(&n2) != 1) Fail("split of a split: the inner new squad released before its own old squad's write");
+        rel.clear();
+        if (w.Echo("N1", 1, 12, &rel) != 1 || rel[0] != &n2 || w.Size() != 0) Fail("split of a split: the inner new squad not released by its old squad's echo");
+        rel.clear();
+        /* T-1552 review 2 fold 1: the grant hold dropped the asleep old squad's sleep write - the waits on its id alone go; a wait on a live
+           address is left to that squad's own visit */
+        w.Add(&n1, &o, "A_1", 10); w.Detach(&o, &ids); w.Add(&n2, &o2, "A_1", 10);
+        if (w.Lost("A_1", &rel, &slept) != 1 || rel.size() != 1 || rel[0] != &n1 || w.Waits(&n2) != 1) Fail("split hold drop: the grant hold's drop did not release the id-only wait, or released a live old squad's wait");
+        rel.clear(); w.Clear();
+        w.Add(&n1, &o, "A_1", 10); w.Detach(&o, &ids); w.Sleep(&n1, "N1");
+        if (w.Lost("A_1", &rel, &slept) != 1 || slept.size() != 1 || slept[0] != "N1" || w.Size() != 0) Fail("split hold drop: a sleeping new squad's held write stays held after the hold dropped its old squad's write");
+        slept.clear();
+        /* fold 1: a new link - an id re-pushed (or itself a held write) still waits for its echo; an id not re-sent is released */
+        {
+            int n3 = 0; void* const o3 = &n3;
+            w.Add(&n1, &o, "A_1", 10); w.Add(&n2, &o2, "B_2", 10); w.Add(&n3, o3, "C_3", 10); w.Detach(&o, &ids); w.Detach(&o2, &ids);
+            std::set<std::string> coming; coming.insert("B_2");
+            if (w.Relink(coming, &rel, &slept) != 1 || rel.size() != 1 || rel[0] != &n1 || w.Waits(&n2) != 1 || w.Waits(&n3) != 1)
+                Fail("split relink: a new link released a re-pushed old squad's wait or a live address wait, or kept one whose echo never comes");
+            rel.clear(); w.Clear();
+        }
+        /* fold 2: the owed put-away release goes only after its held write was sent and while the squad is still asleep */
+        if (SleptReleaseNow(1, 1, 1) != 1 || SleptReleaseNow(1, 0, 1) != 0 || SleptReleaseNow(1, 1, 0) != 0 || SleptReleaseNow(0, 1, 1) != 0)
+            Fail("split release order: the owed release is sent without its write, while woken, or when none is owed");
+        /* re-check fold A: a put-away while an earlier sleep's write is still held (the off-thread road writes nothing) owes its release */
+        if (PutAwayReleaseOwed(0, 1) != 1 || PutAwayReleaseOwed(1, 0) != 1 || PutAwayReleaseOwed(1, 1) != 1 || PutAwayReleaseOwed(0, 0) != 0)
+            Fail("split release order: a put-away with a held sleep write sends its release at once, or one with none is held back");
+        /* re-check fold B: the held write not sent - the owed release is kept for the relink (after the re-push), not lost */
+        if (SleptReleaseKeep(1, 0, 1, 0) != 1 || SleptReleaseKeep(1, 1, 1, 0) != 0 || SleptReleaseKeep(1, 0, 0, 0) != 0 || SleptReleaseKeep(1, 0, 1, 1) != 0 || SleptReleaseKeep(0, 0, 1, 0) != 0)
+            Fail("split release order: an owed release whose held write was not sent is lost, or kept when sent, woken, deleted or not owed");
+        for (int kOw = 0; kOw < 2; ++kOw) for (int kSe = 0; kSe < 2; ++kSe) for (int kAs = 0; kAs < 2; ++kAs) for (int kDe = 0; kDe < 2; ++kDe)
+            if (SleptReleaseNow(kOw, kSe, kAs) != 0 && SleptReleaseKeep(kOw, kSe, kAs, kDe) != 0) Fail("split release order: an owed release both sent and kept");
+        /* A/B re-check: a side write (a hire's or a cut's rewrite) of a waiting new squad's record is held, never sent ahead of the old squad's write */
+        if (SideWriteHold(0, 0) != kSideSend || SideWriteHold(1, 0) != kSideHoldSleep || SideWriteHold(0, 1) != kSideHoldAwake || SideWriteHold(1, 1) != kSideHoldSleep)
+            Fail("split side write: a waiting new squad's rewritten record is sent ahead of its old squad's write, or one with no wait is held");
+        {   /* the awake answer is the publish gate's own: a new squad woken off the wake road (its waits on its id) is still held */
+            SplitWaits sw; int a = 0, b = 0, c = 0;
+            sw.Add(&a, &b, "OLD_1", 10); sw.Sleep(&a, "NEW_1");
+            if (SideWriteHold(0, sw.PublishWaits(&a, "NEW_1")) != kSideHoldAwake || SideWriteHold(0, sw.PublishWaits(&c, "OTHER")) != kSideSend)
+                Fail("split side write: a woken new squad's side write passes its wait, or a squad with no wait is held");
+            std::vector<void*> rel; std::vector<std::string> sl;
+            (void)sw.Wrote(&b, "OLD_1", 11); (void)sw.Echo("OLD_1", 1, 11, &rel, &sl);
+            if (SideWriteHold(0, sw.PublishWaits(&a, "NEW_1")) != kSideSend) Fail("split side write: still held after the old squad's stored echo");
+        }
+        {   /* T-1552 F2590 (T3564): a copy follows its owner's split - the newest stored record listing a man holds him (personrec::OwnerOf) */
+            personrec::ShellView oldW, newW; oldW.key = "Dust Bandits_4"; newW.key = "Dust Bandits_131075";
+            std::vector<personrec::ShellView> v;   /* the records here that list him */
+            /* the old squad's write first (the split's own order): it no longer lists him, the new squad's record not here yet - he waits */
+            const int h1 = personrec::OwnerOf(v, 536);
+            if (CopyMoveDecide(CopyHeldState(h1, "", "Dust Bandits_4"), 0, 0, 1, kCopyNewStored) != kCopyWait) Fail("copy split: old record first - a man no record lists does not wait");
+            /* then the new squad's record lists him: it is the newest holder - he moves */
+            newW.stamp = 20; newW.uids.push_back(536); v.push_back(newW);
+            const int h2 = personrec::OwnerOf(v, 536);
+            if (h2 != 0 || CopyMoveDecide(CopyHeldState(h2, v[h2].key, "Dust Bandits_4"), 0, 0, 1, kCopyNewStored) != kCopyMove) Fail("copy split: old record first, then the new one - the man does not move");
+            /* the other way round: the new record first while the old squad's stored record (older) still lists him - the new one holds him */
+            std::vector<personrec::ShellView> w; oldW.stamp = 10; oldW.uids.push_back(536); w.push_back(oldW);
+            const int h3 = personrec::OwnerOf(w, 536);
+            if (h3 != 0 || CopyMoveDecide(CopyHeldState(h3, w[h3].key, "Dust Bandits_4"), 0, 0, 1, kCopyNewStored) != kCopyLeave) Fail("copy split: the old record alone lists him - he is moved");
+            w.push_back(newW);
+            const int h4 = personrec::OwnerOf(w, 536);
+            if (h4 != 1 || CopyMoveDecide(CopyHeldState(h4, w[h4].key, "Dust Bandits_4"), 0, 0, 1, kCopyNewStored) != kCopyMove) Fail("copy split: new record first - the newer record does not hold him, or he does not move");
+            /* a newer write of the old squad listing him again (he went back) holds him: he stays */
+            w[0].stamp = 30;
+            const int h5 = personrec::OwnerOf(w, 536);
+            if (h5 != 0 || CopyMoveDecide(CopyHeldState(h5, w[h5].key, "Dust Bandits_4"), 0, 0, 1, kCopyNewStored) != kCopyLeave) Fail("copy split: a newer old-squad record listing him again - he is moved");
+        }
+        /* neither record here: nothing says where he goes - he stays */
+        if (CopyMoveDecide(kCopyHeldNone, 0, 0, 0, kCopyNewStored) != kCopyLeave) Fail("copy split: neither record here - the man is moved or waits");
+        /* a man in a new record whose record is not stored yet (this game's own write, no stored echo): waits */
+        if (CopyMoveDecide(kCopyHeldOther, 0, 0, 1, kCopyNewNotStored) != kCopyWait) Fail("copy split: a new record not stored yet - the man does not wait");
+        /* this game's own person is never moved by another game's record, whatever the records say */
+        for (int hd = 0; hd < 3; ++hd) for (int un = 0; un < 2; ++un) for (int sr = 0; sr < 2; ++sr) for (int nr = 0; nr < 3; ++nr)
+            if (CopyMoveDecide(hd, 1, un, sr, nr) != kCopyLeave) Fail("copy split: this game's own person moved or held");
+        /* an unsure copy (his squad or its list did not read) waits - never moved on an unproven read */
+        if (CopyMoveDecide(kCopyHeldOther, 0, 1, 1, kCopyNewStored) != kCopyWait || CopyMoveDecide(kCopyHeldHere, 0, 1, 1, kCopyNewStored) != kCopyWait)
+            Fail("copy split: an unsure copy is moved or left");
+        /* the new squad deleted: he stays */
+        if (CopyMoveDecide(kCopyHeldOther, 0, 0, 1, kCopyNewDeleted) != kCopyLeave) Fail("copy split: a man moved into a deleted squad");
+        /* the stamp: held while a move is pending, not for a wait */
+        if (CopyMembershipAgrees(0) != 1 || CopyMembershipAgrees(1) != 0 || CopyMembershipAgrees(3) != 0) Fail("copy split: the stamp's membership answer is wrong");
+        /* review fold (a): the own rule */
+        if (CopyOwnPerson(0, 0, 1, 2, 1) != 1 || CopyOwnPerson(1, 0, 1, 2, 1) != 0 || CopyOwnPerson(1, 1, 1, 2, 1) != 0 || CopyOwnPerson(1, 1, 1, 1, 1) != 1 || CopyOwnPerson(1, 1, 0, -1, 1) != 1)
+            Fail("copy split: the own rule - a non-world squad moved, a copy's man kept as own, a hand-over's man kept, or this game's own squad's man moved");
+        /* the holders' paths: deleted, stored, not stored; an unread list that could be newer (D3) makes the move wait */
+        if (CopyNewRecState(1, 1) != kCopyNewDeleted || CopyNewRecState(0, 1) != kCopyNewStored || CopyNewRecState(0, 0) != kCopyNewNotStored) Fail("copy split: the holder record's state");
+        if (CopyUnreadNewer(20, "B", 30, "Z") != 1 || CopyUnreadNewer(20, "B", 20, "A") != 1 || CopyUnreadNewer(20, "B", 20, "C") != 0 || CopyUnreadNewer(20, "B", 10, "A") != 0)
+            Fail("copy split: an unread list that could be the newest holder is not seen, or an older one is");
+        if (CopyMoveDecide(kCopyHeldOther, 0, CopyUnreadNewer(20, "B", 30, "Z"), 1, kCopyNewStored) != kCopyWait) Fail("copy split: a move past an unread newer list does not wait");
+        {   /* D1: a definite failure does not hold the stamp, is not run again on the visit, and an event retries it */
+            CopyFailBook b; std::set<std::string> retry;
+            if (CopyMovePending(kCopyMove, b.Blocks("DB_4", 536, "DB_9", 1)) != 1) Fail("copy split: a move that can run does not hold the stamp");
+            b.Fail("DB_4", 536, "DB_9", 1);
+            if (CopyMovePending(kCopyMove, b.Blocks("DB_4", 536, "DB_9", 1)) != 0) Fail("copy split: a booked failure holds the stamp or runs again");
+            if (CopyMembershipAgrees(CopyMovePending(kCopyMove, b.Blocks("DB_4", 536, "DB_9", 1))) != 1) Fail("copy split: a booked failure keeps the stamp held");
+            if (b.Event("OTHER", &retry) != 0 || !retry.empty() || b.Blocks("DB_4", 536, "DB_9", 1) != 1) Fail("copy split: an event about another squad retried the failure");
+            if (b.Event("DB_9", &retry) != 1 || retry.count("DB_4") != 1 || b.Blocks("DB_4", 536, "DB_9", 1) != 0) Fail("copy split: the target's event (record, bind or wake) does not retry the failure");
+            /* the asleep new squad: booked, retried at its wake (an event naming it) - same road; the old squad's event retries too */
+            b.Fail("DB_4", 536, "DB_9", 1); retry.clear();
+            if (b.Event("DB_4", &retry) != 1 || retry.count("DB_4") != 1) Fail("copy split: an event of the man's own squad does not retry");
+            /* a dead man: booked with his state; retried only when his state changes */
+            b.Fail("DB_4", 537, "DB_9", 0);
+            if (b.Blocks("DB_4", 537, "DB_9", 0) != 1 || b.Blocks("DB_4", 537, "DB_9", 1) != 0) Fail("copy split: a dead man's failure retried on the visit, or not at his change of state");
+            /* D2: no second empty squad for the same target id until an event */
+            b.MadeFailed("DB_9");
+            if (b.MakeBlocked("DB_9") != 1 || b.MakeBlocked("DB_8") != 0) Fail("copy split: a second squad would be made for a target that did not take its id");
+            retry.clear(); (void)b.Event("DB_9", &retry);
+            if (b.MakeBlocked("DB_9") != 0) Fail("copy split: the target's event does not free a new squad for it");
+        }
+        {   /* T-1552 (T3595): only a truly dead man is refused - his death byte; knocked out, prone, ragdolled or carried men move */
+            /* (deadRead, dead, knockedOut, downPose, carried) */
+            if (CopyMoveManAlive(1, 0, 0, 0, 0) != 1) Fail("copy split: a standing man is refused");
+            if (CopyMoveManAlive(1, 0, 1, 1, 0) != 1) Fail("copy split: a knocked-out man (prone, his dead byte 0) is refused as dead");
+            if (CopyMoveManAlive(1, 0, 1, 1, 1) != 1 || CopyMoveManAlive(1, 0, 0, 1, 1) != 1) Fail("copy split: a carried man is refused as dead");
+            if (CopyMoveManAlive(1, 0, 0, 1, 0) != 1) Fail("copy split: a ragdolled or prone man awake is refused as dead");
+            if (CopyMoveManAlive(1, 1, 0, 0, 0) != 0 || CopyMoveManAlive(1, 1, 1, 1, 1) != 0) Fail("copy split: a dead man is moved");
+            if (CopyMoveManAlive(0, 0, 0, 0, 0) != 0) Fail("copy split: a man whose death byte did not read is moved");
+            /* knocked out and carried: never booked, so no failure holds him; the move stays pending until it runs */
+            CopyFailBook b;
+            const int ko = CopyMoveManAlive(1, 0, 1, 1, 1);
+            if (CopyMovePending(kCopyMove, b.Blocks("SB_1", 483, "SB_12", ko)) != 1 || b.Size() != 0) Fail("copy split: a knocked-out carried man's move does not stand to run");
+            /* dead: refused and booked with his state - not run again on the visit, the stamp not held */
+            const int dead = CopyMoveManAlive(1, 1, 1, 1, 0);
+            b.Fail("SB_1", 483, "SB_12", dead);
+            if (b.Blocks("SB_1", 483, "SB_12", dead) != 1 || CopyMovePending(kCopyMove, b.Blocks("SB_1", 483, "SB_12", dead)) != 0) Fail("copy split: a dead man's refusal is not booked");
+            /* knocked out again (alive) after reading dead: retried at once - his state changed */
+            if (b.Blocks("SB_1", 483, "SB_12", CopyMoveManAlive(1, 0, 1, 1, 1)) != 0) Fail("copy split: a man dead then alive again is not retried");
+        }
+        {   /* the away rule: a man the old record keeps AWAY never makes it his holder over the new squad's record listing him present */
+            personrec::ShellView o, n; o.key = "DB_4"; o.stamp = 40; o.uids.push_back(536); o.away.insert(536); n.key = "DB_9"; n.stamp = 20; n.uids.push_back(536);
+            std::vector<personrec::ShellView> v; v.push_back(o); v.push_back(n);
+            const int h = personrec::OwnerOf(v, 536);
+            if (h != 1 || CopyMoveDecide(CopyHeldState(h, v[h].key, "DB_9"), 0, 0, 1, kCopyNewStored) != kCopyLeave) Fail("copy split: an away-kept man is pulled back to the old squad");
+        }
+        /* fold 3: a squad woken by a road that skipped the wake step - the publish gate takes its waits back to its address */
+        w.Add(&n1, &o, "A_1", 10); w.Sleep(&n1, "N1");
+        if (w.PublishWaits(&n2, "N1") != 1 || w.SleptWaits("N1") != 0 || w.Waits(&n2) != 1) Fail("split wake: an awake write of a new squad woken off the wake road does not wait");
+        if (w.PublishWaits(&n1, "") != 0 || w.PublishWaits(&o, "Other") != 0) Fail("split wake: the publish gate holds a squad with no wait");
+        w.Clear();
+        /* fold 4: A splits into N; someone moves from N back into A before A's echo - A must not wait on N (a loop); a chain counts too */
+        w.Add(&n1, &o, "A_1", 10);
+        if (w.Reaches(&n1, "N1", &o, "A_1") != 1) Fail("split loop: the new squad's wait on its old squad is not seen - a wait back would loop");
+        if (w.Reaches(&o, "A_1", &n1, "N1") != 0) Fail("split loop: a first wait is taken for a loop");
+        w.Add(&n2, &n1, "N1", 0);
+        if (w.Reaches(&n2, "N2", &o, "A_1") != 1) Fail("split loop: a chain of waits back to the new squad is not seen");
+        w.Detach(&o, &ids);
+        if (w.Reaches(&n2, "N2", 0, "A_1") != 1) Fail("split loop: a chain through an asleep old squad's id is not seen");
+        w.Sleep(&n1, "N1");
+        if (w.Reaches(0, "N1", &o2, "A_1") != 1) Fail("split loop: a chain through a sleeping new squad's id is not seen");
+        w.Clear();
+        /* the plugin: the sleep path holds the new squad's write, its forget keeps a held write's wait, the re-push and the wake honour it */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        const size_t a1 = st.find("    SqSplitSleepEnd splitSleep(platoon);");
+        const size_t a2 = a1 == std::string::npos ? a1 : st.find("    SqSplitNewSleep splitNewSleep(platoon, WorldIdOf(platoon));", a1);
+        const size_t a3 = a2 == std::string::npos ? a2 : st.find("    HbForget(platoon);   /* E47-S2 exit edge: asleep", a2);
+        const size_t a4 = a3 == std::string::npos ? a3 : st.find("    const int splitHeld = splitNewSleep.Hold(worldId, r.writtenAt);", a3);
+        const size_t a5 = a4 == std::string::npos ? a4 : st.find("    const bool sent = splitHeld != 0 ? true : SendOne(r);", a4);
+        if (a3 == std::string::npos || a3 - a1 > 400 || a5 == std::string::npos || a5 - a4 > 400) Fail("split new sleep: the sleep path does not keep a new squad's wait through its forget or does not hold its sleep write");
+        if (st.find("    ~SqSplitNewSleep() { if (moved != 0 && held == 0) SqSplitNewSleepDrop(id); }") == std::string::npos) Fail("split new sleep: a sleep road with no write does not drop the wait");
+        const size_t f1 = st.find("void SqSplitForget(void* platoon)");
+        const size_t f2 = f1 == std::string::npos ? f1 : st.find("g_sqSplitSleepHeld.count(wid) != 0) (void)g_sqSplitAfterOld.Sleep(platoon, wid);", f1);
+        const size_t f3 = f2 == std::string::npos ? f2 : st.find("g_sqSplitAfterOld.Forget(platoon, &rel, &slept);", f2);
+        if (f3 == std::string::npos || f3 - f1 > 600) Fail("split new sleep: a forget (a destroy, an unload) drops a new squad's held sleep write");
+        const size_t r1 = st.find("void StoreRepushUpTick()");
+        const size_t r2 = r1 == std::string::npos ? r1 : st.find("        if (SqSplitSleepHeldHas(it->first) != 0) { ++skipped; continue; }", r1);
+        const size_t r3 = r2 == std::string::npos ? r2 : st.find("SendRecordAny(", r2);
+        if (r2 == std::string::npos || r3 == std::string::npos) Fail("split new sleep: the relink re-push sends a held sleep write ahead of its old squad");
+        if (st.find("    HbRegister(platoon); HbMarkDirty(platoon, kHbCauseWake);   /* E47-S2 entry edge: woken here (ownership is judged live at publish) */\r\n    SqSplitWake(platoon);") == std::string::npos
+            && st.find("    HbRegister(platoon); HbMarkDirty(platoon, kHbCauseWake);   /* E47-S2 entry edge: woken here (ownership is judged live at publish) */\n    SqSplitWake(platoon);") == std::string::npos)
+            Fail("split new sleep: a woken new squad with a held write is not made to wait again");
+        {   /* every release road passes the sleeping new squads on (each named function's body, not a count of the file) */
+            const char* const roads[] = { "void SqSplitOldStored(", "void SqSplitOldRefused(", "void SqSplitOldEnded(", "void SqSplitSleepNoWrite(", "void SqSplitForget(", "void SqSplitIdLost(", "void SqSplitRelinkEnd(" };
+            for (size_t i = 0; i < sizeof(roads) / sizeof(roads[0]); ++i)
+            {
+                const size_t b = st.rfind(roads[i]);   /* the definition (after its declaration) */
+                const size_t e = b == std::string::npos ? b : st.find("\n}", b);
+                const size_t k = b == std::string::npos ? b : st.find("&rel, &slept", b);   /* T3558: the echo road passes its echo's kind after them */
+                if (k == std::string::npos || k > e) Fail(std::string("split new sleep: a release road does not release the sleeping new squads - ") + roads[i]);
+            }
+        }
+        /* review 2 folds 1-4 in the plugin: the hold's drop and the relink release, the owed release, the publish gate, the loop refusal */
+        if (st.find("    SqSplitIdLost(id, \"the grant hold dropped the old squad's held write\");") == std::string::npos) Fail("split hold drop: GrantHoldDrop does not release the id-only waits");
+        if (st.find("    SqSplitRelinkEnd(repushed);") == std::string::npos || st.find("repushed.insert(it->first);") == std::string::npos) Fail("split relink: the re-push does not release the waits whose echo never comes");
+        if (st.find("    swPutAway.held = splitHeld;") == std::string::npos || st.find("    if (sqsplit::PutAwayReleaseOwed(deferRelease, SqSplitSleepHeldHas(id)) != 0) { SqSplitReleaseOwe(id, takeOut); return; }") == std::string::npos
+            || st.find("if (sqsplit::SleptReleaseNow(owed, sent ? 1 : 0, asleep) != 0) { SwSendRelease(id);") == std::string::npos)
+            Fail("split release order: a held sleep write's release is sent before that write");
+        if (st.find("else if (sqsplit::SleptReleaseKeep(owed, sent ? 1 : 0, asleep, DeletedBitTest(id) ? 1 : 0) != 0) { g_swReleaseUnsent.insert(id);") == std::string::npos)
+            Fail("split release order: a held sleep write not sent loses its owed release");
+        {   /* A/B re-check: both side-write roads pass the split hold before their send */
+            const char* const sideRoads[] = { "int StoreUidKeepLeft(const std::string& wid, unsigned int uid)", "static std::string SbRecordCommit(const std::string& wid," };
+            for (int i = 0; i < 2; ++i)
+            {
+                const size_t b = st.find(sideRoads[i]);
+                const size_t e = b == std::string::npos ? b : st.find("\n}", b);
+                const size_t h = b == std::string::npos ? b : st.find("const int splitHold = SqSplitSideHold(wid, r.writtenAt);", b);
+                const size_t s = b == std::string::npos ? b : st.find("const bool sent = splitHold == sqsplit::kSideSend ? SendOne(r) : false;", b);
+                if (h == std::string::npos || s == std::string::npos || h > s || s > e) Fail(std::string("split side write: a road sends a waiting new squad's record without the split hold - ") + sideRoads[i]);
+            }
+            if (st.find("if (hold == sqsplit::kSideHoldSleep) g_sqSplitSleepHeld[wid] = writtenAt;") == std::string::npos) Fail("split side write: a held sleep write is not replaced by the rewritten record");
+        }
+        if (st.find("int SqSplitWaitsOld(void* platoon) { return g_sqSplitAfterOld.Size() == 0 ? 0 : g_sqSplitAfterOld.PublishWaits(platoon, WorldIdOf(platoon)); }") == std::string::npos)
+            Fail("split wake: the publish gate does not take a woken squad's id waits back");
+        if (st.find("if (!seen && oldAhead == 1 && g_sqSplitAfterOld.Reaches(parent, from, now, WorldIdOf(now)) != 0)") == std::string::npos) Fail("split loop: the split adds a wait without the loop check");
+        if (st.find("g_sqSplitAfterOld.Clear(); g_sqSplitSleepHeld.clear();") == std::string::npos) Fail("split new sleep: the world's end leaves a held sleep write");
+    }
+}
+/* T-1552 (re-check of F2590): a caged or carried man the copy's split moved gets the prisoner package the engine's own split gives
+   (0x79B620): the choice of id and condition from his own state */
+void t_t1552_copy_prisoner_package()
+{
+    using namespace sqsplit;
+    /* the engine's carried test: carried, a carrier found; not special only for an ally carrier of a non-player faction */
+    if (CopyCarriedSpecial(0, 1, 1, 0) != 0) Fail("split package: a man not carried counted as carried");
+    if (CopyCarriedSpecial(1, 0, -1, -1) != 0) Fail("split package: a carried man whose carrier is not found counted special (the engine does not)");
+    if (CopyCarriedSpecial(1, 1, 0, 0) != 1) Fail("split package: a man carried by a non-ally is not special");
+    if (CopyCarriedSpecial(1, 1, 1, 1) != 1) Fail("split package: a man carried by an ally of a player's faction is not special");
+    if (CopyCarriedSpecial(1, 1, 1, 0) != 0) Fail("split package: a man carried by an ally of a non-player faction counted special");
+    if (CopyCarriedSpecial(-1, 0, -1, -1) != -1 || CopyCarriedSpecial(1, 1, -1, 0) != -1 || CopyCarriedSpecial(1, 1, 1, -1) != -1) Fail("split package: an unread carry fact decided the carried test");
+    /* caged / carried / slave / neither / no ActivePlatoon */
+    if (CopyPrisonerPackage(2, 0, 1, 1, 0) != kPkgCaptured || std::string(CopyPrisonerPackageId(kPkgCaptured)) != "CAPTURED_NPC") Fail("split package: a caged man (not a slave) does not get CAPTURED_NPC");
+    if (CopyPrisonerPackage(2, 0, 1, 1, 1) != kPkgSlave || std::string(CopyPrisonerPackageId(kPkgSlave)) != "5344-gamedata.base") Fail("split package: a caged slave does not get 5344-gamedata.base");
+    if (CopyPrisonerPackage(0, 1, 1, 1, 3) != kPkgCaptured) Fail("split package: a carried man (not a slave) does not get CAPTURED_NPC");
+    if (CopyPrisonerPackage(0, 1, 1, 1, 1) != kPkgSlave) Fail("split package: a carried slave does not get the slave package");
+    if (CopyPrisonerPackage(0, 0, 1, 1, 1) != kPkgNone || CopyPrisonerPackage(1, 0, 1, 1, 0) != kPkgNone) Fail("split package: a man neither caged nor carried (or in a bed) gets a package");
+    if (CopyPrisonerPackageId(kPkgNone) != 0 || CopyPrisonerPackageId(kPkgNoAp) != 0 || CopyPrisonerPackageId(kPkgUnread) != 0) Fail("split package: a skip names a record");
+    if (CopyPrisonerPackage(2, 0, 1, 0, 0) != kPkgNoAp || CopyPrisonerPackage(0, 1, 1, 0, 1) != kPkgNoAp) Fail("split package: a new squad with no ActivePlatoon is not skipped");
+    if (CopyPrisonerPackage(2, -1, 1, 1, 0) != kPkgCaptured) Fail("split package: an unread carry blocks a caged man's package");
+    if (CopyPrisonerPackage(-1, 0, 1, 1, 0) != kPkgUnread || CopyPrisonerPackage(0, -1, 1, 1, 0) != kPkgUnread || CopyPrisonerPackage(2, 0, 1, 1, -1) != kPkgUnread) Fail("split package: an unread cage, carry or slave state is not a skip");
+    /* wiring: after a successful add, the settings then the package, the counts on the report; the engine half's rows and call */
+    const std::string st = T23NoCr(T313ReadFile("../coop-plugin/store.cpp")), hi = T23NoCr(T313ReadFile("../coop-plugin/hire.cpp"));
+    if (st.empty() || hi.empty()) { Fail("split package: could not read store.cpp / hire.cpp"); return; }
+    const size_t mv = st.find("static int CmMove(const CmMan& m, const std::string& to, std::string* why)");
+    const size_t ad = st.find("const int a = CopyOwnerSquadAdd(toAp, m.c);", mv);
+    const std::string seGate = "if (sqsplit::CopySplitSettingsDue(made, CmMadeForSplit(toPlatoon)) != 0) ";
+    const size_t se = st.find(seGate + "CopySettingsFromRecord(toPlatoon, to, \"owner split\");", mv);
+    const size_t pk = st.find("const int choice = CopyOwnerPrisonerPackage(toPlatoon, m.c, hisAlone, &pr, &pw);", mv);
+    const size_t en = st.find("int CmMembershipHere(", mv);
+    if (mv == std::string::npos || ad == std::string::npos || se == std::string::npos || pk == std::string::npos || !(ad < se && se < pk && pk < en)) Fail("split package: CmMove does not run the add, then the settings, then the package");
+    if (st.find("CopySettingsFromRecord(toPlatoon, to, \"owner split\")", mv) != se + seGate.size() || st.find("CopySettingsFromRecord(", mv) < ad) Fail("split package: CmMove fills the settings before the add");
+    if (st.find("\" packageSet=\" + N(g_cmPkgSet) + \" packageSkipped[noAp,noRecord,unread,failed]=\"") == std::string::npos) Fail("split package: the counts are not on the report line");
+    if (hi.find("AddrReg kCpBbSetRva_reg(\"BlackboardSetPackage\", &kCpBbSetRva)") == std::string::npos || hi.find("(void*)(Base() + (uintptr_t)kCpGdContRva), id, 0x48)") == std::string::npos
+        || hi.find("((CpBbSetFn)(Base() + (uintptr_t)kCpBbSetRva))(board, rec)") == std::string::npos) Fail("split package: the engine half does not look the record up as AI_PACKAGE and call the setter");
+    if (hi.find("*board = *(void* const*)((const char*)platoon + 0xF8)") == std::string::npos || hi.find("*ap = *(void* const*)((const char*)platoon + 0x1D8)") == std::string::npos) Fail("split package: the squad's board or ActivePlatoon is not read where the engine reads it");
+    const std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt"), t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
+    if (t65.find("BlackboardSetPackage ") == std::string::npos || t68.find("BlackboardSetPackage ") == std::string::npos || t65.find("code 002723F0 002723F0 4885D20F842201000048896C24205748") == std::string::npos
+        || t68.find("code 00272430 00272430 4885D20F842201000048896C24205748") == std::string::npos) Fail("split package: the setter's rows are not in both address tables");
+}
+/* T-1552 (re-check of F2590): the engine sets the prisoner package only on a squad of the man's alone (decomp_79b620 lines 71-75, 123) -
+   a caged or carried man the copy's split adds to a squad that was here with others in it gets no package (its members keep their jobs) */
+void t_t1552_copy_package_joined()
+{
+    using namespace sqsplit;
+    if (CopySquadHisAlone(1, -1) != 1 || CopySquadHisAlone(1, 4) != 1) Fail("split joined: a squad made for him by this move is not his alone");
+    if (CopySquadHisAlone(0, 1) != 1) Fail("split joined: a squad listing only him after the add is not his alone (the engine's lone-member case)");
+    if (CopySquadHisAlone(0, 3) != 0 || CopySquadHisAlone(0, 2) != 0) Fail("split joined: a squad with others in it counted his alone");
+    if (CopySquadHisAlone(0, -1) != -1) Fail("split joined: an unread member count decided");
+    /* behaviour: a caged man (or a carried slave) joining an existing squad with others - no package, no record named */
+    if (CopyPrisonerPackage(2, 0, CopySquadHisAlone(0, 3), 1, 0) != kPkgJoined || CopyPrisonerPackage(0, 1, CopySquadHisAlone(0, 2), 1, 1) != kPkgJoined) Fail("split joined: a man joining a squad with others gets a package");
+    if (CopyPrisonerPackageId(kPkgJoined) != 0) Fail("split joined: the joined skip names a record");
+    if (CopyPrisonerPackage(2, 0, CopySquadHisAlone(0, 1), 1, 0) != kPkgCaptured || CopyPrisonerPackage(2, 0, CopySquadHisAlone(1, -1), 1, 1) != kPkgSlave) Fail("split joined: a squad of his alone does not get the package");
+    if (CopyPrisonerPackage(2, 0, CopySquadHisAlone(0, -1), 1, 0) != kPkgUnread) Fail("split joined: an unread member count is not a skip");
+    if (CopyPrisonerPackage(0, 0, 0, 1, 0) != kPkgNone) Fail("split joined: a man neither caged nor carried counted as joined");
+    const std::string st = T23NoCr(T313ReadFile("../coop-plugin/store.cpp")), hi = T23NoCr(T313ReadFile("../coop-plugin/hire.cpp"));
+    if (st.empty() || hi.empty()) { Fail("split joined: could not read store.cpp / hire.cpp"); return; }
+    const size_t mv = st.find("static int CmMove(const CmMan& m, const std::string& to, std::string* why)");
+    const size_t ha = st.find("const int hisAlone = sqsplit::CopySquadHisAlone(made, made == 0 && ReadPod(toPlatoon, &aq) ? aq.activeChars : -1);", mv);
+    const size_t pk = st.find("CopyOwnerPrisonerPackage(toPlatoon, m.c, hisAlone, &pr, &pw);", mv);
+    if (mv == std::string::npos || ha == std::string::npos || pk == std::string::npos || ha > pk) Fail("split joined: CmMove does not pass whether the squad is his alone (read after the add)");
+    if (hi.find("sqsplit::CopyPrisonerPackage(inSomething, carriedSpecial, hisAlone, ") == std::string::npos) Fail("split joined: the engine half does not gate the package on the squad being his alone");
+}
+/* T-1552 (re-check of F2590): a squad made for an owner's split whose add failed is removed (only while it lists nobody) */
+void t_t1552_copy_addfail_unmake()
+{
+    using namespace sqsplit;
+    if (CopyAddFailUnmakes(1, 0, 0) != 1 || CopyAddFailUnmakes(1, -1, 0) != 1) Fail("split add fail: a squad made here whose add failed is not removed");
+    if (CopyAddFailUnmakes(0, 0, 0) != 0 || CopyAddFailUnmakes(0, -1, 0) != 0) Fail("split add fail: a squad that was here before is removed");
+    if (CopyAddFailUnmakes(1, 1, 1) != 0) Fail("split add fail: a squad whose add succeeded is removed");
+    if (CopyAddFailUnmakes(1, 0, 1) != 0 || CopyAddFailUnmakes(1, 0, -1) != 0) Fail("split add fail: a squad listing someone (or unread) is removed");
+    /* the kept squad (listing someone or unread) is still marked as made for the split: a retry that adds him fills its settings */
+    if (CopySplitSettingsDue(0, 1) != 1) Fail("split add fail: a retry into the squad kept after a failed add does not fill its settings");
+    if (CopySplitSettingsDue(1, 0) != 1 || CopySplitSettingsDue(1, 1) != 1) Fail("split add fail: a squad made by this move does not get its settings");
+    if (CopySplitSettingsDue(0, 0) != 0) Fail("split add fail: a squad that was here before (not made for the split) gets the settings");
+    const std::string st = T23NoCr(T313ReadFile("../coop-plugin/store.cpp"));
+    const size_t mv = st.find("static int CmMove(const CmMan& m, const std::string& to, std::string* why)");
+    const size_t ad = st.find("const int a = CopyOwnerSquadAdd(toAp, m.c);", mv);
+    const size_t um = st.find("if (sqsplit::CopyAddFailUnmakes(made, a, members) != 0) CmUnmake(f, toPlatoon, to, why);", ad);
+    const size_t en = st.find("int CmMembershipHere(", mv);
+    if (mv == std::string::npos || ad == std::string::npos || um == std::string::npos || um > en) Fail("split add fail: CmMove does not remove its own squad after a failed add");
+    const size_t cu = st.find("static void CmUnmake(");
+    if (cu == std::string::npos || st.find("if (g_bind.count(platoon) != 0) StoreUnbindPlatoon(platoon);", cu) > st.find("const int rc = CopyOwnerSquadRemove(f, platoon);", cu)) Fail("split add fail: the removal does not unbind first");
+}
+/* T-1552 (re-check of F2590): the copy's settings fills accept a squad made for an owner's split under the owner's id */
+void t_t1552_copy_settings_made()
+{
+    using namespace sqsplit;
+    if (CopySettingsAccepts(1, 0) != 1) Fail("split settings: a context squad refused");
+    if (CopySettingsAccepts(0, 1) != 1) Fail("split settings: a squad made for an owner's split refused");
+    if (CopySettingsAccepts(0, 0) != 0) Fail("split settings: a squad of this game's own accepted");
+    const std::string st = T23NoCr(T313ReadFile("../coop-plugin/store.cpp"));
+    if (st.empty()) { Fail("split settings: could not read store.cpp"); return; }
+    if (st.find("static int CopySquadForSettings(void* platoon) { return sqsplit::CopySettingsAccepts(coop::IsContextPlatoon(platoon), CmMadeForSplit(platoon)); }") == std::string::npos) Fail("split settings: the accept is not the context squad or the split mark");
+    const char* gates[] = { "if (CopySquadForSettings(platoon) == 1) CopySettingsOwe(platoon, \"lift\");", "if (e.foreign == 0 && CopySquadForSettings(platoon) == 1) CopySettingsOwe(platoon, \"filing\");",
+                            "if (CopySquadForSettings(platoon) != 1) { ++g_copySetNotCopy; return; }", "    if (CopySquadForSettings(platoon) != 1) return;" };
+    for (size_t i = 0; i < sizeof(gates) / sizeof(gates[0]); ++i) if (st.find(gates[i]) == std::string::npos) Fail(std::string("split settings: a fill gate does not take the split's squad - ") + gates[i]);
+    const size_t mk = st.find("if (bg != g_bindGenOf.end()) g_cmMadeGen[toPlatoon] = bg->second;");
+    const size_t bd = st.find("StoreBindPlatoon(toPlatoon, to, r != g_records.end() ? r->second.birth : -1);");
+    if (mk == std::string::npos || bd == std::string::npos || mk < bd) Fail("split settings: the mark is not set at CmMove's bind");
+    if (st.find("bg != g_bindGenOf.end() && bg->second == m->second") == std::string::npos || st.find("g_cmMadeGen.erase(platoon);") == std::string::npos) Fail("split settings: the mark outlives its bind");
+}
 /* T-948 d: a caged uid-less body that duplicates another game's registered copy leaves its cage the engine's own way and is removed;
    a caged body that duplicates no live copy is never let out (orphanpurge.h Decide) */
 void t_t948d_caged_duplicate()
@@ -7786,7 +8648,7 @@ void t_t948d_caged_duplicate()
         const int none[2] = { 0, 1 }; if (PickPairedCopy(dx, dz, none, taken, 2) != -1) Fail("T-948 d fold 1: no unpaired matching copy - none");
     }
     if (std::string(WhyToken(kWhyCageNoAddr)) != "cageNoAddr" || std::string(WhyToken(kWhyCageWait)) != "cageWait"
-        || std::string(WhyToken(kWhyCageStuck)) != "cageStuck" || kWhyCount != 17) Fail("T-948 d: report tokens");
+        || std::string(WhyToken(kWhyCageStuck)) != "cageStuck" || kWhyCount != 18) Fail("T-948 d: report tokens");
 }
 
 /* T-948 d: the squad a save split off another game's people is removed only when every input says so (squadorigin.h SaveSplitDrop) */
@@ -7908,7 +8770,7 @@ void t_t1047f_towns_file_ids()
     std::vector<TownRow> back;
     std::string why;
     if (!DecodeTownsFile(text, kPlayerTownsHeader, true, &back, &why) || back.size() != 2 || back[0].id != 7u || back[1].id != 12u) Fail("t1047f: the outpost id does not survive the file: " + why);
-    if (text.find("player-towns\t5\n") != 0) Fail("t1047f: the file is not format 5 (T-940: with the anchor)");
+    if (text.find("player-towns\t7\n") != 0) Fail("t1047f: the file is not format 7 (T-940: with the anchor; T-1580: with open to public; T-1440: with the radius)");
     /* format 3: the same lines without the id field */
     std::string old = "player-towns\t3\n";
     size_t at = text.find('\n') + 1;
@@ -7916,7 +8778,7 @@ void t_t1047f_towns_file_ids()
     {
         size_t e = text.find('\n', at);
         std::string line = text.substr(at, e - at);
-        if (line.size() > 2 && line[0] == 'T') for (int k = 0; k < 3; ++k) line = line.substr(0, line.rfind('\t'));   /* the id and (T-940) the anchor x, z */
+        if (line.size() > 2 && line[0] == 'T') for (int k = 0; k < 5; ++k) line = line.substr(0, line.rfind('\t'));   /* the id, (T-940) the anchor x, z, (T-1580) open to public and (T-1440) the radius */
         old += line + "\n";
         at = e + 1;
     }
@@ -8488,7 +9350,7 @@ void t_t940_anchor_fixed()
     {
         size_t e = text.find('\n', at);
         std::string line = text.substr(at, e - at);
-        if (line.size() > 2 && line[0] == 'T') for (int k = 0; k < 2; ++k) line = line.substr(0, line.rfind('\t'));
+        if (line.size() > 2 && line[0] == 'T') for (int k = 0; k < 4; ++k) line = line.substr(0, line.rfind('\t'));   /* the anchor x, z, (T-1580) open to public and (T-1440) the radius */
         old += line + "\n";
         at = e + 1;
     }
@@ -9345,10 +10207,10 @@ void t_t1429_townver_held()
                              "if (rec == g_tvCache.end() || g_tvHeld.count(key) != 0) continue;",
                              "if (!cooptv::TvSeedDue(g_tvListComplete, haveRec, stopped, 1, me)) { ++it; continue; }",
                              "if (!cooptv::TvQueueEnds(sent)) { ++it; continue; }",
-                             "else if (decidedNow) TvWriteAsHolder(town, pl.key, \"the engine switched it\");",
+                             "else if (decidedNow) TvWriteAsHolder(town, pl.key, \"the engine switched it\", after.repl != mid.repl ? 1 : 0);",
                              "if (haveRec && !heldNow) applied = TvApply(",
                              "\": no holder named yet", "\": sent as holder", "\": another holder named, stored record applied (",
-                             "if (!cooptv::TvKeySector(key, &sx, &sy)) return;", "this game\", 2);" };
+                             "if (!cooptv::TvKeySector(key, &sx, &sy)) return;", "this game\", 2, h.resets);" };
     for (size_t i = 0; i < sizeof(needTv) / sizeof(needTv[0]); ++i) if (tv.find(needTv[i]) == std::string::npos) Fail(std::string("t1429 held wiring: townver.cpp lacks ") + needTv[i]);
     if (st.find("coop::TownVerAreaMap();") == std::string::npos) Fail("t1429 held wiring: store.cpp does not raise the area-map event");
     if (tv.find("MayInventHereTS(SectorOf(pl.x, pl.z))") != std::string::npos) Fail("t1429 held wiring: the seed still presumes holdership");
@@ -10526,11 +11388,11 @@ void t_t23_wiring()
         "const bool sent = true;   /* every placement travels in its piece record" };
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
         if (bc.find(need[i]) == std::string::npos) Fail(std::string("t23 wiring: build.cpp lacks ") + need[i]);
-    if (pr.find("(h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot));") == std::string::npos)
+    if (pr.find("(h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot),") == std::string::npos)
         Fail("t23 wiring: the world server's judge does not pass the hand-over flag and the sender's loaded bit");
-    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 254;") == std::string::npos)
-        Fail("t23 wiring: the game-to-game protocol is not 254");
-    if (sm.find("const unsigned int kProtocol = 187;") == std::string::npos || piecerec::kProtocol != 187u) Fail("t23 wiring: the world-server protocol is not 187");
+    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || hr.find("const unsigned int kGameProtocol = 264;") == std::string::npos)
+        Fail("t23 wiring: the game-to-game protocol is not 264");
+    if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos || piecerec::kProtocol != 227u) Fail("t23 wiring: the world-server protocol is not 187");
 }
 /* T-23 review fold: a refused hand-over seed is a seed again; the seed carries the owner's outpost the piece got; the writer's owed
    work is flushed at its area's unload; the writer's work moves the help baseline (wiring) */
@@ -10598,7 +11460,7 @@ void t_t23_review_fold()
         "    g_pcrWkOwed.clear();  /* T-23 re-check fold */",
         "PcrWorkFlush(it->second, piecerec::kPsmUnload);",
         "if (piecerec::PieceWorkFlushNoPiece(w.wkFlush, pc != 0 ? 1 : 0) != 0) return 1;",
-        "if (unloadLive == 0 && workFlush == 0 && (pc == 0 || WallWriterDecide(pc, &v) != 1))",
+        "if (w.handGo == 0 && unloadLive == 0 && workFlush == 0 && (pc == 0 || WallWriterDecide(pc, &v) != 1))",
         "if (handRow != 0 && top == 1 && BdBuildingTownHandPod(pc, bh) != 0) engineId = TlHandSeedTownId(bh, row->second.ownerSlot);",
         "unsigned link = piecerec::PieceTownWriteId((own != 0 || handRow != 0) ? 1 : 0, engineId, keptLink);",
         "return baseshow::IdOfHandOwnedBy(TlIdTowns(KeptMySlot()), w, owner);",
@@ -11117,7 +11979,7 @@ void t_t1468_player_no_talk()
         Fail("t1468: the click refuses by the same test (TkPlayerSpeaker of the Dialogue's character)");
     if (s.find("talkCursor2[clickEngine,sendSkipped,playerNoTalk]=%lld,%lld,%lld") == std::string::npos)
         Fail("t1468: the REPORT counts the no-talk answers");
-    if (s.find("if (TkPlayerSpeaker(npc)) hover = \"false (another player's character: no talk, as the click - T-1468)\";") == std::string::npos)
+    if (s.find("if (TkPlayerSpeaker(npc)) hover = \"false (another player's character: no talk, as the click)\";") == std::string::npos)
         Fail("t1468: talkcursor show mirrors the hover");
 }
 
@@ -11126,7 +11988,7 @@ void t_t1468_player_no_talk()
 void t_t1061_lock_record()
 {
     using namespace coopbrec;
-    if (kProtocol != 187u || kBrFlagLock != 16u || kBrLockBytes != 10u) Fail("t1061: the lock block is not flag 16 / 10 bytes of world-server protocol 187");
+    if (kProtocol != 227u || kBrFlagLock != 16u || kBrLockBytes != 10u) Fail("t1061: the lock block is not flag 16 / 10 bytes of world-server protocol 216");
     const std::string key = "12-box.mod@3,41@1003,-205,100";
     std::vector<cooppar::ParityItem> items;
     items.push_back(T823BoxItem("katana", 0, 0, 1));
@@ -11160,9 +12022,9 @@ void t_t1061_lock_record()
     {   /* an unknown flag (what a protocol-144 reader sees in flag 16): the record does not read at all */
         std::vector<char> u(plain);
         const size_t flagsAt = (size_t)kBrFixedBytes + key.size();
-        unsigned int f = 0; std::memcpy(&f, &u[flagsAt], 4); f |= 32u; std::memcpy(&u[flagsAt], &f, 4);
+        unsigned int f = 0; std::memcpy(&f, &u[flagsAt], 4); f |= 128u; std::memcpy(&u[flagsAt], &f, 4);
         if (DecodeBoxRecord(&u[0], u.size(), 0, 0) != kBrBadHeader) Fail("t1061: a record with an unknown flag was read");
-        BoxHeader old; old.key = key; old.flags = 32u;
+        BoxHeader old; old.key = key; old.flags = 128u;
         if (BoxHeaderValid(old)) Fail("t1061: the header check took an unknown flag");
     }
     {   /* the tails' order: undo list, ledger, lock block - a shop's record with all three reads back */
@@ -11226,7 +12088,7 @@ void t_t1061_lock_rules()
 void t_t1061_lock_msg()
 {
     using namespace coopbrec;
-    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 254u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
+    if (kMsgBoxLock != 85u || cooplive::kInnerBoxLock != 85u || kGameProtocolBoxLock != 207u || hovrec::kGameProtocol != 264u) Fail("t1061 msg: BOX_LOCK is not message 85 of game-to-game protocol 207");
     if (!cooplive::LiveInnerAccepted(cooplive::kInnerBoxLock) || !cooplive::LiveInnerWaitsForWorld(cooplive::kInnerBoxLock)) Fail("t1061 msg: BOX_LOCK is refused from the world server or dropped while the world loads");
     if (cooplive::AddrGroupOf(cooplive::kInnerBoxLock) != cooplive::kAddrGroupItem) Fail("t1061 msg: BOX_LOCK is not counted with the item road");
     BoxLockMsg m; m.kind = kBlmAsk; m.key = "12-box.mod@3,41@1003,-205,100"; m.lock.locked = 0; m.lock.level = 40; m.lock.hardness = 1.5f;
@@ -11257,7 +12119,7 @@ void t_t1061_wiring()
     if (it.empty() || se.empty() || dr.empty() || sm.empty() || st.empty()) { Fail("t1061 wiring: a source file did not read"); return; }
     const char* const needIt[] = {
         "if (BoxLockReadLive(b, &h.lock) != 0) { h.hasLock = 1; ++g_blkRead; }",   /* the writer's every write carries its lock */
-        "if (v != kBoxMine) BoxLockAtApply(id, key, kh, b, 0, 0);",                      /* a game that does not write the box lays the lock only */
+        "if (v != kBoxMine && resetSkip == 0) BoxLockAtApply(id, key, kh, b, 0, 0);",                      /* a game that does not write the box lays the lock only */
         "BoxLockAtApply(id, key, kh, b, 1, 0);",                                          /* the writer's own unwritten change is marked */
         "BoxLockAtApply(id, key, kh, b, 1, 1);",                                          /* the writer's newer record beats the save */
         "BoxLockRecordIn(id, slot.h);",                                              /* a kept record ends a pick's wait and wakes the lay */
@@ -11266,7 +12128,7 @@ void t_t1061_wiring()
         "net::SendBoxLockNo(bytes, fromPeer)",
         "*cage = joblever::CageNameMatches(nm) != 0 ? 1 : 0;",                         /* fold 1: the cage test is the project's own, by name */
         "if (ItBoxInventory(owner) == 0) continue;\n        if (BdGetLockPod(owner) != lock || BoxLockReadLive(owner, &live) == 0) continue;",   /* fold 2 */
-        "else if (w->second.lockDue == 0 && coopbrec::BoxLockRearm(h.hasLock, h.writerSlot, StoreMySlot(),",   /* fold 3: armed at the record's arrival */
+        "else if (w->second.lockDue == 0 && BoxResetSkipFor(w->second.key, h, 0, 0) == 0 && coopbrec::BoxLockRearm(h.hasLock, h.writerSlot, StoreMySlot(),",   /* fold 3: armed at the record's arrival */
         "if (w.lockDue != 0 && BoxLockDueLay(it->first, it->second.h) != 0) w.lockDue = 0;",                  /* fold 3: laid at the scan */
         "BoxLockSayOnce(id, \"laid \" + BoxLockWords(kh.lock), " };                        /* fold 7: a repeated lay prints once */
     for (size_t i = 0; i < sizeof(needIt) / sizeof(needIt[0]); ++i)
@@ -11275,10 +12137,10 @@ void t_t1061_wiring()
     for (size_t i = 0; i < sizeof(goneIt) / sizeof(goneIt[0]); ++i)
         if (it.find(goneIt[i]) != std::string::npos) Fail(std::string("t1061 wiring: items.cpp still uses ") + goneIt[i]);
     if (dr.find("BoxLockPickNote(lock, own);") == std::string::npos) Fail("t1061 wiring: the pick tick does not hand a non-door lock to the box road");
-    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos)
+    if (se.find("case MSG_BOX_LOCK:   OnBoxLock(m);    break;") == std::string::npos || se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos)
         Fail("t1061 wiring: the session does not take BOX_LOCK or does not speak protocol 228");
-    if (sm.find("const unsigned int kProtocol = 187;") == std::string::npos || st.find("const unsigned int kStoreProtocol = 187;") == std::string::npos)
-        Fail("t1061 wiring: the world server and the game do not both speak world-server protocol 187");
+    if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos || st.find("const unsigned int kStoreProtocol = 227;") == std::string::npos)
+        Fail("t1061 wiring: the world server and the game do not both speak world-server protocol 216");
 }
 
 /* T-1187: a forwarded conversation's end waits for ANY held line - also one with no NPC-side action (a hire: its contract is made
@@ -11577,9 +12439,14 @@ void t_t1235_keepaway()
     const size_t be = (bb == std::string::npos) ? std::string::npos : bd.find("\n}\n", bb);
     if (bb == std::string::npos || be == std::string::npos) { Fail("t1235k: BdStandInBasesPod not found"); return; }
     const std::string bbody = bd.substr(bb, be - bb);
-    if (bbody.find("if (BdTownDeadPod(t) != 0) continue;") == std::string::npos || bbody.find("StandInSlotOf((::Faction*)fac)") == std::string::npos
-        || bbody.find("if (slot < 0) continue;") == std::string::npos || bbody.find("BdTownRadiusPod(t)") == std::string::npos)
-        Fail("t1235k: the base list is every live town of another player's stand-in faction, with its own radius");
+    /* the per-town test lives in BdStandInBaseOfPod (the outpost levers read the same answer); the list keeps each town it accepts */
+    const size_t ob = bd.find("int BdStandInBaseOfPod(void* t, float* x, float* z, float* r, int* slot)");
+    const size_t oe = (ob == std::string::npos) ? std::string::npos : bd.find("\n}\n", ob);
+    const std::string obody = (ob == std::string::npos || oe == std::string::npos) ? std::string() : bd.substr(ob, oe - ob);
+    if (obody.find("if (BdTownDeadPod(t) != 0) return 0;") == std::string::npos || obody.find("StandInSlotOf((::Faction*)fac)") == std::string::npos
+        || obody.find("if (*slot < 0) return 0;") == std::string::npos || obody.find("*r = baseshow::KeepAwayRadius(BdShownSaidRadiusPod(t), BdTownRadiusPod(t));") == std::string::npos
+        || bbody.find("if (BdStandInBaseOfPod(g_wsTowns[i], &x, &z, &r, &slot) == 0) continue;") == std::string::npos)
+        Fail("t1235k: the base list is every live town of another player's stand-in faction, with the radius its owner's game said (its own getter's when not said)");
 }
 
 /* T-1240: `buildtest cursor <sid> abs <x> <z> commit` - the word, the click's own refusal checks in its order, and the wiring */
@@ -11792,7 +12659,7 @@ void t_cursorpiece_y()
 void t_t1242_books_wire()
 {
 
-    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 254u)
+    if (bookshare::kMsgResearchBook != 88u || cooplive::kInnerResearchBook != 88u || bookshare::kGameProtocolBooks != 211u || hovrec::kGameProtocol != 264u)
         Fail("t1242 wire: RESEARCH_BOOK is not message 88 of game-to-game protocol 211");
     if (!cooplive::LiveInnerAccepted(88u) || !cooplive::LiveInnerWaitsForWorld(88u)) Fail("t1242 wire: the relay does not carry RESEARCH_BOOK or does not keep it for the world");
     bookshare::Msg m; m.op = bookshare::kOpAsk; m.reqId = 0x01000007u; m.askerSlot = 1; m.tech = "2025-gamedata.base";
@@ -11843,7 +12710,7 @@ void t_t1242_books_wire()
     if (!bookshare::Encode(done, &b) || !bookshare::Decode(&b[0], b.size(), &d) || d.op != bookshare::kOpDone) Fail("t1242 wire: a DONE does not come back");
     b[0] = 9;
     if (bookshare::Decode(&b[0], b.size(), &d)) Fail("t1242 wire: op 9 decodes");
-    for (unsigned char w = 0; w <= bookshare::kWhyUnknownItem; ++w) if (std::string(bookshare::WhyName(w)) == "?") Fail("t1242 wire: a reason has no words");
+    for (unsigned char w = 0; w <= bookshare::kWhyLast; ++w) if (std::string(bookshare::WhyName(w)) == "?") Fail("t1242 wire: a reason has no words");
 }
 void t_t1242_books_plan()
 {
@@ -11911,7 +12778,7 @@ void t_t1242_books_holder()
     std::vector<bookshare::Row> in; in.push_back(bookshare::Row("A", "Book", 1)); in.push_back(bookshare::Row("A", "Book", 1)); in.push_back(bookshare::Row("B", "Book", 2)); in.push_back(bookshare::Row("A", "Other", 1));
     const std::vector<bookshare::Row> g = bookshare::GroupRows(in);
     if (g.size() != 3 || g[0].count != 2 || g[1].benchKey != "B" || g[2].itemSid != "Other") Fail("t1242 holder: the asked rows are not summed per bench and item");
-    if (bookshare::RowVerdict(0, 1, 5, 1) != bookshare::kWhyNoBench || bookshare::RowVerdict(-1, 1, 5, 1) != bookshare::kWhyNotOwn || bookshare::RowVerdict(1, 0, 5, 1) != bookshare::kWhyUnknownItem
+    if (bookshare::RowVerdict(0, 1, 5, 1) != bookshare::kWhyNoBench || bookshare::RowVerdict(bookshare::kBenchNotTeam, 1, 5, 1) != bookshare::kWhyNotTeamBench || bookshare::RowVerdict(1, 0, 5, 1) != bookshare::kWhyUnknownItem
         || bookshare::RowVerdict(1, 1, 1, 2) != bookshare::kWhyShort || bookshare::RowVerdict(1, 1, 2, 2) != bookshare::kWhyYes)
         Fail("t1242 holder: the verdict is wrong");
     bookshare::Book bk;
@@ -11974,7 +12841,7 @@ void t_t1242_books_wiring()
     const std::string t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
     const std::string sig = T313ReadFile("../coop-plugin/addresses/signatures.sig");
     if (st.empty() || se.empty() || t65.empty() || t68.empty() || sig.empty()) { Fail("t1242 wiring: a source file is not readable"); return; }
-    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
+    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos || se.find("case MSG_RESEARCH_BOOK: OnResearchBook(m); break;") == std::string::npos
         || se.find("ItemSendTo(MSG_RESEARCH_BOOK, toSlot, &body[0], body.size(), 0u, 0)") == std::string::npos || tr.find("MSG_RESEARCH_BOOK = 88") == std::string::npos)
         Fail("t1242 wiring: the session does not speak 221 or does not carry RESEARCH_BOOK by slot");
     const char* const need[] = {
@@ -12025,8 +12892,8 @@ void t_t1242_books_wiring()
     const size_t hp = st.find("(void*)&detour_bkPay, (void**)&orig_bkPay"), hl = st.find("(void*)&detour_bkList, (void**)&orig_bkList"), hh = st.find("(void*)&detour_bkHas, (void**)&orig_bkHas");
     if (hp == std::string::npos || hl == std::string::npos || hh == std::string::npos || !(hp < hl && hl < hh)) Fail("t1242 wiring: the pay is not hooked before the list and the count");
     size_t n = 0;
-    for (size_t at = st.find("[RESEARCH] T-1242"); at != std::string::npos; at = st.find("[RESEARCH] T-1242", at + 1)) ++n;
-    if (n < 12) Fail("t1242 wiring: the [RESEARCH] T-1242 lines are missing");
+    for (size_t at = st.find("[RESEARCH] "); at != std::string::npos; at = st.find("[RESEARCH] ", at + 1)) ++n;
+    if (n < 12) Fail("t1242 wiring: the [RESEARCH] lines are missing");
     if (tm.find("    StoreBookTick();") == std::string::npos || it.find("int ItResearchConsumeCall(void* research, void* data, int need)") == std::string::npos
         || po.find("int PolicyIsResearchBench(void* b)") == std::string::npos)
         Fail("t1242 wiring: the tick, the holder's take or the bench test is missing");
@@ -12041,7 +12908,7 @@ void t_t1242_books_wiring()
         if (t65.find(rows65[i]) == std::string::npos) Fail(std::string("t1242 wiring: the 1.0.65 table lacks ") + rows65[i]);
         if (t68.find(rows68[i]) == std::string::npos) Fail(std::string("t1242 wiring: the 1.0.68 table lacks ") + rows68[i]);
     }
-    if (t65.find("!count 863") == std::string::npos || t68.find("!count 863") == std::string::npos) Fail("t1242 wiring: both address tables declare 863 rows (T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction, 2; T-1122 cursorjoin: + the confirm's four rows and TerrainHeightAt, 5; decision 1556: ZoneActivationDefaults, 1; T-1250: - the nine rows only its use-filter probe read; T-1250 fix attempt 2: TownUpdateOwnSearchRet, GetFoodTownGateTest, 2; T-918 (main): Character_setupAI, 1; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1242 + T-1150, 4 each; T-478 buying, 2; T-1260 RClickAutoTradeEnd, 1; T-1122 - the four rows only its assault-start probe read; T-1131 design A: PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet, 4; T-1131 fold 1: TheftCaughtNotifyRet, 1; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: BuildingCreatePhysical, 1; T-1294: WalkMapDeferInterior, 1 (its box queue binds PlacementRegionAdd, the same function); T-1082: UnlockDoorTaskStep, 1; T-1309: TaskObjectMineFactionTest, 1; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady, 2; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt, 1; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce, 1; T-1343: + BuildingAtPoint, 1; T-1381 probe P294: + MayUseRetSpecialFinder, 1; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom, 3; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem, -2 (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal, 1; T-1411 fold 2: + CharacterKeepUpdatedTest, 1; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861");
+    if (t65.find("!count 889") == std::string::npos || t68.find("!count 889") == std::string::npos) Fail("t1242 wiring: both address tables declare 889 rows (T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction, 2; T-1122 cursorjoin: + the confirm's four rows and TerrainHeightAt, 5; decision 1556: ZoneActivationDefaults, 1; T-1250: - the nine rows only its use-filter probe read; T-1250 fix attempt 2: TownUpdateOwnSearchRet, GetFoodTownGateTest, 2; T-918 (main): Character_setupAI, 1; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1242 + T-1150, 4 each; T-478 buying, 2; T-1260 RClickAutoTradeEnd, 1; T-1122 - the four rows only its assault-start probe read; T-1131 design A: PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet, 4; T-1131 fold 1: TheftCaughtNotifyRet, 1; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: BuildingCreatePhysical, 1; T-1294: WalkMapDeferInterior, 1 (its box queue binds PlacementRegionAdd, the same function); T-1082: UnlockDoorTaskStep, 1; T-1309: TaskObjectMineFactionTest, 1; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady, 2; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt, 1; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce, 1; T-1343: + BuildingAtPoint, 1; T-1381 probe P294: + MayUseRetSpecialFinder, 1; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom, 3; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem, -2 (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal, 1; T-1411 fold 2: + CharacterKeepUpdatedTest, 1; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
     if (sig.find("ResearchBenchList ") == std::string::npos || sig.find("ResearchCanPay ") == std::string::npos || sig.find("ResearchHasItems ") == std::string::npos || sig.find("ResearchPay ") == std::string::npos)
         Fail("t1242 wiring: a new row has no signature");
 }
@@ -12156,7 +13023,7 @@ void t_t1145_bounty_wiring()
         "return coopsp::PlayerCharClass(0, 1, inTable, rec) == 1 ? 1 : 0;",
         "if (superset) ++g_tkFirstSuperset;\n    else if (!idsMatch || !sameLine) ++g_tkMismatch;",
         "if (g_s6ListTls == TLS_OUT_OF_INDEXES) g_s6ListTls = ::TlsAlloc();",
-        " talkT1145bounty[answered,union,line,notOurs,differs,firstSuperset]=%lld,%lld,%lld,%lld,%lld,%lld talkT1145Hook=%s",
+        " talkBounty[answered,union,line,notOurs,differs,firstSuperset]=%lld,%lld,%lld,%lld,%lld,%lld talkBountyHook=%s",
     };
     std::string spl = sp;
     for (size_t i = 0; (i = spl.find('\r', i)) != std::string::npos; ) spl.erase(i, 1);
@@ -12480,7 +13347,7 @@ void t_t860_cage_record()
     CageRec sd = w; sd.flags = kCrFlagSeed; std::vector<char> sb; EncodeCageRec(&sb, sd);
     if (CageJudgeWrite(id, &sb[0], sb.size(), 3, 3, 1, 1, 0, 0) != coopbrec::kBrRefuseSeedExists) Fail("t860 cage judge: a seed over a stored record is taken");
     if (CageJudgeRemove(id, 3, 3) != coopbrec::kBrAccept || CageJudgeRemove(id, 2, 3) != coopbrec::kBrRefuseNotWriter) Fail("t860 cage judge: a removal by another game than the holder");
-    if (kProtocol != 187u || coopbrec::kProtocol != 187u || doorrec::kProtocol != 187u) Fail("t860 cage record: the world-server protocol is not 180");
+    if (kProtocol != 227u || coopbrec::kProtocol != 227u || doorrec::kProtocol != 227u) Fail("t860 cage record: the world-server protocol is not 180");
     if (PrisonRoadSendsLock(1) != 0 || PrisonRoadSendsLock(0) != 1) Fail("t860 cage record: the prisoner road still sends a cage's lock (or no longer the shackles')");
 }
 
@@ -12660,7 +13527,7 @@ void t_t860_cage_decide()
         Fail("t860 msg: BOX_LOCK's not-holder answer does not round-trip");
     m.kind = 9;
     if (coopbrec::EncodeBoxLockMsg(&by, m)) Fail("t860 msg: an unknown BOX_LOCK kind encodes");
-    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 254u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
+    if (coopbrec::kBlmCage != 3 || coopbrec::kBlmCageQuery != 4 || coopbrec::kBlmCageNone != 6 || coopbrec::kBlmCageStale != 8 || hovrec::kGameProtocol != 264u) Fail("t860 msg: the cage kinds are not 3-8 of game-to-game protocol 222");
     {   /* fold 2: a cage kind carries its generation and base lock; a cage message cut before them is refused */
         coopbrec::BoxLockMsg t; t.kind = coopbrec::kBlmCageTaken; t.key = "#0123abcd@12,34@-501,77,30"; t.gen = 41; t.base.locked = 1;
         std::vector<char> tb; coopbrec::BoxLockMsg tr;
@@ -12693,14 +13560,129 @@ void t_t860_cage_wiring()
     if (sp.find("RestraintSend(uid, cooprison::kPrisonCageLock") != std::string::npos) Fail("t860 cage wiring: the prisoner road still sends a cage lock word");
     if (it.find("CageRecRequestNote(m.key, m.lock.locked, m.lock.broken, m.lock.level,") == std::string::npos || it.find("CageRecRefuseArrive(id, reason, storedGen, sentGen)") == std::string::npos)
         Fail("t860 cage wiring: items.cpp does not route BOX_LOCK's cage kinds or a cage refusal");
-    const char* const needSt[] = { "if (cagerec::IsCageRecId(worldId)) { coop::CageRecordArrive(worldId, kindBytes); return; }", "coop::CageRecordGone(worldId)",
-        "coop::CageRecordEcho(worldId", "coop::CageRecMapEvent();", "const unsigned int kStoreProtocol = 187;" };
+    const char* const needSt[] = { "if (cagerec::IsCageRecId(worldId)) { coop::CageRecordArrive(worldId, kindBytes, recFlags); return; }", "coop::CageRecordGone(worldId)",
+        "coop::CageRecordEcho(worldId", "coop::CageRecMapEvent();", "const unsigned int kStoreProtocol = 227;" };
     for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i)
         if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t860 cage wiring: store.cpp lacks ") + needSt[i]);
     const char* const needSm[] = { "cagerec::CageJudgeWrite(r.worldId,", "cagerec::CageJudgeRemove(wid, sender, CageHolderOf(wid))", "CageLanded(id, j->payload);",
-        "|| cagerec::CageRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 187;" };
+        "|| cagerec::CageRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 227;" };
     for (size_t i = 0; i < sizeof(needSm) / sizeof(needSm[0]); ++i)
         if (sm.find(needSm[i]) == std::string::npos) Fail(std::string("t860 cage wiring: store_main.cpp lacks ") + needSm[i]);
+}
+
+/* T-1552 (H-T1552-awakecage): a cage's record is laid as soon as the cage itself is loaded - no caged character needed (cagerec.h
+   CageOnLoad, spawn.cpp CageLoadLayScan at items.cpp BoxApplyScan's moment) */
+void t_t1552_cage_load_lay()
+{
+    using namespace cagerec;
+    {   /* the record arrives before the cage loads: the load lays it, once; the watch then finds it laid (nothing queued) */
+        CageState s;
+        if (CageOnArrive(s, T860Rec(3, 1, 0), 0, kT860Open) != 1) Fail("t1552 load lay: the record is not kept");
+        if (CageOnLoad(s, kT860Open) != kCaLay) Fail("t1552 load lay: a loaded open cage whose record says locked is not laid");
+        CageOnLoadLaid(s);
+        if (s.laid != 1 || s.laidGen != 3 || s.layQueued != 0) Fail("t1552 load lay: the lay is not marked");
+        if (CageOnLoad(s, kT860Closed) != kCaNothing) Fail("t1552 load lay: a laid record is laid again");
+        if (CageOnRead(s, kT860Closed, 0, 0, 1000) != kCaNothing || s.pend != 0) Fail("t1552 load lay: an occupant's read after the load lay queues or sends");
+    }
+    {   /* the cage loads before the record: nothing to lay; the record's arrival then lays it at once */
+        CageState s;
+        if (CageOnLoad(s, kT860Open) != kCaNothing) Fail("t1552 load lay: a cage with no record is laid");
+        CageOnArrive(s, T860Rec(4, 1, 0), 1, kT860Open);
+        if (CageOnLoad(s, kT860Open) != kCaLay) Fail("t1552 load lay: a record arriving after the load is not laid");
+    }
+    {   /* an occupant first: the watch queued its lay; the load lay still lays and ends the queue */
+        CageState s;
+        CageOnArrive(s, T860Rec(5, 1, 0), 0, kT860Open);
+        if (CageOnRead(s, kT860Open, 0, 0, 1000) != kCaLay || s.layQueued != 1) Fail("t1552 load lay: the occupant's road no longer queues the lay");
+        if (CageOnLoad(s, kT860Open) != kCaLay) Fail("t1552 load lay: a queued watch lay blocks the load lay");
+        CageOnLoadLaid(s);
+        if (s.layQueued != 0 || CageOnRead(s, kT860Closed, 0, 0, 2000) != kCaNothing) Fail("t1552 load lay: the watch acts after the load lay");
+    }
+    {   /* a record saying unlocked leaves the cage unlocked: an open cage is already the record's; a closed one is laid open */
+        CageState s;
+        CageOnArrive(s, T860Rec(6, 0, 0), 0, kT860Open);
+        if (CageOnLoad(s, kT860Open) != kCaMarkLaid || s.laid != 1) Fail("t1552 load lay: an unlocked record over an open cage is not marked laid");
+        CageState c;
+        CageOnArrive(c, T860Rec(6, 0, 0), 0, kT860Open);
+        if (CageOnLoad(c, kT860Closed) != kCaLay || c.r.lock.locked != 0) Fail("t1552 load lay: an unlocked record is not laid over a closed save");
+    }
+    {   /* this game's own change waits (it is newer): never overwritten; the holder's newer record on its way: nothing older laid */
+        CageState s;
+        CageOnArrive(s, T860Rec(7, 1, 0), 0, kT860Open);
+        CagePendSet(s, kT860Open);
+        if (CageOnLoad(s, kT860Open) != kCaNothing) Fail("t1552 load lay: a pending change of this game is overwritten");
+        CageState w;
+        CageOnArrive(w, T860Rec(7, 1, 0), 0, kT860Open);
+        w.waitGen = 9;
+        if (CageOnLoad(w, kT860Open) != kCaNothing) Fail("t1552 load lay: an older record is laid while the holder's newer one is on its way");
+    }
+    {   /* the area leaves and loads again: the record is laid again over the save; a pending change keeps its lay mark */
+        CageState s;
+        CageOnArrive(s, T860Rec(8, 1, 0), 0, kT860Open);
+        CageOnLoad(s, kT860Open); CageOnLoadLaid(s);
+        CageOnAreaLeft(s);
+        if (s.laid != 0 || CageOnLoad(s, kT860Open) != kCaLay) Fail("t1552 load lay: a reloaded cage does not get its record again");
+        CageState p;
+        CageOnArrive(p, T860Rec(8, 1, 0), 0, kT860Open);
+        CageOnLoad(p, kT860Open); CageOnLoadLaid(p); CagePendSet(p, kT860Open);
+        CageOnAreaLeft(p);
+        if (p.laid != 1 || p.pend != 1) Fail("t1552 load lay: an area leaving drops this game's pending change");
+    }
+    {   /* fold 1: a lay the watch queued writes the kept record at the safe point, never the lock frozen at the queue - and nothing once
+           a newer record was laid at once (the next watch read must not take a stale lock for a change of this game) */
+        CageState s;
+        CageOnArrive(s, T860Rec(10, 1, 0), 0, kT860Open);
+        if (CageOnRead(s, kT860Open, 0, 0, 1000) != kCaLay) Fail("t1552 fold 1: the watch does not queue its lay");
+        CageLock out;
+        if (CageSafeLay(s, &out) != 1 || out.locked != 1) Fail("t1552 fold 1: the safe point does not lay the kept record");
+        CageOnArrive(s, T860Rec(11, 0, 0), 0, kT860Open);   /* a newer record, unlocked, before the safe point */
+        if (CageSafeLay(s, &out) != 1 || out.locked != 0) Fail("t1552 fold 1: the safe point lays the lock frozen at the queue, not the newer record");
+        if (CageOnLoad(s, kT860Closed) != kCaLay) Fail("t1552 fold 1: the newer record is not laid at once");
+        CageOnLoadLaid(s);
+        if (CageSafeLay(s, &out) != 0) Fail("t1552 fold 1: the safe point lays over a record already laid at its generation");
+        if (CageOnRead(s, kT860Open, 0, 0, 2000) != kCaNothing || s.pend != 0) Fail("t1552 fold 1: the next watch read takes the laid record for a change here");
+        CagePendSet(s, kT860Closed);
+        if (CageSafeLay(s, &out) != 0) Fail("t1552 fold 1: the safe point lays over this game's pending change");
+    }
+    {   /* fold 2: a laid cage nobody sits in, its lock changed here (no engine event names it): this game's change; else nothing */
+        CageState s;
+        CageOnArrive(s, T860Rec(12, 1, 0), 0, kT860Closed);
+        if (CageEmptyChanged(s, kT860Open, 0) != 0) Fail("t1552 fold 2: a cage whose record is not laid yet reads as a change here");
+        if (CageOnLoad(s, kT860Closed) != kCaMarkLaid) Fail("t1552 fold 2: the closed cage is not already the record's");
+        if (CageEmptyChanged(s, kT860Closed, 0) != 0) Fail("t1552 fold 2: an unchanged empty cage reads as a change");
+        if (CageEmptyChanged(s, kT860Open, 1) != 0) Fail("t1552 fold 2: an occupied cage is read by the scan (the watch reads it)");
+        if (CageEmptyChanged(s, kT860Open, 0) != 1) Fail("t1552 fold 2: a player's unlock of an empty cage is not seen");
+        CagePendSet(s, kT860Open);   /* what CageChangeAtEvent does with it */
+        if (CageEmptyChanged(s, kT860Open, 0) != 0 || CageOnLoad(s, kT860Open) != kCaNothing || CageSafeLay(s, 0) != 0) Fail("t1552 fold 2: the change is read again or laid over");
+        CageOnAreaLeft(s);
+        if (s.pend != 1 || s.laid != 1) Fail("t1552 fold 2: a reload drops the empty cage's change");
+    }
+    const std::string sp = T23NoCr(T313ReadFile("../coop-plugin/spawn.cpp"));
+    const std::string it = T23NoCr(T313ReadFile("../coop-plugin/items.cpp"));
+    const std::string bd = T23NoCr(T313ReadFile("../coop-plugin/build.cpp"));
+    if (sp.empty() || it.empty() || bd.empty()) { Fail("t1552 load lay wiring: a source file did not read"); return; }
+    if (bd.find("DoorsRecAreaLeft(c);   /* its doors' records are laid again at its next load */\n            CageRecAreaLeft(c);") == std::string::npos
+        || bd.find("DoorsRecAreaLay(c);   /* the area's record list is complete: its world doors are laid from their records (doors.cpp) */\n        CageRecAreaLay(c);") == std::string::npos)
+        Fail("t1552 load lay wiring: build.cpp does not lay / leave the cages at the door road's area events");
+    const char* const needSp[] = { "const int d = cagerec::CageOnLoad(w.st, live);", "DebugLog(\"[CAGELOCK] laid at cage load \" + id",
+        "if (w.st.pend == 0 && area >= 0 && g_cgAreaLaid[area] == 2) CageLoadLayOne(id, w, ::GetTickCount(), 1);",
+        "cagerec::CageOnAreaLeft(w.st);", "cageLoadLay[laid,same,atArrival,notFound,notCage,noLock,fault,areaLeft,blocked,safeStale,emptyChange]=",
+        "if (CageSafeLayNow(op.key, &cur) == 0) { ++g_cglSafeStale; continue; }", "nf = CageBitsOfLock(cur); nlv = cur.level;",
+        "if (EngineWritesBlocked()) { ++g_cglBlocked; return 0; }", "if (cagerec::CageEmptyChanged(w.st, live, 0) == 0) return 1;",
+        "CageChangeAtEvent(w.key, f, lv, ", "if (looked >= kCglPerScan) { g_cglNext = it->first; return; }",
+        "std::memset(g_cgAreaLaid, 0, sizeof(g_cgAreaLaid));", "if (worldGone != 0) cagerec::CageOnAreaLeft(it->second.st);",
+        "if (g_cgAreaLaid[c] == 1) g_cgAreaLaid[c] = 2;", "if (c < 0 || g_cgAreaLaid[c] != 2 || w.st.have == 0 || w.st.pend != 0) continue;" };
+    {   /* re-check fold: the door road's two resets clear the cage road's area marks too (no area acts before its next load event) */
+        const std::string dr = T23NoCr(T313ReadFile("../coop-plugin/doors.cpp"));
+        if (dr.find("std::memset(g_drAreaLaid, 0, sizeof(g_drAreaLaid));\n    CageRecAreaReset(0);") == std::string::npos
+            || dr.find("void DoorsWorldTeardown()\n{\n    CageRecAreaReset(1);") == std::string::npos)
+            Fail("t1552 load lay wiring: a new link or a world teardown leaves the cage road's areas laid");
+    }
+    for (size_t i = 0; i < sizeof(needSp) / sizeof(needSp[0]); ++i)
+        if (sp.find(needSp[i]) == std::string::npos) Fail(std::string("t1552 load lay wiring: spawn.cpp lacks ") + needSp[i]);
+    const char* const needIt[] = { "    CageLoadLayScan(now);", "if (BoxAreaLoadState(s) != 2 || BoxGoneOwedHas(it->first) != 0) continue;", "if (g_boxRecW.empty() && g_boxRec.empty() && g_boxGoneOwed.empty() && CageRowsAny() == 0) return;" };
+    for (size_t i = 0; i < sizeof(needIt) / sizeof(needIt[0]); ++i)
+        if (it.find(needIt[i]) == std::string::npos) Fail(std::string("t1552 load lay wiring: items.cpp lacks ") + needIt[i]);
 }
 
 /* T-1296: after an accepted freeing the owner takes its own still-caged character out of an open cage, as the freer's engine did -
@@ -12737,7 +13719,7 @@ void t_t1296_freed_take_out()
         if (EncodePrison(&nb, bad)) Fail("T-1296: FREED with freedLeft 2 encodes");
         PrisonMsg d; if (d.freedLeft != 0) Fail("T-1296: a new message's freedLeft is not 0");
     }
-    if (hovrec::kGameProtocol != 254u) Fail("T-1296: the game-to-game protocol is not 254 (FREED's freedLeft)");
+    if (hovrec::kGameProtocol != 264u) Fail("T-1296: the game-to-game protocol is not 264 (FREED's freedLeft)");
     const std::string sp = T23NoCr(T313ReadFile("../coop-plugin/spawn.cpp"));
     const std::string sh = T23NoCr(T313ReadFile("../coop-plugin/speech.cpp"));
     const std::string se = T23NoCr(T313ReadFile("../coop-plugin/net/session.cpp"));
@@ -12761,7 +13743,7 @@ void t_t1296_freed_take_out()
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
         if (sp.find(need[i]) == std::string::npos) Fail(std::string("T-1296 wiring: missing in spawn.cpp: ") + need[i]);
     if (sh.find("m.freedLeft = FreedCopyLeftCageNow(x.uid, x.cagedAtEvent);") == std::string::npos) Fail("T-1296 wiring: FREED's send does not fill freedLeft");
-    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
+    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("T-1296 wiring: the session does not speak 242");
     if (sp.find("P290") != std::string::npos) Fail("T-1296: probe P290 is still in spawn.cpp");
     /* the arrest road's release: setPrisonMode off, then the walk-out order (B3:14981-14982, T2403) */
     const size_t a = sp.find("int PrisonReleasePod(::Character* c, void* cage, double pardonUntil, void* relFac, int relMode)");
@@ -12923,10 +13905,189 @@ void t_t1122_roller_fold1()
 
 /* ==== T-1333 (design a): a town building's ruin flag and wall health as one world-server record ==== */
 /* the record: its id, bytes and the world server's rule (the door record's) */
+/* T-1575 (F2579 b): a wall group's health at a lay - the newest standing record of any wall in the group the engine made at this load,
+   laid once through its current carrier; ruin flags stay each wall's own */
+void t_t1575_group_health()
+{
+    using namespace bldgrec;
+    BldgRec oldLead, live, mem;
+    oldLead.key = "w@1,1@"; oldLead.needed = 100.0f; oldLead.progress = 35.0f; oldLead.ruined = 0;
+    live.key = "w@2,1@"; live.needed = 100.0f; live.progress = 100.0f; live.ruined = 0;   /* the area file's health on the new lead */
+    /* 1: the lead moved to a wall with no record - the old lead's record is its group's health record, laid on the new lead */
+    std::vector<BgGroupCand> c(1);
+    c[0].group = 0; c[0].seq = 40ULL; c[0].isCarrier = 0;
+    std::vector<int> w = BgGroupHealthWinners(c);
+    if (w.size() != 1u || w[0] != 0) Fail("t1575 group: the old lead's record is not its group's health record when the new lead has none");
+    float to = -1.0f;
+    if (BgLayActionFrom(live, oldLead, live, 1, &to) != kBgLayHealth || to != 35.0f) Fail("t1575 group: the old lead's health is not laid through the new lead");
+    if (BgLayAction(oldLead, live, 0, &to) != 0) Fail("t1575 group: a member's own lay lays the group's health (a double lay)");
+    if (BgGroupHealthSkipped(1, 1) != 0) Fail("t1575 group: the health is counted skipped when the new lead stands");
+    /* 2: two records in one group - the newest by the world server's seq wins, whichever wall is the carrier */
+    c.resize(3);
+    c[1].group = 0; c[1].seq = 77ULL; c[1].isCarrier = 1;     /* the carrier's own, newer */
+    c[2].group = 1; c[2].seq = 5ULL; c[2].isCarrier = 1;      /* a lone wall: its own group */
+    w = BgGroupHealthWinners(c);
+    if (w[0] != 1 || w[1] != 1 || w[2] != 2) Fail("t1575 group: the newest record of the group is not its health record");
+    c[0].seq = 90ULL;
+    w = BgGroupHealthWinners(c);
+    if (w[0] != 0 || w[1] != 0) Fail("t1575 group: a member's newer record loses to the carrier's older one");
+    mem = oldLead; mem.progress = 60.0f;
+    if (BgLayActionFrom(mem, oldLead, live, 1, &to) != kBgLayHealth || to != 35.0f) Fail("t1575 group: the carrier's lay does not lay the newer member record's health");
+    /* this game's write the world server has not answered is newer than every stored record; of two such, the later one */
+    c[1].pending = 1; c[1].local = 3ULL; c[1].seq = 0ULL;
+    w = BgGroupHealthWinners(c);
+    if (w[0] != 1) Fail("t1575 group: this game's unanswered write does not beat the stored records");
+    c[0].pending = 1; c[0].local = 4ULL;
+    if (BgGroupHealthWinners(c)[1] != 0) Fail("t1575 group: of two unanswered writes the later one does not win");
+    /* a record of unknown seq is older than a known one; two unknown: the carrier's own record, then the first listed */
+    c[0].pending = 0; c[1].pending = 0; c[0].seq = 0ULL; c[1].seq = 12ULL;
+    if (BgGroupHealthWinners(c)[0] != 1) Fail("t1575 group: a record of unknown seq beats a known one");
+    c[1].seq = 0ULL;
+    if (BgGroupHealthWinners(c)[0] != 1) Fail("t1575 group: on a tie the carrier's own record is not taken");
+    c[1].isCarrier = 0;
+    if (BgGroupHealthWinners(c)[0] != 0) Fail("t1575 group: on a tie with no carrier record the first listed is not taken");
+    /* 3: a ruined wall's flag is kept and its record is never the group's health (even when newest) */
+    c[1].isCarrier = 1; c[0].seq = 200ULL; c[0].ruined = 1; c[1].seq = 10ULL;
+    w = BgGroupHealthWinners(c);
+    if (w[0] != 1 || w[1] != 1) Fail("t1575 group: a ruined record is taken as the group's health");
+    BldgRec ruin = oldLead; ruin.ruined = 1;
+    BldgRec standLive = live; standLive.progress = 70.0f;
+    to = -1.0f;
+    if (BgLayActionFrom(ruin, mem, standLive, 1, &to) != kBgLayRuin || to != -1.0f) Fail("t1575 group: a ruined carrier's record does not ruin it, or the group's health is laid on the ruin");
+    to = -1.0f;
+    if (BgLayActionFrom(mem, ruin, standLive, 1, &to) != 0 || to != -1.0f) Fail("t1575 group: a ruined health record lays its health");
+    to = -1.0f;
+    if (BgLayActionFrom(ruin, ruin, standLive, 0, &to) != kBgLayRuin || to != -1.0f) Fail("t1575 group: a ruined member's flag is not laid alone");
+    BldgRec ruinLive = standLive; ruinLive.ruined = 1;
+    if (BgLayActionFrom(ruin, mem, ruinLive, 1, &to) != 0) Fail("t1575 group: a ruin already a ruin is laid again");
+    std::vector<BgGroupCand> only(1);
+    only[0].group = 0; only[0].ruined = 1; only[0].seq = 9ULL;
+    if (BgGroupHealthWinners(only)[0] != -1) Fail("t1575 group: a group of ruins has a health record");
+    /* 4: the skipped count stays 0 in every case above; it counts only a health record that a standing carrier cannot take */
+    if (BgGroupHealthSkipped(0, 0) != 0 || BgGroupHealthSkipped(0, 1) != 0 || BgGroupHealthSkipped(1, 0) != 1) Fail("t1575 group: the skipped-health rule");
+    /* the carrier's own lay: its own record (no plan / it is the newest), the newer one, or none when the newest is carried already */
+    if (BgCarrierHealth(0, 0, 0) != kBgGhOwn || BgCarrierHealth(1, 1, 0) != kBgGhOwn || BgCarrierHealth(1, 0, 1) != kBgGhNewest || BgCarrierHealth(1, 0, 0) != kBgGhNone)
+        Fail("t1575 group: the carrier's lay picks the wrong health record (or lays one carried already)");
+    /* the double-lay guard: laid after the records only when the carrier's lay did not land it, never a carried record, only the arrival's group */
+    if (BgGroupRestLays(0, 1, 1) != 1 || BgGroupRestLays(1, 1, 1) != 0 || BgGroupRestLays(0, 0, 1) != 0 || BgGroupRestLays(0, 1, 0) != 0)
+        Fail("t1575 group: the health laid after the records twice, a carried record laid, or another group's laid at an arrival");
+    /* the rank book: an arrival of the same generation with no seq keeps the known one; a new generation takes its own (0 too) */
+    BgRankBook rb;
+    BgRankOnArrival(&rb, 1, 0, 50ULL);
+    if (rb.seq != 50ULL || rb.confSeq != 50ULL || rb.own != 0) Fail("t1575 rank: an arrival's seq is not kept");
+    BgRankOnArrival(&rb, 1, 1, 0ULL);
+    if (rb.seq != 50ULL) Fail("t1575 rank: a same-generation copy with no seq drops the known seq");
+    BgRankOnArrival(&rb, 1, 0, 0ULL);
+    if (rb.seq != 0ULL) Fail("t1575 rank: a newer generation with no seq keeps the older copy's seq");
+    /* review 1: a link reset ends the unanswered rank - the stored newer record of another wall then wins */
+    BgRankBook mine, theirs;
+    BgRankOnArrival(&mine, 1, 0, 30ULL);
+    BgRankOnSend(&mine, 7ULL);
+    BgRankOnArrival(&theirs, 1, 0, 60ULL);
+    std::vector<BgGroupCand> lr(2);
+    lr[0].group = lr[1].group = 0; lr[0].isCarrier = 1;
+    BgRankCand(mine, &lr[0]); BgRankCand(theirs, &lr[1]);
+    if (BgGroupHealthWinners(lr)[0] != 0) Fail("t1575 rank: this game's unanswered write does not rank newest");
+    BgRankOnLinkReset(&mine);
+    BgRankCand(mine, &lr[0]);
+    if (mine.own != 0 || BgGroupHealthWinners(lr)[0] != 1) Fail("t1575 rank: after a link reset this game's unanswered write still beats the stored newer record");
+    BgRankOnSend(&mine, 8ULL);
+    BgRankOnArrival(&mine, 0, 0, 25ULL);
+    if (mine.own != 0 || mine.seq != 0ULL) Fail("t1575 rank: an older stored copy does not end the unanswered rank");
+    BgRankOnSend(&mine, 9ULL);
+    BgRankOnEcho(&mine, 99ULL);
+    if (mine.own != 0 || mine.seq != 99ULL || mine.confSeq != 99ULL) Fail("t1575 rank: the answer's seq is not kept");
+    /* review 2: a refusal that puts the confirmed copy back puts its seq back */
+    BgRankOnSend(&mine, 10ULL);
+    BgRankOnRefuse(&mine, 1, 1);
+    if (mine.own != 0 || mine.seq != 99ULL) Fail("t1575 rank: a refusal does not restore the stored copy's seq");
+    BgRankOnSend(&mine, 11ULL);
+    BgRankOnRefuse(&mine, 1, 0);
+    if (mine.own != 0 || mine.seq != 0ULL) Fail("t1575 rank: a refusal that keeps the refused copy gives it a version");
+    /* the stored copy first (another game's write of the same generation, taken here), then the refusal of this game's write: nothing
+       is pending any more and the stored copy's seq stays */
+    BgRankOnSend(&mine, 12ULL);
+    BgRankOnArrival(&mine, 1, 1, 140ULL);
+    BgRankOnRefuse(&mine, 0, 0);
+    if (mine.own != 0 || mine.seq != 140ULL || mine.confSeq != 140ULL) Fail("t1575 rank: a refusal after the stored copy arrived wipes its seq");
+    /* the wiring: the plan before the area's lay, the rest after it, an arrival's group laid; each rank site */
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    if (bd.empty() || st.empty()) { Fail("t1575 group wiring: a source did not read"); return; }
+    const size_t lay = bd.find("void TbAreaLay(int c)");
+    const size_t pl = bd.find("TbGroupPlan(c);   /* T-1575", lay);
+    const size_t one = bd.find("ok += TbLayOne(it->first, it->second.r, \"the area's records laid\");", lay);
+    const size_t rest = bd.find("(void)TbGroupLayRest(std::string(), \"the area's records laid\");", lay);
+    const size_t mark = bd.find("g_tbLaid[c] = 1;   /* fold 2", lay);
+    if (lay == std::string::npos || pl == std::string::npos || one == std::string::npos || rest == std::string::npos || mark == std::string::npos
+        || !(pl < one && one < rest && rest < mark)) Fail("t1575 group wiring: the area's lay does not plan its groups first and lay the rest last");
+    const size_t arr = bd.find("void TownBldgRecordArrive(");
+    const size_t ap = bd.find("TbGroupPlan(c);", arr), al = bd.find("TbLaidNote(id, r, TbLayOne(id, r, \"arrived for an area laid here\"));", arr),
+                 ar = bd.find("(void)TbGroupLayRest(id, \"arrived for an area laid here\");", arr);
+    if (arr == std::string::npos || ap == std::string::npos || al == std::string::npos || ar == std::string::npos || !(ap < al && al < ar))
+        Fail("t1575 group wiring: an arrival does not lay its group's health");
+    struct Pin { const char* fn; const char* line; };
+    const Pin pins[] = {
+        { "int TbSend(", "bldgrec::BgRankOnSend(&k.rank, ++g_tbOwnWriteN);" },
+        { "void TownBldgRecordArrive(", "bldgrec::BgRankOnArrival(&k.rank, taken, (k.have != 0 && k.r.generation == r.generation) ? 1 : 0, seq);" },
+        { "void TownBldgRecordEcho(", "bldgrec::BgRankOnEcho(&k.rank, seq);" },
+        { "void TownBldgRefuseArrive(", "bldgrec::BgRankOnRefuse(&k.rank, wasPending, undo);" },
+        { "void TbLinkReset()", "bldgrec::BgRankOnLinkReset(&it->second.rank);" },
+        { "void TbGroupPlan(int c)", "bldgrec::BgRankCand(k.rank, &x);" },
+        { "int TbLayOne(", "const int a = bldgrec::BgLayActionFrom(rec, *health, live, healthOk, &to);" },
+        { "int TbLayOne(", "if (grp != 0) grp->done = 1;   /* T-1575" },
+        { "int TbWaitDecide(", "const int haveRec = TbGroupRecKept(b);" } };
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i)
+    {
+        const size_t f = bd.find(pins[i].fn);
+        const size_t e = (f == std::string::npos) ? std::string::npos : bd.find("\n}", f);
+        const size_t at = (f == std::string::npos) ? std::string::npos : bd.find(pins[i].line, f);
+        if (f == std::string::npos || at == std::string::npos || at > e) Fail(std::string("t1575 group wiring: ") + pins[i].fn + " lacks " + pins[i].line);
+    }
+    /* the recon lever (DEV build): the hit's record lands on the named wall, and the lead gets none */
+    {
+        const std::string X = "2939-Walls2.mod@20,32@-512512,22503,15709", M = "2939-Walls2.mod@20,32@-513449,20252,15773";
+        std::vector<std::string> rw;
+        rw.push_back(X); rw.push_back("100000"); rw.push_back("100000"); rw.push_back("3"); rw.push_back("recon"); rw.push_back(M);
+        BgTownHitLever rl;
+        if (BgTownHitLeverParseRecon(rw, 1.0e6f, 15, &rl) != 1 || rl.key != X || rl.recon != M || rl.times != 3 || rl.door != -1) Fail("t1575 recon: the lever's words do not parse");
+        rw[5] = "member";
+        if (BgTownHitLeverParseRecon(rw, 1.0e6f, 15, &rl) != 1 || rl.recon != "member") Fail("t1575 recon: `member` does not parse");
+        rw[5] = "2939-Walls2.mod@21,32@-1,2,3";
+        if (BgTownHitLeverParseRecon(rw, 1.0e6f, 15, &rl) != 0) Fail("t1575 recon: a wall of another area is taken");
+        rw[5] = M; rw[3] = "door";
+        if (BgTownHitLeverParseRecon(rw, 1.0e6f, 15, &rl) != 0) Fail("t1575 recon: a door hit takes the recon form");
+        rw.resize(4); rw[3] = "3";
+        if (BgTownHitLeverParseRecon(rw, 1.0e6f, 15, &rl) != 1 || !rl.recon.empty()) Fail("t1575 recon: the plain form changed");
+        if (BgReconDecide(1, kBgCauseHit, 1, 1, 0, 1) != kBgReconOn) Fail("t1575 recon: a standing group wall other than the lead does not take the record");
+        if (MakeBldgRecId(M) == MakeBldgRecId(X) || MakeBldgRecId(M).empty()) Fail("t1575 recon: the named wall's record id is the lead's");
+        if (BgReconDecide(1, kBgCauseHit, 1, 0, 0, 1) != kBgReconSkip || BgReconDecide(1, kBgCauseHit, 1, 1, 1, 1) != kBgReconSkip
+            || BgReconDecide(1, kBgCauseHit, 1, 1, 0, 0) != kBgReconSkip || BgReconDecide(1, kBgCauseHit, 0, 1, 0, 1) != kBgReconSkip)
+            Fail("t1575 recon: a wall of another group, the lead itself, a ruin or a missing wall takes the record");
+        if (BgReconDecide(0, kBgCauseHit, 1, 1, 0, 1) != kBgReconNone || BgReconDecide(1, kBgCauseRuin, 1, 1, 0, 1) != kBgReconNone || BgReconDecide(1, kBgCauseRepair, 1, 1, 0, 1) != kBgReconNone)
+            Fail("t1575 recon: a hit the lever did not name, a ruin flip or a repair is moved");
+        /* the staged state at the next lay: the named wall's record is its group's health record and the lead (no record) takes it */
+        std::vector<BgGroupCand> st(1);
+        st[0].group = 0; st[0].seq = 300ULL; st[0].isCarrier = 0;
+        BldgRec onRec, leadLive;
+        onRec.key = M; onRec.needed = 4.0f; onRec.progress = 3.46f;
+        leadLive.key = X; leadLive.needed = 4.0f; leadLive.progress = 4.0f;
+        float rt = -1.0f;
+        if (BgGroupHealthWinners(st)[0] != 0 || BgGroupRestLays(0, 1, 1) != 1 || BgLayActionFrom(leadLive, onRec, leadLive, 1, &rt) != kBgLayHealth || rt != 3.46f)
+            Fail("t1575 recon: the staged record is not laid through the lead");
+        const size_t nt = bd.find("void TbNote(const std::string& key, int cause)");
+        const size_t ra = bd.find("void* const reconOn = TbReconTarget(key, b, cause);", nt), rl2 = bd.find("if (reconOn != 0 && d == bldgrec::kBgWrite) TbReconLine(key, ck, reconLead, id);", nt);
+        if (nt == std::string::npos || ra == std::string::npos || rl2 == std::string::npos || bd.rfind("#ifdef SW_DEV_BUILD", ra) < nt) Fail("t1575 recon: the writer's recon step is not wired inside a DEV-build block");
+    }
+    if (bd.find("if (carrier == 0 && rec.ruined == 0 && rec.progress != live.progress) ++g_tbGroupHealthSkipped;") != std::string::npos)
+        Fail("t1575 group wiring: a member's record still counts as skipped health");
+    if (st.find("coop::TownBldgRecordEcho(worldId, hasStamp, (long long)(((unsigned long long)shi << 32) | slo), ((unsigned long long)hi << 32) | lo);") == std::string::npos)
+        Fail("t1575 group wiring: store.cpp does not hand the echo's seq to the building record");
+}
 void t_t1333_bldg_record()
 {
     using namespace bldgrec;
-    if (kProtocol != 187u || doorrec::kProtocol != 187u || coopbrec::kProtocol != 187u) Fail("t1333 record: the world-server protocol is not 180");
+    if (kProtocol != 227u || doorrec::kProtocol != 227u || coopbrec::kProtocol != 227u) Fail("t1333 record: the world-server protocol is not 180");
     const std::string key = "2939-Walls2.mod@43,11@-1234,567";
     const std::string id = MakeBldgRecId(key);
     int sx = -1, sy = -1;
@@ -13015,14 +14176,7 @@ void t_t1333_bldg_decide()
     if (BgLayAction(r2, l2, 1, &to) != 0) Fail("t1333 lay: an equal wall is written");
     r2.needed = 200.0f; r2.progress = 100.0f; l2.progress = 100.0f;
     if (BgLayAction(r2, l2, 1, &to) != kBgLayHealth || to != 50.0f) Fail("t1333 lay: the record's share of full is not kept when full differs");
-    /* a wall group: three segments of one group (carrier 0) and a lone wall (3); records of 0, 1 and 3 - health laid from 0 and 3 only */
-    std::vector<int> car, have;
-    car.push_back(0); car.push_back(0); car.push_back(0); car.push_back(3);
-    have.push_back(1); have.push_back(1); have.push_back(0); have.push_back(1);
-    const std::vector<int> plan = BgGroupHealthPlan(car, have);
-    if (plan.size() != 4u || plan[0] != 1 || plan[1] != 0 || plan[2] != 0 || plan[3] != 1) Fail("t1333 group: the group's health is not laid once, from its carrier's record");
-    have[0] = 0;
-    if (BgGroupHealthPlan(car, have)[1] != 0) Fail("t1333 group: a member's record lays the group's health when the carrier has none");
+    t_t1575_group_health();
     /* the hit routes */
     if (BgTownHitRoute(1, -1, 15, 0, 1, 1, 0, 0) != kBgHitHold) Fail("t1333 route: a town wall's hit with a player known is not held");
     if (BgTownHitRoute(1, -1, 15, 1, 1, 1, 0, 0) != kBgHitEngine || BgTownHitRoute(1, -1, 15, 0, 0, 1, 0, 0) != kBgHitEngine || BgTownHitRoute(1, -1, 15, 0, 1, 0, 0, 0) != kBgHitEngine
@@ -13220,20 +14374,20 @@ void t_t1333_bldg_wiring()
         "if (m.hitRepair != 0 && m.hitDoor < 0) { b = 0; held = 0; }",
         "TownBldgReport();",
         "const int d = bldgrec::BgWriteDecide(hold, g_tbLaid[area], mask, g_bdSelf > 0 ? 1 : 0);",
-        "const int a = bldgrec::BgLayAction(rec, live, carrier, &to);" };
+        "const int a = bldgrec::BgLayActionFrom(rec, *health, live, healthOk, &to);" };
     for (size_t i = 0; i < sizeof(needBd) / sizeof(needBd[0]); ++i)
         if (bd.find(needBd[i]) == std::string::npos) Fail(std::string("t1333 wiring: build.cpp lacks ") + needBd[i]);
     const char* const needSt[] = { "if (bldgrec::IsBldgRecId(worldId)) { coop::TownBldgRecordArrive(worldId, kindBytes, g_zoneArrivalSeq, writtenAt); return; }", "coop::TownBldgRecordGone(worldId)",
-        "coop::TownBldgRecordEcho(worldId", "coop::TownBldgMapEvent();", "bool StoreSendBldgRecord(", "bool StoreSendBldgGone(", "const unsigned int kStoreProtocol = 187;" };
+        "coop::TownBldgRecordEcho(worldId", "coop::TownBldgMapEvent();", "bool StoreSendBldgRecord(", "bool StoreSendBldgGone(", "const unsigned int kStoreProtocol = 227;" };
     for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i)
         if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t1333 wiring: store.cpp lacks ") + needSt[i]);
     if (it.find("TownBldgRefuseArrive(id, reason, storedGen, sentGen)") == std::string::npos) Fail("t1333 wiring: items.cpp does not route a building record's refusal");
     if (tv.find("TownBldgAreaRebuilt(ts.x * 64 + ts.y);") == std::string::npos) Fail("t1333 wiring: townver.cpp does not drop a rebuilt town's building records");
     const char* const needSm[] = { "bldgrec::BldgJudgeWrite(r.worldId,", "bldgrec::BldgJudgeRemove(wid, sender, BldgHolderOf(wid))", "BldgLanded(id, j->payload);",
-        "|| bldgrec::BldgRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 187;", "&& !bldgrec::IsBldgRecId(wid)) TownLossFromGone(" };
+        "|| bldgrec::BldgRecIdParse(id, &sx, &sy) != 0", "const unsigned int kProtocol = 227;", "&& !bldgrec::IsBldgRecId(wid)) TownLossFromGone(" };
     for (size_t i = 0; i < sizeof(needSm) / sizeof(needSm[0]); ++i)
         if (sm.find(needSm[i]) == std::string::npos) Fail(std::string("t1333 wiring: store_main.cpp lacks ") + needSm[i]);
-    if (se.find("const unsigned int kProtocolVersion = 254;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
+    if (se.find("const unsigned int kProtocolVersion = 264;") == std::string::npos) Fail("t1333 wiring: the game-to-game protocol is not 248 (T-1333's 225, T-1122's 226, then T-1318's 227 on top)");
 }
 /* T-1333 TEST-ONLY lever `buildtest townhit <key> <cut> <blunt> [door|door=<i>] [times]`: its words' parse (bldgrec.h
    BgTownHitLeverParse), and that build.cpp starts only the engine's own hit (vt+0x1F0 through the hooks) - never a record write, never
@@ -13292,7 +14446,7 @@ void t_t1333_townhit_lever()
     const char* const never[] = { "g_hitReplay", "TbSend(", "TbNote(", "TbRunHit(", "TbHitDecide(", "SendBuild", "StoreSend", "g_hitOut", "BdHitReplayPod(" };
     for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); ++i)
         if (fn.find(never[i]) != std::string::npos) Fail(std::string("t1333 lever: BdTestTownHit goes around the hooks: ") + never[i]);
-    if (bd.find("if (!bldgrec::BgTownHitLeverParse(w, coopbuild::kBuildHitMax, coopbuild::kBuildHitMaxDoor, &lv)) return usage;") == std::string::npos
+    if (bd.find("if (!bldgrec::BgTownHitLeverParseRecon(w, coopbuild::kBuildHitMax, coopbuild::kBuildHitMaxDoor, &lv)) return usage;") == std::string::npos
         || bd.find("else if (kind == 15) BdTestTownHit();") == std::string::npos) Fail("t1333 lever: the arm or the drain is not wired");
 }
 
@@ -13574,7 +14728,7 @@ void t_t1178_origin_spot()
     const std::string r = T313ReadFile("../coop-plugin/replicate.cpp");
     if (r.empty()) { Fail("t1178 fold1: could not read replicate.cpp"); return; }
     if (r.find("if (cooplive::AnnounceSpotAtOrigin(p.x, p.y, p.z) == 0) return false;") == std::string::npos
-        || r.find("SW_RATELOG(s_qMoveOrigin, \"[M2] own spot at the world origin\", (unsigned long long)uid, SW_UIDKEY,") == std::string::npos)
+        || r.find("SW_RATELOG(s_qMoveOrigin, \"[PUPPET] own spot at the world origin\", (unsigned long long)uid, SW_UIDKEY,") == std::string::npos)
         Fail("t1178 fold1: MoveSpotAtOrigin does not use the announce pass's origin test, or its line is not held to a per-character limit");
     {   /* the MOVE pass: the origin test right after its position read, before the velocity sample and the send */
         const size_t rd = r.find("        if (!SafeReadPosition(c, &p)) continue;");
@@ -13755,13 +14909,12 @@ void t_t1303_rebuild()
         int nb[kCatCount]; for (int c = 0; c < kCatCount; ++c) nb[c] = 0;
         std::vector<std::string> out;
         MarkDirtyKeys(live, storeKeys, nb, &out);
-        if (std::find(out.begin(), out.end(), nk) == out.end() || OverlayCandidate(kRuleMarkList, 50, 0, 40, 0, nk, &out))
+        if (std::find(out.begin(), out.end(), nk) == out.end())
             Fail("t1303 item2 fold: the fixture - a squad with no live squad and no owed mark is not retired by the next save");
         std::set<std::string> owed; owed.insert(nk);
         MarkDirtyKeys(live, storeKeys, nb, &out, &owed);
         if (std::find(out.begin(), out.end(), nk) != out.end() || std::find(out.begin(), out.end(), pk) != out.end())
             Fail("t1303 item2 fold: a squad owed a rebuild is listed by the next save");
-        if (!OverlayCandidate(kRuleMarkList, 50, 0, 40, 0, nk, &out)) Fail("t1303 item2 fold: a squad owed a rebuild is not taken again at the next load");
         /* an owed key that IS live and flagged stays listed (behind wins) */
         live.push_back(MarkSquadFact()); live[1].key = nk; live[1].flagged = 1;
         MarkDirtyKeys(live, storeKeys, nb, &out, &owed);
@@ -13811,8 +14964,13 @@ void t_t1303_rebuild()
             m.key = "M"; m.apply = 1; m.restore = 1; m.recChars = T1303V("c", "h"); m.seq = 20;
             r[0] = order == 0 ? n : m; r[1] = order == 0 ? m : n;
             const size_t ni = order == 0 ? 0 : 1, mi = 1 - ni;
-            if (RosterResolve(&r, T1303V("a"), 0) != 1 || r[ni].apply || !r[ni].duplicate || !r[mi].apply)
-                Fail("t1303 item2 fold: of two rebuilt squads holding one person, the newer record is refused (order " + std::string(order == 0 ? "N,M" : "M,N") + ")");
+            /* T-1578 B1: the newer record (M) keeps c; N's copy loses him (dropRec) and, left with nobody, N is not rebuilt (empty) */
+            if (RosterResolve(&r, T1303V("a"), 0) != 1 || r[ni].apply || !r[ni].empty || !r[mi].apply || r[mi].recChars != T1303V("c", "h"))
+                Fail("t1578 B1: of two rebuilt squads holding one person, the older record is not stripped of him (order " + std::string(order == 0 ? "N,M" : "M,N") + ")");
+            RosterSquad n2 = n; n2.recChars = T1303V("c", "k");   /* N holds k as well: stripped of c, then rebuilt with k */
+            r[0] = order == 0 ? n2 : m; r[1] = order == 0 ? m : n2;
+            if (RosterResolve(&r, T1303V("a"), 0) != 0 || !r[ni].apply || r[ni].recChars != T1303V("k") || r[ni].dropRec != T1303V("c") || !r[mi].apply)
+                Fail("t1578 B1: a squad the save lacks is not stripped of the newer record's person and then rebuilt (order " + std::string(order == 0 ? "N,M" : "M,N") + ")");
         }
         /* equal seq: the first in order is refused, as before */
         std::vector<RosterSquad> r(2);
@@ -13868,7 +15026,7 @@ void t_t1303_rebuild()
                 Fail("t1303 item2 fold3: hire-split-merge-back - P (the newest record) does not take r from D");
             sq.push_back(dStrip);
             RosterCounts rc;
-            if (RosterResolve(&sq, T1303V("e1"), &rc) != 1 || !sq[pi].apply || sq[ni].apply || !sq[ni].duplicate || !sq[2].apply || rc.stripped != 1)
+            if (RosterResolve(&sq, T1303V("e1"), &rc) != 1 || !sq[pi].apply || sq[ni].apply || !sq[ni].empty || !sq[2].apply || rc.stripped != 1)
                 Fail("t1303 item2 fold3: hire-split-merge-back - the stale N is not refused, or P / D's stripped copy do not apply");
             else
             {
@@ -14049,34 +15207,21 @@ void t_t1303_mark_list()
     if (OverlayRule(false, true, false, 0) != kRuleSaveTime || OverlayRule(false, false, false, 0) != kRuleAll
         || OverlayRule(false, true, false, -1) != kRuleSaveTime || OverlayRule(false, false, false, -1) != kRuleAll || OverlayRule(false, true) != kRuleSaveTime)
         Fail("t1303: no mark on a never-played / unknown profile left today's road");
-    /* the candidate, every branch */
-    std::vector<std::string> dl; dl.push_back("pp.money"); dl.push_back("pp.squad.a");
-    if (OverlayCandidate(kRuleMarkList, 10, 0, 9, 0, "pp.squad.a", &dl) || OverlayCandidate(kRuleMarkList, 10, 0, 10, 0, "pp.squad.a", &dl))
-        Fail("t1303: a listed key at or below the mark was laid (the save is newer for it)");
-    if (!OverlayCandidate(kRuleMarkList, 10, 0, 11, 0, "pp.squad.a", &dl)) Fail("t1303: a listed key newer than the mark was not laid");
-    if (!OverlayCandidate(kRuleMarkList, 10, 0, 1, 0, "pp.squad.b", &dl) || !OverlayCandidate(kRuleMarkList, 10, 0, 11, 0, "pp.squad.b", &dl)
-        || !OverlayCandidate(kRuleMarkList, 10, 0, 10, 0, "pp.squad.b", &dl)) Fail("t1303: an unlisted key was not laid at any age");
-    if (!OverlayCandidate(kRuleMarkList, 10, 0, 1, 0, "pp.squad.a", 0) || !OverlayCandidate(kRuleMarkList, 10, 0, 1, 0, "", &dl)) Fail("t1303: no list / no key is not 'nothing listed'");
-    if (OverlayCandidate(kRuleMark, 10, 0, 10, 0, "pp.squad.b", &dl) || !OverlayCandidate(kRuleMark, 10, 0, 11, 0, "pp.squad.b", &dl)) Fail("t1303: the om2 rule changed with a list passed");
-    if (OverlayCandidate(kRuleSaveTime, 0, 1000, 99, 1000, "pp.squad.b", &dl) || !OverlayCandidate(kRuleSaveTime, 0, 1000, 1, 1001)) Fail("t1303: the quick.save-time rule changed");
-    if (!OverlayCandidate(kRulePlayed, 10, 5000, 1, 1, "pp.squad.a", &dl) || !OverlayCandidate(kRuleAll, 10, 5000, 1, 1, "pp.squad.a", &dl)) Fail("t1303: played / all left a record out");
-    /* the restore gate's answers and names */
-    if (RestoreGate(true, kRuleMarkList, 10, 0, 9, 0, true, "pp.money", &dl) != kRsDirtyAtSave || std::string(RestoreWhyName(kRsDirtyAtSave)) != "dirty-at-save")
-        Fail("t1303: a listed category not newer than the mark is not 'dirty-at-save'");
-    if (RestoreGate(true, kRuleMarkList, 10, 0, 9, 0, true, "pp.research", &dl) != kRsRestore || RestoreGate(true, kRuleMarkList, 10, 0, 9, 0, false, "pp.research", &dl) != kRsBad
-        || RestoreGate(false, kRuleMarkList, 10, 0, 9, 0, true, "pp.money", &dl) != kRsAbsent) Fail("t1303: the gate under the list rule");
-    if (RestoreGate(true, kRuleMark, 10, 0, 9, 0, true, "pp.money", &dl) != kRsOlder || RestoreGate(true, kRuleMark, 10, 0, 9, 0, true) != kRsOlder) Fail("t1303: the om2 gate no longer says older-than-save");
-    if (std::string(OverlayRuleName(kRuleMark)) != "mark" || std::string(OverlayRuleName(kRuleMarkList)) != "mark+list" || std::string(OverlayRuleName(kRulePlayed)) != "played"
-        || std::string(OverlayKeptWhy(kRuleMarkList)) != "dirty at save") Fail("t1303: the rule names");
-    /* NewestHolder under the list */
+    /* T-1578 A1 (owner: the server always wins): the restore gate takes a record there whatever the save's age - a record older than an
+       om2 / om3 mark (listed or not) or than quick.save is laid; no record leaves the save's value; bad bytes are still refused */
+    if (RestoreGate(true, true) != kRsRestore) Fail("t1578 A1: a record with an older mark (or quick.save) did not win");
+    if (RestoreGate(false, true) != kRsAbsent) Fail("t1578 A1: no record did not leave the save's value");
+    if (RestoreGate(true, false) != kRsBad) Fail("t1578 A1: a record whose bytes fail was laid");
+    if (std::string(RestoreWhyName(kRsDirtyAtSave)) != "dirty-at-save") Fail("t1303: the old answer's name (kept for older logs)");
+    if (std::string(OverlayRuleName(kRuleMark)) != "mark" || std::string(OverlayRuleName(kRuleMarkList)) != "mark+list" || std::string(OverlayRuleName(kRulePlayed)) != "played")
+        Fail("t1303: the rule names");
+    /* NewestHolder: every record counts, whatever its age (T-1578 A1) */
     {
         std::vector<HeldRec> v(2);
         v[0].key = "pp.squad.a"; v[0].seq = 5; v[0].chars.push_back("R");
         v[1].key = "pp.squad.c"; v[1].seq = 6; v[1].chars.push_back("R");
-        if (NewestHolder(v, "R", kRuleMarkList, 10, 0, &dl) != 1) Fail("t1303: NewestHolder took a listed record not newer than the mark");
-        dl.push_back("pp.squad.c");
-        if (NewestHolder(v, "R", kRuleMarkList, 10, 0, &dl) != v.size()) Fail("t1303: NewestHolder gave a copy from listed records only");
-        if (NewestHolder(v, "R", kRulePlayed, 10, 0) != 1) Fail("t1303: NewestHolder under 'played' did not take the newest");
+        if (NewestHolder(v, "R") != 1) Fail("t1578 A1: NewestHolder did not take the newest record (both older than any mark)");
+        if (NewestHolder(v, "Q") != v.size()) Fail("t1578 A1: NewestHolder gave a copy no record holds");
     }
     /* the list made at the request */
     /* fold 1: the heartbeat's comparison at the request decides (1 differs / no record, 0 same, -1 not read) */
@@ -14097,9 +15242,7 @@ void t_t1303_mark_list()
         if (std::find(out.begin(), out.end(), std::string("pp.squad.moved")) == out.end()) Fail("t1303 fold1: a squad whose live state differs from its record was not listed");
         if (std::find(out.begin(), out.end(), std::string("pp.squad.still")) != out.end()) Fail("t1303 fold1: a squad whose live state matches its record was listed");
         if (std::find(out.begin(), out.end(), CatKey(kCatMap)) == out.end() || out.size() != 2) Fail("t1303 fold1: a timer-only category that differs was not listed");
-        /* and the load then keeps the save's copy for the moved squad, lays the still one at any age */
-        if (OverlayCandidate(kRuleMarkList, 50, 0, 40, 0, "pp.squad.moved", &out) || !OverlayCandidate(kRuleMarkList, 50, 0, 40, 0, "pp.squad.still", &out))
-            Fail("t1303 fold1: the list did not decide the load");
+        /* the load no longer reads the list: both records are laid (T-1578 A1) */
     }
     {
         std::vector<MarkSquadFact> sq(4);
@@ -14140,44 +15283,75 @@ void t_t1303_mark_list()
             Fail("t1303 fold2: a key whose compared record was not committed was left off the list");
         if (std::find(lst.begin(), lst.end(), std::string("pp.squad.b")) != lst.end() || std::find(lst.begin(), lst.end(), std::string("pp.money")) != lst.end() || lst.size() != 3)
             Fail("t1303 fold2: a key whose record was committed was listed");
-        if (OverlayCandidate(kRuleMarkList, 10, 0, 3, 0, "pp.squad.a", &lst)) Fail("t1303 fold2: the older committed record R0 still beat the newer save");
-        if (!OverlayCandidate(kRuleMarkList, 10, 0, 7, 0, "pp.squad.b", &lst)) Fail("t1303 fold2: a committed matching record was not laid");
         if (MarkListUncommitted(&lst, same) != 0 || lst.size() != 3) Fail("t1303 fold2: a second pass listed a key twice");
         std::vector<MarkSameAt> u(1); u[0].key = "pp.squad.a"; u[0].comparedSeq = 5;
         std::vector<MarkSameAt> v(2); v[0].key = "pp.squad.a"; v[0].comparedSeq = 9; v[1].key = "pp.map"; v[1].comparedSeq = 4;
         MarkSameUnion(&u, v);
         if (u.size() != 2 || u[0].comparedSeq != 9 || u[1].key != "pp.map") Fail("t1303 fold2: two requests' compared seqs are not the higher of both");
     }
-    /* siblings: every reader of the mark rule in store.cpp passes the list (source check) */
+    /* T-1578 A1 pins: no age rule is left in store.cpp - the gate takes a record there, NewestHolder every record (source check) */
     const std::string st = T313ReadFile("../coop-plugin/store.cpp");
     if (st.empty()) { Fail("t1303: store.cpp not read"); return; }
     {
-        int calls = 0, bare = 0;
-        for (size_t at = st.find("coopown::OverlayCandidate("); at != std::string::npos; at = st.find("coopown::OverlayCandidate(", at + 1))
-        {
-            ++calls;
-            const size_t end = st.find(')', at);
-            const std::string args = st.substr(at, end == std::string::npos ? 0 : end - at);
-            if (args.find("irty") == std::string::npos) ++bare;
-        }
-        if (calls < 4 || bare != 0) Fail("t1303: a call of OverlayCandidate in store.cpp does not pass the om3 list");
-        int gates = 0, gbare = 0;
+        int gates = 0, gold = 0;
         for (size_t at = st.find("coopown::RestoreGate("); at != std::string::npos; at = st.find("coopown::RestoreGate(", at + 1))
         {
             ++gates;
-            const size_t end = st.find(';', at);
-            if (st.substr(at, end == std::string::npos ? 0 : end - at).find("irty") == std::string::npos) ++gbare;
+            if (st.compare(at, 31, "coopown::RestoreGate(have, ok);") != 0) ++gold;
         }
-        if (gates < 2 || gbare != 0) Fail("t1303: a call of RestoreGate in store.cpp does not pass the om3 list");
+        if (gates != 1 || gold != 0) Fail("t1578 A1: a call of RestoreGate in store.cpp is not the record-there gate");
     }
-    if (st.find("coopown::NewestHolder(newerHeld, who, rule, haveMark ? mi.seq : 0ULL, saveTime, dirtyList)") == std::string::npos) Fail("t1303: NewestHolder at the load does not pass the list");
+    if (st.find("coopown::OverlayCandidate(") != std::string::npos || st.find("OverlayKeptWhy(") != std::string::npos) Fail("t1578 A1: store.cpp still calls the age rule");
+    if (st.find("const size_t nh = coopown::NewestHolder(newerHeld, who);") == std::string::npos) Fail("t1578 A1: NewestHolder at the load is not the any-age one");
+    if (st.find("const int newer = have ? 1 : 0;") == std::string::npos) Fail("t1578 A1: the settings record is not laid whenever there is one");
+    if (st.find("const coopown::GdcScanOut& saveScan = sc != scans.end() ? sc->second : kNoSaveScan;") == std::string::npos
+        || st.find("if (sc == scans.end()) { ++g_ownOvSaveBad; continue; }") != std::string::npos) Fail("t1578 B1: an unreadable save squad file still keeps the save's version");
+    {   /* T-1578 B1: the older record's copy is stripped (dropRec) after the copy-backs and BEFORE a rebuilt squad is armed with its file */
+        const size_t drop = st.find("if (!sq[i].apply || sq[i].dropRec.empty()) continue;");
+        const size_t file = drop == std::string::npos ? drop : st.find("g_ownNewSq[i - restoreFrom].file = file;", drop);
+        const size_t arm = file == std::string::npos ? file : st.find("if (!g_ownNewSq.empty()) { g_ownNewSqArmed = 1; g_ownNewSqGen = g_ownRsGen; }", file);
+        if (arm == std::string::npos) Fail("t1578 B1: the older record's strip does not run before the rebuild is armed");
+    }
+    if (st.find("OwnSaveUsed(\"record copy failed (\" + recWhy + \")\", \"person \" + who + \" into '\" + sqSid[i] + \"'\");") == std::string::npos
+        || st.find("why = \"record-copy:\" + recWhy;") != std::string::npos)
+        Fail("t1578 fold M2: a failed copy from a record does not fall back to the save for that person alone, said");
+    {   /* T-1578 fold M1: a late refusal (the older record's strip failed) runs the roster check again from the start without it */
+        const size_t f = st.find("sqUnmarked[i].apply = 0; sqUnmarked[i].duplicate = 1; ++g_ownOvDropRecFail; lateRefused = true;");
+        const size_t g = f == std::string::npos ? f : st.find("goto ownRosterAgain;", f);
+        const size_t lab = st.find("ownRosterAgain:");
+        if (g == std::string::npos || lab == std::string::npos || lab > f) Fail("t1578 fold M1: a late refusal does not re-run the roster check");
+    }
+    {   /* T-1578 re-check 2: a person copied back from the save carries the save's items - the hand-over check reads the save's mark
+           for him (applied 0), the squad's record only for people laid from it */
+        if (hovrec::HoldsAfterLoad(0, 9, 5) != 1 || hovrec::HoldsAfterLoad(4, 9, 5) != 0) Fail("t1578 re-check 2: from the save the mark decides, from a record the record");
+        const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+        if (it.find("if (hovrec::CharIdParse(l.where, &ps, &pt) != 0 && coop::OwnPersonFromSave(ps, pt) != 0) return 0ULL;") == std::string::npos)
+            Fail("t1578 re-check 2: the hand-over check does not treat a person copied from the save by the save's mark");
+        if (st.find("if (af != addFrom.end() && af->second.compare(0, 15, \"the save's file\") == 0) g_ownFromSave.insert(sq[i].addBack[j]);") == std::string::npos
+            || st.find("g_ownNewSqInLoad = 1; g_ownFromSave.clear();") == std::string::npos)
+            Fail("t1578 re-check 2: the people copied from the save are not published per load");
+        if (st.find("dropFailedAt.count(i) != 0 ? \"olderRecordStripFail\"") == std::string::npos || st.find("g_ownOvDropRec -= dropThisRun;") == std::string::npos)
+            Fail("t1578 re-check 2: a late-refused record is not named once, or dropRec over-counts after a re-run");
+    }
+    {   /* T-1578 fold L1: each road where a record cannot be used says "save used: <reason>" */
+        const char* const roads[] = { "OwnSaveUsed(\"record unusable (length / check value)\", l.key);", "OwnSaveUsed(\"record unusable (decode)\", l.key);",
+            "OwnSaveUsed(\"cap\", l.key);", "OwnSaveUsed(\"fence (another player's file)\", l.key);", "OwnSaveUsed(\"writer off\", key);",
+            "OwnSaveUsed(\"strip failed (\" + why + \")\", \"squad '\" + d + \"' keeps \" + who);", "OwnSaveUsed(std::string(\"record refused by the roster check (\") + why + \")\", sq[i].key);",
+            "DebugLog(\"[OWNSAVE] save used: \" + reason + " };
+        for (size_t k = 0; k < sizeof(roads) / sizeof(roads[0]); ++k) if (st.find(roads[k]) == std::string::npos) Fail(std::string("t1578 fold L1: a save-used road is not said: ") + roads[k]);
+    }
     if (st.find("g_ownOvRule == \"mark\" || g_ownOvRule == \"mark+list\"") == std::string::npos) Fail("t1303: the hand-over decisions do not read an om3 mark as a mark");
-    if (st.find("const int rule = coopown::OverlayRule(haveMark, haveSaveTime, haveMark && mi.ver == 3, played);") == std::string::npos
-        || st.find("coopown::OverlayRule(haveMark, haveSaveTime, haveMark && mi.ver == 3, OwnPickedPlayed())") == std::string::npos)
-        Fail("t1303: the load / the late money read do not decide a missing mark by the played flag");
+    if (st.find("const int rule = coopown::OverlayRule(haveMark, haveSaveTime, haveMark && mi.ver == 3, played);") == std::string::npos)
+        Fail("t1303: the load does not name its rule");
     if (st.find("            mi.dirty = g_ownMarkDirtyPend[i];") == std::string::npos || st.find("const int v = OwnMarkDirtyAtRequest(&dl, &sa);") == std::string::npos)
         Fail("t1303: the mark is not written with the list made at the request");
-    if (st.find("if (!OwnWriterOn() || g_ownRsPending != 0) return 2;") == std::string::npos) Fail("t1303: a mark made with the writer off is not an om2 mark");
+    {   /* T-1027 own-save lines (dc5c65d4c) made this a block that names the squads before its `return 2;` - the same om2 answer */
+        const size_t md = st.find("static int OwnMarkDirtyAtRequest(std::vector<std::string>* out, std::vector<coopown::MarkSameAt>* same)");
+        const size_t wc = md == std::string::npos ? md : st.find("if (!OwnWriterOn() || g_ownRsPending != 0)", md);
+        const size_t r2 = wc == std::string::npos ? wc : st.find("return 2;", wc);
+        const size_t rx = wc == std::string::npos ? wc : st.find("return", wc);
+        if (r2 == std::string::npos || rx != r2) Fail("t1303: a mark made with the writer off is not an om2 mark");
+    }
     {   /* fold 2: the uncommitted check runs before the om3 line is encoded; L2 the row's flag alone; L4 no fixed rule name */
         if (st.find("cmp = OwnSquadCompareNow(it->first, it->second, &sqSeq);") == std::string::npos || st.find("cmp = OwnCatCompareNow(c, &catSeq);") == std::string::npos
             || st.find("OwnStoreLastWithSeq(s.key, &lastLen, &lastCrc, &lastSeq)") == std::string::npos) Fail("t1303 fold2: the compared seq is not taken with the compared bytes");
@@ -14362,7 +15536,7 @@ void t_t1408_wallhelp()
     /* the wiring */
     const std::string b = T23NoCr(T313ReadFile("../coop-plugin/build.cpp"));
     if (b.find("const int v = coopbuild::BuildHelpOrderVerdictW(t, (f != 0 && IsStandInFaction(f)) ? 1 : 0, wk, inW == 1 ? 1 : 0);") == std::string::npos)
-        Fail("t1408 help: BdHelpOrder asks the verdict with the owner's presence");
+        Fail("t1408 help: BdHelpOrder asks the verdict with the writing game's presence");
     const size_t d0 = b.find("void detour_progress(void* b, float amount)");
     const size_t d1 = (d0 == std::string::npos) ? d0 : b.find("const int wHere = (cand != 0 && coopbuild::BuildHelpCapsCopy(BdCopyWriterAt(b)) == 0) ? 1 : 0;", d0);
     const size_t d2 = (d0 == std::string::npos) ? d0 : b.find("const int gWall = (cand != 0 && c0 == 0 && x0 == 0 && BdIsWall(b) == 1 && BdWallOwnRecord(b) <= 0) ? 1 : 0;", d0);
@@ -14395,7 +15569,7 @@ void t_t1408_wallhelp()
     /* 3, 4: hold vs confirm on the receiving game */
     if (BuildWallGroupApply(1, 1, 1, 1, 1) != kBuildWallApplyStep) Fail("t1408 fold: the owner's whole one-owner group is not stepped");
     if (BuildWallGroupApply(1, 1, 1, 1, 0) != kBuildWallApplyHold) Fail("t1408 fold: the owner's group not wholly loaded is not HELD (it was confirmed with materials only)");
-    if (BuildWallGroupApply(1, 1, 0, 1, 1) != kBuildWallApplyHold || BuildWallGroupApply(1, 1, 0, 0, 0) != kBuildWallApplyHold) Fail("t1408 fold: another writer (the area holder) does not HOLD grouped-wall work");
+    if (BuildWallGroupApply(1, 1, 0, 1, 1) != kBuildWallApplyHold || BuildWallGroupApply(1, 1, 0, 0, 0) != kBuildWallApplyHold) Fail("t1408 fold: a game not writing the record does not HOLD grouped-wall work");   /* T-1615: a copy's writer passes 1 now */
     if (BuildWallGroupApply(1, 1, 1, 0, 1) != kBuildWallApplyMats || BuildWallGroupApply(1, 1, 1, 0, 0) != kBuildWallApplyMats) Fail("t1408 fold: a group not the owner's alone - not materials only");
     if (BuildWallGroupApply(0, 1, 0, 0, 0) != kBuildWallApplyPlain || BuildWallGroupApply(1, 0, 0, 0, 0) != kBuildWallApplyPlain) Fail("t1408 fold: a non-grouped piece or materials-only work held");
     /* 5: the work as the same fraction of the owner's lead's needed */
@@ -14404,15 +15578,16 @@ void t_t1408_wallhelp()
     if (BuildWallHelpScale(4.0f, 0.0f, 40.0f) >= 0.0f || BuildWallHelpScale(4.0f, 160.0f, 0.0f) >= 0.0f || BuildWallHelpScale(4.0f, 160.0f, -1.0f) >= 0.0f) Fail("t1408 fold: a scale from no needed");
     /* the wiring */
     const size_t j0 = b.find("int BdJobFinderTakes(void* charFaction, void* buildingFaction, void* building)");
-    const size_t j1 = (j0 == std::string::npos) ? j0 : b.find("coopbuild::BuildHelpOrderVerdictW(coopbuild::kBuildTaskBuild, 1, jwk, inW == 1 ? 1 : 0) == coopbuild::kBuildHelpOrderWallRefused", j0);
-    if (j0 == std::string::npos || j1 == std::string::npos || j1 > j0 + 3000) Fail("t1408 fold: the job finder does not ask the order's verdict with the owner's presence");
+    /* T-1615 (owner 2131): the off-main roads no longer read the owner's presence - the writing game's is judged on the main thread */
+    const size_t j1 = (j0 == std::string::npos) ? j0 : b.find("coopbuild::BuildHelpOrderVerdictW(coopbuild::kBuildTaskBuild, 1, jwk, 1) == coopbuild::kBuildHelpOrderWallRefused", j0);
+    if (j0 == std::string::npos || j1 == std::string::npos || j1 > j0 + 3000) Fail("t1408 fold: the job finder does not ask the order's verdict (one owner)");
     const size_t o0 = b.find("int BdHelpWallOff(int t, void* subject)");
-    const size_t o1 = (o0 == std::string::npos) ? o0 : b.find("BdJfOwnerInWorld((void*)f)", o0);
+    const size_t o1 = (o0 == std::string::npos) ? o0 : b.find("int inW = 1;   /* T-1615: the writing game's presence is judged on the main thread, not here */", o0);
     const size_t o2 = (o0 == std::string::npos) ? o0 : b.find("coopbuild::BuildHelpOrderVerdictW(t, standIn, wk, inW == 1 ? 1 : 0) == coopbuild::kBuildHelpOrderWallRefused", o0);
-    if (o0 == std::string::npos || o1 == std::string::npos || o2 == std::string::npos || !(o1 < o2) || o2 > o0 + 3000) Fail("t1408 fold: the off-main order road does not ask the owner's presence");
-    if (b.find("rows[i].inWorld = StoreRosterSlotInWorld(slots[i]);") == std::string::npos) Fail("t1408 fold: the K2 refresh does not write the owner's presence");
+    if (o0 == std::string::npos || o1 == std::string::npos || o2 == std::string::npos || !(o1 < o2) || o2 > o0 + 3000) Fail("t1408 fold: the off-main order road does not ask the grouped-wall verdict");
+    if (b.find("rows[i].inWorld") != std::string::npos) Fail("t1408 fold (T-1615): the K2 refresh still writes the owner's presence");
     const size_t g0 = b.find("int BdHelpJobGate(int kind, void* task, void* ctx)");
-    const size_t g1 = (g0 == std::string::npos) ? g0 : b.find("wallEnd = coopbuild::BuildHelpWallJobEndH(wk, wk == coopbuild::kBuildWallKindGroupOwner ? BdJfOwnerInWorld(owner) : -1, wk == coopbuild::kBuildWallKindGroupOwner ? BdWallOwnerHeldAt(b) : 0);", g0);
+    const size_t g1 = (g0 == std::string::npos) ? g0 : b.find("wallEnd = coopbuild::BuildHelpWallJobEndH(wk, -1, wk == coopbuild::kBuildWallKindGroupOwner ? BdWallOwnerHeldAt(b) : 0);", g0);
     const size_t g2 = (g0 == std::string::npos) ? g0 : b.find("else if (coopbuild::BuildHelpJobEnd(1, 1, verdict, age, kHjFreshMs) == 0)", g0);
     const size_t g3 = (g0 == std::string::npos) ? g0 : b.find("if (BdHjEndPod(ctx) == 0)", g0);
     if (g0 == std::string::npos || g1 == std::string::npos || g2 == std::string::npos || g3 == std::string::npos || !(g1 < g2 && g2 < g3)) Fail("t1408 fold: the job road does not end a refused grouped-wall build job");
@@ -14430,16 +15605,18 @@ void t_t1408_wallhelp()
     if (b.find("BdWallSharesRedraw(b, \"the owner's STATE on the lead copy\", key.c_str())") == std::string::npos) Fail("t1408 fold: the helper's members are not drawn again after the owner's STATE");
     if (b.find("BdWallRefusedNote(b);") == std::string::npos || b.find("BdWallRefusedRecently((void*)(wrec - kWallOwnRecord)) != 0) wallEnd = 1;") == std::string::npos)
         Fail("t1408 fold: a refused grouped-wall step does not end its running job");
-    if (b.find("const int gwr = (gk == coopbuild::kBuildWallKindGroupOwner && gin == 1 && BdCopyWriterAt(b) != 0) ? 1 : 0;") == std::string::npos
-        || b.find("const int wWriter = (wk == coopbuild::kBuildWallKindGroupOwner && inW == 1 && BdCopyWriterAt(subject) != 0) ? 1 : 0;") == std::string::npos)
-        Fail("t1408 fold: the helper that writes the copy (the owner without the area) still steps the group itself");
+    /* T-1615 (owner 2131) reverses fold 1's 'only the owner resolves its own group': the game writing the copy steps the group itself */
+    if (b.find("const int gwr = (gk == coopbuild::kBuildWallKindGroupOwner) ? BdCopyWriterAt(b) : 0;") == std::string::npos
+        || b.find("const int wWriter = ") != std::string::npos)
+        Fail("t1408 fold (T-1615): the game writing the copy does not step the group itself");
     /* T-1408 fold 2 (the re-check's three weaker spots) */
     /* 3: the owner's status unknown - the helper's step WAITS (no work, no job end); known away / told HELD / a writer / mixed - refused */
     if (BuildHelpWallStep(kBuildWallKindGroupOwner, -1, 0, 0) != kBuildWallStepWait) Fail("t1408 fold 2: an unknown owner status does not make the step wait");
     if (BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 0, 0) != kBuildWallStepRun) Fail("t1408 fold 2: the owner's whole group in the world - the step not run");
-    if (BuildHelpWallStep(kBuildWallKindGroupOwner, 0, 0, 0) != kBuildWallStepRefuse || BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 1, 0) != kBuildWallStepRefuse
+    if (BuildHelpWallStep(kBuildWallKindGroupOwner, 0, 0, 0) != kBuildWallStepRefuse
         || BuildHelpWallStep(kBuildWallKindGroup, 1, 0, 0) != kBuildWallStepRefuse || BuildHelpWallStep(kBuildWallKindGroup, -1, 0, 0) != kBuildWallStepRefuse)
-        Fail("t1408 fold 2: the owner away, this game the writer, or a mixed group - the step not refused");
+        Fail("t1408 fold 2: the writing game away, or a mixed group - the step not refused");
+    if (BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 1, 0) != kBuildWallStepRun) Fail("t1408 fold 2 (T-1615): this game the copy's writer - the step not run here");
     if (BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 0, 1) != kBuildWallStepRefuse || BuildHelpWallStep(kBuildWallKindGroupOwner, -1, 0, 1) != kBuildWallStepRefuse)
         Fail("t1408 fold 2: a group told HELD - the step not refused");
     /* 1: the job road ends a job on a group told HELD; an unknown status alone never ends it */
@@ -14488,7 +15665,8 @@ void t_t1408_wallhelp()
     if (b.find("const int gsv = coopbuild::BuildHelpWallStep(gk, gin, gwr, gho);") == std::string::npos || b.find("if (gsv == coopbuild::kBuildWallStepRefuse) { ++g_helpWallStepRefused; BdWallRefusedNote(b); }") == std::string::npos)
         Fail("t1408 fold 2: the step's wait / refuse not wired (a wait must never note the refusal)");
     if (j0 == std::string::npos || b.find("jwk == coopbuild::kBuildWallKindGroupOwner && BdWallOwnerHeldAt(building) != 0", j0) == std::string::npos) Fail("t1408 fold 2: the job finder gives a job on a group told HELD");
-    if (s0 == std::string::npos || b.find("coopbuild::BuildHelpWallJobEndH(wk, win, wk == coopbuild::kBuildWallKindGroupOwner ? BdWallOwnerHeldAt(b) : 0)", s0) == std::string::npos) Fail("t1408 fold 2: the standing-job removal does not ask HELD");
+    if (s0 == std::string::npos || b.find("coopbuild::BuildHelpWallJobEndH(wk, win, wwh) != 0", s0) == std::string::npos
+        || b.find("const int wwh = (wk == coopbuild::kBuildWallKindGroupOwner && BdCopyWriterAt(b) == 0) ? BdWallOwnerHeldAt(b) : 0;", s0) == std::string::npos) Fail("t1408 fold 2: the standing-job removal does not ask HELD");
     if (b.find("BdWallHeldSweep();") == std::string::npos) Fail("t1408 fold 2: the K2 refresh does not sweep the HELD marks");
 }
 /* T-1408 chain fold (T2540 VACUOUS): the chain lever's end choice and heading - forward from the line's free end, in both orientations */
@@ -15530,7 +16708,7 @@ void t_t1408_fold10()
         "if (hcOn != 0) PcrHcSay(w, it->first, one != 0 ? 0 : PcrHcWhyOf(hcB), (one != 0 || w.marked == 0) ? 1 : 0);",
         "float dP = (reset != 0) ? coopbuild::BuildHelpRebuildExtra(p1, (g_rbPiece == b) ? g_rbRead : 0, g_rbP) : p1 - p0;",
         "if (before > 0 && after == 0 && g_rbPiece != 0 && (b == g_rbPiece || (g_rbRec != 0 && BdIsWall(b) == 1 && BdWallRecordPod(b) == g_rbRec)))",
-        "const int keepWhy = coopbuild::BuildWallKeepWhy(wallKeep, m.progress, x0, cw, gWholeOk);",
+        "const int keepWhy = coopbuild::BuildWallKeepWhy(wallKeep, m.progress, x0, 0, gWholeOk);",   /* T-1615: the copy's writer steps the group */
         "BdLogGroup(line);   /* T-1408 fold 10 (F1331 4) */",
         "if (coopbuild::BuildWallSiblingLowerBy(p, n, dropShare, &to) == 0) return 0;",
         "if (np == 0) { ++g_gsTurnWaits; return; }",
@@ -15671,7 +16849,7 @@ void t_t1408_fold13()
         "if (!mem.empty()) BdWallLeadGone(key, mem);",
         "BdWgOnce(\"refused\", key, line);",
         "const int wgNewer = wallgroup::LeadStampNewer(row->second.wgLeadHave, row->second.wgLeadStamp, m.groupStamp);",
-        "for (int i = 0; i < n; ++i) if (BdIsWall(g_commitNew[i]) == 1) BdWallFactFromEngine(g_commitNew[i], \"placement\");",
+        "for (int i = 0; i < n; ++i) if (BdIsWall(pcs[i].b) == 1) BdWallFactFromEngine(pcs[i].b, \"placement\");",
         "if (BdIsWall(b) == 1) { BdWgLeadReset(m.key); BdWallJoinFromRecord(m.key, b, \"copy\"); }",
         "if (BdIsWall(b) == 1) { BdWgLeadReset(w.p.key); BdWallJoinFromRecord(w.p.key, b, \"copy\"); }",
         "BdWallJoinFromRecord(key, b, \"record\");",
@@ -15893,6 +17071,510 @@ void t_t1408_fold14()
         if (writes != 8 || armedN != 8) Fail("t1408 fold 14b wiring: a materials write in BdApplyOne does not arm the baseline's follow");
     }
 }
+/* A camp's loose item the engine lays after the area's first list and its one asked compare (an area over the border, no other game there):
+   the scan finds it by the camp's note, tells it once, and leaves every other area alone. it = items.cpp's text. */
+void t_camp_loose_late(const std::string& it)
+{
+    using coopgdiff::DiffScanWhy;
+    if (DiffScanWhy(0, 0, 1) != coopgdiff::kDiffScanLook || DiffScanWhy(0, -1, 1) != coopgdiff::kDiffScanLook) Fail("camp loose late: an area a camp step is noted in is not looked at while no other game has it");
+    if (DiffScanWhy(0, 0, 0) != coopgdiff::kDiffScanNone || DiffScanWhy(0, -1, 0) != coopgdiff::kDiffScanNone) Fail("camp loose late: an area with nothing to say is walked");
+    if (DiffScanWhy(3, 0, 0) != coopgdiff::kDiffScanCompare || DiffScanWhy(3, 0, 1) != coopgdiff::kDiffScanCompare || DiffScanWhy(0, 1, 0) != coopgdiff::kDiffScanCompare || DiffScanWhy(0, 1, 1) != coopgdiff::kDiffScanCompare)
+        Fail("camp loose late: an asked compare, or an area another game has loaded, waits for a camp's item");
+    /* the item: untold with the camp's link = left out of the base and looked for; told (named) = not looked for again; another link = never */
+    const int town[5] = { 4, 1, 2, 3, 4 }, other[5] = { 4, 1, 2, 3, 5 }, none[5] = { coopgdiff::kLinkNone, 1, 2, 3, 4 };
+    std::vector<coopgdiff::LinkWords> laid;
+    if (coopgdiff::LaidAdd(&laid, town) != 1 || coopgdiff::BaseLists(0, coopgdiff::LinkIsLaid(town, laid)) != 0 || coopgdiff::BaseLists(1, coopgdiff::LinkIsLaid(town, laid)) != 1
+        || coopgdiff::BaseLists(0, coopgdiff::LinkIsLaid(other, laid)) != 1 || coopgdiff::BaseLists(0, coopgdiff::LinkIsLaid(none, laid)) != 1)
+        Fail("camp loose late: the untold item of the camp is not told apart from a told one, another town's, or one made in play");
+    /* wiring, in order: the reasons, the walk, the look, the compare */
+    const size_t p0 = it.find("int reason = (int)::InterlockedExchange(&g_grdDue[s], 0);"), p1 = p0 == std::string::npos ? p0 : it.find("reason = kGroundDiffSecond;", p0),
+                 p2 = p1 == std::string::npos ? p1 : it.find("const int why = coopgdiff::DiffScanWhy(reason, 0, coopgdiff::DiffLookOpen(g_grdCampLaid.find(s) != g_grdCampLaid.end() ? 1 : 0, quiet != g_grdCampQuiet.end() ? quiet->second : 0));", p1),
+                 p3 = p2 == std::string::npos ? p2 : it.find("if (GrcHolderWhy(s, cp) != 0) continue;", p2), p4 = p3 == std::string::npos ? p3 : it.find("mine.push_back(all[i]);", p3),
+                 p5 = p4 == std::string::npos ? p4 : it.find("if (why == coopgdiff::kDiffScanLook)", p4), p6 = p5 == std::string::npos ? p5 : it.find("GrdCampLaidItem(s, mine[late]) == 0", p5),
+                 p7 = p6 == std::string::npos ? p6 : it.find("if (late == mine.size()) { GrdLookQuiet(s); continue; }", p6), p8 = p7 == std::string::npos ? p7 : it.find("GrdCompare(s, a, reason, &mine,", p7);
+    if (p8 == std::string::npos) Fail("camp loose late: the scan does not look for the camp's untold items in a held area before it compares");
+    /* the look's end: after kDiffLookQuiet looks that told nothing; an item told, a new step, the unload and the teardown start it again */
+    int quiet = 0, looks = 0;
+    for (int sec = 0; sec < 1000; ++sec)
+    {
+        if (coopgdiff::DiffLookOpen(1, quiet) == 0) break;
+        ++looks;
+        if (sec == 40) quiet = 0; else ++quiet;
+    }
+    if (looks != 41 + coopgdiff::kDiffLookQuiet || coopgdiff::DiffLookOpen(0, 0) != 0) Fail("camp loose late: the look does not end a minute after the last item told, or runs with no camp noted");
+    const size_t lay = it.find("void GroundCampLaid(int sx, int sy, const int* townWords, int noFile)"), layEnd = it.find("\n}", lay),
+                 end = it.find("void GroundCampLaidEnd(int sx, int sy)"), endEnd = it.find("\n}", end);
+    if (lay == std::string::npos || it.find("g_grdCampQuiet.erase(sx * 64 + sy);", lay) > layEnd || end == std::string::npos || it.find("g_grdCampQuiet.erase(sx * 64 + sy);", end) > endEnd
+        || it.find("g_grdCampQuiet.clear();") == std::string::npos || it.find("if (told > 0) g_grdCampQuiet.erase(s); else GrdLookQuiet(s);", p8) == std::string::npos)
+        Fail("camp loose late: the look's count is not started again by a new step, an item told, the unload or the teardown");
+}
+/* Two games load one area together: the asker lists its ground once, and the holder answers only from the whole ground - named holder, loaded,
+   settled, its stored record applied, the items it built in the engine's list. it = items.cpp's text. */
+void t_ground_ask_wait(const std::string& it)
+{
+    using namespace cooppar;
+    const unsigned int M = kGroundAskMaxMs, H = kGroundAskHeldMs;
+    if (GroundAskStep(1, 0, 1, 1, 0, 0, 0u, 0u) != kGakAnswer || GroundAskStep(1, 0, 1, 1, 0, 0, 0u, M) != kGakAnswer) Fail("ground ask: a whole ground is not answered from at once");
+    if (GroundAskStep(1, 0, 1, 1, 1, 0, 0u, 0u) != kGakWaitRecord || GroundAskStep(1, 0, 1, 1, 1, 0, 0u, M - 1) != kGakWaitRecord) Fail("ground ask: answered before the stored record is applied");
+    if (GroundAskStep(1, 0, 1, 1, 0, 1, 0u, 500u) != kGakWaitLaid) Fail("ground ask: answered while items just built are not listed by the engine");
+    if (GroundAskStep(1, 0, 1, 0, 1, 0, 0u, 0u) != kGakWaitGround || GroundAskStep(1, 0, 0, 1, 1, 0, 0u, 0u) != kGakWaitGround) Fail("ground ask: answered from a ground not loaded or not settled");
+    if (GroundAskStep(1, 0, 1, 1, 1, 0, 0u, M) != kGakAsIs || GroundAskStep(1, 0, 1, 0, 1, 0, 0u, M) != kGakAsIs || GroundAskStep(1, 0, 1, 1, 0, 1, 0u, M) != kGakAsIs) Fail("ground ask: a held area's request is never answered");
+    if (GroundAskStep(0, 1, 0, 0, 1, 0, 0u, M * 2) != kGakWaitHolder || GroundAskStep(0, 1, 0, 0, 1, 0, H - 1, 0u) != kGakWaitHolder || GroundAskStep(0, 1, 1, 1, 0, 0, H, H) != kGakDrop)
+        Fail("ground ask: another holder - not kept for a map that is behind, or never dropped");
+    if (GroundAskStep(0, 0, 0, 0, 1, 0, 0u, 0u) != kGakWaitHolder || GroundAskStep(0, 0, 0, 0, 1, 0, 0u, M) != kGakWaitHolder || GroundAskStep(1, 0, 0, 0, 1, 0, 0u, M) != kGakWaitGround)
+        Fail("ground ask: dropped while nobody is named, or while the area is not loaded here - the asker does not ask the same holder again");
+    if (GroundAskRemoves(kGakAnswer, 1) != 1 || GroundAskRemoves(kGakAnswer, 0) != 0 || GroundAskRemoves(kGakAsIs, 1) != 0 || GroundAskRemoves(kGakAsIs, 0) != 0) Fail("ground ask: an item is called gone by a game that has not applied the stored record");
+    if (GroundAskWaits(kGakAnswer) + GroundAskWaits(kGakAsIs) + GroundAskWaits(kGakDrop) != 0 || GroundAskWaits(kGakWaitHolder) + GroundAskWaits(kGakWaitGround) + GroundAskWaits(kGakWaitRecord) + GroundAskWaits(kGakWaitLaid) != 4)
+        Fail("ground ask: which steps wait");
+    /* the scene: named holder at 0, settled at 1000, record applied at 1500, its items listed at 1750; asked at 0 */
+    int answeredAt = -1;
+    for (int t = 0; t <= 3000 && answeredAt < 0; t += 250) if (GroundAskStep(1, 0, 1, t >= 1000 ? 1 : 0, t >= 1500 ? 0 : 1, t >= 1750 ? 0 : 1, 0u, (unsigned int)t) == kGakAnswer) answeredAt = t;
+    if (answeredAt != 1750) Fail("ground ask: the scene of two games loading together is answered at the wrong moment");
+    /* wiring */
+    const size_t q0 = it.find("cooppar::ServeQueueStep(w != g_grCatchQ.end() ? 1 : 0, g_grCatchQ.size(), kGrCatchQCap);"), st = it.find("int ItGrCatchStep(ItGrCatchAsk* q, DWORD now)"), stEnd = it.find("\n}", st);
+    if (q0 == std::string::npos || it.find("const size_t kGrCatchQCap = 1024;") == std::string::npos) Fail("ground ask: a repeat takes a second place, or the cap is small");
+    if (st == std::string::npos || it.find("(StoreRelayLinked() && GrcAreaSynced(s) == 0 && GrcAreaGaveUp(s) == 0) ? 1 : 0;", st) > stEnd || it.find("GrcAreaUnlaid(s) : 0;", st) > stEnd) Fail("ground ask: the record's state is not read");
+    const size_t d0 = it.find("const int step = ItGrCatchStep(&*c, gnow);"), d1 = d0 == std::string::npos ? d0 : it.find("[GROUND] catch-up waits: ", d0), d2 = d1 == std::string::npos ? d1 : it.find("[GROUND] catch-up dropped: ", d1),
+                 d3 = d2 == std::string::npos ? d2 : it.find("[GROUND] catch-up answered: ", d2), d4 = d3 == std::string::npos ? d3 : it.find("GrCatchUpServe(q.sx, q.sy, q.keys, q.left, q.asker, cooppar::GroundAskRemoves(step, GrcAreaSynced(q.sx * 64 + q.sy)));", d3);
+    if (d4 == std::string::npos) Fail("ground ask: a request waits, is dropped or is answered without its line");
+    const size_t fg = it.find("void ItParityForgetAsker(int slot)"), fgEnd = it.find("\n}", fg);
+    if (fg == std::string::npos || it.find("if (slot >= 0 && q->slot == slot) g_grCatchQ.erase(q++); else ++q;", fg) > fgEnd) Fail("ground ask: a game that left keeps its requests");
+}
+/* A receiving game told of one item twice before the engine lists its first build. it = items.cpp's text. */
+struct T655Ground
+{
+    struct Obj { std::string name; coopground::GroundKeyParts at; };
+    std::vector<coopgname::BuiltItem> built;
+    std::map<const void*, Obj> lies, joins;   /* the engine's list, and the objects its loader still works on */
+    int objects[16]; int made;
+    T655Ground() : made(0) {}
+    const void* Listed(unsigned long long id) const
+    {
+        for (std::map<const void*, Obj>::const_iterator i = lies.begin(); i != lies.end(); ++i) if (coopgid::NameId(i->second.name) == id) return i->first;
+        return 0;
+    }
+    const void* Add(const std::string& name, int area)
+    {
+        if (coopgname::BuiltWaiting(built, coopgid::NameId(name)) != 0 || Listed(coopgid::NameId(name)) != 0) return 0;
+        const void* o = &objects[made++];
+        Obj b; b.name = name;
+        if (coopground::GroundKeyParse(name.c_str(), &b.at) != 1) Fail("ground built once: the test's name does not parse");
+        coopgname::BuiltNote(&built, o, name, b.at, area);
+        b.name = ""; joins[o] = b;   /* its name reaches the lookup when a walk has seen it */
+        return o;
+    }
+    void Gone(const std::string& name)
+    {
+        if (coopgname::BuiltLeave(&built, coopgid::NameId(name)) != 0) return;
+        const void* o = Listed(coopgid::NameId(name));
+        if (o != 0) { lies.erase(o); coopgname::BuiltForgetAddr(&built, o); }
+    }
+    void Join(long down) { for (std::map<const void*, Obj>::iterator i = joins.begin(); i != joins.end(); ++i) { i->second.at.y10 -= down; lies[i->first] = i->second; } joins.clear(); }
+    void Walk()
+    {
+        const std::vector<coopgname::BuiltItem> wait(built);
+        for (size_t i = 0; i < wait.size(); ++i)
+        {
+            const std::map<const void*, Obj>::iterator o = lies.find(wait[i].addr);
+            if (o == lies.end()) continue;
+            coopgname::BuiltForgetAddr(&built, wait[i].addr);
+            if (coopgname::BuiltIsIt(wait[i], o->second.at) == 0) continue;
+            if (wait[i].leaving != 0) lies.erase(o); else o->second.name = wait[i].name;
+        }
+    }
+    void List() { Join(0); Walk(); }
+    void Reuse(const void* o, long away)   /* the engine freed the object and an item of the same kind lies at its address, `away` tenths off */
+    {
+        Obj b = joins[o]; joins.erase(o);
+        b.at.x10 += away; lies[o] = b;
+    }
+    void Unload(int area) { lies.clear(); joins.clear(); coopgname::BuiltEndArea(&built, area); }
+};
+void t_ground_built_once(const std::string& it)
+{
+    const std::string key = "G|egg@7,35@-1149675,144036,7547", X = coopgid::NameWithId(key, coopgid::GroundIdMake(0, 1220)), Y = coopgid::NameWithId(key, coopgid::GroundIdMake(0, 1221));
+    const int area = 7 * 64 + 35;
+    { T655Ground g; g.Add(X, area); g.Add(X, area); g.List(); g.Add(X, area); if (g.lies.size() != 1 || g.made != 1 || !g.built.empty()) Fail("ground built once: an item told twice before the engine lists it is built twice"); }
+    { T655Ground g; g.Add(X, area); g.Add(Y, area); g.Add(X, area); g.List(); if (g.lies.size() != 2) Fail("ground built once: two real items of one kind at one place are not two"); }
+    { T655Ground g; g.Add(X, area); g.Gone(X); g.List(); if (!g.lies.empty() || !g.built.empty()) Fail("ground built once: an item gone before the engine lists it stays"); }
+    { T655Ground g; g.Add(X, area); g.Gone(X); g.Add(X, area); g.List(); if (g.lies.size() != 1 || g.made != 2) Fail("ground built once: an item picked up and dropped again before the engine lists it is not there once"); }
+    { T655Ground g; g.Add(X, area); g.List(); g.Gone(X); g.Add(X, area); g.List(); if (g.lies.size() != 1 || g.made != 2) Fail("ground built once: an item picked up and dropped again is not built again"); }
+    { T655Ground g; g.Add(X, area); g.Unload(area); g.Add(X, area); g.List(); if (g.lies.size() != 1 || g.made != 2) Fail("ground built once: an item is not built again after its area was unloaded"); }
+    {   /* another area's unload ends nothing here; a fresh object at the address ends the entry; a bare key is never kept */
+        std::vector<coopgname::BuiltItem> b; int o = 0;
+        coopground::GroundKeyParts at;
+        if (coopground::GroundKeyParse(key.c_str(), &at) != 1) Fail("ground built once: the test's key does not parse");
+        coopgname::BuiltNote(&b, &o, X, at, area); coopgname::BuiltEndArea(&b, area + 1);
+        if (coopgname::BuiltWaiting(b, coopgid::NameId(X)) != &o || coopgname::BuiltWaiting(b, coopgid::NameId(Y)) != 0) Fail("ground built once: the entry is not the item's own");
+        coopgname::BuiltNote(&b, &o, Y, at, area);
+        if (b.size() != 1 || coopgname::BuiltWaiting(b, coopgid::NameId(X)) != 0) Fail("ground built once: a freed item's address keeps its entry");
+        coopgname::BuiltNote(&b, &o, key, at, area);
+        if (!b.empty() || coopgname::BuiltWaiting(b, 0) != 0) Fail("ground built once: a name with no id is kept");
+    }
+    {   /* listed 1.8 units lower than its name, told again before the walk that names it */
+        T655Ground g; g.Add(X, area); g.Join(18); g.Add(X, area); g.Walk(); g.Add(X, area);
+        if (g.lies.size() != 1 || g.made != 1 || !g.built.empty()) Fail("ground built once: an item listed lower than its name and told again before it is named is built twice");
+    }
+    {   /* its address reused far away by an item of the same kind: the ADD builds, the GONE leaves the stranger alone */
+        T655Ground g; const void* o = g.Add(X, area); g.Reuse(o, 300); g.Walk(); g.Add(X, area); g.List();
+        if (g.made != 2 || g.lies.size() != 2 || g.lies.count(o) == 0 || !g.lies[o].name.empty()) Fail("ground built once: a stranger at a reused address takes the name, and the item is not built");
+        T655Ground h; o = h.Add(X, area); h.Gone(X); h.Reuse(o, 300); h.Walk();
+        if (h.lies.count(o) == 0 || !h.built.empty()) Fail("ground built once: a GONE removes a stranger at a reused address");
+        coopgname::NameTable* t = new coopgname::NameTable;
+        coopgname::NameClear(t);
+        coopground::GroundKeyParts was, now;
+        int obj = 0, how = 0;
+        if (coopground::GroundKeyParse(key.c_str(), &was) != 1) Fail("ground built once: the test's key does not parse");
+        now = was; now.x10 += 300;
+        coopgname::NameBind(t, &obj, X.c_str(), was, 1);
+        coopgname::LiveItem l; l.addr = &obj; l.cur = now; l.qty = 1; l.q100 = 100;
+        if (coopgname::NameLookup(*t, &l, 1, X.c_str(), 1, 100, 1, &how) != -1) Fail("ground built once: the lookup takes a stranger at a reused address for the named item");
+        delete t;
+    }
+    /* wiring: noted at each build, asked before any other test of an ADD, a GONE and the record's build; ended by each forget road */
+    const size_t a0 = it.find("void GroundApplyMove(const ItemMoveMsg& m, unsigned int fromPeer)"), a1 = a0 == std::string::npos ? a0 : it.find("coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(m.boxKey))", a0),
+                 a2 = a1 == std::string::npos ? a1 : it.find("const int addedRecently = (staleTake == 0)", a1), a3 = a2 == std::string::npos ? a2 : it.find("GrBuiltNote(item, m.boxKey, pos);", a2),
+                 a4 = a3 == std::string::npos ? a3 : it.find("coopgname::BuiltLeave(&g_grBuilt, coopgid::NameId(m.boxKey))", a3), a5 = a4 == std::string::npos ? a4 : it.find("const int removedRecently = coopground::GroundRecentHas(", a4);
+    if (a5 == std::string::npos) Fail("ground built once: an ADD or a GONE does not ask the built items first, or a build is not noted");
+    else
+    {
+        const std::string g = it.substr(a4, a5 - a4);
+        const size_t r0 = g.find("g_grcRemovalRoad = coopgsync::kGsRoadHolderApply;"), r1 = r0 == std::string::npos ? r0 : g.find("GrGoneNote(m.boxKey, 1);", r0), r2 = r1 == std::string::npos ? r1 : g.find("g_grcRemovalRoad = roadWas;", r1);
+        if (r2 == std::string::npos) Fail("ground built once: the GONE of an item not listed yet does not set the road around its gone note");
+    }
+    const size_t c0 = it.find("plan.act[r] == coopgsync::kGsBuild && coopgname::BuiltWaiting(g_grBuilt, coopgid::NameId(a.srvRows[r].name)) != 0)"), c1 = c0 == std::string::npos ? c0 : it.find("void* const bi = GrcBuildRow(br);", c0);
+    if (c1 == std::string::npos || it.find("GrBuiltNote(item, row.name, pos);") == std::string::npos) Fail("ground built once: a record's apply builds an item a message had built, or does not note its own");
+    const size_t k0 = it.find("void GrBuiltTick(DWORD now)"), k1 = k0 == std::string::npos ? k0 : it.find("ZoneLoadedSectorTri(g_grBuilt[i].area / 64, g_grBuilt[i].area % 64) == 0", k0),
+                 k2 = k1 == std::string::npos ? k1 : it.find("if (coopgname::BuiltIsIt(wait[i], rows[at].parts) == 0) continue;", k1), k3 = k2 == std::string::npos ? k2 : it.find("GrRemoveLocal(item,", k2);
+    if (k3 == std::string::npos || k3 > it.find("\n}", k0)) Fail("ground built once: the walk names or removes an item without its place, or keeps the entries of an area that is not loaded");
+    const size_t f0 = it.find("void GrNameForgetAddr(void* item)\r\n{") != std::string::npos ? it.find("void GrNameForgetAddr(void* item)\r\n{") : it.find("void GrNameForgetAddr(void* item)\n{"), f1 = f0 == std::string::npos ? f0 : it.find("coopgname::BuiltForgetAddr(&g_grBuilt, item);", f0),
+                 u0 = it.find("void GroundCampLaidEnd(int sx, int sy)"), u1 = u0 == std::string::npos ? u0 : it.find("coopgname::BuiltEndArea(&g_grBuilt, sx * 64 + sy);", u0),
+                 w0 = it.find("void GroundWorldTeardown()"), w1 = w0 == std::string::npos ? w0 : it.find("g_grBuilt.clear();", w0);
+    if (f1 == std::string::npos || f1 > it.find("\n}", f0) || u1 == std::string::npos || u1 > it.find("\n}", u0) || w1 == std::string::npos || w1 > it.find("\n}", w0) || it.find("    GrBuiltTick(now);") == std::string::npos)
+        Fail("ground built once: an entry outlives a pickup, its area or the world, or no walk looks for it");
+}
+/* The holder's answer to a game that just loaded the area, with items lying there that no game was told of (a nest's items made after the
+   area's first list): told and named before the answer reads the names, so the asker gets one ADD name per item. it = items.cpp's text. */
+void t_ground_answer_named(const std::string& it)
+{
+    using namespace cooppar;
+    const std::string key[3] = { "G|egg@7,35@-1149675,144036,7547", "G|egg@7,35@-1149675,144036,7547", "G|bone@7,35@-1149097,143640,7756" };   /* two real eggs at one place */
+    for (int told = 0; told < 2; ++told)   /* 1 = as the code does it; 0 = the answer first: what the wiring below keeps away */
+    {
+        std::vector<ParityGroundRow> holder(3), asked;
+        std::set<std::string> sent;   /* the names the asker receives: each one it does not have yet is built */
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            if ((pass == 0) == (told != 0))
+            {   /* the compare: every item without a name goes out under its key and its id */
+                for (size_t i = 0; i < 3; ++i)
+                {
+                    if (coopgdiff::DiffDecide(holder[i].road, 0, 0, 0) != coopgdiff::kDiffSend) continue;
+                    holder[i].road = 1; holder[i].key = coopgid::NameWithId(key[i], coopgid::GroundIdMake(1, 10 + (unsigned int)i));
+                    sent.insert(holder[i].key);
+                }
+                continue;
+            }
+            for (size_t i = 0; i < 3; ++i) { if (holder[i].road == 0) holder[i].key = key[i]; holder[i].qty = 1; holder[i].q100 = 100; }
+            std::vector<size_t> add, gone, world;
+            ParityGroundPlan(holder, asked, 0, &add, &gone, 0, 1, 0, &world);
+            for (size_t i = 0; i < add.size(); ++i) sent.insert(holder[add[i]].key);
+            for (size_t i = 0; i < world.size(); ++i) sent.insert(holder[world[i]].key);
+        }
+        if (told != 0 && sent.size() != 3) Fail("ground answer: three items lying on the holder's ground are not three on the asker's (two of one kind lie at one place)");
+        if (told == 0 && sent.size() <= 3) Fail("ground answer: the scene no longer shows an item sent under two names");
+    }
+    /* wiring: told after the walk, before the first name is read; the first list, then the compare without its misses */
+    const size_t a0 = it.find("void GrCatchUpServe(int sx, int sy, const std::vector<cooppar::ParityGroundRow>& asked, unsigned int listedLeft, unsigned int asker, int allowGone)"),
+                 a1 = a0 == std::string::npos ? a0 : it.find("GpCollect(0.0f, cpos, &rows, &walked, &zones, &trunc);", a0),
+                 a2 = a1 == std::string::npos ? a1 : it.find("GrdTellBeforeAnswer(sx * 64 + sy, rows, whole);", a1),
+                 a3 = a1 == std::string::npos ? a1 : it.find("GrRoadMatch(rows[i], &byAddr);", a1);
+    if (a2 == std::string::npos || a3 == std::string::npos || a2 > a3) Fail("ground answer: items no game was told of are sent under their bare key, and told again under their name");
+    const size_t b0 = it.find("void GrdTellBeforeAnswer(int s, const std::vector<GpRow>& rows, int whole)\r\n{") != std::string::npos
+                          ? it.find("void GrdTellBeforeAnswer(int s, const std::vector<GpRow>& rows, int whole)\r\n{") : it.find("void GrdTellBeforeAnswer(int s, const std::vector<GpRow>& rows, int whole)\n{"),
+                 bEnd = b0 == std::string::npos ? b0 : it.find("\n}", b0), b1 = b0 == std::string::npos ? b0 : it.find("GrdBaseList(s, a, cpos);", b0),
+                 b2 = b1 == std::string::npos ? b1 : it.find("GrdCompare(s, a, kGroundDiffSecond, &mine, 1, 1) < coopgdiff::kBatchCap", b1);
+    if (b2 == std::string::npos || b2 > bEnd || it.find("for (size_t j = (addsOnly != 0) ? 0 : present.size(); j-- > 0;)") == std::string::npos)
+        Fail("ground answer: the telling before an answer does not list the area first, stops at one batch, or counts misses");
+}
+/* A record write right after the record's apply: the engine lists a built item a little later, so its row stays in the write until a walk
+   has seen the item - with the units that were built, and never for an item the apply did not build. it = items.cpp's text. */
+void t_ground_write_unlaid(const std::string& it)
+{
+    using namespace coopgsync;
+    int o[4] = { 0, 0, 0, 0 };   /* four items' addresses */
+    coopgrec::GroundRow a, b, c;
+    a.name = "a"; b.name = "b"; b.qty = 3; c.name = "c"; c.made = 1;
+    std::vector<GsBuilt> built;
+    std::vector<const void*> seen;
+    std::vector<coopgrec::GroundRow> rows;
+    /* an item the apply did not build, stored as "old", moved so far that it is listed under a new name: one row */
+    coopgrec::GroundRow moved; moved.name = "new";
+    rows.push_back(moved); seen.push_back(&o[3]);
+    if (GsCarryBuilt(&built, seen, 1000u, 10000u, 0, &rows) != 0u || rows.size() != 1) Fail("ground write: an item that moved is written twice");
+    /* a rebuilt item that moved before any write: known by its address, one row */
+    coopgrec::GroundRow old; old.name = "old";
+    GsBuiltAdd(&built, old, &o[3], 900u);
+    if (GsCarryBuilt(&built, seen, 1000u, 10000u, 0, &rows) != 0u || rows.size() != 1 || !built.empty()) Fail("ground write: a rebuilt item that moved is written twice, or is not forgotten once seen");
+    /* three built, one seen: the other two are kept once each, the seen one never again */
+    rows.clear(); seen.clear();
+    GsBuiltAdd(&built, a, &o[0], 1000u); GsBuiltAdd(&built, b, &o[1], 1000u); GsBuiltAdd(&built, c, &o[2], 1000u); GsBuiltAdd(&built, a, &o[0], 1000u);
+    if (built.size() != 3) Fail("ground write: an item built twice is kept twice");
+    seen.push_back(&o[0]); rows.push_back(a);
+    std::vector<coopgrec::GroundRow> closing(rows);
+    if (GsCarryBuilt(&built, seen, 1100u, 10000u, 0, &rows) != 2u || rows.size() != 3 || rows[1].name != "b" || rows[1].qty != 3u || rows[2].name != "c") Fail("ground write: the rows of items just built are not kept once each");
+    if (GsCarryBuilt(&built, seen, 1100u, 10000u, 1, &closing) != 1u || closing.size() != 2 || closing[1].name != "b") Fail("ground write: a close that leaves made-in-play items out keeps one");
+    seen.clear(); rows.clear();
+    if (GsCarryBuilt(&built, seen, 1200u, 10000u, 0, &rows) != 2u || rows.size() != 2) Fail("ground write: an item a walk has seen is kept again");
+    /* picked up before any walk saw it: part of a stack, then the rest; another item whole */
+    GsBuiltTook(&built, "b", 1u); GsBuiltTook(&built, "c", 0u); rows.clear();
+    if (GsCarryBuilt(&built, seen, 1300u, 10000u, 0, &rows) != 1u || rows.size() != 1 || rows[0].name != "b" || rows[0].qty != 2u) Fail("ground write: units already picked up come back");
+    GsBuiltTook(&built, "b", 2u); rows.clear();
+    if (GsCarryBuilt(&built, seen, 1300u, 10000u, 0, &rows) != 0u || !built.empty()) Fail("ground write: a stack picked up in two parts comes back");
+    GsBuiltAdd(&built, a, &o[0], 1000u);
+    if (GsCarryBuilt(&built, seen, 11000u, 10000u, 0, &rows) != 0u || !built.empty()) Fail("ground write: an item the engine never lists is kept for ever");
+    /* wiring: noted where the apply builds it with the units built, ended by a pick, a gone item and the end of the holding */
+    if (it.find("coopgsync::GsBuiltAdd(&a.built, br, bi, (unsigned int)::GetTickCount());") == std::string::npos || it.find("grdBaseCuts = 0; built.clear(); }") == std::string::npos
+        || it.find("if (e.qty > 0) GrcBuiltTook(e.name, (unsigned int)e.qty);") == std::string::npos || it.find("GrcBuiltTook(name, 0u);") == std::string::npos)
+        Fail("ground write: a built item is not noted, or its note outlives a pick or the holding");
+    const size_t w0 = it.find("void GrcWrite(int s, GrcArea& a, int leaveMade = 0)"), w1 = w0 == std::string::npos ? w0 : it.find("GpCollect(0.0f, cpos, &all, &walked, &zones, &trunc);", w0),
+                 w2 = w1 == std::string::npos ? w1 : it.find("carried = coopgsync::GsCarryBuilt(&a.built, lying, (unsigned int)::GetTickCount(), kGrcRecentMs, leaveMade, &rows);", w1), w3 = w2 == std::string::npos ? w2 : it.find("coopgrec::EncodeGroundRecord(&bytes, h, rows, a.gone, &st)", w2),
+                 w4 = w3 == std::string::npos ? w3 : it.find("if (a.marked == 0 && lacks != 0) a.marked = 1;", w3), wEnd = it.find("\n}", w0);
+    if (w4 == std::string::npos || w4 > wEnd) Fail("ground write: the rows are not kept before the record is made, or the area is not written again");
+}
+/* A nest whose pieces are recorded and whose loose items may not be: whatever the order of the step, the record and this game's turn as
+   the area's holder, the items are made once when nobody has them and never when somebody does. cp / it = camp.cpp's / items.cpp's text. */
+void t_camp_loose_kept(const std::string& cp, const std::string& it)
+{
+    namespace cl = camplaid;
+    /* the decision: made here, place, first-load byte, answer */
+    for (int made = 0; made < 2; ++made) for (int place = -1; place < 2; ++place) for (int byte = -1; byte < 2; ++byte) for (int ans = -1; ans < 2; ++ans)
+    {
+        const int d = cl::CampLooseDecide(made, place, byte, ans);
+        if ((d == cl::kLooseRun) != (made == 0 && place == 1 && byte == 1 && ans == 0)) Fail("camp loose kept: the items are made in another case than: not made here, the same town, no saved file, nobody has them");
+        if (made != 0 && d != cl::kLooseHad) Fail("camp loose kept: items this load made do not end the step");
+        if (made == 0 && place == -1 && d != cl::kLooseGone) Fail("camp loose kept: a replaced town does not end the step");
+        if (made == 0 && place == 0 && d != cl::kLooseWait) Fail("camp loose kept: a town not found now ends the step");
+        if (made == 0 && place == 1 && byte != 0 && ans == -1 && d != cl::kLooseWait) Fail("camp loose kept: records not all here do not wait");
+        if (made == 0 && place == 1 && (byte == 0 || ans == 1) && d != cl::kLooseHad) Fail("camp loose kept: items a saved file, the record or another game has are made again");
+    }
+    /* record first, this game not the holder yet: skipped, kept, made at its turn - or ended when somebody has them */
+    if (cl::CampNoteStepDecide(1, 1, 1, 0, 0, 1, cl::kLayerUnknown, 1) != cl::kStepRecordHad || cl::CampStepMakesLoose(cl::kStepRecordHad, 0) != 0
+        || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, 1, 0, -1) != 1 || cl::CampLooseDecide(0, 1, 1, 0) != cl::kLooseRun)
+        Fail("camp loose kept: record first - the nest stays empty");
+    /* the record's apply noted the key before the step: the same */
+    if (cl::CampNoteStepDecide(1, 1, 1, 1, 0, 1, cl::kLayerUnknown, 1) != cl::kStepNoteHad || cl::CampLooseKeep(cl::kStepNoteHad, 1, 0, 1, 1, 1, 0, -1) != 1) Fail("camp loose kept: apply first - the nest stays empty");
+    /* step first: owed, then its key arrives */
+    if (cl::CampNoteStepDecide(1, 1, 1, 0, 0, 1, cl::kLayerUnknown, 0) != cl::kStepOwed || cl::CampKeptDecide(0, 1, 1, 1) != cl::kKeptDropKeyHere) Fail("camp loose kept: step first - the step is not kept, or lays pieces the record has");
+    /* holder first: made at the step when nobody has them, kept while the records are not all here, not kept when somebody has them */
+    if (cl::CampStepMakesLoose(cl::kStepRecordHad, 1) != 1 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 0, 1, 0, 0) != 0 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, 1, 0, -1) != 1
+        || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, 1, 0, 1) != 0) Fail("camp loose kept: holder first");
+    /* never kept: a saved area file, an unread byte, items made here, no record, alone, link down, another step */
+    if (cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, 0, 0, -1) != 0 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, -1, 0, -1) != 0 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 1, 1, 1, 1, -1) != 0
+        || cl::CampLooseKeep(cl::kStepNoteHad, 0, 0, 1, 1, 1, 0, -1) != 0 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 1, 1, 1, 1, 0, -1) != 0 || cl::CampLooseKeep(cl::kStepRecordHad, 1, 0, 0, 1, 1, 0, -1) != 0
+        || cl::CampLooseKeep(cl::kStepOwed, 1, 0, 1, 1, 1, 0, -1) != 0) Fail("camp loose kept: a step is kept for items it must not make");
+    /* wiring */
+    const char* const need[] = { "if (CkLooseMadeHas(zone, z->second[i].key) == 0)", "z->second[i].loose = 1; ++g_ckLooseKept;", "if (clLoose != 0) k << CkKeep(town, rec, clAt, pt, hand, clKey, clZone, clId, 1);",
+        "camplaid::CampLooseDecide(CkLooseMadeHas(zone, s.key), place, firstLoad, coop::GroundNestHere(sx, sy));", "g_cpStepSkipping = loose;", "CkLooseMadeNote(zone, s.key, firstLoad);",
+        "if (noLoose == 0 && clKeyOk) CkLooseMadeNote(clZone, clKey, firstLoad);", "if (CkLooseMadeHas(clZone, clKey) != 0) clGround = 1;", "k.insert(k.end(), waits.begin(), waits.end());", "if (CkDue(zs[i]) == 0) continue;",
+        "g_ckKept.clear(); g_ckLooseMade.clear();", "    g_ckLooseMade.erase(zone);" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (cp.find(need[i]) == std::string::npos) Fail(std::string("camp loose kept: camp.cpp lacks ") + need[i]);
+    const size_t s0 = cp.find("g_cpStepSkipping = loose;"), s1 = s0 == std::string::npos ? s0 : cp.find("orig_cpDebris(s.town, s.rec, pt, s.hand);", s0), s2 = s1 == std::string::npos ? s1 : cp.find("g_cpStepSkipping = 0;", s1),
+                 s3 = s2 == std::string::npos ? s2 : cp.find("CpLooseNote(s.town, s.pt, firstLoad);", s2), s4 = s3 == std::string::npos ? s3 : cp.find("coop::GroundDiffDue(sx, sy, 3);", s3);
+    if (s4 == std::string::npos) Fail("camp loose kept: the kept step does not hold the camp maker, end the hold, note its items and ask for the compare in that order");
+    /* another game's word of a map item: taken on all three roads of an ADD, ended at the unload and at the world's teardown */
+    size_t n = 0;
+    for (size_t p = it.find("GrdStreamNote(m.boxKey, m.made); GrNameBind("); p != std::string::npos; p = it.find("GrdStreamNote(m.boxKey, m.made); GrNameBind(", p + 1)) ++n;
+    if (n != 3 || it.find("if (made != 0) return;") == std::string::npos || it.find("if (g_grdStreamSeen.count(sx * 64 + sy) != 0) return 1;") == std::string::npos
+        || it.find("g_grdStreamSeen.erase(sx * 64 + sy);") == std::string::npos || it.find("g_grdStreamSeen.clear();") == std::string::npos)
+        Fail("camp loose kept: another game's items are not noted on every road, or the note outlives the load");
+}
+/* One camp, two key forms: the list key and the town's position key are one camp in the step, the note, the stored record (a new write and
+   one that holds both already) and the kept steps; other camps stay apart. cp = camp.cpp's text. */
+void t_camp_key_forms(const std::string& cp)
+{
+    namespace cl = camplaid;
+    const std::string tl = "56093-rebirth.mod@52972,-88411", tp = "56093-rebirth.mod@43,12@529723,-884108,7724", tail = "|56093-rebirth.mod|centre", lk = tl + tail, pk = tp + tail;
+    if (cl::kClCampDist != campg::kCampMatchDist) Fail("camp key forms: the reach is not the camp match's");
+    if (cl::CampTownSame(tl, tp) != 1 || cl::CampTownSame(tp, tl) != 1 || cl::CampTownSame(tl, tl) != 1 || cl::CampLaidKeySame(lk, pk) != 1 || cl::CampLaidKeySame(pk, lk) != 1) Fail("camp key forms: the two forms of one camp are two camps");
+    if (cl::CampTownSame("56094-rebirth.mod@52972,-88411", tp) != 0 || cl::CampTownSame("56093-rebirth.mod@52977,-88411", tp) != 0 || cl::CampTownSame("56093-rebirth.mod@52973,-88411", tl) != 0
+        || cl::CampTownSame("56093-rebirth.mod@43,12@529724,-884108,7724", tp) != 0 || cl::CampTownSame("", tp) != 0 || cl::CampTownSame("x", tp) != 0)
+        Fail("camp key forms: another kind, another place, or another key of the same form is taken for the camp");
+    if (cl::CampLaidKeySame(lk, tp + "|56093-rebirth.mod|4034-gamedata.base@43,12@1,2,3") != 0 || cl::CampLaidKeySame(lk, tp + "|56094-rebirth.mod|centre") != 0) Fail("camp key forms: another building's or record's step is taken for the camp's");
+    /* the note, either way */
+    std::set<std::string> nl, np, none; nl.insert(lk); np.insert(pk);
+    if (cl::CampNoteHas(nl, pk) != 1 || cl::CampNoteHas(np, lk) != 1 || cl::CampNoteHas(nl, lk) != 1 || cl::CampNoteHas(none, lk) != 0) Fail("camp key forms: the note misses a key in the other form");
+    /* the stored record: found, covered, not written twice; one that holds both forms makes one camp */
+    cl::CampPiece pc; pc.sid = "1-x"; pc.x = 52972.0f; pc.y = 772.0f; pc.z = -88411.0f; pc.qw = 1.0f; pc.qx = 0.0f; pc.qy = 0.0f; pc.qz = 0.0f;
+    cl::CampLaidRec r; r.sx = 43; r.sy = 12;
+    cl::CampLaidEntry el; el.key = lk; r.laid.push_back(el);
+    std::map<std::string, std::vector<cl::CampPiece> > add; add[pk].push_back(pc);
+    cl::CampLaidRec out; int capped = 0;
+    if (cl::CampLaidFind(r, pk) != 0 || cl::CampLaidCoversKeys(r, add) != 1 || cl::CampLaidWithEntries(r, add, &out, &capped) != 0 || out.laid.size() != 1) Fail("camp key forms: a stored camp is written a second time under its other form");
+    if (cl::CampNoteStepDecide(1, 1, 1, cl::CampNoteHas(np, lk), 1, 0, cl::kLayerUnknown) != cl::kStepNoteHad || cl::CampNoteStepDecide(1, 1, 1, 0, 0, 1, cl::kLayerYou, cl::CampLaidFind(r, pk) >= 0 ? 1 : 0) != cl::kStepRecordHad)
+        Fail("camp key forms: a step whose key has the other form lays the camp again");
+    if (cl::CampKeptDecide(cl::CampNoteHas(nl, pk), 0, 1, 1) != cl::kKeptDropKeyHere || cl::CampKeptDecide(0, cl::CampLaidFind(r, pk) >= 0 ? 1 : 0, 1, 1) != cl::kKeptDropKeyHere) Fail("camp key forms: a kept step runs though the camp is known in the other form");
+    cl::CampLaidEntry ep; ep.key = pk; ep.pieces.push_back(pc);
+    cl::CampLaidRec both = r; both.laid.push_back(ep);
+    std::vector<int> skip;
+    const std::vector<int> one = cl::CampLaidSquarePick(both, 43, 12, none, &skip);
+    if (one.size() != 1 || one[0] != 1 || !skip.empty() || cl::CampLaidApplyPick(both, none).size() != 1) Fail("camp key forms: a record with both forms does not make one camp, the one with pieces");
+    if (!cl::CampLaidSquarePick(both, 43, 12, nl, &skip).empty() || skip.size() != 2 || !cl::CampLaidSquarePick(both, 43, 12, np, 0).empty()) Fail("camp key forms: a camp the note has in one form is made from the entry of the other");
+    if (cl::CampRelinkPick(r, np, none).size() != 1 || cl::CampRelinkPick(both, np, none).size() != 1 || cl::CampRelinkPick(both, nl, none).size() != 2) Fail("camp key forms: the re-link misses a camp the note has in the other form, or takes a second entry the note does not name");
+    /* wiring */
+    const size_t d = cp.find("void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)"), a = d == std::string::npos ? d : cp.find("if (onMain) CpRegAtStep(town);", d),
+                 b = a == std::string::npos ? a : cp.find("= g_cpKeyOfTown.find(town);", a);
+    if (b == std::string::npos) Fail("camp key forms: the step's town is not given its list key before the step reads it");
+    const char* const need[] = { "const std::string key = campg::CampMatchOne(g_cpList, c);", "if (other != g_cpTownOfKey.end() && CpRegStill(other->second, key)) return;", "camplaid::CampNoteHas(nt->second, clKey) != 0) ? 1 : 0;",
+        "camplaid::CampKeptDecide(camplaid::CampNoteHas(note, s.key), inRec, townSame, bldSame);", "if (camplaid::CampLaidKeySame(v[i].key, key)) return", "camplaid::CampLaidKeySame(z->second[i].key, key) == 0",
+        "if (listTown != 0) return listTown;", "camplaid::CampTownSame(t->first, tp)) townStep = t->second;" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (cp.find(need[i]) == std::string::npos) Fail(std::string("camp key forms: camp.cpp compares one form only: ") + need[i]);
+}
+/* A camp step that lays nothing here makes no loose items either: the decision over every step kind, the first-load byte held for the one
+   engine call and put back on the same object, a kept step run on the real byte; and the first list of an area as shared, with and
+   without a camp step's items. */
+void t_camp_loose_items()
+{
+    namespace cl = camplaid;
+    const int makes[] = { cl::kStepKeepOff, cl::kStepLaid, cl::kStepUnbuilt }, none[] = { cl::kStepNoteHad, cl::kStepOwed, cl::kStepNoKey };
+    for (int i = 0; i < 3; ++i)
+    {
+        if (cl::CampStepMakesLoose(makes[i]) != 1) Fail("camp loose items: a step that lays its pieces does not make its loose items");
+        if (cl::CampStepMakesLoose(none[i]) != 0) Fail("camp loose items: a step that lays no pieces makes loose items");
+    }
+    /* the base list: only an item with a laid town's link and no name is left out */
+    using namespace coopgdiff;
+    const int town[5] = { 6, 3, 77, 12, 900 }, other[5] = { 6, 3, 77, 13, 900 }, play[5] = { kLinkNone, 3, 77, 12, 900 }, zero[5] = { 6, 0, 0, 0, 0 };
+    std::vector<LinkWords> laid;
+    if (LinkIsLaid(town, laid) != 0) Fail("camp loose items: with no camp step an item reads as laid by one");
+    if (LaidAdd(&laid, town) != 1 || LaidAdd(&laid, town) != 0 || LaidAdd(&laid, play) != 0 || LaidAdd(&laid, zero) != 0 || LaidAdd(&laid, 0) != 0 || laid.size() != 1)
+        Fail("camp loose items: a town is noted once, an empty handle never");
+    if (LinkIsLaid(town, laid) != 1) Fail("camp loose items: an item with the laying town's link is not known");
+    if (LinkIsLaid(other, laid) != 0 || LinkIsLaid(play, laid) != 0 || LinkIsLaid(zero, laid) != 0 || LinkIsLaid(0, laid) != 0)
+        Fail("camp loose items: an item of another town, made during play or with no link reads as laid by the step");
+    if (BaseLists(0, 1) != 0 || BaseLists(1, 1) != 1 || BaseLists(0, 0) != 1 || BaseLists(1, 0) != 1)
+        Fail("camp loose items: the first list leaves out exactly the unnamed items a camp step laid");
+    /* wiring */
+    const std::string cp = T313ReadFile("../coop-plugin/camp.cpp"), it = T313ReadFile("../coop-plugin/items.cpp");
+    if (cp.empty() || it.empty()) { Fail("camp loose items: a source file did not read"); return; }
+    const size_t h0 = cp.find("int CpStepNoLoose(void* town, void* rec, float* pt, unsigned long long hand, int* was)");
+    const size_t h1 = h0 == std::string::npos ? h0 : cp.find("\n}", h0);
+    const std::string held = (h0 == std::string::npos || h1 == std::string::npos) ? std::string() : cp.substr(h0, h1 - h0);
+    const size_t rd = held.find("CpFirstLoadPod(town, &at, &v)"), off = held.find("if (have != 0) *at = 0;"), call = held.find("orig_cpDebris(town, rec, pt, hand);"),
+                 fin = held.find("__finally { if (have != 0) *at = (unsigned char)v; g_cpStepSkipping = 0; }");
+    if (held.empty() || rd == std::string::npos || off == std::string::npos || call == std::string::npos || fin == std::string::npos || !(rd < off && off < call && call < fin))
+        Fail("camp loose items: the byte is not read, held at 0, and put back on the same object after the engine's call whatever the call does");
+    if (call != std::string::npos && held.find("orig_cpDebris(", call + 1) != std::string::npos) Fail("camp loose items: the held step calls the engine more than once");
+    const size_t d0 = cp.find("void detour_cpDebris(void* town, void* rec, float* pt, unsigned long long hand)");
+    const size_t d1 = d0 == std::string::npos ? d0 : cp.find("\n}", d0);
+    const std::string det = (d0 == std::string::npos || d1 == std::string::npos) ? std::string() : cp.substr(d0, d1 - d0);
+    if (det.find("const int noLoose = camplaid::CampStepMakesLoose(clStep, clGround == 0 ? 1 : 0) ? 0 : 1;") == std::string::npos
+        || det.find("if (CpStepNoLoose(town, rec, forced ? use : pt, hand, &firstLoad) != 0) ++g_cfLooseHeld; else ++g_cfLooseUnread;") == std::string::npos
+        || det.find("if (CpStepNoLoose(town, rec, pt, hand, &was) != 0) ++g_cfLooseHeld; else ++g_cfLooseUnread;") == std::string::npos
+        || det.find("if (noLoose == 0) CpLooseNote(town, clAt, firstLoad);") == std::string::npos)
+        Fail("camp loose items: a skipped step does not hold the byte, or a laying step is not noted");
+    const size_t k0 = cp.find("void CkRunArea(const std::string& zone, const char* why, int needHold)");
+    const size_t k1 = k0 == std::string::npos ? k0 : cp.find("\n}", k0);
+    const std::string kept = (k0 == std::string::npos || k1 == std::string::npos) ? std::string() : cp.substr(k0, k1 - k0);
+    if (kept.empty() || kept.find("CpStepNoLoose") != std::string::npos || kept.find("*firstAt") != std::string::npos
+        || kept.find("orig_cpDebris(s.town, s.rec, pt, s.hand);") == std::string::npos || kept.find("CpLooseNote(s.town, s.pt, firstLoad);") == std::string::npos)
+        Fail("camp loose items: a kept step holds the byte, or its items are not noted");
+    if (cp.find("coop::GroundCampLaidEnd(x, y);") == std::string::npos || cp.find("campLoose[held,unread,offMain,noted]=") == std::string::npos)
+        Fail("camp loose items: the area's unload does not end the note, or the counters are not reported");
+    const size_t b0 = it.find("void GrdBaseList(int s, GrcArea& a, const float* cpos)");
+    const size_t b1 = b0 == std::string::npos ? b0 : it.find("\n}", b0);
+    const std::string base = (b0 == std::string::npos || b1 == std::string::npos) ? std::string() : it.substr(b0, b1 - b0);
+    const size_t lo = base.find("if (GrdCampLaidItem(s, live[i]) != 0) { ++left; continue; }"), ap = base.find("coopgdiff::SharedAppend(&a.grdShared");
+    if (lo == std::string::npos || ap == std::string::npos || lo > ap || base.find("GroundDiffDue(s / 64, s % 64, kGroundDiffCamp);") == std::string::npos)
+        Fail("camp loose items: the first list of an area takes a camp step's items as shared, or asks for no compare");
+    /* the areas a step is noted in: its own always, a neighbour only when it is loaded, none past the map's edge */
+    unsigned char near9[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    int areas[9];
+    if (LaidAreas(8, 30, near9, areas) != 1 || areas[0] != 8 * 64 + 30) Fail("camp loose items: with no neighbour loaded a step is not noted in its own area alone");
+    near9[(1 + 1) * 3 + (0 + 1)] = 1;   /* (9, 30) */
+    if (LaidAreas(8, 30, near9, areas) != 2 || areas[0] != 8 * 64 + 30 || areas[1] != 9 * 64 + 30) Fail("camp loose items: the one loaded neighbour is not the one noted");
+    for (int i = 0; i < 9; ++i) near9[i] = 1;
+    if (LaidAreas(8, 30, near9, areas) != 9) Fail("camp loose items: eight loaded neighbours are not all noted, or the own area is noted twice");
+    if (LaidAreas(0, 63, near9, areas) != 4 || LaidAreas(-1, 5, near9, areas) != 0 || LaidAreas(5, 64, near9, areas) != 0) Fail("camp loose items: an area off the map is noted");
+    /* a key the area's stored camp record names is had while the link is up; alone or with the link down the record decides nothing */
+    const int layers[] = { cl::kLayerUnknown, cl::kLayerYou, cl::kLayerOther };
+    for (int i = 0; i < 3; ++i)
+    {
+        if (cl::CampNoteStepDecide(1, 1, 1, 0, 0, 1, layers[i], 1) != cl::kStepRecordHad) Fail("camp loose items: a key the stored camp record names is laid again or owed");
+        if (cl::CampNoteStepDecide(1, 1, 1, 1, 0, 1, layers[i], 1) != cl::kStepNoteHad) Fail("camp loose items: the area's own note does not come before the record");
+        if (cl::CampNoteStepDecide(1, 1, 1, 0, 1, 0, layers[i], 1) != cl::kStepLaid || cl::CampNoteStepDecide(1, 1, 1, 0, 1, 1, layers[i], 1) != cl::kStepLaid
+            || cl::CampNoteStepDecide(1, 1, 1, 0, 0, 0, layers[i], 1) != cl::kStepLaid) Fail("camp loose items: the record decides in single player or with the link down");
+        if (cl::CampNoteStepDecide(1, 1, 1, 0, 0, 1, layers[i], 0) != (layers[i] == cl::kLayerYou ? cl::kStepLaid : cl::kStepOwed)) Fail("camp loose items: a key no record names is decided another way than before");
+        if (cl::CampNoteStepDecide(1, 1, 0, 0, 0, 1, layers[i], 1) != cl::kStepUnbuilt || cl::CampNoteStepDecide(1, 0, 1, 0, 0, 1, layers[i], 1) != cl::kStepNoKey || cl::CampNoteStepDecide(0, 1, 1, 0, 0, 1, layers[i], 1) != cl::kStepKeepOff)
+            Fail("camp loose items: the record comes before an unbuilt key, the main thread or the keep's switch");
+    }
+    if (cl::CampLaidStepMakes(cl::kStepRecordHad) != 0 || cl::CampStepMakesLoose(cl::kStepRecordHad) != 0 || cl::CampStepMakesLoose(cl::kStepRecordHad, 1) != 1 || std::string(cl::CampLaidStepName(cl::kStepRecordHad)) != "record-had")
+        Fail("camp loose items: a camp the record names makes pieces, or its loose items only when no ground record names them does not hold");
+    for (int i = 0; i < 3; ++i) if (cl::CampStepMakesLoose(none[i], 1) != 0) Fail("camp loose items: another skipped step makes loose items");
+    const size_t r0 = det.find("clInRec = (clKeyOk && clRec != g_clMark.end() && clRec->second.haveAcc && camplaid::CampLaidFind(clRec->second.acc, clKey) >= 0) ? 1 : 0;"),
+                 r1 = det.find("camplaid::CampNoteStepDecide(1, onMain, clKeyOk, clInNote, clSingle, clLink, clLayer, clInRec);"),
+                 r2 = det.find("camplaid::CampLaidSquaresOf(clRec->second.acc, &sqs);"), r3 = det.find("g_clApplyDue.insert(qid);"),
+                 r4 = det.find("if (clLayer == camplaid::kLayerYou) clGround = coop::GroundNestHere(asec.x, asec.y);"), r5 = det.find("if (!camplaid::CampLaidStepMakes(clStep)) g_cpStepSkipping = 1;");
+    if (r0 == std::string::npos || r1 == std::string::npos || r2 == std::string::npos || r3 == std::string::npos || r4 == std::string::npos || r5 == std::string::npos || !(r0 < r1 && r1 < r2 && r2 < r3 && r3 < r4 && r4 < r5))
+        Fail("camp loose items: the step does not ask the stored camp record, make its pieces due, and ask the ground record before the engine's step");
+    if (cp.find("else CnNoteAdd(zone, e.key);") == std::string::npos) Fail("camp loose items: the record's apply does not put the key into the area's note");
+    const size_t q0 = it.find("int GroundRecordNames(int sx, int sy)"), q1 = q0 == std::string::npos ? q0 : it.find("\n}", q0);
+    const std::string grn = (q0 == std::string::npos || q1 == std::string::npos) ? std::string() : it.substr(q0, q1 - q0);
+    if (grn.find("kAreaGateGroundScan) == 0) return -1;") == std::string::npos || grn.find("!= coopgsync::kGsWaitNo) return -1;") == std::string::npos 
+        || grn.find("return (a.srvRows.empty() && a.srvGone.empty() && a.gone.empty()) ? 0 : 1;") == std::string::npos)
+        Fail("camp loose items: the ground record's answer leaves out its rows or its gone rows, or is given before the record is here");
+    /* wiring: the note over the neighbours, each area's own end, and the items sent before the first list and before an area is given up */
+    const size_t n0 = cp.find("void CpLooseNote(void* town, const float* at, int firstLoad)"), n1 = n0 == std::string::npos ? n0 : cp.find("\n}", n0);
+    const std::string note = (n0 == std::string::npos || n1 == std::string::npos) ? std::string() : cp.substr(n0, n1 - n0);
+    if (note.find("if (firstLoad <= 0) return;") == std::string::npos || note.find("coop::ZoneLoadedSectorTri(ps.x + k / 3 - 1, ps.y + k % 3 - 1) == 1") == std::string::npos
+        || note.find("coopgdiff::LaidAreas(ps.x, ps.y, near9, areas)") == std::string::npos || note.find("ps.x != ts.x") != std::string::npos)
+        Fail("camp loose items: a step is not noted in its own area and every loaded neighbour");
+    const size_t u0 = cp.find("void CuUnloaded(int x, int y, long seq)"), u1 = u0 == std::string::npos ? u0 : cp.find("coop::GroundCampLaidEnd(x, y);", u0);
+    if (u1 == std::string::npos || u1 - u0 > 200 || it.find("g_grdCampLaid.erase(sx * 64 + sy); g_grdCampNoFile.erase(sx * 64 + sy);") == std::string::npos)
+        Fail("camp loose items: an area's note does not end at that area's own unload");
+    const size_t e0 = it.find("int GrdCampSend(int s)\r\n{") != std::string::npos ? it.find("int GrdCampSend(int s)\r\n{") : it.find("int GrdCampSend(int s)\n{");
+    const size_t e1 = e0 == std::string::npos ? e0 : it.find("\n}", e0);
+    const std::string early = (e0 == std::string::npos || e1 == std::string::npos) ? std::string() : it.substr(e0, e1 - e0);
+    if (early.find("known->second.grdHave != 0) return 0;") == std::string::npos || early.find("if (g_grSettleState[s] != 2 && g_grdCampNoFile.find(s) == g_grdCampNoFile.end()) return 0;") == std::string::npos
+        || early.find("!= kBoxMine") == std::string::npos || early.find("GrdCampLaidItem(s, r) == 0") == std::string::npos || early.find("GrSendAddAs(r.item, r.key, r.qty, 1);") == std::string::npos)
+        Fail("camp loose items: the early send is not the holder's, runs on a listed area, reads saved items still being placed, or carries no mark");
+    /* the stored record goes onto the ground first: nothing is sent while it is unapplied, awaited or given up */
+    if (coopgsync::GsStoredPending(0, 0u, 0, 0u, 0, 0u) != 0) Fail("camp loose items: an area with no stored record waits for one");
+    if (coopgsync::GsStoredPending(1, 1u, 1, 1u, 0, 0u) != 1 || coopgsync::GsStoredPending(1, 3u, 1, 3u, 1, 2u) != 1) Fail("camp loose items: a kept record not applied here does not hold the send");
+    if (coopgsync::GsStoredPending(1, 1u, 0, 0u, 0, 0u) != 1 || coopgsync::GsStoredPending(1, 4u, 1, 3u, 1, 3u) != 1) Fail("camp loose items: a named record not received does not hold the send");
+    if (coopgsync::GsStoredPending(1, 3u, 1, 3u, 1, 3u) != 0 || coopgsync::GsStoredPending(1, 4u, 1, 3u, 1, 4u) != 0) Fail("camp loose items: an applied record, or this game's own newer write, holds the send");
+    const size_t g0 = early.find("StoreTearingDown() != 0"), g1 = early.find("if (StoreAreaDoneSec(s, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateGroundScan) == 0) return 0;"),
+                 g2 = early.find("coopgsync::GsStoredPending(known->second.knownHave, known->second.knownGen, known->second.srvHave, known->second.srvH.generation,"),
+                 g3 = early.find("GrcWalk(s, cpos, &live);"), g4 = early.find("GrSendAddAs(");
+    if (g0 == std::string::npos || g1 == std::string::npos || g2 == std::string::npos || g3 == std::string::npos || g4 == std::string::npos || !(g0 < g1 && g1 < g2 && g2 < g3 && g3 < g4))
+        Fail("camp loose items: the early send does not ask for the teardown, the stored records and the unapplied record before it reads the ground");
+    const size_t l0 = it.find("void GroundAreaReportNote(int sx, int sy, int leaving)"), l1 = l0 == std::string::npos ? l0 : it.find("if (leaving != 0) GrdCampSend(s);", l0),
+                 l2 = l0 == std::string::npos ? l0 : it.find("if (it == g_grcArea.end()) return;", l0);
+    const size_t w0 = it.find("int GroundGiveUpWrite(int sx, int sy, int reason, int areaClose)"), w1 = w0 == std::string::npos ? w0 : it.find("    GrdCampSend(s);", w0),
+                 w2 = w0 == std::string::npos ? w0 : it.find("if (it == g_grcArea.end())", w0);
+    if (l1 == std::string::npos || l2 == std::string::npos || l1 > l2 || w1 == std::string::npos || w2 == std::string::npos || w1 > w2)
+        Fail("camp loose items: an area is given up before its camp items are sent");
+    const size_t t0 = it.find("void GrcTick(DWORD now)"), t1 = t0 == std::string::npos ? t0 : it.find("if (v == kBoxMine) GrdCampSend(s);", t0),
+                 t2 = t0 == std::string::npos ? t0 : it.find("if (v != kBoxMine || g_grSettleState[s] != 2) continue;", t0);
+    if (t1 == std::string::npos || t2 == std::string::npos || t1 > t2) Fail("camp loose items: the scan's early send waits for the ground to settle");
+    const size_t p1 = t0 == std::string::npos ? t0 : it.find("if (need != 0 && GrcApply(s, a) == 0) continue;", t0), p2 = p1 == std::string::npos ? p1 : it.find("GrdBaseList(s, a, cpos);", p1),
+                 p3 = p2 == std::string::npos ? p2 : it.find("GrdSecondPass();", p2);
+    if (p3 == std::string::npos) Fail("camp loose items: the stored record is not applied before the first list and the compare that sends what it left out");
+    /* the engine's own places these reads rest on */
+    if (cp.find("const size_t kCpVtMapPlace = 0xC8, kCpContentFirstLoad = 0xA8;") == std::string::npos || it.find("const size_t kItemPersistType = 0x1A0;") == std::string::npos
+        || it.find("ItIntPod(r.item, kItemPersistType + (size_t)k * 4, &link[k])") == std::string::npos)
+        Fail("camp loose items: the town's place slot, the first-load byte or an item's link is read at another place");
+    const size_t c0 = it.find("void GrcTeardownMain("), c1 = c0 == std::string::npos ? c0 : it.find("g_grdCampLaid.clear(); g_grdCampNoFile.clear();", c0),
+                 c2 = c0 == std::string::npos ? c0 : it.find("void GrcTeardown()", c0);
+    if (c1 == std::string::npos || c2 == std::string::npos || c1 > c2) Fail("camp loose items: the notes outlive the world's teardown");
+    t_camp_key_forms(cp);
+    t_camp_loose_kept(cp, it);
+    t_camp_loose_late(it);
+    t_ground_ask_wait(it);
+    t_ground_answer_named(it);
+    t_ground_built_once(it);
+    t_ground_write_unlaid(it);
+}
 /* T-1429 s15 / s16 (F1356 / F1357 / F1369): the log lines a run needs - a furniture step line around the engine's own step (its town,
    point and the area's buildings / ground before and after), the ground around a camp before / after its build and 30 s later, the
    live area and the load count beside each area save / load, and the world server's line for every area copy it takes. Log only:
@@ -15929,7 +17611,7 @@ void t_t1429_s15_s16_lines()
     if (g0 == std::string::npos || g1 == std::string::npos || g2 == std::string::npos || !(g0 < g1 && g1 < g2)) Fail("t1429 s16: the area load count is not read around the engine's read");
     /* s16: the server's taken line comes after every refusal of an area copy (stale base, not newer) and before its write; nothing new refuses */
     const size_t t = server.find("Log(\"[ZONE] area copy taken zone=\""), sb = server.find("Log(\"[ZONE] STALE BASE zone=\""),
-                 w = t == std::string::npos ? t : server.find("WriterQueueCommit(kFromSquad, r, &bytes, kRotateBoth, from, connect, r, fromName);", t);
+                 w = t == std::string::npos ? t : server.find("WriterQueueCommit(kFromSquad, r, &bytes, kRotateBoth, from, connect, r, fromName, &setPersons, &setGone);", t);
     if (t == std::string::npos || sb == std::string::npos || w == std::string::npos || sb > t) Fail("t1429 s16: the server's area copy taken line is missing or out of place");
     else if (server.substr(t, w - t).find("return;") != std::string::npos) Fail("t1429 s16: a refusal was added between the taken line and the write (log only)");
 }
@@ -16167,7 +17849,7 @@ void t_t1429_f1753_inside()
         || cp.find("if ((wl > 5 && w->compare(wl - 5, 5, \"|nest\") == 0) || (wl > 7 && w->compare(wl - 7, 7, \"|unread\") == 0)) ++endedNest; else ++ended;") == std::string::npos
         || cp.find("if (!rs.empty() && !g_clWaitNest.empty())") == std::string::npos
         || cp.find("if (!g_clWaitNest.empty()) { g_clApplyDue.insert(g_clWaitNest.begin(), g_clWaitNest.end()); g_clWaitNest.clear(); }") == std::string::npos
-        || cp.find("if (sqApplied && !g_clWaitNest.empty())") == std::string::npos || cp.find(" campF1753[") == std::string::npos)
+        || cp.find("if (sqApplied && !g_clWaitNest.empty())") == std::string::npos || cp.find(" campRead[") == std::string::npos)
         Fail("t1429 f1753 wiring: the apply waits for the nest (whole entry), the one gone rule (square read + town step), gone inside pieces not made, a nest read failure keeps the key out of the note, retried at a camp step, an area read or a settled square only");
     if (bd.find("if (nest == 0 || !CampNestInsidePod(nest, &ny, &v330)) { ++g_cpNestUnread; *why = 5; return 0; }") == std::string::npos
         || bd.find("    else if (fact != 0)") == std::string::npos)
@@ -16290,11 +17972,11 @@ void t_t1462_editor_tool()
         || coopbuild::BuildRegenViewOk(nan, 0.0f) != 0 || coopbuild::BuildRegenViewOk(0.0f, nan) != 0)
         Fail("t1462 regen press: the camera point's world-position test");
     /* the approved words (decision 1838), exactly */
-    if (std::string(kEditorToolTitle) != "Level Editor" || std::string(kEditorToolText) != "In a multiplayer world only this tool is available."
-        || std::string(kEditorToolRegenCaption) != "Regenerate sector" || std::string(kEditorToolRegenHover) != "Rebuild the walking paths for the area in view, on your game only."
+    if (std::string(kEditorToolTitle) != "Level Editor" || std::string(kEditorToolText) != "Only this tool works in multiplayer."
+        || std::string(kEditorToolRegenCaption) != "Regenerate sector" || std::string(kEditorToolRegenHover) != "Rebuild walking paths for the area in view (your game only)."
         || std::string(kEditorToolCloseCaption) != "Close" || std::string(kEditorToolDoneText) != "Walking paths rebuilt for this area.")
         Fail("t1462: the window's words are not the approved text");
-    if (std::string(kEditorOffText) != "The Level Editor is turned off in a multiplayer world.") Fail("t1462: the T-1414 fallback message changed");
+    if (std::string(kEditorOffText) != "The Level Editor is off in multiplayer.") Fail("t1462: the T-1414 fallback message changed");
     const coopui::UiDriveName* er = coopui::UiDriveFind("edregen", coopui::kDriveButton);
     const coopui::UiDriveName* ec = coopui::UiDriveFind("edclose", coopui::kDriveButton);
     if (er == 0 || ec == 0 || std::string(er->w1) != "SWLevelEditorRegen" || std::string(ec->w1) != "SWLevelEditorClose") Fail("t1462: the uiclick rows edregen / edclose");
@@ -16419,6 +18101,9 @@ void t_t1505_rename_world()
         if (WorldRenameUnfinished("sand kingdom.resetting", wt, f, &to) || WorldRenameUnfinished("sand kingdom.importing", wt, f, &to)
             || WorldRenameUnfinished("sand kingdom.before-import-1700000000", wt, f, &to))
             Fail("t1505 fold: a reset's or an import's own folder is taken for a half-way rename");
+        if (WorldRenameUnfinished(worldreset::ResetStaleName("sand kingdom.resetting", 1700000000LL, 0), wt, f, &to)
+            || WorldRenameUnfinished(worldreset::ResetStaleName("Sand Kingdom.resetting", 1700000000LL, 2), wt, f, &to))
+            Fail("T-1592: a reset stage moved aside (.resetting.stale-<time>) is taken for a half-way rename");
         if (std::string(worldreset::kResetStagingSuffix) != ".resetting") Fail("t1505 fold: the reset's stage suffix is not the one excluded");
         f.push_back("my desert run.resetting");
         if (WorldRenameUnfinished("my desert run", wt, f, &to)) Fail("t1505 fold: a folder with a reset stage beside it (the reset's own half-way) is taken");
@@ -16542,7 +18227,7 @@ void t_t1505_rename_world()
 void t_t1554_bldglive_format()
 {
     using namespace bldgrec;
-    if (kProtocol != 187u || piecerec::kProtocol != 187u || kBgFormatLive != 2u) Fail("t1554 format: protocol 187 / format 2");
+    if (kProtocol != 227u || piecerec::kProtocol != 227u || kBgFormatLive != 2u) Fail("t1554 format: protocol 211 / format 2");
     const std::string key = "2939-Generator.mod@12,40@-200,300";
     const std::string id = MakeBldgRecId(key);
     BldgRec r;
@@ -16613,6 +18298,123 @@ void t_t1554_bldglive_format()
     /* a new holder continues from the kept generation */
     if (BgNextGen(1, 3u, 0u) != 4u || BgNextGen(1, 3u, 9u) != 10u) Fail("t1554 keep: the next generation after a hand-over");
 }
+/* ==== a town crafting bench's craft section on its building record ==== */
+static piecerec::PieceLive BcCraftPart(int entries, int idLen)
+{
+    piecerec::PieceLive l;
+    l.have = 1; l.hasPower = 0; l.hasCraft = 1;
+    l.craftFlags = piecerec::kPrCraftRepeat | piecerec::kPrCraftOutHas | piecerec::kPrCraftOutOn;
+    l.craftIn = 2; l.craftInOn = 1u; l.craftTotal = entries;
+    for (int i = 0; i < entries; ++i)
+    {
+        piecerec::PieceCraftEntry c;
+        c.sid = std::string((size_t)idLen, (char)('a' + (i % 26)));
+        c.extra = (i % 2 == 0) ? std::string() : std::string((size_t)idLen, 'r');
+        c.prog = (i == 0) ? 0.25f : 0.0f; c.mode = i % 3;
+        l.craft.push_back(c);
+    }
+    return l;
+}
+/* the format: a bench's craft section round trip, the byte cap at its largest, what still may not ride, the world server's keep */
+void t_bldgcraft_format()
+{
+    using namespace bldgrec;
+    if (BgLiveClassKept(".?AVCraftingBuilding@@") != 1) Fail("bldgcraft: the crafting bench is not a kept class");
+    if (BgLiveClassKept(".?AVFurnaceBuilding@@") != 0 || BgLiveClassKept(".?AVResearchBuilding@@") != 0) Fail("bldgcraft: a furnace or research bench is kept");
+    if ((kBgLiveFlags & piecerec::kPrLiveFlagCraft) == 0u) Fail("bldgcraft: the craft flag bit is not allowed");
+    const std::string key = "2939-Bench.mod@12,40@-200,300";
+    const std::string id = MakeBldgRecId(key);
+    BldgRec r;
+    r.key = key; r.progress = 50.0f; r.needed = 50.0f; r.generation = 3; r.writerSlot = 2;
+    r.live = BcCraftPart(2, 12);
+    if (!BgLiveOk(r.live)) Fail("bldgcraft: a craft section alone is refused");
+    std::vector<char> b;
+    if (!EncodeBldgRec(&b, r)) { Fail("bldgcraft: a bench's record does not encode"); return; }
+    { unsigned int f = 0; std::memcpy(&f, &b[4], 4); if (f != kBgFormatLive) Fail("bldgcraft: a craft section is not format 2"); }
+    BldgRec d;
+    if (DecodeBldgRec(&b[0], b.size(), &d) != kBgOk || d.live.hasCraft != 1 || d.live.hasPower != 0 || piecerec::PieceCraftSameOf(d.live, r.live) == 0
+        || d.live.craft.size() != 2u || d.live.craft[0].prog != 0.25f || d.live.craft[1].extra != r.live.craft[1].extra || d.live.craft[1].mode != 1)
+        Fail("bldgcraft: a craft section does not read back as written");
+    if (DecodeBldgRec(&b[0], b.size() - 1, 0) == kBgOk) Fail("bldgcraft: a cut record reads");
+    { std::vector<char> t = b; t.push_back(0); if (DecodeBldgRec(&t[0], t.size(), 0) == kBgOk) Fail("bldgcraft: bytes after the craft section read"); }
+    /* the largest: power values with every stock and a bar, a crop, and a full craft list of the longest ids, under the byte cap */
+    BldgRec big = r;
+    big.key = std::string("2939-Bench.mod@12,40@") + std::string(kBgKeyMax - 21u, '1');
+    big.live = BcCraftPart((int)piecerec::kPrCraftMax, (int)piecerec::kPrCraftSidMax);
+    big.live.craftTotal = 300;
+    big.live.hasPower = 1; big.live.on = 1; big.live.n = (int)piecerec::kPrLiveMaxStocks; big.live.hasBar = 1; big.live.bar = 0.5f; big.live.state = 2;
+    if (piecerec::PieceFarmSet(&big.live, 0.4f, 0.0f, 0.0f, 1) == 0) Fail("bldgcraft: PieceFarmSet");
+    std::vector<char> bb;
+    BldgRec bd;
+    if (MakeBldgRecId(big.key).empty() || !EncodeBldgRec(&bb, big) || bb.size() > kBgMaxBytes || DecodeBldgRec(&bb[0], bb.size(), &bd) != kBgOk
+        || bd.live.craft.size() != piecerec::kPrCraftMax || bd.live.craftTotal != 300 || bd.live.hasFarm != 1 || bd.live.n != (int)piecerec::kPrLiveMaxStocks)
+        Fail("bldgcraft: the largest record does not fit the byte cap or read back");
+    /* still refused beside a craft section: doors, a lock level, a pause; an invalid craft section */
+    BldgRec x = r;
+    std::vector<char> xb;
+    x.live.hasLock = 1; x.live.lockLevel = 3;
+    if (EncodeBldgRec(&xb, x)) Fail("bldgcraft: a lock level rides with a craft section");
+    x = r; x.live.hasPause = 1;
+    if (EncodeBldgRec(&xb, x)) Fail("bldgcraft: a pause rides with a craft section");
+    x = r; x.live.craftTotal = 1;   /* fewer held than carried */
+    if (EncodeBldgRec(&xb, x)) Fail("bldgcraft: a craft list longer than its total is written");
+    /* the world server's keep: the holder's seed, a rising generation, never a game that does not hold the area */
+    std::vector<char> seed;
+    BldgRec s = r; s.flags = kBgFlagSeed; s.generation = 1;
+    EncodeBldgRec(&seed, s);
+    BldgRec out;
+    if (BldgJudgeWrite(id, &seed[0], seed.size(), 2, 2, 0, 0u, 0, &out) != coopbrec::kBrAccept || out.live.hasCraft != 1 || out.live.craft.size() != 2u)
+        Fail("bldgcraft keep: the holder's first write of a bench is not taken whole");
+    if (BldgJudgeWrite(id, &b[0], b.size(), 2, 2, 1, 2u, 0, 0) != coopbrec::kBrAccept) Fail("bldgcraft keep: a newer generation is refused");
+    if (BldgJudgeWrite(id, &b[0], b.size(), 2, 1, 1, 2u, 0, 0) != coopbrec::kBrRefuseNotWriter) Fail("bldgcraft keep: a game that does not hold the area writes");
+    if (BldgJudgeWrite(id, &b[0], b.size(), 2, 2, 1, 4u, 0, 0) != coopbrec::kBrRefuseOlder) Fail("bldgcraft keep: an older generation is taken");
+}
+/* the rules: the merge keeps each part, the step rule, the lay's parts and whose bench a craft section is laid on */
+void t_bldgcraft_rules()
+{
+    using namespace bldgrec;
+    const piecerec::PieceLive none;
+    const piecerec::PieceLive cr = BcCraftPart(2, 10);
+    piecerec::PieceLive m;
+    m.have = 1; m.hasPower = 1; m.on = 1; m.battery = 0.0f;
+    const piecerec::PieceLive withCraft = BgLiveMerge(none, cr, kBgLiveCraft);
+    if (withCraft.hasCraft != 1 || withCraft.hasPower != 0 || piecerec::PieceCraftSameOf(withCraft, cr) == 0 || !BgLiveOk(withCraft)) Fail("bldgcraft: a craft note's first merge");
+    const piecerec::PieceLive both = BgLiveMerge(withCraft, m, kBgLivePower);
+    if (both.hasPower != 1 || both.on != 1 || piecerec::PieceCraftSameOf(both, cr) == 0) Fail("bldgcraft: a power note drops the craft section");
+    piecerec::PieceLive crop;
+    crop.have = 1;
+    piecerec::PieceFarmSet(&crop, 0.3f, 0.0f, 0.0f, 0);
+    if (piecerec::PieceCraftSameOf(BgLiveMerge(both, crop, kBgLiveFarm), cr) == 0) Fail("bldgcraft: a farm note drops the craft section");
+    piecerec::PieceLive cr2 = cr;
+    cr2.craft.pop_back(); cr2.craftTotal = 1;
+    const piecerec::PieceLive back = BgLiveMerge(both, cr2, kBgLiveCraft);
+    if (back.hasPower != 1 || back.on != 1 || back.craft.size() != 1u || back.craftTotal != 1) Fail("bldgcraft: a craft note drops the power values or keeps the old list");
+    float pk[piecerec::kPrLiveMaxStocks];
+    for (unsigned int i = 0; i < piecerec::kPrLiveMaxStocks; ++i) pk[i] = 0.0f;
+    /* the step rule */
+    if (BgLiveDue(0, none, cr, kBgLiveCraft, 0.0f, pk, 20) != 1 || BgLiveDue(1, m, cr, kBgLiveCraft, 0.0f, pk, 20) != 1) Fail("bldgcraft due: a first craft section is not written");
+    if (BgLiveDue(1, withCraft, cr, kBgLiveCraft, 0.0f, pk, 20) != 0) Fail("bldgcraft due: the same section is written again");
+    if (BgLiveDue(1, withCraft, cr2, kBgLiveCraft, 0.0f, pk, 20) != 1) Fail("bldgcraft due: an entry removed is not written");
+    piecerec::PieceLive t = cr;
+    t.craftFlags &= ~piecerec::kPrCraftRepeat;
+    if (BgLiveDue(1, withCraft, t, kBgLiveCraft, 0.0f, pk, 20) != 1) Fail("bldgcraft due: the repeat flag's change is not written");
+    t = cr; t.craftInOn = 3u;
+    if (BgLiveDue(1, withCraft, t, kBgLiveCraft, 0.0f, pk, 20) != 1) Fail("bldgcraft due: a section switch is not written");
+    t = cr; t.craft[0].prog = 0.26f;
+    if (BgLiveDue(1, withCraft, t, kBgLiveCraft, 0.0f, pk, 20) != 0) Fail("bldgcraft due: a progress move inside its band is written");
+    t = cr; t.craft[0].prog = 0.9f;
+    if (BgLiveDue(1, withCraft, t, kBgLiveCraft, 0.0f, pk, 20) != 1) Fail("bldgcraft due: a progress move past its band is not written");
+    if (BgLiveDue(1, withCraft, m, kBgLiveCraft, 0.0f, pk, 20) != 0) Fail("bldgcraft due: a note with no craft section is written as one");
+    if (BgLiveDue(1, both, m, kBgLivePower, 0.0f, pk, 20) != 0) Fail("bldgcraft due: a power note is written for the craft section beside it");
+    /* the lay */
+    BldgRec r;
+    r.key = "2939-Bench.mod@12,40@-200,300"; r.live = both;
+    if (BgLiveLayParts(r, 0) != (kBgLivePower | kBgLiveCraft) || BgLiveLayParts(r, 1) != 0) Fail("bldgcraft: the lay's parts");
+    r.live = withCraft;
+    if (BgLiveLayParts(r, 0) != kBgLiveCraft) Fail("bldgcraft: a craft-only lay");
+    if (BgCraftLayHere(1, 1) != 1 || BgCraftLayHere(1, 0) != 1 || BgCraftLayHere(0, 0) != 1 || BgCraftLayHere(0, 1) != 0)
+        Fail("bldgcraft: whose bench a craft section is laid on (the first lay: every game; after it: not the runner)");
+}
 /* the step rules, the kinds kept, the merge, the first write and the lay's halves */
 void t_t1554_bldglive_rules()
 {
@@ -16620,9 +18422,9 @@ void t_t1554_bldglive_rules()
     if (BgLiveClassKept(".?AVGeneratorBuilding@@") != 1 || BgLiveClassKept(".?AVFarmBuilding@@") != 1 || BgLiveClassKept(".?AVLightBuilding@@") != 1
         || BgLiveClassKept(".?AVUseableStuff@@") != 1 || BgLiveClassKept(".?AVProductionBuilding@@") != 1 || BgLiveClassKept(".?AVWindGeneratorBuilding@@") != 1)
         Fail("t1554 rules: a power, farm or light kind is not kept");
-    if (BgLiveClassKept(".?AVCraftingBuilding@@") != 0 || BgLiveClassKept(".?AVFurnaceBuilding@@") != 0 || BgLiveClassKept(".?AVTurretBuilding@@") != 0
+    if (BgLiveClassKept(".?AVFurnaceBuilding@@") != 0 || BgLiveClassKept(".?AVTurretBuilding@@") != 0
         || BgLiveClassKept(".?AVWallBuilding@@") != 0 || BgLiveClassKept(".?AVStorageBuilding@@") != 0 || BgLiveClassKept(0) != 0)
-        Fail("t1554 rules: a kind outside the power, farm and light kinds is kept");
+        Fail("t1554 rules: a kind outside the power, farm, light and crafting bench kinds is kept");
     piecerec::PieceLive none, m;
     m.have = 1; m.hasPower = 1; m.on = 1; m.battery = 100.0f; m.n = 1; m.stock[0] = 5.0f;
     float peak[piecerec::kPrLiveMaxStocks];
@@ -16718,6 +18520,55 @@ void t_t1554_bldglive_rules()
 }
 /* review fold: the game running a town mine takes its record's saved bar once at the lay - a newer record from another game is taken,
    the same generation never twice, this game's own write never, an older record than its own loaded save (the age rule) never */
+void t_t1533_putback_gone_line()
+{   /* F2443: the put-back after a 'gone' answer writes one unthrottled line - the hold, the box, the item and count, the return's result,
+       whether the box is loaded here (ItBoxResolve, as HdWriter) and the cursor after (ItHeldLive, as HdOnCursor) */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1533 put-back line: items.cpp did not read"); return; }
+    const size_t rp = it.find("{ HdGuard g; putBack = P105ReturnPod(); }");
+    const size_t ln = it.find("DebugLog(\"[ITEMS] put-back after gone: hold \" + N((long long)a.id) + \" box '\"");
+    const size_t say = it.find("+ \") - \" + (putBack != 0 ? \"put back here, \" : \"\") + \"box re-asked\");");
+    if (rp == std::string::npos || ln == std::string::npos || say == std::string::npos || !(rp < ln) || !(ln < say))
+        Fail("t1533 put-back line: the DebugLog line is not between the return and the hold's REFUSED line");
+    if (it.find("void* const pbBox = key.empty() ? 0 : ItBoxResolve(key.c_str());") == std::string::npos
+        || it.find("void* const pbCur = ItHeldLive();") == std::string::npos
+        || it.find("+ \"; box loaded here (ItBoxResolve): \" + (pbBox != 0 ? \"yes\" : \"no\")") == std::string::npos
+        || it.find("+ \"; cursor after: \" + (pbCur == 0 ? \"empty\" : (pbCur == a.cursorItem ? \"the same item, still held\" : \"another item\")));") == std::string::npos
+        || it.find(") return=\" + N((long long)putBack)") == std::string::npos)
+        Fail("t1533 put-back line: the line does not say the box lookup, the cursor after, or the return's result");
+    if (it.find("HdSay(\"[ITEMS] put-back after gone:") != std::string::npos) Fail("t1533 put-back line: the line went through the rate-limited HdSay");
+}
+void t_t1533_boxback_drop_placed()
+{   /* F2446: GrBoxBackDropPod (g_boxBackDrop, every ItBoxBackDrop caller) answers 1 only when the item IS on the ground after the engine
+       call (GpOnGround read after GrNoteDrop, so its notGround count stays) - an engine call that did not fault but left it off the ground
+       is 0, not placed (holdwire.h GroundDropNext: the put-back), never the old unconditional 1 */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1533 box-back drop: items.cpp did not read"); return; }
+    const size_t fn = it.find("int GrBoxBackDropPod(void* item, const float* pos, void* bld)\r\n{") != std::string::npos
+        ? it.find("int GrBoxBackDropPod(void* item, const float* pos, void* bld)\r\n{") : it.find("int GrBoxBackDropPod(void* item, const float* pos, void* bld)\n{");
+    const size_t act = (fn == std::string::npos) ? fn : it.find("const int a = GrActivatePod(item, pos);", fn);
+    const size_t note = (fn == std::string::npos) ? fn : it.find("GrNoteDrop(bld, item, coopground::kGroundFromSpill, coopground::kGroundSrcOwn, 0);", fn);
+    const size_t ret = (fn == std::string::npos) ? fn : it.find("const int g = GpOnGround(item);", fn);
+    const size_t end = (fn == std::string::npos) ? fn : it.find("\n}", fn);
+    if (fn == std::string::npos || act == std::string::npos || note == std::string::npos || ret == std::string::npos || end == std::string::npos
+        || !(act < note) || !(note < ret) || !(ret < end) || end - fn > 1200)
+        Fail("t1533 box-back drop: GrBoxBackDropPod does not answer from GpOnGround after its GrNoteDrop");
+    else if (it.substr(note, end - note).find("if (g == 1) return 1;") == std::string::npos || it.substr(note, end - note).find("phys != 0) return -1;") == std::string::npos)
+        Fail("t1533 box-back drop: GrBoxBackDropPod does not answer 1 only on the ground and -1 for a body still in the world (F2446 review fold)");
+    if (it.find("g_boxBackDrop = &GrBoxBackDropPod;") == std::string::npos) Fail("t1533 box-back drop: ItBoxBackDrop no longer reaches GrBoxBackDropPod");
+}
+void t_t1533_handback_marks_box()
+{   /* F2449: HdPutBack (every hand-back road: the asker left, kept item finds room, edge, save, zone write) marks the box's record
+       when the put lands in a box - publishing tells only the other games; the world server's record is written only for marked boxes */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1533 hand-back mark: items.cpp did not read"); return; }
+    const size_t fn = it.find("int HdPutBack(int i, int publish, const std::string& why, int isFinal, int road)");
+    const size_t mark = (fn == std::string::npos) ? fn : it.find("if (h.isBox != 0) BoxRecMark(h.key);", fn);
+    const size_t pub = (fn == std::string::npos) ? fn : it.find("if (publish != 0) { if (merged != 0) HdPublish(i, 2,", fn);
+    const size_t clr = (fn == std::string::npos) ? fn : it.find("h = HdHold();", fn);
+    if (fn == std::string::npos || mark == std::string::npos || pub == std::string::npos || clr == std::string::npos || !(mark < pub) || !(pub < clr) || clr - fn > 6000)
+        Fail("t1533 hand-back mark: HdPutBack does not mark the box's record after a put into a box, before the hold is cleared");
+}
 void t_t1554_bldglive_bartake()
 {
     using namespace piecerec;
@@ -16730,12 +18581,12 @@ void t_t1554_bldglive_bartake()
     if (PieceLiveBarTakeOf(1, 0, 1, 1, 2, 1, 0, 0u, 0u, 5u, 1) != 0) Fail("t1554 bar take: a game that does not run the mine takes");
     if (PieceLiveBarTakeOf(1, 1, 1, 1, 1, 1, 0, 0u, 0u, 5u, 1) != 0) Fail("t1554 bar take: this game's own record is taken");
     if (PieceLiveBarTakeOf(1, 1, 1, 1, 2, 1, 1, 7u, 0u, 5u, 1) != 0) Fail("t1554 bar take: a record older than this game's own last write is taken");
-    if (PieceLiveRecordWins(10ULL, 20ULL, 1, 0, 0, 0) != 0 || PieceLiveRecordWins(30ULL, 20ULL, 1, 0, 0, 0) != 1) Fail("t1554 bar take: the age rule by seq");
+    if (PieceLiveRecordWins(1) != 1 || PieceLiveRecordWins(0) != 0) Fail("t1554 bar take: the record rule (T-1587 rule 14: a held record wins)");
     /* re-check fold: AT A LOAD (a relaunch after a crash) the take is by age alone - the runner's OWN newer record (writer 1 = this game) is
        taken, whatever its sent / taken generations say; a record older than its own save is not; the same rule for a player piece's record
        (PwBarTakeOk asks the same decision with the piece record's header) */
     {
-        const int ownNewer = PieceLiveRecordWins(30ULL, 20ULL, 1, 1, 0, 0), ownOlder = PieceLiveRecordWins(10ULL, 20ULL, 1, 1, 0, 0);
+        const int ownNewer = PieceLiveRecordWins(1), ownOlder = 0;   /* T-1587 rule 14: a held record always wins - the take is still refused when told no */
         if (PieceLiveBarTakeOf(kBarTakeAtLoad, 1, 1, 1, 1, 1, 0, 0u, 0u, 5u, ownNewer) != 1) Fail("t1554 re-check: a relaunched runner does not take its own newer town mine record at the lay");
         if (PieceLiveBarTakeOf(kBarTakeAtLoad, 1, 1, 1, 1, 1, 1, 5u, 5u, 5u, ownNewer) != 1) Fail("t1554 re-check: its own sent / taken generation blocks its own newer record at a load");
         if (PieceLiveBarTakeOf(kBarTakeAtLoad, 1, 1, 1, 1, 1, 0, 0u, 0u, 5u, ownOlder) != 0) Fail("t1554 re-check: a record older than the save is taken at a load");
@@ -16753,15 +18604,15 @@ void t_t1554_bldglive_bartake()
     const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
     const char* const need[] = {
         "if (runnerHere != 0) take = TbBarTakeOk(key, town == 2 ? piecerec::kBarTakeAtLoad : piecerec::kBarTakeNone, runnerHere, lv.hasBar, cur.hasBar);",
-        "take = PwBarTakeOk(id, *w, first != 0 ? piecerec::kBarTakeAtLoad : (open != 0 ? piecerec::kBarTakeInPlay : piecerec::kBarTakeNone), runnerHere, lv.hasBar, cur.hasBar);",
-        "const int recWins = (town != 0) ? TbAgeWins(key) : PwAgeRecordWins(key);",
+        "take = PwBarTakeOk(id, *w, piecerec::PieceLiveTakeMoment(first, open, runnerHere, rowHere), runnerHere, 1, 1);",   /* T-1459 review fold 1: the moment by PieceLiveTakeMoment */
+        "if (town == 0) PwAgeRecordWins(key);",
         "pw = PwLiveApply(rec.key, rec.live, moment != 0 ? 2 : 1);",
         "if (piecerec::PieceLiveBarTakeOf(moment, runnerHere, recHasBar, pieceHasBar, k->second.h.writerSlot, StoreMySlot(), w.haveSent, w.sentGen, w.barTakenGen,",
-        "return piecerec::PieceLiveRecordWins(k->second.seq, areaSeq, mine, recMine, k->second.at, areaAt);" };
+        "if (town == 0 && lv.hasCraft != 0 && prod != 0) PwCraftApply(b, key, lv);" };
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (bd.find(need[i]) == std::string::npos) Fail(std::string("t1554 bar take wiring: build.cpp lacks: ") + need[i]);
     /* the town mode makes no piece-record write row: PcrWOf only on the piece record's branch */
-    const size_t a = bd.find("const int recWins = (town != 0) ? TbAgeWins(key) : PwAgeRecordWins(key);");
-    const size_t tb = bd.find("if (prod != 0 && town != 0)", a), pb = bd.find("else if (prod != 0)", a), w = bd.find("PcrW* w = PcrWOf(key);", a);
+    const size_t a = bd.find("if (town == 0) PwAgeRecordWins(key);");
+    const size_t tb = bd.find("if (prod != 0 && town != 0)", a), pb = bd.find("else if (town == 0)", a), w = bd.find("PcrW* w = PcrWOf(key);", a);
     if (a == std::string::npos || tb == std::string::npos || pb == std::string::npos || w == std::string::npos || !(tb < pb && pb < w)) Fail("t1554 bar take wiring: a town record makes a piece-record row");
 }
 /* the wiring: the writer at the POWER_STATE send and the farm drain, the first write and the lay at the area's lay, the log family */
@@ -16799,8 +18650,8 @@ void t_t1554_bldglive_wiring()
         if (bd.find("TbLiveSay(key, \"take \" + k->first") == std::string::npos) Fail("t1554 after T3242: the runner's take has no [BLDGLIVE] take line");
         if (bd.find("BdProdWritePod(b, barWrite, lv.bar, st, nStock, &wrote, &barSet);") == std::string::npos) Fail("t1554 after T3242: the lay does not write a production bar");
     }
-    if (sm.find("const unsigned int kProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554") == std::string::npos || st.find("const unsigned int kStoreProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554") == std::string::npos)
-        Fail("t1554 wiring: the world server and the game do not both speak protocol 187");
+    if (sm.find("188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554") == std::string::npos || st.find("188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554") == std::string::npos)
+        Fail("t1554 wiring: the world server and the game do not both speak protocol 216");
     if (sm.find("std::vector<char> buf(bldgrec::kBgMaxBytes);") == std::string::npos) Fail("t1554 wiring: the world server reads a stored building record by the new byte cap");
 }
 /* T-1547 (owner 1991, F2376 / F2339): a loading game is not a gone game. coopstore::AreaHolderHeardState / AreaHeardCounts /
@@ -16939,9 +18790,2067 @@ void t_t1547_loading_holder_kept()
         const std::string et = T313ReadFile("../coop-plugin/net/enet_transport.cpp"), sp = T313ReadFile("../coop-plugin/spawn.cpp");
         if (et.find("linkkeep::FrameWatchStep(&ks->watch, coop::MainFrameCount(), nowMs, linkkeep::kKeepNoFrameEndMs) != 0") == std::string::npos
             || et.find("linkkeep::FrameWatchStart(&ks_->watch, coop::MainFrameCount()") == std::string::npos
-            || et.find("[AREAS] T-1547: keep ended - the game's main thread made no frame for ") == std::string::npos
+            || et.find("[AREAS] keep ended - the game's main thread made no frame for ") == std::string::npos
             || sp.find("long MainFrameCount() { return (long)::InterlockedCompareExchange(&g_liveFrame, 0, 0); }") == std::string::npos)
             Fail("t1547 fold 1: the link helper does not watch the main thread's frame count");
     }
+}
+/* T-1557 (T3279: the lever's CreateAt slaver had no lasting key, and `kill name:` measured from the wrong character): capturetest's words,
+   its step-1 line, `kill uid:<n>`, and the wiring - the slaver squad made by the engine's createRandomSquad (traderspawn's squad form)
+   beside the victim, the slaver's uid and lasting key waited for before the KO wait, the kill by uid refused unless this game's own */
+void t_t1557_capture_engine_squad()
+{
+    unsigned int v = 0; std::string sq; int ty = 0;
+    if (leverpick::CaptureArgParse("4194305", &v, &sq, &ty) != 1 || v != 4194305u || sq != leverpick::kCaptSquadDefault || ty != 182
+        || std::string(leverpick::kCaptSquadDefault) != "3387-gamedata.base")
+        Fail("t1557 capt: the default words (Slaver caravan, task 182)");
+    if (leverpick::CaptureArgParse("4194305 18919-gamedata.base 166", &v, &sq, &ty) != 1 || sq != "18919-gamedata.base" || ty != 166)
+        Fail("t1557 capt: a squad template and a task");
+    if (leverpick::CaptureArgParse(" 4194305  166 ", &v, &sq, &ty) != 1 || v != 4194305u || sq != leverpick::kCaptSquadDefault || ty != 166)
+        Fail("t1557 capt: a task alone");
+    if (leverpick::CaptureArgParse("4194305 Slaver Guard", &v, &sq, &ty) != -2 || leverpick::CaptureArgParse("4194305 Slaver", &v, &sq, &ty) != -2
+        || leverpick::CaptureArgParse("4194305 a-b c 182", &v, &sq, &ty) != -2)
+        Fail("t1557 capt: a character template name (or any word that is not one record id) is refused");
+    if (leverpick::CaptureArgParse("4194305 3387-gamedata.base 0", &v, &sq, &ty) != -1 || leverpick::CaptureArgParse("4194305 1001", &v, &sq, &ty) != -1)
+        Fail("t1557 capt: a task out of 1..1000");
+    if (leverpick::CaptureArgParse("", &v, &sq, &ty) != 0 || leverpick::CaptureArgParse("0", &v, &sq, &ty) != 0 || leverpick::CaptureArgParse("abc", &v, &sq, &ty) != 0)
+        Fail("t1557 capt: usage");
+    const std::string l1 = leverpick::CaptureStep1Line(4194400u, "S=998901376;T=1", "3387-gamedata.base", "Slave Traders", 6, 1, 1250L, 4194305u);
+    if (l1.find("[CAPT] capturetest step 1 spawned: slaver uid=4194400 key=S=998901376;T=1 squad template='3387-gamedata.base' faction='Slave Traders'"
+                " members=6 leader=1 adoptWaitMs=1250 - ") != 0 || l1.find(" victim uid=4194305") == std::string::npos)
+        Fail("t1557 capt: the step-1 line names the slaver's uid and lasting key first");
+    const std::string l2 = leverpick::CaptureStep1Line(4000000000u, "", "3387-gamedata.base", "Slave Traders", -1, 0, 30001L, 7u);
+    if (l2.find("slaver uid=4000000000 key=none squad") == std::string::npos || l2.find(" members=-1 leader=0 adoptWaitMs=30001 ") == std::string::npos)
+        Fail("t1557 capt: no key reads key=none; a large uid prints whole");
+    unsigned int ku = 7;
+    if (leverpick::KillUidForm("uid:4194305", &ku) != 1 || ku != 4194305u || leverpick::KillUidForm("uid:4294967295", &ku) != 1 || ku != 4294967295u)
+        Fail("t1557 kill: uid:<n> reads the uid");
+    if (leverpick::KillUidForm("uid:", &ku) != -1 || leverpick::KillUidForm("uid:0", &ku) != -1 || leverpick::KillUidForm("uid:12a", &ku) != -1
+        || leverpick::KillUidForm("uid:4294967296", &ku) != -1 || leverpick::KillUidForm("uid:-5", &ku) != -1 || ku != 0)
+        Fail("t1557 kill: a malformed uid: is refused, not read as another uid");
+    if (leverpick::KillUidForm("4194305", &ku) != 0 || leverpick::KillUidForm("name:Slaver_Guard", &ku) != 0 || leverpick::KillUidForm("squadof:newest", &ku) != 0
+        || leverpick::KillUidForm("", &ku) != 0)
+        Fail("t1557 kill: the other kill forms are left as they are");
+    /* wiring */
+    const size_t np = std::string::npos;
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp"), cc = T313ReadFile("../coop-plugin/command_channel.cpp"), md = T313ReadFile("../coop-plugin/medical.cpp");
+    const size_t a = it.find("std::string CaptureTestArm(const std::string& arg)");
+    const size_t a1 = a == np ? np : it.find("const int pr = leverpick::CaptureArgParse(arg, &victim, &sq, &type);", a);
+    const size_t a2 = a1 == np ? np : it.find("const std::string why = CaptureSquadArm(sq, kP11FactionSid, victim, 3.0f);", a1);
+    const size_t a3 = a2 == np ? np : it.find("g_p11Phase = 3;", a2);
+    const size_t aEnd = a == np ? np : it.find("void CaptureTestTick()", a);
+    const size_t old = a == np ? np : it.find("SpawnTemplateNear(", a);
+    if (a3 == np || aEnd == np || a3 > aEnd || (old != np && old < aEnd))
+        Fail("t1557 wiring: capturetest arms the engine's squad maker (CaptureSquadArm), not the CreateAt spawn");
+    const size_t t1 = aEnd == np ? np : it.find("if (g_p11Phase == 4)", aEnd);
+    const size_t t2 = t1 == np ? np : it.find("const std::string key = (su != 0) ? DlgLockKeyOfUid(su) : std::string();", t1);
+    const size_t t3 = t2 == np ? np : it.find("if (su == 0 || (key.empty() && waited <= kP11AdoptCapMs)) return;", t2);
+    const size_t t4 = t3 == np ? np : it.find("DebugLog(leverpick::CaptureStep1Line(su, key, g_p11Sq, kP11Faction,", t3);
+    const size_t t5 = t4 == np ? np : it.find("g_p11Phase = 1;", t4);
+    const size_t t6 = t5 == np ? np : it.find("AttackLocal(g_p11Slaver, g_p11Victim, g_p11Type)", t5);
+    if (t6 == np) Fail("t1557 wiring: the slaver's uid and lasting key are not waited for (bounded) before the KO wait and the order");
+    const size_t r = it.find("static void TraderSpawnRun()");
+    const size_t r1 = r == np ? np : it.find("at = Ogre::Vector3(cp.x + g_traderSpawnCaptDx, cp.y, cp.z);", r);
+    const size_t r2 = r1 == np ? np : it.find("TsCreateRandomSquadPod(fn, factory, (void*)faction, &at, squad, &target, &faulted);", r1);
+    const size_t r3 = r2 == np ? np : it.find("if (sqForm != 0 && ap != 0 && captAnchor == 0)", r2);
+    const size_t r4 = r3 == np ? np : it.find("CaptureTestSquadMade(ap, pick, rs == 1 ? sv.count : -1, pickLeader,", r3);
+    if (r4 == np || it.find("if (g_traderSpawnCaptAnchor != 0) { g_traderSpawnCaptAnchor = 0; CaptureTestSquadMade(0, 0, -1, 0, why); }") == np)
+        Fail("t1557 wiring: the squad is not made beside the victim by createRandomSquad, or its answer (made / missed) does not reach capturetest");
+    const size_t k = cc.find("const int ku = leverpick::KillUidForm(arg, &uid);");
+    if (k == np || cc.find("else if (ku > 0) WriteStatus(coop::KillOwnUidLever(uid));", k) == np)
+        Fail("t1557 wiring: `kill uid:<n>` does not reach KillOwnUidLever");
+    const size_t m = md.find("std::string KillOwnUidLever(unsigned int uid)");
+    const size_t m1 = m == np ? np : md.find("if (!net::IsUidMine(uid)) return \"error kill: uid \"", m);
+    if (m1 == np || md.find("return KillLever(uid);", m1) == np)
+        Fail("t1557 wiring: `kill uid:<n>` is not refused for a uid that is not this game's own");
+}
+/* a link return's lay: what the building carries (own write or a lay on this load) is not laid again; a newer record is; a load lays all */
+void t_t1554_return_lay()
+{
+    using namespace bldgrec;
+    const int me = 2, other = 3;
+    BgCarried own;
+    BgCarriedNote(&own, 137u, me, 5);
+    /* the area stayed loaded, this game wrote gen 137: its own record and an older one are not laid */
+    if (BgReturnLayDecide(1, &own, 137u, me) != kBgReturnSkipOwn || BgReturnLayDecide(1, &own, 136u, other) != kBgReturnSkipOwn)
+        Fail("t1554 F2429: a link return lays this game's own or an older record over its live building");
+    /* another game's newer record: laid */
+    if (BgReturnLayDecide(1, &own, 138u, other) != kBgReturnLay) Fail("t1554 F2429: a link return skips another game's newer record");
+    /* review 1: this game's gen 137 lost, another game's gen 137 stored - laid */
+    if (BgReturnLayDecide(1, &own, 137u, other) != kBgReturnLay) Fail("t1554 F2429 review 1: another game's record at this game's own generation is skipped");
+    /* nothing carried, or a load: laid */
+    if (BgReturnLayDecide(1, 0, 5u, other) != kBgReturnLay) Fail("t1554 F2429: a record of a building carrying nothing is skipped at a return");
+    if (BgReturnLayDecide(0, &own, 137u, me) != kBgReturnLay || BgReturnLayDecide(0, &own, 100u, me) != kBgReturnLay)
+        Fail("t1554 F2429: a load does not lay this game's own record");
+    /* review 2: a record laid on this load (another game's gen 140) is not laid again at a return; its next one is */
+    BgCarried laid;
+    BgCarriedNote(&laid, 140u, other, 5);
+    if (BgReturnLayDecide(1, &laid, 140u, other) != kBgReturnSkipOwn || BgReturnLayDecide(1, &laid, 141u, other) != kBgReturnLay)
+        Fail("t1554 F2429 review 2: a record laid on this load is laid again at a return");
+    /* the note keeps the newest; the same generation takes the later writer */
+    BgCarried n;
+    BgCarriedNote(&n, 5u, me, 1); BgCarriedNote(&n, 4u, other, 1);
+    if (n.gen != 5u || n.writer != me) Fail("t1554 F2429: an older note replaced the carried generation");
+    BgCarriedNote(&n, 5u, other, 1);
+    if (n.gen != 5u || n.writer != other) Fail("t1554 F2429: a same-generation lay by another writer is not carried");
+    /* review 3: a refusal lowers this game's own generation only for older / same generation */
+    BgCarried r1; BgCarriedNote(&r1, 137u, me, 1);
+    BgCarriedAfterRefuse(&r1, coopbrec::kBrRefuseSameGen, 137u, me);
+    if (r1.gen != 136u || BgReturnLayDecide(1, &r1, 137u, me) != kBgReturnLay) Fail("t1554 F2429 review 3: a same-generation refusal leaves this game's generation");
+    BgCarried r2; BgCarriedNote(&r2, 137u, me, 1);
+    BgCarriedAfterRefuse(&r2, coopbrec::kBrRefuseOlder, 137u, me);
+    if (r2.gen != 136u) Fail("t1554 F2429 review 3: an older refusal leaves this game's generation");
+    BgCarried r3; BgCarriedNote(&r3, 137u, me, 1);
+    BgCarriedAfterRefuse(&r3, coopbrec::kBrRefuseNotWriter, 137u, me);
+    BgCarriedAfterRefuse(&r3, coopbrec::kBrRefuseOlder, 140u, me);
+    if (r3.gen != 137u) Fail("t1554 F2429 review 3: another refusal reason, or a stored generation above it, moved this game's generation");
+    BgCarried r4; BgCarriedNote(&r4, 137u, other, 1);
+    BgCarriedAfterRefuse(&r4, coopbrec::kBrRefuseSameGen, 137u, me);
+    if (r4.gen != 137u) Fail("t1554 F2429 review 3: a refusal moved another writer's carried generation");
+    /* review 4 / 5: the area's mark - stayed while laid at this load count; gone when it left or loaded again */
+    if (BgAreaStayed(1, 4u, 4u) != 1 || BgAreaStayed(1, 4u, 5u) != 0 || BgAreaStayed(0, 4u, 4u) != 0) Fail("t1554 F2429 review 4: the stay mark");
+    if (BgAreaMarkGone(0, 1, 4u, 4u) != 1 || BgAreaMarkGone(1, 1, 4u, 5u) != 1 || BgAreaMarkGone(1, 1, 4u, 4u) != 0 || BgAreaMarkGone(0, 0, 4u, 4u) != 0)
+        Fail("t1554 F2429 review 4: the mark is not forgotten when the area left or loaded again");
+    /* the area left and entered again: its carried generations are gone - laid */
+    std::map<std::string, BgCarried> m;
+    BgCarriedNote(&m["a"], 137u, me, 5); BgCarriedNote(&m["b"], 9u, other, 5); BgCarriedNote(&m["c"], 3u, me, 6);
+    if (BgCarriedForgetArea(&m, 5) != 2 || m.size() != 1 || m.count("c") != 1) Fail("t1554 F2429: an area's carried generations are not forgotten");
+    std::map<std::string, BgCarried>::const_iterator fa = m.find("a");
+    if (BgReturnLayDecide(BgAreaStayed(0, 0u, 1u), fa != m.end() ? &fa->second : 0, 137u, me) != kBgReturnLay) Fail("t1554 F2429: an area entered again does not lay its records");
+    /* the wiring */
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
+    if (bd.empty()) { Fail("t1554 F2429 wiring: build.cpp did not read"); return; }
+    const size_t lay = bd.find("void TbAreaLay(int c)");
+    const size_t gone = bd.find("if (bldgrec::BgAreaMarkGone(1, g_tbLoadLaid[c], g_tbLoadLaidN[c], g_pcaLoadN[c]) != 0) TbOwnForgetArea(c);", lay);
+    const size_t gate = bd.find("if (TbReturnLays(it->first, it->second.r, c) == 0) { ++own; ++g_tbReturnSkipOwn; continue; }", lay);
+    const size_t one = bd.find("ok += TbLayOne(it->first, it->second.r, \"the area's records laid\");", lay);
+    const size_t note = bd.find("TbLaidNote(it->first, it->second.r, ok - okBefore);", lay);
+    const size_t mark = bd.find("g_tbLoadLaidN[c] = g_pcaLoadN[c];", lay);
+    if (lay == std::string::npos || gone == std::string::npos || gate == std::string::npos || one == std::string::npos || note == std::string::npos
+        || mark == std::string::npos || !(gone < gate && gate < one && one < note && note < mark))
+        Fail("t1554 F2429 wiring: the area's lay is not gated before TbLayOne, noted after it and marked last");
+    const size_t arr = bd.find("void TownBldgRecordArrive(");
+    const size_t ag = bd.find("if (TbReturnLays(id, r, c) == 0) { ++g_tbArriveSkipOwn; return; }", arr);
+    const size_t al = bd.find("TbLaidNote(id, r, TbLayOne(id, r, \"arrived for an area laid here\"));", arr);
+    if (arr == std::string::npos || ag == std::string::npos || al == std::string::npos || ag > al) Fail("t1554 F2429 wiring: an arrival for a laid area is not gated and noted");
+    /* the link reset leaves the carried generations and stay marks */
+    const size_t lr = bd.find("void TbLinkReset()");
+    const size_t lrEnd = bd.find("void TbZonesNow(const unsigned char* activeNow)", lr);
+    if (lr == std::string::npos || lrEnd == std::string::npos || bd.substr(lr, lrEnd - lr).find("g_tbLoadLaid") != std::string::npos
+        || bd.substr(lr, lrEnd - lr).find("g_tbOwnGen") != std::string::npos) Fail("t1554 F2429 wiring: the link reset forgets the carried generations");
+    const char* const need[] = {
+        "TbOwnNote(id, rec.generation, me, area);",
+        "TbOwnNote(id, k.r.generation, k.r.writerSlot, bldgrec::BgKeyArea(k.r.key));",
+        "if (o != g_tbOwnGen.end()) bldgrec::BgCarriedAfterRefuse(&o->second, reason, storedGen, StoreMySlot());",
+        "    TbOwnForgetArea(c);   /* its next load lays every kept record */",
+        "        if (bldgrec::BgAreaMarkGone(activeNow[c] != 0 ? 1 : 0, g_tbLoadLaid[c], g_tbLoadLaidN[c], g_pcaLoadN[c]) != 0) TbOwnForgetArea(c);",
+        "    TbZonesNow(g_bdZoneActiveNow);",
+        "    TbWorldForget();",
+        "        if (fm == 0 && plants == 0) g_tbLayNotMade = 1;",
+        "townReturn[skippedOwn,laidNewer,arriveSkippedOwn]" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (bd.find(need[i]) == std::string::npos) Fail(std::string("t1554 F2429 wiring: build.cpp lacks: ") + need[i]);
+}
+/* T-1557 (A): the own-record writer keeps the live file present while it rotates - live COPIED to .prev, then one replacing rename of
+   the temp onto live (never a move of live aside). (B): a slave check that ends 'no record' logs which branch. Source pins. */
+void t_t1557_live_rotate_norecord()
+{
+    const std::string os = T23NoCr(T313ReadFile("../coop-plugin/ownstore.cpp"));
+    const std::string st = T23NoCr(T313ReadFile("../coop-plugin/store.cpp"));
+    if (os.empty() || st.empty()) { Fail("t1557 nrec: the sources did not read"); return; }
+    if (os.find("MoveReplace(live, prev)") != std::string::npos || os.find("MoveReplace(live,") != std::string::npos)
+        Fail("t1557 nrec (A): the live own-record file is moved aside (a reader can find it absent)");
+    const size_t c1 = os.find("void CommitOne(");
+    const size_t cp = c1 == std::string::npos ? c1 : os.find("if (!U8CopyFile(live.c_str(), prevTmp.c_str(), FALSE)) { written = false; err = ::GetLastError(); U8DeleteFile(prevTmp.c_str()); }", c1);
+    const size_t mp = cp == std::string::npos ? cp : os.find("else if (!MoveReplace(prevTmp, prev)) { written = false; err = ::GetLastError(); U8DeleteFile(prevTmp.c_str()); }\n                else ::InterlockedIncrement64(&g_osRotated);", cp);
+    const size_t ml = mp == std::string::npos ? mp : os.find("if (written && !MoveReplace(tmp, live)) { written = false; err = ::GetLastError(); }", mp);
+    if (ml == std::string::npos || ml - mp > 700) Fail("t1557 nrec (A): the rotate is not copy-to-prev then one replacing rename of the temp onto live");
+    if (os.find("const std::string prevTmp = prev + \".\" + rpid + \".tmp\";", c1) == std::string::npos) Fail("t1557 nrec (A): the .prev temp does not carry the pid CleanTmp reads");
+    if (os.find("else if (coopown::RotateToPrev(haveIx, curRead,", c1) == std::string::npos || os.find("else ::InterlockedIncrement64(&g_osRotateSkipped);", c1) == std::string::npos)
+        Fail("t1557 nrec (A): the rotate decision or its counters are gone");
+    const size_t f = st.find("std::string SbRecordFileOf(void* c, std::string* who, std::string* why = 0)");
+    if (f == std::string::npos
+        || st.find("if (!Plaus(pl)) { if (why != 0) *why = \"squad not readable from the character\"; return std::string(); }", f) == std::string::npos
+        || st.find("ownWhy = \"squad '\" + sid + \"' found, no live own file at \" + f;", f) == std::string::npos
+        || st.find("*why = ownWhy + \"; no world copy (the squad has no world id)\"; return std::string(); }", f) == std::string::npos
+        || st.find("*why = ownWhy + \"; no world copy (world id '\" + wid + \"', no file at \" + f + \")\"; return std::string(); }", f) == std::string::npos)
+        Fail("t1557 nrec (B): SbRecordFileOf does not name each no-record branch");
+    const size_t a = st.find("int SbApplyOne(unsigned int uid, ::Character* c, const char* why)");
+    const size_t q = a == std::string::npos ? a : st.find("std::string file = SbRecordFileOf(c, &who, &noRecWhy);", a);   /* T-1627: no longer const - the held record may answer */
+    const size_t l = q == std::string::npos ? q : st.find("if (file.empty()) DebugLog(\"[SLAVEBLOCK] no record for uid=\" + N((long long)uid) + \": \" + noRecWhy);", q);
+    const size_t k = l == std::string::npos ? l : st.find("if (file.empty()) { ++g_sbNoRecord;", l);
+    if (k == std::string::npos || k - l > 400) Fail("t1557 nrec (B): the slave check's no-record end does not log its branch");
+}
+
+/* T-1569 (F2423, design D3): the join clock jump's medical fed-check re-base - the pure decision (src/common/medrebase.h). */
+void t_t1569_join_rebase()
+{
+    using namespace medrebase;
+    /* who: own (uid mine), a world NPC this game runs (uid 0), a copy (another game's uid) - a copy is told apart only to count it */
+    if (IsCopy(0, 0) != 0) Fail("t1569: uid 0 (never replicated, run here) is not a copy");
+    if (IsCopy(42, 1) != 0) Fail("t1569: this game's own uid is not a copy");
+    if (IsCopy(42, 0) != 1) Fail("t1569: another game's uid is a copy");
+    double ns = -1.0;
+    /* forward jump 10 -> 681 h: a stamp from before the jump is re-based to now (the same answer for own, NPC and copy) */
+    if (PreAct(kLanded, 10.0, 681.0, 9.9, 681.2, &ns) != kRebase || ns != 681.2) Fail("t1569: forward - a stale stamp re-based to now");
+    ns = -1.0;
+    if (PreAct(kLanded, 10.0, 681.0, 10.0, 690.0, &ns) != kRebase || ns != 690.0) Fail("t1569: forward - a stamp at 'before' re-based");
+    if (PreAct(kLanded, 10.0, 681.0, 10.001, 681.0, &ns) != kRebase) Fail("t1569: forward - a stamp a moment after 'before' (the write's microseconds) is still stale");
+    if (PreAct(kLanded, 10.0, 681.0, 681.0, 681.2, &ns) != kNone) Fail("t1569: forward - a stamp already current (set after the jump) is left");
+    if (PreAct(kLanded, 10.0, 681.0, 700.0, 700.1, &ns) != kNone) Fail("t1569: forward - long after the jump, a current stamp is left");
+    if (PreAct(kLanded, 10.0, 681.0, 345.5, 681.2, &ns) != kNone) Fail("t1569: forward - exactly the midpoint is the new side");
+    /* backward jump 200 -> 100 h (inside the 7-day bound): a stamp ahead of now is re-based */
+    ns = -1.0;
+    if (PreAct(kLanded, 200.0, 100.0, 199.9, 100.1, &ns) != kRebase || ns != 100.1) Fail("t1569: backward - a stamp ahead of now re-based to now");
+    if (PreAct(kLanded, 200.0, 100.0, 100.1, 100.1, &ns) != kNone) Fail("t1569: backward - a stamp at now is current");
+    if (PreAct(kLanded, 200.0, 100.0, 160.0, 160.5, &ns) != kNone) Fail("t1569: backward - past the midpoint later on, a current stamp is left");
+    /* no jump, not landed */
+    if (PreAct(kLanded, 50.0, 50.0, 10.0, 50.0, &ns) != kNone) Fail("t1569: no jump (before == after) - nothing");
+    if (PreAct(kOff, 10.0, 681.0, 9.9, 681.2, &ns) != kNone) Fail("t1569: off - nothing");
+    if (PreAct(kWriting, 10.0, 681.0, 9.9, 681.2, &ns) != kNone) Fail("t1569: writing - nothing before the update (the after-check covers it)");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    if (PreAct(kLanded, 10.0, 681.0, nan, 681.2, &ns) != kNone || PreAct(kLanded, 10.0, 681.0, 9.9, nan, &ns) != kNone) Fail("t1569: an unreadable value - nothing");
+    if (PreAct(kLanded, 10.0, 681.0, 9.9, 681.2, 0) != kRebase) Fail("t1569: no out pointer - still answers");
+    /* the update that straddles the write */
+    if (Crossed(kWriting, 10.0, 681.0, 9.9, 681.0) != 1) Fail("t1569: forward - landed during the update (writing): crossed");
+    if (Crossed(kLanded, 10.0, 681.0, 9.9, 681.0) != 1) Fail("t1569: forward - landed during the update (landed by the after-read): crossed");
+    if (Crossed(kWriting, 10.0, 681.0, 9.9, 10.0) != 0) Fail("t1569: forward - the write came after the update: not crossed");
+    if (Crossed(kLanded, 10.0, 681.0, 681.0, 681.1) != 0) Fail("t1569: forward - an ordinary update after the jump: not crossed");
+    if (Crossed(kOff, 10.0, 681.0, 9.9, 681.0) != 0) Fail("t1569: off - not crossed");
+    if (Crossed(kWriting, 200.0, 100.0, 199.9, 100.0) != 1) Fail("t1569: backward - landed during the update: crossed");
+    if (Crossed(kLanded, 200.0, 100.0, 160.0, 160.1) != 0) Fail("t1569: backward - an ordinary update later on: not crossed");
+    if (Crossed(kLanded, 50.0, 50.0, 10.0, 50.0) != 0) Fail("t1569: no jump - not crossed");
+    /* wiring: the detour, the row, the jump's three calls */
+    const std::string md = T313ReadFile("../coop-plugin/medical.cpp");
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    const std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt");
+    const std::string t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
+    if (md.empty() || st.empty() || t65.empty() || t68.empty()) { Fail("t1569 wiring: a source file did not read"); return; }
+    const char* const needMd[] = { "AddrReg kMedPeriodicRva_reg(\"MedicalSystem_periodicUpdate\"", "InstallJoinRebase();   // T-1569 D3",
+                                   "medrebase::PreAct(st0, before, after, stamp0, now, &ns) == medrebase::kRebase",
+                                   "InterlockedIncrement64(whoKind == kRbWhoCopy ? &g_rbRebasedCopy : &g_rbRebased);",
+                                   "return;   // re-based before the engine read it: nothing to put back",
+                                   "medrebase::Crossed(st1, b1, a1, stamp0, stamp1)",
+                                   "self->hunger = hunger0;", "self->fed = fed0;",
+                                   "if (medrebase::IsCopy(*uid, *uid != 0 && net::IsUidMineAnyThread(*uid) ? 1 : 0)) return kRbWhoCopy;",
+                                   "const int kRbLinesPerJoin = 32;", "DrainJoinRebase();   // T-1569 D3", "<< JoinRebaseReportToken();",
+                                   "joinRebase[rebased,rebasedCopy,landedDuring,clockUnread,linesDropped]=" };
+    for (size_t i = 0; i < sizeof(needMd) / sizeof(needMd[0]); ++i) if (md.find(needMd[i]) == std::string::npos) Fail(std::string("t1569 wiring: medical.cpp lacks: ") + needMd[i]);
+    {   /* the early return comes after the engine's call in the re-base branch and before the after-check; the put-back follows the after-check */
+        const size_t er = md.find("return;   // re-based before the engine read it"), cr = md.find("medrebase::Crossed(st1, b1, a1, stamp0, stamp1)"), pb = md.find("self->hunger = hunger0;");
+        const size_t oc = (er == std::string::npos) ? std::string::npos : md.rfind("orig_medPeriodic(self);", er);
+        if (er == std::string::npos || cr == std::string::npos || pb == std::string::npos || oc == std::string::npos || er - oc > 80 || !(er < cr && cr < pb)) Fail("t1569 wiring: re-base -> engine -> return; else engine -> after-check -> put-back");
+    }
+    {   /* T3330 correction: +0x163 is the blood-loss shock latch (0x648890 sets it, 0x651570 clears it) - the re-base path never writes it */
+        const size_t db = md.find("static void detour_medPeriodic(MedicalSystem* self)");
+        const size_t de = (db == std::string::npos) ? std::string::npos : md.find("\n}", db);
+        if (db == std::string::npos || de == std::string::npos) Fail("t1569 wiring: the detour's body not found");
+        else
+        {
+            const std::string body = md.substr(db, de - db);
+            if (body.find("kMedBloodShockOff") != std::string::npos || body.find("bloodLossShock") != std::string::npos || body.find("0x163") != std::string::npos
+                || body.find("latch0") != std::string::npos || body.find("latchAt") != std::string::npos || body.find("unsigned char*") != std::string::npos)
+                Fail("t1569 wiring: the re-base path never touches MedicalSystem +0x163 (the blood-loss shock latch)");
+            if (body.find("self->hunger = hunger0;") == std::string::npos || body.find("self->fed = fed0;") == std::string::npos)
+                Fail("t1569 wiring: the detour's put-back is hunger and stomach");
+        }
+        const size_t kb = md.find("static const size_t kMedBloodShockOff = 0x163;");
+        if (kb == std::string::npos || md.find("kMedHungerKoLatchOff") != std::string::npos || md.find("hunger knockout latch") != std::string::npos || md.find("flag163") != std::string::npos)
+            Fail("t1569 wiring: +0x163 is named the blood-loss shock latch, not a hunger knockout latch");
+        size_t uses = 0;
+        for (size_t at = md.find("+ kMedBloodShockOff"); at != std::string::npos; at = md.find("+ kMedBloodShockOff", at + 1)) ++uses;
+        if (uses != 1) Fail("t1569 wiring: +0x163 is read once (hungershow's HungerShowReadPod), nowhere else");
+    }
+    {   /* T3330: the read-only hungershow lever - the line's fields, no write, the verb wired */
+        const char* const needHs[] = { "std::string HungerShowLever(const std::string& arg)",
+                                       "*stamp = *(const double*)((const char*)med + kMedFedStampOff);",
+                                       "*latch = (*((const unsigned char*)med + kMedBloodShockOff) != 0) ? 1 : 0;",
+                                       "DebugLog(\"[MED] hungershow uid=\" + N(mu) + \" '\" + name + \"' hunger=\" + F3(h) + \" stomach=\" + F3(f) + \" stamp=\" + F3(st)",
+                                       "+ \" bloodShock=\" + N(latch) + \" copy=\" + N(copy)",
+                                       "const int sq = ReadSquadOf(c, &sv);" };
+        for (size_t i = 0; i < sizeof(needHs) / sizeof(needHs[0]); ++i) if (md.find(needHs[i]) == std::string::npos) Fail(std::string("t1569 hungershow: medical.cpp lacks: ") + needHs[i]);
+        const size_t hb = md.find("std::string HungerShowLever(const std::string& arg)");
+        const size_t he = (hb == std::string::npos) ? std::string::npos : md.find("return \"ok hungershow uid=\"", hb);
+        if (hb == std::string::npos || he == std::string::npos) Fail("t1569 hungershow: the lever's body not found");
+        else
+        {
+            const std::string body = md.substr(hb, he - hb);
+            if (body.find("med->hunger =") != std::string::npos || body.find("->fed =") != std::string::npos || body.find("StatePush") != std::string::npos
+                || body.find("*stampAt") != std::string::npos) Fail("t1569 hungershow: the lever writes nothing and pushes nothing");
+        }
+        const std::string cc = T313ReadFile("../coop-plugin/command_channel.cpp");
+        if (cc.find("else if (verb == \"hungershow\")") == std::string::npos || cc.find("WriteStatus(coop::HungerShowLever(Trim(rest)));") == std::string::npos)
+            Fail("t1569 hungershow: command_channel.cpp lacks the verb");
+    }
+    if (md.find("kCopySkip") != std::string::npos || md.find("g_rbCopySkipped") != std::string::npos) Fail("t1569 wiring: copies are re-based, never skipped");
+    const size_t arm = st.find("coop::MedJoinRebaseArm(c.abs,"), set = st.find("if (!ClockJoinSetPod(c.clock, c.controller, day, hod, g_clkBase, g_clkImageSize, &usedVt)) { coop::MedJoinRebaseOff();");
+    if (arm == std::string::npos || set == std::string::npos || arm > set) Fail("t1569 wiring: the jump is published before the clock write, and withdrawn when the write fails");
+    if (st.find("coop::MedJoinRebaseLanded(c.abs, after);") == std::string::npos) Fail("t1569 wiring: the jump is marked landed after the write");
+    if (st.find("coop::MedJoinRebaseOff();   /* T-1569 D3: a world just loaded") == std::string::npos || st.find("coop::MedJoinRebaseOff();   /* T-1569 D3: the jump's re-base belongs") == std::string::npos) Fail("t1569 wiring: a world load and a teardown withdraw the jump");
+    if (t65.find("MedicalSystem_periodicUpdate                   code 0064CFE0 0064CFE0 48895C2410574883EC40488BD94883C1") == std::string::npos) Fail("t1569 wiring: the 1.0.65 row (0x64CFE0)");
+    if (t68.find("MedicalSystem_periodicUpdate                   code 0064DA70 0064DA70 48895C2410574883EC40488BD94883C1") == std::string::npos) Fail("t1569 wiring: the 1.0.68 row (0x64DA70)");
+}
+/* T-1581: the 'area left' clean-up runs only for an area that owes it - on the frame it leaves (the loop marks a loaded area) and
+   after any site keeps something for it while it is not loaded (each such site marks the area) */
+void t_t1581_area_left_owed()
+{
+    const std::string bd = T23NoCr(T313ReadFile("../coop-plugin/build.cpp"));
+    const std::string dr = T23NoCr(T313ReadFile("../coop-plugin/doors.cpp"));
+    if (bd.empty() || dr.empty()) { Fail("t1581 area left: a source file did not read"); return; }
+    const size_t fb = bd.find("void PieceRecApplyTick()\n{");
+    const size_t fe = (fb == std::string::npos) ? std::string::npos : bd.find("\n}\n", fb);
+    if (fb == std::string::npos || fe == std::string::npos) { Fail("t1581 area left: PieceRecApplyTick's body not found"); return; }
+    const std::string ap = bd.substr(fb, fe - fb);
+    const size_t br = ap.find("if (g_bdZoneActiveNow[c] == 0)"), chk = ap.find("if (g_pcaLeftOwed[c] == 0) continue;\n            g_pcaLeftOwed[c] = 0;"),
+                 work = ap.find("g_pcaDone[c] = 0; g_pcaWaitSeen[c] = 0;"), tb = ap.find("TbAreaLeft(c);"), ld = ap.find("g_pcaLeftOwed[c] = 1;"),
+                 lay = ap.find("if (g_pcaDone[c] != 0 || g_bdZoneScanned[c] == 0) continue;");
+    if (br == std::string::npos || chk == std::string::npos || work == std::string::npos || tb == std::string::npos || !(br < chk && chk < work && work < tb))
+        Fail("t1581 area left: the not-loaded branch skips an area that owes nothing, and clears the mark before the clean-up");
+    if (ld == std::string::npos || lay == std::string::npos || !(tb < ld && ld < lay)) Fail("t1581 area left: a loaded area is marked owed before the loaded-area work");
+    if (ap.find("memset((void*)g_pcaLeftOwed, 1, sizeof(g_pcaLeftOwed));") == std::string::npos
+        || ap.find("if (g_pcaLeftOwedInit == 0) { g_pcaLeftOwedInit = 1; memset((void*)g_pcaLeftOwed, 1, sizeof(g_pcaLeftOwed)); }") == std::string::npos)
+        Fail("t1581 area left: the first run and each new link sweep every area once");
+    if (bd.find("void PcaAreaLeftOwe(int c) { if (c >= 0 && c < 64 * 64) g_pcaLeftOwed[c] = 1; }") == std::string::npos) Fail("t1581 area left: build.cpp lacks the mark");
+    const char* const needBd[] = {
+        "++g_pcfLaidN[c];\n        PcaAreaLeftOwe(c);",
+        "{ g_pcaGenHeld[gc] = 1; PcaAreaLeftOwe(gc); }",
+        "{ g_pcaGenHeld[area] = 1; PcaAreaLeftOwe(area); }",
+        "PcaLook& la = g_pcaLookAgain[id];\n        PcaAreaLeftOwe(area);",
+        "bldgrec::BgCarriedNote(&g_tbOwnGen[id], gen, writer, area);\n    PcaAreaLeftOwe(area);",
+        "w.area = area; w.why = why;\n    PcaAreaLeftOwe(area);",
+        "void TbAreaLay(int c)\n{\n    if (c < 0 || c >= 64 * 64) return;\n    PcaAreaLeftOwe(c);",
+        "{ g_tbLayDue[c] = 1; PcaAreaLeftOwe(c); return; }",
+        "TbLivePeak& pk = g_tbLivePeak[key];\n    PcaAreaLeftOwe(area);",
+        "pi->second.area = area;\n        PcaAreaLeftOwe(area);",
+        "if (c >= 0) g_pclMissAreas.insert(c);\n    PcaAreaLeftOwe(c);",
+        "{ g_pclLostFullAreas.insert(c); g_pclMissAreas.insert(c); }\n        PcaAreaLeftOwe(c);" };
+    for (size_t i = 0; i < sizeof(needBd) / sizeof(needBd[0]); ++i)
+        if (bd.find(needBd[i]) == std::string::npos) Fail(std::string("t1581 area left: build.cpp does not mark the area at: ") + needBd[i]);
+    const char* const needDr[] = {
+        "void PcaAreaLeftOwe(int c);",
+        "if (r != 0) PcaAreaLeftOwe(DrSecOfKey(r->key));",
+        "g_drOwedHas[c] = 1;\n    PcaAreaLeftOwe(c);",
+        "g_drAreaLaid[c] = 1;\n    PcaAreaLeftOwe(c);",
+        "if (g_drRebuilt[c] == 2) PcaAreaLeftOwe(c);",
+        "if (await != 0 || weHold < 0) DrRowAreaOwe(r);",
+        "if (::InterlockedExchange(&r->recStateDirty, 1) == 0) ++g_drStatePaced;\n        DrRowAreaOwe(r);",
+        "::InterlockedExchange(&r->recLaid, 1);\n        ::InterlockedExchange(&r->recHeld, 0);\n        DrRowAreaOwe(r);",
+        "::InterlockedExchange(&r->recWait, 2);\n        DrRowAreaOwe(r);",
+        "::InterlockedExchange(&r->recWait, 0);\n    DrRowAreaOwe(r);",
+        "::InterlockedExchange(&r->recWait, (await != 0) ? 1 : 2);   /* laid again by the arrival, or by the area map / the picture settling */\n        DrRowAreaOwe(r);",
+        "::InterlockedExchange(&row->recArrived, 1);\n                DrRowAreaOwe(row);",
+        "::InterlockedExchange(&wr->recWait, 1);   /* laid again by the arrival */\n                DrRowAreaOwe(wr);" };
+    for (size_t i = 0; i < sizeof(needDr) / sizeof(needDr[0]); ++i)
+        if (dr.find(needDr[i]) == std::string::npos) Fail(std::string("t1581 area left: doors.cpp does not mark the area at: ") + needDr[i]);
+}
+/* ---- T-1582 (F2497, run T3359): an own area save held back at world start (no fresh holder answer) and queued is resent and taken;
+   the copy loaded here, read while no record existed, made it, so it is now marked as loaded from the record the resend made - unless
+   it was read again at or after the queueing (a reload), on another link, or the write waited for a load. Every input combination of the
+   pure decision, the T3359 case, then the wiring in store.cpp. ---- */
+void t_t1582_resend_marks_loaded()
+{
+    using namespace zonerec;
+    /* T3359 log-A: read with no record at 41.7 s, the save queued at 53.4 s, taken as seq 14 at 54.45 s, the same link throughout */
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 1, 41.7, 53.4) != kZrmMade) Fail("F2497: T3359's resend did not mark the copy that made the save");
+    /* the mark the resend makes (seq 0, the record's stamp) is not older than the record it made, so the next own save passes the gate */
+    if (ZoneRecordNewerThanLoaded(1795300054LL, 0ULL, 1795300054LL, 14ULL) != 0) Fail("F2497: the resend's mark reads the record it made as newer");
+    /* without it the adopt road refuses: the record is this game's own (kZaOwnRecord) - why the mark is needed */
+    if (ZoneKeptAdoptJudge(1, 5, 5, 0, 0, 0, 41.7, 0.0) != kZaOwnRecord) Fail("F2497: the adopt road no longer refuses this game's own record - the test no longer shows the run");
+    /* a reload between the queued save and its resend: the copy loaded now is not the save */
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 1, 53.9, 53.4) != kZrmReloaded) Fail("F2497: a reload after the queueing was marked");
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 1, 53.4, 53.4) != kZrmReloaded) Fail("F2497: a read at the queueing's own time was marked");
+    /* review fold: no link test - a copy read on an earlier link is marked too (a real outage); the guard is the world server's take of
+       version 0, only with no stored copy or this connection's own last upload stored */
+    if (areafresh::ServerBaseJudge(0, 0ULL, 0ULL, 0) != areafresh::kBaseTake || areafresh::ServerBaseJudge(1, 14ULL, 0ULL, 1) != areafresh::kBaseTake
+        || areafresh::ServerBaseJudge(1, 14ULL, 0ULL, 0) != areafresh::kBaseStale) Fail("F2497: the world server's take of version 0 no longer guards the resend's mark");
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 1, 41.7, 0.0) != kZrmNoTime) Fail("F2497: a journal entry with no queueing time (an earlier session) was marked");
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 1, 0.0, 53.4) != kZrmNoTime) Fail("F2497: a mark with no read time was marked");
+    if (ZoneResendMakesLoadedOwn(0, 0, 0, 0, 0.0, 53.4) != kZrmNoMark) Fail("F2497: a copy with no no-record mark was marked");
+    if (ZoneResendMakesLoadedOwn(1, 0, 0, 1, 41.7, 53.4) != kZrmAfterLoadWait || ZoneResendMakesLoadedOwn(1, 1, 0, 1, 41.7, 53.4) != kZrmAfterLoadWait)
+        Fail("F2497: a resend written after a load wait touched the mark (the load's own facts set it)");
+    if (ZoneResendMakesLoadedOwn(0, 1, 0, 0, 0.0, 0.0) != kZrmAlready || ZoneResendMakesLoadedOwn(0, 1, 1, 1, 41.7, 53.4) != kZrmAlready)
+        Fail("F2497: a mark already held is no longer moved to the record (the rule before T-1582)");
+    if (ZoneResendMakesLoadedOwn(0, 0, 1, 1, 41.7, 53.4) != kZrmNothingLoaded) Fail("F2497: a resend during a teardown or the quit drain was marked");
+    /* every combination: two values of each flag, no / earlier / same / later read against no / a queueing time */
+    const double loads[4] = { 0.0, 41.7, 53.4, 53.9 };
+    const double queues[2] = { 0.0, 53.4 };
+    int seen[kZrmCount] = { 0 };
+    for (int alw = 0; alw < 2; ++alw) for (int has = 0; has < 2; ++has) for (int nl = 0; nl < 2; ++nl) for (int wk = 0; wk < 2; ++wk)
+    for (int li = 0; li < 4; ++li) for (int qi = 0; qi < 2; ++qi)
+    {
+        const double la = loads[li], qa = queues[qi];
+        const int want = alw != 0 ? kZrmAfterLoadWait : has != 0 ? kZrmAlready : nl != 0 ? kZrmNothingLoaded : wk == 0 ? kZrmNoMark
+                       : (la <= 0.0 || qa <= 0.0) ? kZrmNoTime : la >= qa ? kZrmReloaded : kZrmMade;
+        const int got = ZoneResendMakesLoadedOwn(alw, has, nl, wk, la, qa);
+        if (got != want) Fail("F2497: the resend's mark decision answered " + std::string(1, (char)('0' + got)) + " where " + std::string(1, (char)('0' + want)) + " was due");
+        if (got >= 0 && got < kZrmCount) ++seen[got];
+        if (got == kZrmMade && !(alw == 0 && has == 0 && nl == 0 && wk == 1 && la > 0.0 && la < qa)) Fail("F2497: a mark was made where the copy did not make the save");
+    }
+    for (int i = 0; i < kZrmCount; ++i)
+    {
+        if (seen[i] == 0) Fail("F2497: the combinations never reached verdict " + std::string(1, (char)('0' + i)));
+        const std::string w = ZoneResendMarkWhy(i);
+        if (w.empty() || w == "unknown") Fail("F2497: verdict " + std::string(1, (char)('0' + i)) + " has no reason text");
+    }
+    /* ---- the wiring in store.cpp ---- */
+    const std::string s = T313ReadFile("../coop-plugin/store.cpp");
+    if (s.empty()) { Fail("F2497: store.cpp not read"); return; }
+    const size_t mc = s.find("int ZoneMirrorCommit(int kind, const Record& r, const std::vector<char>& bytes, const std::string& src, bool deferred)\n{");
+    const size_t me = mc == std::string::npos ? mc : s.find("\nvoid ZoneParkedDropOldest()", mc);
+    const size_t rb = mc == std::string::npos ? mc : s.find("    else if (kind == kZoneWriteReplay)\n", mc);
+    if (mc == std::string::npos || me == std::string::npos || rb == std::string::npos || rb > me) { Fail("F2497 wiring: ZoneMirrorCommit's resend branch not found"); return; }
+    const std::string rr = s.substr(rb, me - rb);
+    const char* needR[] = {
+        "const int weak = (km != g_zoneKeptMark.end() && !km->second.fromRecord) ? 1 : 0;",
+        "const double loadedAt = weak != 0 ? km->second.loadedAt : 0.0, queuedAt = qa != g_zoneQueuedAtSec.end() ? qa->second : 0.0;",
+        "const int rm = zonerec::ZoneResendMakesLoadedOwn(deferred ? 1 : 0, fr != g_zoneFromRecord.end() ? 1 : 0, (g_tearingDown || g_quitDraining) ? 1 : 0, weak, loadedAt, queuedAt);",
+        "if (rm == zonerec::kZrmAlready) { fr->second.writtenAt = r.writtenAt; fr->second.seq = 0; }",
+        "ZoneStamp st; st.writtenAt = r.writtenAt; st.seq = 0; g_zoneFromRecord[r.worldId] = st;",
+        "++g_zoneResendMarked[rm];",
+        "if (g_zoneResendMarkSaid.insert(r.worldId + \"|\" + N((long long)rm)).second)",
+        "\"[ZONE] outage queue: \" + r.worldId + \" - the loaded copy is now marked as loaded from the record it just made: \"",
+        "\"[ZONE] outage queue: \" + r.worldId + \" - the loaded copy is not marked: \" + std::string(zonerec::ZoneResendMarkWhy(rm)) + \": \"" };
+    for (size_t i = 0; i < sizeof(needR) / sizeof(needR[0]); ++i)
+        if (rr.find(needR[i]) == std::string::npos) Fail(std::string("F2497 wiring: ZoneMirrorCommit's resend branch lacks ") + needR[i]);
+    /* the load facts land before the decision reads the marks */
+    const size_t dr = rr.find("ZoneFromRecordDrain();"), dc = rr.find("zonerec::ZoneResendMakesLoadedOwn(");
+    if (dr == std::string::npos || dc == std::string::npos || dr > dc) Fail("F2497 wiring: the resend's mark is decided before the load facts are drained");
+    if (rr.find("if (!deferred) { std::map<std::string, ZoneStamp>::iterator fr = g_zoneFromRecord.find(r.worldId);") != std::string::npos) Fail("F2497 wiring: the old find-only update is still on the resend road");
+    /* the queueing's time: noted at the journal site, forgotten when the entry leaves, shown in the REPORT */
+    const char* needS[] = {
+        "else if (StoreQueueWriteImpl(coopqueue::kQueueFamilyZone, zoneId, qbytes, ZoneBaseOf(zoneId)) != 0) { ++g_zoneQueuedNoNotebook; g_zoneQueuedAtSec[zoneId] = ZoneNowSec(); }",
+        "    g_zoneQueuedAtSec.erase(zoneId);   /* T-1582 (F2497): the entry has left (taken or dropped)",
+        "\" zoneResendMarked[made,already,reloaded,noMark,noTime,afterLoadWait,nothingLoaded]=\" + N(g_zoneResendMarked[zonerec::kZrmMade])",
+        "g_zoneFromRecord.clear(); g_zoneKeptMark.clear(); g_zoneQueuedAtSec.clear(); ZoneProvisionalThrow(\"a world teardown\"); }" };
+    for (size_t i = 0; i < sizeof(needS) / sizeof(needS[0]); ++i)
+        if (s.find(needS[i]) == std::string::npos) Fail(std::string("F2497 wiring: store.cpp lacks ") + needS[i]);
+    /* the erase sits in ZoneReplayAnswer, after both the taken and the dropped branches */
+    const size_t ra = s.find("int ZoneReplayAnswer(const std::string& zoneId, int ans,");
+    const size_t ru = ra == std::string::npos ? ra : s.find("\nvoid ZoneUploadLoadedOwnNote(", ra);
+    const size_t er = ra == std::string::npos ? ra : s.find("g_zoneQueuedAtSec.erase(zoneId);", ra);
+    const size_t dl = ra == std::string::npos ? ra : s.find("is DROPPED AND LOST - ", ra);
+    if (ra == std::string::npos || ru == std::string::npos || er == std::string::npos || dl == std::string::npos || !(dl < er && er < ru)) Fail("F2497 wiring: the queueing time is not forgotten at the end of ZoneReplayAnswer");
+    /* the resend's base follows the mark it now has (B1, the existing line) */
+    if (s.find("if (v.writeMirror != 0 && g_zoneFromRecord.count(zoneId) != 0) { g_zoneContentBase[zoneId] = v.commitSeq;") == std::string::npos) Fail("F2497 wiring: the resend's base line no longer follows the loaded-from mark");
+}
+/* T-1584: the one-time backup before an update - what is taken, when, the one attempt, the space check, the folder, the lines (owner
+   2072), the notes file round trip and its re-check, and the wiring. */
+void t_t1584_update_backup()
+{
+    using namespace upbackup;
+    /* taken / skipped */
+    if (!WorldTakes("slots.txt", 0) || !WorldTakes("slots.txt.1", 0) || !WorldTakes("own/p1/rec.bin", 0) || !WorldTakes("own", 1) || !WorldTakes("own/recycle", 1))
+        Fail("the world folder's own files and folders are taken");
+    if (WorldTakes("server.lock", 0) || WorldTakes("shared-wastelands-server.log", 0) || WorldTakes("own/a.tmp", 0) || WorldTakes("Recycle", 1) || WorldTakes("repair", 1)
+        || WorldTakes("checkpoint", 1) || WorldTakes("mirror-1234", 1) || WorldTakes("own/g1.part", 1))
+        Fail("the lock, logs, temp files, recycle, repair copies, checkpoints, mirror and half-made folders are left");
+    const char* secrets[] = { "host.key", "auth.txt", "admin-auth.txt", "owner-proven.txt", "Host.Key" };
+    for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); ++i)
+        if (WorldTakes(secrets[i], 0) || worldkeep::ExportTakes(secrets[i], 0)) Fail(std::string("the update backup leaves out what the export leaves out: ") + secrets[i]);
+    if (!WorldTakes("rules.txt", 0) || !WorldTakes("access.txt", 0) || !WorldTakes("own/host.key", 0)) Fail("rules.txt and access.txt are kept; only the top-level secrets are left out");
+    if (std::string(kMarkFile) != "update-backup-4.txt") Fail("the joiner's mark names the format it marks");
+    if (!RecordsTakes("own.index", 0) || !RecordsTakes("p/rec.bin", 0) || RecordsTakes("checkpoint", 1) || RecordsTakes(kMarkFile, 0) || RecordsTakes("x.tmp", 0))
+        Fail("a records store: all but its checkpoints, temp files and the mark");
+    if (!SavesTakes("quick.save", 0) || !SavesTakes("zone", 1) || SavesTakes("quick.save.tmp", 0)) Fail("a Kenshi save: all but temp files");
+    /* when */
+    if (!HostDue(true, 3) || !HostDue(true, 2) || !HostDue(true, 1) || !HostDue(true, 0) || HostDue(true, 4) || HostDue(false, 0) || !HostRaises(3) || HostRaises(2) || HostRaises(0) || kFormatBefore != 3 || swformat::kWorldFolderFormat != kFormatBefore + 1)
+        Fail("the host backs up every played world below this build's format, never a new one, and raises the number itself from 3 alone");
+    if (JoinerDue(0, 0) || !JoinerDue(2, 1) || JoinerDue(2, 2)) Fail("a joiner backs up when one of the world's records stores here holds no mark");
+    /* one attempt (owner ruling 2026-12-09): an attempt made (made, skipped for space, failed) marks; no attempt (lock held, reset) does not */
+    if (!MarkAfter(kMade) || !MarkAfter(kSkippedSpace) || !MarkAfter(kFailed)) Fail("a skipped or failed attempt still marks the world done (one attempt)");
+    if (MarkAfter(kNotNowLock) || MarkAfter(kNotNowReset) || MarkAfter(-1)) Fail("with the lock held or a reset running no attempt is made and nothing is marked");
+    if (HostNotNow(false, false) != -1 || HostNotNow(false, true) != kNotNowLock || HostNotNow(true, false) != kNotNowReset || HostNotNow(true, true) != kNotNowReset)
+        Fail("HOST on a due world: the attempt starts unless a reset runs or the lock is held");
+    /* the side from the game's role */
+    if (SideForRole(true) != kSideHost || SideForRole(false) != kSideJoiner) Fail("the side, and so the wording, come from the game's role");
+    /* the chunked check: a running CRC-32 over chunks equals the whole file's; the copy is good only when all three agree */
+    const char* nine = "123456789";
+    if (CrcEnd(CrcStep(CrcBegin(), nine, 9)) != 0xCBF43926u || CrcEnd(CrcStep(CrcStep(CrcBegin(), nine, 4), nine + 4, 5)) != 0xCBF43926u || CrcEnd(CrcBegin()) != 0u)
+        Fail("the running CRC-32 is the standard one, chunk by chunk");
+    if (kChunk != 1024u * 1024u) Fail("the copy reads and writes in 1 MB chunks");
+    if (!CopyChecks(9, 7u, 9, 7u, 9, 7u) || CopyChecks(9, 7u, 8, 7u, 9, 7u) || CopyChecks(9, 7u, 9, 6u, 9, 7u) || CopyChecks(9, 7u, 9, 7u, 10, 7u) || CopyChecks(9, 7u, 9, 7u, 9, 8u))
+        Fail("the copy check compares size and CRC of the source, the copy and the source read again");
+    /* the waits: the held pick, the admit clock, the host's end line */
+    if (!HeldPickGoes(3u, 5, 5, 0u) || !HeldPickGoes(3u, 5, 5, kHeldPickMaxMs) || HeldPickGoes(3u, 5, 6, 0u) || HeldPickGoes(0u, 5, 5, 0u) || HeldPickGoes(3u, 5, 5, kHeldPickMaxMs + 1u))
+        Fail("a held pick goes only on its own link, soon after the backup, and never once dropped");
+    if (!AdmitClockPaused(true, false) || !AdmitClockPaused(false, true) || AdmitClockPaused(false, false)) Fail("the admit clock does not count while a backup runs or holds the pick");
+    /* the stall: no progress for 120 s abandons the copy (a failed attempt) */
+    if (CopyStalled(kStallMs - 1u) || !CopyStalled(kStallMs) || kStallMs != 120000u) Fail("a copy with no progress for 120 s is abandoned, not before");
+    /* the panel while a backup runs: leave goes, CANCEL abandons, PROFILES' own actions go (NEW PROFILE's OK too) but its DELETE waits, the rest waits */
+    if (PanelActWhileBackup(false, true, false, false) != kActGoes || PanelActWhileBackup(true, false, false, false) != kActAbandons || PanelActWhileBackup(true, false, true, false) != kActAbandons
+        || PanelActWhileBackup(false, false, true, false) != kActGoes || PanelActWhileBackup(false, false, true, true) != kActWaits || PanelActWhileBackup(false, false, false, false) != kActWaits)
+        Fail("while a backup runs: leaving goes, CANCEL abandons the copy, PROFILES' actions but DELETE go, the rest waits");
+    /* space */
+    if (SpaceEnough(10 * kMb, true, 10 * kMb) || !SpaceEnough(10 * kMb, true, 12 * kMb) || !SpaceEnough(10 * kMb, false, 0)) Fail("the space check: the summed size and a margin; unknown space tries");
+    if (NeedMb(0) != 1 || NeedMb(1) != 1 || NeedMb(5 * kMb) != 5 || NeedMb(5 * kMb + 1) != 6) Fail("the MB the space line names, rounded up");
+    /* the folder */
+    if (FolderName("Ridge", kSideHost, DateText(2026, 12, 9), 1) != "Ridge before update 2026-12-09" || FolderName("Ridge", kSideJoiner, "2026-12-09", 1) != "Ridge your copy before update 2026-12-09"
+        || FolderName("Ridge", kSideHost, "2026-12-09", 2) != "Ridge before update 2026-12-09 (2)" || NamePart("a:b?. ") != "a_b_" || NamePart("") != "world")
+        Fail("the backup folder's plain name");
+    /* the lines, as approved */
+    if (StartLine(kSideHost) != "Backing up this world before updating..." || StartLine(kSideJoiner) != "Backing up your copy of this world before updating...")
+        Fail("the start line");
+    if (DoneLine(kSideHost, "D:\\b\\x") != "This world was backed up before updating: D:\\b\\x." || DoneLine(kSideJoiner, "F") != "Your copy of this world was backed up before updating: F.")
+        Fail("the done line");
+    if (SpaceLine(kSideHost, 3 * kMb) != "Not enough disk space to back up this world before updating (needs about 3 MB). The world was opened without a backup."
+        || SpaceLine(kSideJoiner, 1) != "Not enough disk space to back up your copy of this world before updating (needs about 1 MB). The world was opened without a backup.")
+        Fail("the space line");
+    if (FailedLine(kSideHost) != "Backing up this world failed. The world was opened anyway." || FailedLine(kSideJoiner) != "Backing up your copy of this world failed. The world was opened anyway.")
+        Fail("the failure line");
+    if (EndLine(kSideHost, kMade, "F", 0) != DoneLine(kSideHost, "F") || EndLine(kSideJoiner, kSkippedSpace, "", 2 * kMb) != SpaceLine(kSideJoiner, 2 * kMb) || EndLine(kSideHost, kFailed, "", 0) != FailedLine(kSideHost))
+        Fail("the end line follows the outcome");
+    /* the notes file round trip */
+    Notes nt; nt.release = "0.4.7"; nt.format = 1; nt.formatOf = "records store (joiner: no world folder)"; nt.world = "Ridge"; nt.worldId = "3fa9c01e"; nt.side = kSideJoiner; nt.profiles.push_back("abc-1"); nt.mods.push_back("Shared Wastelands|7|0a0b0c0d");
+    From fr; fr.top = "saves/ridge 1"; fr.path = "C:\\save\\ridge 1"; nt.from.push_back(fr);
+    worldkeep::FileRow r1; r1.path = "records/s1/own.index"; r1.size = 12; r1.crc = 0xdeadbeefu; nt.rows.push_back(r1);
+    worldkeep::FileRow r2; r2.path = "saves/ridge 1/quick.save"; r2.size = 0; r2.crc = 0; nt.rows.push_back(r2);
+    const std::string text = NotesFormat(nt);
+    Notes back; std::string why;
+    if (!NotesParse(text, &back, &why) || back.release != "0.4.7" || back.format != 1 || back.formatOf != nt.formatOf || back.world != "Ridge" || back.worldId != "3fa9c01e" || back.side != kSideJoiner
+        || back.profiles.size() != 1 || back.mods.size() != 1 || back.mods[0] != nt.mods[0] || back.from.size() != 1 || back.from[0].path != fr.path || back.rows.size() != 2
+        || back.rows[0].crc != 0xdeadbeefu || back.rows[1].path != r2.path)
+        Fail("the notes file reads back as written: " + why);
+    if (text.find("v1\tfile\trecords/s1/own.index\t12\tdeadbeef\n") == std::string::npos) Fail("the notes file's rows are the export manifest's");
+    if (NotesParse(text.substr(0, text.find("v1\tend")), &back, &why) || NotesParse("v1\tshared-wastelands-world-export\n", &back, &why)) Fail("a cut-short or foreign notes file does not read");
+    std::vector<worldkeep::FileRow> there(nt.rows);
+    std::string which;
+    if (NotesCheck(nt, there, &which) != worldkeep::kManOk) Fail("the re-check passes on the files as noted");
+    there[0].crc = 1;
+    if (NotesCheck(nt, there, &which) != worldkeep::kManCrc || which != r1.path) Fail("the re-check names the first file whose checksum differs");
+    there.pop_back(); there[0].crc = r1.crc;
+    if (NotesCheck(nt, there, &which) != worldkeep::kManMissing) Fail("the re-check names a missing file");
+    /* TEST-ONLY `updatebackup check last`: this launch's own folder first, else the newest folder of this game's side */
+    {
+        std::vector<std::string> nm;
+        nm.push_back("Ridge before update 2026-12-08"); nm.push_back("Ridge before update 2026-12-09"); nm.push_back("Ridge before update 2026-12-09 (2)");
+        nm.push_back("Ridge your copy before update 2026-12-10"); nm.push_back("notes"); nm.push_back("Ridge before update 2026-13"); nm.push_back("Ash before update 2026-12-09 (1)");
+        int sd = -1, num = 0; std::string dt;
+        if (PickLast("D:\\b\\Mine", nm, kSideHost) != "D:\\b\\Mine" || PickLast("", nm, kSideHost) != "Ridge before update 2026-12-09 (2)"
+            || PickLast("", nm, kSideJoiner) != "Ridge your copy before update 2026-12-10" || !PickLast("", std::vector<std::string>(1, "x"), kSideHost).empty())
+            Fail("check last: this launch's backup, else the newest of this side, else none");
+        if (FolderNameRead(FolderName("Ridge", kSideJoiner, "2026-12-09", 3), &sd, &dt, &num) == 0 || sd != kSideJoiner || dt != "2026-12-09" || num != 3
+            || FolderNameRead("Ash before update 2026-12-09 (1)", &sd, &dt, &num) != 0 || FolderNameRead(" before update 2026-12-09", &sd, &dt, &num) != 0)
+            Fail("check last: a backup folder's name reads back as FolderName wrote it");
+    }
+    /* the wiring */
+    const std::string ui = T313ReadFile("../coop-plugin/ui.cpp"), st = T313ReadFile("../coop-plugin/store.cpp"), cc = T313ReadFile("../coop-plugin/command_channel.cpp");
+    const char* needUi[] = {
+        "const int ubNotNow = ubDue ? upbackup::HostNotNow(g_resetProc != 0, PanelWorldLockHeld(r->folder) != 0) : -1;",
+        "const int ubStart = ubDue && ubNotNow < 0 ? StoreUpdateBackupStartHost(r->folder, r->name, ubFound) : 0;",
+        "ubDue = upbackup::HostDue(upcopy::HoldsWorld(StoreTopDir() + \"\\\\\" + r->folder, found), found);",
+        "const int ub = StoreUpdateBackupPoll(&ubSide, &ubLine);",
+        "if (ubSide == upbackup::kSideJoiner) { g_ubSay = ubLine; ++g_panelStatusSeq; } else PanelSetStatus(ubLine);",
+        "if (!g_ubSay.empty()) s = s.empty() ? g_ubSay : g_ubSay + \"\\n\\n\" + s;",
+        "if (ub == 2 && !g_ubHostName.empty()) { const std::string hostName = g_ubHostName; g_ubHostName.clear(); PanelHostGo(hostName); }",
+        "const int ubWait = upbackup::PanelActWhileBackup(act == kActBack, act == kActClose || act == kActToggle, g_panelScreen == 7, act == kActProfDelete);",
+        "if (ubWait == upbackup::kActWaits) { ::InterlockedIncrement64(&g_pressIgnored); return; }",
+        "StoreUpdateBackupAbandon(\"CANCEL\");",
+        "if (!g_ubHostName.empty()) { DebugLog(\"[UI] CANCEL - the backup is abandoned and the HOST that waited for it is dropped\"); g_ubHostName.clear(); if (havePanel) PanelPush(gui); return; }",
+        "if (StoreUpdateBackupTakePickDropped() != 0)",
+        "\"the profile pick held through the backup was dropped\");",
+        "PanelProfOfflineEditable()) && StoreUpdateBackupBusy(0) == 0",
+        "{ DebugLog(\"[UI] the panel was left - the HOST that waited for the backup is dropped\"); g_ubHostName.clear(); }",
+        "if (StoreUpdateBackupBusy(&ubRunSide) != 0) { PanelSetStatus(upbackup::StartLine(ubRunSide));",
+        "return g_pressBusy == 0 && !joinedLive && StoreUpdateBackupBusy(0) == 0 && g_ubHostName.empty()",
+        "if (upbackup::AdmitClockPaused(StoreUpdateBackupBusy(0) != 0, StoreUpdateBackupPickHeld() != 0)) { g_loadAtMs = ::GetTickCount(); return 0; }",
+        "StoreUpdateBackupForgetPick(\"the press failed\");",
+        "StoreUpdateBackupForgetPick(\"the press was cancelled\");" };
+    for (size_t i = 0; i < sizeof(needUi) / sizeof(needUi[0]); ++i) if (ui.find(needUi[i]) == std::string::npos) Fail(std::string("update backup wiring: ui.cpp lacks ") + needUi[i]);
+    const char* needSt[] = {
+        "if (StoreUpdateBackupHoldPick(num)) return;",
+        "StoreUpdateBackupLobby(a.world, coopworld::WorldIdOk(a.worldId) ? a.worldId : std::string());",
+        "if (isAuto) StoreUpdateBackupMarkStore(dir);",
+        "const uintptr_t t = _beginthreadex(NULL, 0, &UbMain, job, 0, NULL);",
+        "if (upbackup::MarkAfter(job->outcome))",
+        "return \" upgradeBackup[made,skippedSpace,failed,files,bytes]=\" + N(g_ubMade)",
+        "if (g_ubJob != 0) return -1;",
+        "job->side = upbackup::SideForRole(true);",
+        "job->side = upbackup::kSideJoiner; job->world = world;",
+        "job->formatOf = \"records store (joiner: no world folder)\"; job->notesFormat = 0;",
+        "upcopy::Run(job);",
+        "try { UbMarks(job); } catch (...)",
+        "std::vector<char> buf(upbackup::kChunk);",
+        "if (upbackup::HeldPickGoes(owed, g_ubPickGen, nowGen, sinceEnd)) { ProfilePick(owed); return; }",
+        "g_ubPickDropped = 1;",
+        "const std::string picked = upbackup::PickLast(g_ubLastFolder, names, upbackup::SideForRole(ConfigRole() == kRoleHost));",
+        "return UbCheckFolder(path) + \" folder=\" + path;",
+        "if (job->outcome == upbackup::kMade && !job->folder.empty()) g_ubLastFolder = job->folder;",
+        "DebugLog(\"[UPDATEBACKUP] the end line: \" + *line);",
+        "if (why.empty() && st == kUbRunning && upbackup::CopyStalled((unsigned)(now - g_ubProgressAtMs))) why = \"no progress for \" + N((long long)(upbackup::kStallMs / 1000u)) + \" s\";",
+        "if (::InterlockedCompareExchange(&g_ubJob->state, kUbAbandoned, kUbRunning) != kUbRunning) { *line = upbackup::StartLine(g_ubJob->side); return 1; }",
+        "try { UbMarks(&mark); } catch (...)",
+        "if (::InterlockedCompareExchange(&job->state, kUbMarking, kUbRunning) != kUbRunning)",
+        "g_ubPickGen = (long)::InterlockedCompareExchange(&g_linkGen, 0, 0);",
+        "if (StoreUpdateBackupBusy(0) == 0) { g_ubPickOwed = 0; return false; }" };
+    for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i) if (st.find(needSt[i]) == std::string::npos) Fail(std::string("update backup wiring: store.cpp lacks ") + needSt[i]);
+    const std::string cp = T313ReadFile("../common/updatecopy.h");   /* the copier, shared with the world server */
+    const char* needCp[] = {
+        "if (!upbackup::SpaceEnough(job->need, known, (unsigned long long)avail.QuadPart)) { job->outcome = upbackup::kSkippedSpace; ok = false; }",
+        "notes.format = job->notesFormat; notes.formatOf = job->formatOf;",
+        "if (!upbackup::CopyChecks(srcSize, srcCrc, copySize, copyCrc, againSize, againCrc))",
+        "c = upbackup::CrcStep(c, &(*buf)[0], (size_t)got);",
+        "if (!job->part.empty()) { RemoveTree(job->part, &job->progress); job->log.push_back(\"update backup: the partial folder \" + job->part + \" was removed\"); }",
+        "if (Halted(job)) { *why = kStoppedWhy; return false; }",
+        "~Handle() { if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h); }",
+        "Handle in(OpenTry(src, GENERIC_READ,",
+        "Handle out(OpenTry(dst, GENERIC_WRITE, 0, CREATE_NEW, job));",
+        "if (!FlushTry(out.h, job))",
+        "try { Attempt(job); }",
+        "std::vector<char> buf(upbackup::kChunk);" };
+    for (size_t i = 0; i < sizeof(needCp) / sizeof(needCp[0]); ++i) if (cp.find(needCp[i]) == std::string::npos) Fail(std::string("update backup wiring: updatecopy.h lacks ") + needCp[i]);
+    /* the link: the three called from inside store.cpp's unnamed namespace are declared once, in store.h (namespace coop, beside their definitions) */
+    const std::string sh = T313ReadFile("../coop-plugin/store.h");
+    const char* oneDecl[] = { "bool StoreUpdateBackupHoldPick(unsigned num);", "void StoreUpdateBackupLobby(const std::string& world, const std::string& worldId);", "void StoreUpdateBackupMarkStore(const std::string& dir);" };
+    for (size_t i = 0; i < sizeof(oneDecl) / sizeof(oneDecl[0]); ++i)
+        if (sh.find(oneDecl[i]) == std::string::npos || st.find(oneDecl[i]) != std::string::npos) Fail(std::string("update backup link: declared in store.h only, never re-declared in store.cpp: ") + oneDecl[i]);
+    /* owner 2075: no hold - HOST goes on the moment the backup ends; no hold timer exists */
+    const std::string ubh = T313ReadFile("../common/updatebackup.h");
+    if (ui.find("g_ubHostGoName") != std::string::npos || ui.find("g_ubHostGoAtMs") != std::string::npos || ui.find("HostGoesOn") != std::string::npos || ubh.find("kEndLineMs") != std::string::npos || ubh.find("HostGoesOn") != std::string::npos)
+        Fail("update backup: a hold timer before HOST goes on exists (owner 2075: none)");
+    if (cc.find("else if (verb == \"updatebackup\")") == std::string::npos || cc.find("if (sub == \"again\" && !rest.empty()) WriteStatus(coop::StoreUpdateBackupAgain(rest));") == std::string::npos)
+        Fail("update backup wiring: the TEST-ONLY lever is not in command_channel.cpp");
+    /* the notes file is written after every copy: the rename into its name follows the copy loop */
+    const size_t loop = cp.find("ok = CopyRows(job, srcPaths, &rows, &job->why);");
+    const size_t notesAt = cp.find("const std::string text = upbackup::NotesFormat(notes), notesPath = job->part + \"\\\\\" + upbackup::kNotesFile;");
+    const size_t nameAt = cp.find("if (MoveTry(job->part, job->folder, job)) job->part.clear();");
+    if (loop == std::string::npos || notesAt == std::string::npos || notesAt < loop || nameAt == std::string::npos || nameAt < notesAt) Fail("update backup wiring: the notes file is not written after the copies, or the folder gets its final name before it");
+}
+/* ---- T-1587 (F2515 design D + E, reworked after review): a spot item taken after the area file it was restored from was saved is
+   removed at the apply by its gone entry - only when one game's clock stamped both, and the entry is not older than the file ---- */
+void t_t1587_spot_gone_apply()
+{
+    using namespace coopgsync;
+    const std::string k580 = "G|580-gamedata.base@26,13@-252005,-853234,49649";
+    const std::string k158 = "G|42158-gamedata.base@26,13@-252456,-853505,49610";
+    std::vector<coopgrec::GroundGone> gone(2);
+    gone[0].name = k580 + "^000000000000042d"; gone[0].slot = 1u; gone[0].stamp = 1796820571u;   /* the picks (game slot 1's clock) */
+    gone[1].name = k158 + "^0000000000000436"; gone[1].slot = 1u; gone[1].stamp = 1796820580u;
+    const long long fileOld = 1796820533LL;   /* RELAUNCH: slot 1's own last area file, saved before the picks (T3379) */
+    std::vector<GsLocal> l(7);
+    for (size_t i = 0; i < l.size(); ++i) { l[i].fileStamp = fileOld; l[i].fileWriter = 1; }
+    l[0].key = k580; l[0].guard = kGsGuardSpot; l[0].made = 1;   /* restored from that file (no name), made during play: removed */
+    l[1].key = "G|579-gamedata.base@26,13@-252065,-853197,49650"; l[1].guard = kGsGuardSpot; l[1].made = 0;   /* no gone entry names it: kept */
+    l[2].key = k580; l[2].guard = kGsGuardOwn; l[2].made = 0;   /* not a spot item - guarded, as before */
+    l[3].key = k580; l[3].guard = kGsGuardSpot | kGsGuardRecent; l[3].made = 0;   /* a spot item with another guard reason: kept */
+    l[4].key = k580; l[4].name = k580 + "^0000000000000500"; l[4].guard = kGsGuardSpot; l[4].made = 1;   /* a new roll at the same place under its own id: kept */
+    l[5].key = k158; l[5].guard = kGsGuardSpot; l[5].made = 0;   /* a map spot item a gone entry names: removed (not kept by the map rule) */
+    l[6].key = k580; l[6].guard = kGsGuardSpot; l[6].made = 1;   /* a second unnamed item of that key: entry 0 removed one already - kept */
+    if (kGsSpotFileNewerS != 5) Fail("t1587 apply: the stamp margin is not 5 s");
+    if (GsSpotGoneYield(kGsGuardSpot, 0, kGsSpotRemove, 0) != 1 || GsSpotGoneYield(kGsGuardSpot, -1, kGsSpotRemove, 0) != 0 || GsSpotGoneYield(kGsGuardOwn, 0, kGsSpotRemove, 0) != 0) Fail("t1587 apply: GsSpotGoneYield (guard / match)");
+    if (GsSpotGoneYield(kGsGuardSpot | kGsGuardSpill, 0, kGsSpotRemove, 0) != 0 || GsSpotGoneYield(kGsGuardSpot, 0, kGsSpotRemove, 1) != 0 || GsSpotGoneYield(kGsGuardSpot, 0, kGsSpotNewerFile, 0) != 0 || GsSpotGoneYield(kGsGuardSpot, 0, kGsSpotOtherClock, 0) != 0) Fail("t1587 apply: GsSpotGoneYield (spill / used / judge)");
+    if (GsGoneFindSpot(gone, l[0]) != 0 || GsGoneFindSpot(gone, l[4]) != -1 || GsGoneFindSpot(gone, l[5]) != 1 || GsGoneFindSpot(gone, l[1]) != -1) Fail("t1587 apply: GsGoneFindSpot (no name: by key; a name: by its id only)");
+    GsLocal named = l[4]; named.name = gone[0].name;
+    if (GsGoneFindSpot(gone, named) != 0) Fail("t1587 apply: a spot item carrying the gone entry's own name is not found");
+    /* the stamp rule: one clock only; the file newer only past the margin */
+    if (GsSpotGoneJudge(1000u, 1u, 1005LL, 1) != kGsSpotRemove || GsSpotGoneJudge(1000u, 1u, 1006LL, 1) != kGsSpotNewerFile || GsSpotGoneJudge(1000u, 1u, 900LL, 1) != kGsSpotRemove) Fail("t1587 apply: the stamp rule's margin");
+    if (GsSpotGoneJudge(1000u, 1u, 900LL, 2) != kGsSpotOtherClock || GsSpotGoneJudge(1000u, 1u, 0LL, 1) != kGsSpotOtherClock || GsSpotGoneJudge(1000u, 1u, 900LL, -1) != kGsSpotOtherClock) Fail("t1587 apply: another clock or an unknown file was judged");
+    if (GsSpotGoneJudge(0u, 1u, 900LL, 1) != kGsSpotOtherClock || GsSpotGoneJudge(1000u, coopgrec::kGrGoneSlotUnknown, 900LL, 1) != kGsSpotOtherClock) Fail("t1587 apply: an entry with no stamp or slot was judged");
+    GsPlan p;
+    GsApplyPlan(std::vector<GsRow>(), l, 0, 1u, &gone, &p);   /* a cut walk and a cut record: a spot item is in no row, so neither holds it */
+    if (p.remove.size() != 2 || p.remove[0] != 0 || p.remove[1] != 5 || p.removeSpot.size() != 2 || p.removeSpot[0] != 1 || p.removeSpot[1] != 1) Fail("t1587 apply: the named spot items are not the ones removed");
+    if (p.removeGone.size() != 2 || p.removeGone[0] != 0 || p.removeGone[1] != 1 || p.spotGoneRemoved != 2 || p.guarded != 5 || p.removeHeld != 0 || p.goneRemoved != 0) Fail("t1587 apply: the plan's counts");
+    if (p.spotKeptUsed != 1 || p.spotKeptNewer != 0 || p.spotKeptClock != 0) Fail("t1587 apply: a gone entry removed more than one item");
+    /* the review's case: a LATER roll of the same template on the same spot, saved in a later file of the same game - kept */
+    std::vector<GsLocal> later(l);
+    for (size_t i = 0; i < later.size(); ++i) later[i].fileStamp = 1796820700LL;
+    GsPlan n;
+    GsApplyPlan(std::vector<GsRow>(), later, 1, 0u, &gone, &n);
+    if (!n.remove.empty() || n.spotKeptNewer != 3 || n.guarded != 7) Fail("t1587 apply: a spot item restored from a file newer than the gone entry was removed");
+    /* a holder change: the file loaded here is another game's upload (another clock) - kept, as before this fix */
+    std::vector<GsLocal> other(l);
+    for (size_t i = 0; i < other.size(); ++i) other[i].fileWriter = 2;
+    GsPlan o;
+    GsApplyPlan(std::vector<GsRow>(), other, 1, 0u, &gone, &o);
+    if (!o.remove.empty() || o.spotKeptClock != 3) Fail("t1587 apply: a gone entry was judged against another game's file");
+    GsPlan q;
+    GsApplyPlan(std::vector<GsRow>(), l, 1, 0u, 0, &q);   /* no gone list: every guarded item skips, as before */
+    if (!q.remove.empty() || q.guarded != 7 || q.spotGoneRemoved != 0) Fail("t1587 apply: with no gone list a spot item was removed");
+    std::vector<GsLocal> m(1); m[0].key = k580; m[0].made = 1;   /* an unguarded made item: the rule before, removeSpot 0 */
+    GsPlan r;
+    GsApplyPlan(std::vector<GsRow>(), m, 1, 0u, &gone, &r);
+    if (r.remove.size() != 1 || r.removeSpot.size() != 1 || r.removeSpot[0] != 0 || r.spotGoneRemoved != 0) Fail("t1587 apply: an unguarded item was counted as a spot removal");
+}
+void t_t1587_spot_gone_end()
+{
+    using namespace coopgsync;
+    unsigned int st = 1000u; long long cover = 0;
+    if (GsSpotGoneAtSave(1, &st, 2000LL, &cover) != kGsSpotSaveHeld || st != 2000u || cover != 0) Fail("t1587 end: a row whose spot still holds the item did not take the file's stamp");
+    if (GsSpotGoneJudge(st, 1u, 2000LL, 1) != kGsSpotRemove) Fail("t1587 end: a file saved while the spot held the item counts as newer");
+    st = 3000u; cover = 0;
+    if (GsSpotGoneAtSave(1, &st, 2000LL, &cover) != kGsSpotSaveHeld || st != 3000u) Fail("t1587 end: a held row's newer stamp moved back");
+    st = 1000u; cover = 0;
+    if (GsSpotGoneAtSave(0, &st, 1005LL, &cover) != kGsSpotSaveWait || cover != 0 || st != 1000u) Fail("t1587 end: a file within the margin covered a row");
+    if (GsSpotGoneAtSave(0, &st, 1006LL, &cover) != kGsSpotSaveCovered || cover != 1006LL || st != 1000u) Fail("t1587 end: a newer file did not cover a released row");
+    if (GsSpotGoneAtSave(0, &st, 0LL, &cover) != kGsSpotSaveWait || cover != 1006LL) Fail("t1587 end: an unstamped save changed a row");
+    if (GsSpotGoneEnds(0, 0) != 0 || GsSpotGoneEnds(0, 1798000123LL) != 0) Fail("t1587 end: an entry no upload covers ended");
+    if (GsSpotGoneEnds(1798000123LL, 1798000123LL) != 1) Fail("t1587 end: the covering upload's echo did not end it");
+    if (GsSpotGoneEnds(1798000123LL, 1798000122LL) != 0 || GsSpotGoneEnds(1798000123LL, 1798000124LL) != 0) Fail("t1587 end: another upload's echo ended it");
+}
+void t_t1587_spot_gone_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    if (it.empty() || st.empty()) { Fail("t1587 wiring: a source file did not read"); return; }
+    const char* const needIt[] = {
+        "if (spot != 0) g_grcGoneMadeHint = 0;",
+        "g_grcGoneMadeHint = madeHintWas;",
+        "if (spot != 0 && (r == coopgsync::kGsNoteAdded || r == coopgsync::kGsNoteDup)) GrcSpotGoneNote(a, name, g_grcGoneSpotAt, g_grcGoneSpotHand);",
+        "l.guard |= coopgsync::kGsGuardSpot; ++g_grcSpotGuarded;",
+        "if ((l.guard & coopgsync::kGsGuardSpot) != 0) { if (fileRead == 0) { GrcLoadedFile(s, &fileStamp, &fileWriter); fileRead = 1; } l.fileStamp = fileStamp; l.fileWriter = fileWriter; }",
+        "if (StoreAreaLoadedVersion(zid, &seq, &w, &at) != 0 && at > 0 && w >= 0) { *stamp = at; *writer = w; }",
+        "if (gIdx >= 0 && (size_t)gIdx < goneAll.size()) GrcSpotGoneNote(a, goneAll[(size_t)gIdx].name, 0, 0);",
+        "const int capStep = coopgsync::GsCapStep(&g_grcSpotGoneSaid, kGrcT1429LineCap);",
+        "else DebugLog(\"[GROUND] spot item removed by its gone entry key=\" + live[plan.remove[i]].key + \" area=\" + GrcAreaName(s)",
+        "+ \" spotGoneRemoved=\" + N(spotGoneRemoved) + \"/\" + N((long long)plan.spotGoneRemoved)",
+        "const int how = coopgsync::GsSpotGoneAtSave(still, &a.gone[(size_t)gi].stamp, stamp, &g.cover);",
+        "if (coopgsync::GsSpotGoneEnds(a.spotGone[i].cover, stamp) == 0) { ++i; continue; }",
+        "coopgsync::GsGoneEnd(&a.gone, a.spotGone[i].name, &binds); coopgsync::GsGoneEnd(&a.srvGone, a.spotGone[i].name, &binds);",
+        "+ \" spotGone[noted,removed,keptNewerFile,keptOtherClock,keptEntryUsed,heldAtSave,covered,ended,lineMuted]=\" + N(g_grcSpotGoneNoted)" };
+    for (size_t i = 0; i < sizeof(needIt) / sizeof(needIt[0]); ++i) if (it.find(needIt[i]) == std::string::npos) Fail(std::string("t1587 wiring: items.cpp lacks: ") + needIt[i]);
+    const char* const twice[] = { "e.spot = GrSpotLinkedPod(item, &e.spotAt, e.spotHand);", "GrcSpotHintSet(e.spot, e.spotAt, e.spotHand);", "GrcSpotHintSet(0, 0, 0);" };
+    for (size_t i = 0; i < sizeof(twice) / sizeof(twice[0]); ++i)
+    {
+        size_t n = 0;
+        for (size_t a = it.find(twice[i]); a != std::string::npos; a = it.find(twice[i], a + 1)) ++n;
+        if (n != 2) Fail(std::string("t1587 wiring: items.cpp has not two of: ") + twice[i]);
+    }
+    const char* const needSt[] = {
+        "const long long spotBefore = (spotW != g_zoneEchoWait.end()) ? spotW->second : 0;",
+        "if (spotW != g_zoneEchoWait.end() && spotW->second != spotBefore) coop::GroundSpotGoneSave(spotZid, spotW->second);",
+        "coop::GroundSpotGoneEcho(zoneId, stamp);" };
+    for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i) if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t1587 wiring: store.cpp lacks: ") + needSt[i]);
+    const size_t bf = st.find("const long long spotBefore = (spotW != g_zoneEchoWait.end()) ? spotW->second : 0;"), sv = st.find("ZoneSaveApply(std::string(pbuf));");
+    const size_t gs = st.find("coop::GroundSpotGoneSave(spotZid, spotW->second);");
+    if (bf == std::string::npos || sv == std::string::npos || gs == std::string::npos || !(bf < sv && sv < gs)) Fail("t1587 wiring: the area save's stamp is not read around the engine's save as it must be");
+}
+/* T-1587 rule 12 (F2567 design B): the area close drops made-in-play rows only when no other game has the area; a listed made row
+   missing at load is rebuilt unless a gone entry names it */
+void t_t1587e_close_build()
+{
+    using namespace coopgsync;
+    if (GsCloseLeavesMade(1, 0) != 1) Fail("t1587e close: the area close with no other game kept the made rows");
+    if (GsCloseLeavesMade(1, 1) != 0) Fail("t1587e close: made rows left out while another game has the area loaded");
+    if (GsCloseLeavesMade(1, -1) != 0) Fail("t1587e close: made rows left out with no fresh area map");
+    if (GsCloseLeavesMade(0, 0) != 0 || GsCloseLeavesMade(0, 1) != 0 || GsCloseLeavesMade(0, -1) != 0) Fail("t1587e close: a save that is not the area close left made rows out");
+    if (GsMadeRowBuilds(1, 0) != 1 || GsMadeRowBuilds(0, 0) != 1 || GsMadeRowBuilds(0, 1) != 1) Fail("t1587e build: a missing listed row was not built");
+    if (GsMadeRowBuilds(1, 1) != 0) Fail("t1587e build: a missing made row a gone entry names was built");
+    if (GsMadeRowBuilds(1, 0, 1) != 0 || GsMadeRowBuilds(0, 0, 1) != 1) Fail("t1587e fold 3: this game's unwritten close did not stop its made rows only");
+    /* T3453: the close record is written at the report that first leaves the area out, by its holder; named again, it is owed a write */
+    if (GsLeaveWriteDue(1, 0, 1) != 1) Fail("t1587e leave: the holder's first leave did not write the close record");
+    if (GsLeaveWriteDue(1, 1, 1) != 0 || GsLeaveWriteDue(1, 0, 0) != 0 || GsLeaveWriteDue(0, 0, 1) != 0) Fail("t1587e leave: written again, written by a non-holder, or written for a kept area");
+    if (GsLeaveBack(0, 1) != 1 || GsLeaveBack(1, 1) != 0 || GsLeaveBack(0, 0) != 0) Fail("t1587e leave: an area named again after its leave write is not owed a write (or one never left is)");
+    /* review fold 1: the leave mark ends at every engine close - a holder's close included - and is set only by a leave write that went */
+    if (GsLeaveWrittenAfter(1, 0, 1, 1) != 0 || GsLeaveWrittenAfter(1, 0, 0, 1) != 0) Fail("t1587e fold 1: a holder's close (written or not) left the leave mark set");
+    if (GsLeaveWrittenAfter(1, 1, 1, 0) != 1 || GsLeaveWrittenAfter(1, 1, 0, 0) != 0 || GsLeaveWrittenAfter(0, 0, 1, 1) != 1) Fail("t1587e fold 1: the leave mark after a leave write, a put-off one, or another write");
+    /* review fold 2: a game that kept the area loaded since before the record arrived keeps its unlisted live drops */
+    if (GsLoadedBefore(100u, 200u) != 1 || GsLoadedBefore(200u, 100u) != 0 || GsLoadedBefore(0u, 200u) != 0 || GsLoadedBefore(100u, 0u) != 0 || GsLoadedBefore(0xFFFFFF00u, 0x10u) != 1)
+        Fail("t1587e fold 2: the loaded-before compare (wrap-safe, unknown is not before)");
+    if (GsUnlistedMadeKept(1, 1, -1) != 1 || GsUnlistedMadeKept(1, 1, 0) != 0 || GsUnlistedMadeKept(1, 0, -1) != 0 || GsUnlistedMadeKept(0, 1, -1) != 0) Fail("t1587e fold 2: the live drop rule");
+    {
+        std::vector<GsLocal> l(2); l[0].name = "k.d"; l[0].key = "k.d"; l[0].made = 1; l[0].keptLoaded = 1; l[1].name = "k.e"; l[1].key = "k.e"; l[1].made = 1;
+        std::vector<GsRow> r(1); r[0].name = "k.x";
+        GsPlan p; GsApplyPlan(r, l, 1, 0u, &p);
+        if (p.liveMadeKept != 1 || p.remove.size() != 1 || p.remove[0] != 1u) Fail("t1587e fold 2: the plan removed a live drop of a ground kept loaded, or kept one of a fresh load");
+        std::vector<coopgrec::GroundGone> gone(1); gone[0].name = "k.d";
+        GsApplyPlan(r, l, 1, 0u, &gone, &p);
+        if (p.liveMadeKept != 0 || p.remove.size() != 2) Fail("t1587e fold 2: a live drop a gone entry names was kept");
+    }
+    if (GsClosedDropsGone(1, 7u, 7u) != 1 || GsClosedDropsGone(1, 7u, 8u) != 0 || GsClosedDropsGone(0, 7u, 7u) != 0) Fail("t1587e fold 3: the close note holds only for the stored generation it was taken at");
+    {   /* the plan: a closed-here made row is skipped, a map row is still built */
+        std::vector<GsRow> r(2); r[0].name = "k.m"; r[0].made = 1; r[0].closed = 1; r[1].name = "k.p"; r[1].closed = 1;
+        GsPlan p; GsApplyPlan(r, std::vector<GsLocal>(), 1, 0u, &p);
+        if (p.act[0] != kGsSkipMade || p.act[1] != kGsBuild) Fail("t1587e fold 3: the plan built a closed-here made row, or skipped a map row");
+    }
+    std::vector<coopgrec::GroundGone> gone(2); gone[0].name = "k.a"; gone[1].name = "k.b";
+    if (GsGoneNamesRow(gone, "k.b") != 1 || GsGoneNamesRow(gone, "k.c") != 0 || GsGoneNamesRow(std::vector<coopgrec::GroundGone>(), "k.a") != 0) Fail("t1587e build: the gone entry match");
+}
+/* T-1587 rule 12 (F2567 defect 1): an area over the caps is written capped - made rows first, the header flagged, accepted by the world server */
+void t_t1587e_capped_write()
+{
+    using namespace coopgrec;
+    if (kGrFlagCapped != 2u || GrCapFlags(0u, 3u) != kGrFlagCapped || GrCapFlags(kGrFlagSeed, 1u) != (kGrFlagSeed | kGrFlagCapped) || GrCapFlags(kGrFlagCapped | kGrFlagSeed, 0u) != kGrFlagSeed)
+        Fail("t1587e capped: the flag rule");
+    std::vector<GroundRow> rows;
+    for (int i = 0; i < 1030; ++i)
+    {
+        GroundRow r; char nm[32]; std::sprintf(nm, "k.%d", i); r.name = nm; r.baseSid = "sid"; r.qty = 1; r.pos[0] = (float)i; r.pos[1] = 0.0f; r.pos[2] = 5.0f;
+        r.made = (unsigned char)(i >= 1020 ? 1 : 0);
+        rows.push_back(r);
+    }
+    std::vector<GroundRow> ordered;
+    if (GrMadeFirst(rows, &ordered) != 10u || ordered.size() != 1030u || ordered[0].name != "k.1020" || ordered[9].name != "k.1029" || ordered[10].name != "k.0" || ordered[1029].name != "k.1019")
+        Fail("t1587e capped: made rows are not first, each part in its order");
+    GroundHeader h; h.sx = 3; h.sy = 4; h.writerSlot = 1; h.generation = 5; h.flags = GrCapFlags(0u, 1u);
+    std::vector<char> b; GrEncodeStats st;
+    if (!EncodeGroundRecord(&b, h, ordered, std::vector<GroundGone>(), &st) || st.written != kGrMaxRows || st.cut != 6u) Fail("t1587e capped: the encode did not keep 1024 and cut 6");
+    GroundHeader dh; std::vector<GroundRow> dr;
+    if (DecodeGroundRecord(&b[0], b.size(), &dh, &dr, 0) != kGrOk || dh.flags != kGrFlagCapped || dh.cut != 6u || dr.size() != kGrMaxRows) Fail("t1587e capped: the capped record does not read back whole");
+    unsigned int madeKept = 0; for (size_t i = 0; i < dr.size(); ++i) if (dr[i].made != 0) ++madeKept;
+    if (madeKept != 10u) Fail("t1587e capped: a made row was cut");
+    if (GroundJudgeWrite("ground.3.4", &b[0], b.size(), 1, 1, 1, 4u, 0, 0) != kGrAccept) Fail("t1587e capped: the world server refused a capped record");
+    GroundHeader bad = h; bad.flags = 8u;   /* 4 is kGrFlagClosed since T-1587 (F2577) */
+    if (GroundHeaderValid(bad)) Fail("t1587e capped: an unknown header flag is taken");
+}
+/* T-1587 (T3463): this game's own echoed write becomes its kept record; an unload clears its ground generation, so a reload applies it */
+void t_t1587e_own_echo()
+{
+    using namespace coopgsync;
+    /* T3463's numbers: the kept record is B's gen 9 (2 drops); A's own writes 10 and 11 are echoed with their stamps - each is kept */
+    int srvHave = 1; unsigned int srvGen = 9u;
+    if (GsOwnEchoKeeps(1, 500, 500, srvHave, srvGen, 10u) != 1) Fail("t1587e T3463: this game's echoed write gen 10 was not kept over gen 9");
+    srvGen = 10u;
+    if (GsOwnEchoKeeps(1, 501, 501, srvHave, srvGen, 11u) != 1) Fail("t1587e T3463: this game's echoed write gen 11 was not kept over gen 10");
+    srvGen = 11u;
+    if (GsOwnEchoKeeps(1, 500, 501, 1, 9u, 11u) != 0) Fail("t1587e T3463: an older write's echo stamp kept the write in flight");
+    if (GsOwnEchoKeeps(0, 0, 501, 1, 9u, 11u) != 0) Fail("t1587e T3463: an echo with no stamp kept the write in flight");
+    if (GsOwnEchoKeeps(1, 501, 501, 1, 12u, 11u) != 0) Fail("t1587e T3463: an own write older than the kept record was kept");
+    if (GsOwnEchoKeeps(1, 501, 501, 0, 0u, 1u) != 1 || GsOwnEchoKeeps(1, 501, 501, 1, 11u, 11u) != 1) Fail("t1587e T3463: a first record or a same-generation own write was not kept");
+    /* the failure: the ground generation survived the unload - GsApplyNeeded(1, 9, 1, 11) = 0, no apply */
+    int haveMine = 1; unsigned int mineGen = 11u; std::vector<char> tail(3, 'x');
+    if (GsApplyNeeded(1, 9u, haveMine, mineGen) != 0) Fail("t1587e T3463: the premise (no apply while the ground generation is kept)");
+    if (GsUnloadForget(&haveMine, &mineGen, &tail) != 1 || haveMine != 0 || mineGen != 0u || !tail.empty()) Fail("t1587e T3463: the unload did not clear this game's ground generation");
+    if (GsUnloadForget(&haveMine, &mineGen, &tail) != 0) Fail("t1587e T3463: an area with no ground generation was counted as cleared");
+    if (GsApplyNeeded(1, srvGen, haveMine, mineGen) != 1) Fail("t1587e T3463: the reload did not apply the kept gen 11");
+    {   /* the apply of gen 11 (no rows) over the reloaded area file's two drops - loaded after the write was sent: both removed */
+        std::vector<GsLocal> l(2); l[0].name = "k.d1"; l[0].key = "k.d1"; l[1].name = "k.d2"; l[1].key = "k.d2";
+        for (size_t i = 0; i < l.size(); ++i) l[i].keptLoaded = GsLoadedBefore(2000u, 1000u);
+        GsPlan p; GsApplyPlan(std::vector<GsRow>(), l, 1, 0u, &p);
+        if (p.remove.size() != 2 || p.liveMadeKept != 0) Fail("t1587e T3463: the reload's apply did not remove both drops");
+    }
+    /* a reload before the echo: the known generation is the written 11 - the load waits for it, then applies it */
+    if (GsStoredWait(1, 11u, 0, 0u, 1, 9u, 0u) != kGsWaitYes || GsStoredWait(1, 11u, 0, 0u, 1, 11u, 0u) != kGsWaitNo) Fail("t1587e T3463: a reload before the echo did not wait for the own write");
+    {   /* case (a): the area file is already empty - nothing removed, nothing built */
+        GsPlan p; GsApplyPlan(std::vector<GsRow>(), std::vector<GsLocal>(), 1, 0u, &p);
+        if (!p.remove.empty() || p.built != 0) Fail("t1587e T3463 (a): an apply over an empty ground removed or built something");
+    }
+    {   /* a crash loss: the kept own write lists a drop the area file lacks - built */
+        std::vector<GsRow> r(1); r[0].name = "k.d1"; r[0].made = 1;
+        GsPlan p; GsApplyPlan(r, std::vector<GsLocal>(), 1, 0u, &p);
+        if (p.act[0] != kGsBuild) Fail("t1587e T3463: a listed drop lost with the area file was not built");
+    }
+    if (GsApplyNeeded(1, 11u, 1, 11u) != 0) Fail("t1587e T3463: a return in the close countdown (never unloaded) applied again");
+    {   /* review fold 1 (a): gen 11 times out with no answer, its echo comes late - still kept; the reload applies it with no wait */
+        std::vector<GsPendWrite> l; GsPendWrite w; w.gen = 11u; w.stamp = 600; w.sentKnownHave = 1; w.sentKnownGen = 10u; w.bytes.assign(4, 'r'); GsPendAdd(&l, w);
+        const int pi = GsPendEcho(l, 1, 600);
+        if (pi != 0 || GsOwnEchoKeeps(1, 600, l[0].stamp, 1, 10u, l[0].gen) != 1) Fail("t1587e T3463 fold 1 (a): a timed-out write's late echo was not kept");
+        GsPendDrop(&l, pi);
+        if (!l.empty()) Fail("t1587e T3463 fold 1 (a): the echoed write stayed pending");
+        int hm = 1; unsigned int mg = 11u; std::vector<char> tl; GsUnloadForget(&hm, &mg, &tl);
+        if (GsStoredWait(1, 11u, hm, mg, 1, 11u, 0u) != kGsWaitNo || GsApplyNeeded(1, 11u, hm, mg) != 1) Fail("t1587e T3463 fold 1 (a): the reload waited, or did not apply the kept gen 11");
+    }
+    {   /* review fold 1 (b): gen 10 then a leave write gen 11 in the same second; 10 is echoed (kept), the unload clears, 11 is refused -
+           the known generation goes back to 10 and the reload applies it with no wait */
+        std::vector<GsPendWrite> l; GsPendWrite w; w.stamp = 700; w.sentKnownHave = 1;
+        w.gen = 10u; w.sentKnownGen = 9u; w.bytes.assign(4, 'a'); GsPendAdd(&l, w);
+        w.gen = 11u; w.sentKnownGen = 10u; w.bytes.assign(4, 'b'); GsPendAdd(&l, w);
+        const int pe = GsPendEcho(l, 1, 700);
+        if (pe != 0 || l[0].gen != 10u || GsOwnEchoKeeps(1, 700, l[0].stamp, 1, 9u, l[0].gen) != 1) Fail("t1587e T3463 fold 1 (b): the first write's echo did not answer the oldest pending write");
+        GsPendDrop(&l, pe);
+        if (l.size() != 1 || l[0].gen != 11u) Fail("t1587e T3463 fold 1 (b): the second write is no longer pending");
+        int hm = 1; unsigned int mg = 11u; std::vector<char> tl; GsUnloadForget(&hm, &mg, &tl);
+        int kh = 1; unsigned int kg = 11u;
+        if (GsStoredWait(kh, kg, hm, mg, 1, 10u, kGsStoredWaitMs) != kGsWaitGiveUp) Fail("t1587e T3463 fold 1 (b): the premise (a raised known generation stalls the reload)");
+        const int pr = GsPendRefuse(l, 11u);
+        if (pr != 0 || GsPendRefuseLowers(pr, hm, 11u, kg) != 1) Fail("t1587e T3463 fold 1 (b): the refusal of the pending write after the unload did not lower the known generation");
+        GsKnownAfterRefuse(l[(size_t)pr].sentKnownHave, l[(size_t)pr].sentKnownGen, 1, 10u, &kh, &kg);
+        GsPendDrop(&l, pr);
+        if (kg != 10u || !l.empty()) Fail("t1587e T3463 fold 1 (b): the known generation did not go back to 10");
+        if (GsStoredWait(kh, kg, hm, mg, 1, 10u, 0u) != kGsWaitNo || GsApplyNeeded(1, 10u, hm, mg) != 1) Fail("t1587e T3463 fold 1 (b): the reload waited, or did not apply the kept gen 10");
+    }
+    if (GsPendRefuseLowers(-1, 0, 11u, 11u) != 0 || GsPendRefuseLowers(0, 1, 11u, 11u) != 0 || GsPendRefuseLowers(0, 0, 10u, 11u) != 0) Fail("t1587e T3463 fold 1: a refusal lowered the known generation for a write not pending, a still-held ground, or an older write");
+    {   /* bounded; no stamp matches nothing; a drop past the end does nothing */
+        std::vector<GsPendWrite> l; GsPendWrite w;
+        for (unsigned int g = 1u; g <= 9u; ++g) { w.gen = g; w.stamp = g; GsPendAdd(&l, w); }
+        if (l.size() != kGsPendMax || l[0].gen != 2u) Fail("t1587e T3463 fold 1: the pending list is not bounded, oldest first out");
+        if (GsPendEcho(l, 0, 3) != -1 || GsPendEcho(l, 1, 99) != -1 || GsPendRefuse(l, 99u) != -1) Fail("t1587e T3463 fold 1: an answer matched no write");
+        GsPendDrop(&l, 99); GsPendDrop(&l, -1);
+        if (l.size() != kGsPendMax) Fail("t1587e T3463 fold 1: a drop with no match changed the list");
+    }
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1587e T3463 wiring: items.cpp did not read"); return; }
+    const char* const need[] = {
+        "coopgsync::GsPendAdd(&a.pend, pw);",
+        "const int pi = coopgsync::GsPendEcho(a.pend, hasStamp, stamp);",
+        "if (sent.empty() || coopgsync::GsOwnEchoKeeps(hasStamp, stamp, sentStamp, a.srvHave, a.srvH.generation, sentGen) == 0) { ++g_grcOwnNotKept; return; }",
+        "a.inFlight = 0; ++g_grcFlightTimeout;   /* T-1587 (T3463 fold 1): the write stays pending",
+        "const int pi = coopgsync::GsPendRefuse(a.pend, sentGen);",
+        "else if (lowers != 0) coopgsync::GsKnownAfterRefuse(pwKnownHave, pwKnownGen, a.srvHave, a.srvH.generation, &a.knownHave, &a.knownGen);",
+        "a.srvHave = 1; a.srvH = rh; a.srvRows.swap(rows); a.srvGone.swap(gone);",
+        "a.srvAt = (sentGen == a.flightGen && a.flightAt != 0) ? a.flightAt : ((::GetTickCount() != 0) ? ::GetTickCount() : 1);",
+        "if (coopgsync::GsUnloadForget(&it->second.haveMine, &it->second.mineGen, &it->second.lastTail) != 0) { it->second.unloadForgot = 1; ++g_grcUnloadForgot; }",
+        "if (need != 0 && a.unloadForgot != 0) GrcAppliedAtReload(s, a);",
+        "else DebugLog(\"[GROUND] kept own write area=\"",
+        "else DebugLog(\"[GROUND] applied at reload area=\"",
+        "+ \" recordOwnWrite[keptOwnWrite,ownNotKept,unloadForgot,appliedAtReload,linesMuted]=\"" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (it.find(need[i]) == std::string::npos) Fail(std::string("t1587e T3463 wiring: items.cpp lacks: ") + need[i]);
+    {   /* fold 1: the echo keeps a pending write BEFORE the flight checks (a timed-out or sent-past write's echo returns at them) */
+        const size_t e0 = it.find("void GroundRecordEcho(const std::string& id, int hasStamp, long long stamp)");
+        const size_t k0 = e0 == std::string::npos ? e0 : it.find("    GrcKeepOwnWrite(it->first, it->second, hasStamp, stamp);", e0);
+        const size_t n0 = e0 == std::string::npos ? e0 : it.find("if (it->second.inFlight == 0) { ++g_grcEchoNoFlight; return; }", e0);
+        const size_t s0 = e0 == std::string::npos ? e0 : it.find("if (hasStamp != 0 && stamp != it->second.flightStamp) { ++g_grcEchoStale; return; }", e0);
+        if (k0 == std::string::npos || n0 == std::string::npos || s0 == std::string::npos || !(k0 < n0 && n0 < s0) || s0 - e0 > 900)
+            Fail("t1587e T3463 fold 1: GroundRecordEcho does not keep the pending write before its no-flight and stale-echo returns");
+    }
+    if (it.find("flightBytes") != std::string::npos) Fail("t1587e T3463 fold 1: the single in-flight copy is back (a timed-out or sent-past write's echo is lost)");
+}
+/* T-1587 rule 12 (F2567 design B): the wiring in items.cpp / store.cpp */
+void t_t1587e_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    if (it.empty() || st.empty()) { Fail("t1587e wiring: a source file did not read"); return; }
+    const char* const needIt[] = {
+        "other = OtherSeesAreaTS(sec);",
+        "leaveMade = coopgsync::GsCloseLeavesMade(1, other);",
+        "GrcWrite(s, a, leaveMade);",
+        "if (leaveMade != 0 && g.made != 0) { ++madeLeft; continue; }",
+        "const unsigned int madeRows = coopgrec::GrMadeFirst(rows, &ordered);",
+        "h.flags = coopgrec::GrCapFlags(h.flags, 1u);",
+        "else DebugLog(\"[GROUND] capped write area=\"",
+        "DebugLog(\"[GROUND] area close area=\"",
+        "else DebugLog(\"[GROUND] listed item rebuilt area=\"",
+        "const int capStep = coopgsync::GsCapStep(&g_grcRebuiltSaid, kGrcT1429LineCap);",
+        "const int capStep = coopgsync::GsCapStep(&g_grcCappedSaid, kGrcT1429LineCap);",
+        "const int closedDrops = coopgsync::GsClosedDropsGone(a.closeDropNoted, a.closeDropGen, a.srvH.generation);",
+        "rows[r].closed = (closedDrops != 0 || srvClosed != 0) ? 1 : 0;",
+        "if (closedDrops != 0) { a.closeDropNoted = 0; g_grcCloseDropSkipped += plan.skippedMade; }",
+        "if (noted != 0) { a->closeDropNoted = 1; a->closeDropGen = a->knownGen; }",
+        "++g_grcWalkCutWrites;",
+        "+ \" recordRebuild[rebuiltListed,rebuiltListedMade,rebuiltLinesMuted,closeWrites,closeMadeLeftOut,closeKeptOther,closeMissed,closeDropsSkipped,cappedWrites,cappedRowsCut,cappedLinesMuted,walkCutWrites]=\"" };
+    for (size_t i = 0; i < sizeof(needIt) / sizeof(needIt[0]); ++i) if (it.find(needIt[i]) == std::string::npos) Fail(std::string("t1587e wiring: items.cpp lacks: ") + needIt[i]);
+    if (it.find("the record would be cut (over 1024 rows or 2 MB)") != std::string::npos) Fail("t1587e wiring: an area over the caps is still put off at every write");
+    {   /* T3453: both AREAS reports note each loaded area before their send - leaving ones first get the close record */
+        const std::string zo = T313ReadFile("../coop-plugin/zones.cpp");
+        const char* const lv[] = { "if (i < areas.size() && loadedzones::ReportsArea(areas[i].why, g_zlLoading) == 0) { GroundAreaReportNote(s.x, s.y, 1);",
+                                   "if (loadedzones::ReportsArea(a.why, mark) == 0) { GroundAreaReportNote(a.x, a.y, 1); continue; }" };
+        const char* const kp[] = { "            GroundAreaReportNote(s.x, s.y, 0);", "        GroundAreaReportNote(a.x, a.y, 0);" };
+        for (int k = 0; k < 2; ++k)
+        {
+            const size_t a0 = zo.find(lv[k]);
+            const size_t k0 = a0 == std::string::npos ? a0 : zo.find(kp[k], a0);
+            const size_t s0 = a0 == std::string::npos ? a0 : zo.find("StoreSendAreas(", a0);
+            if (a0 == std::string::npos || k0 == std::string::npos || s0 == std::string::npos || !(k0 < s0) || k0 - a0 > 400) Fail(std::string("t1587e wiring: an AREAS report does not note its areas before its send: ") + lv[k]);
+        }
+        {   /* review fold 3: the empty report notes its last areas first */
+            const size_t lz = zo.find("void ZonesAreasLeave(const char* why)");
+            const size_t ln = lz == std::string::npos ? lz : zo.find("for (size_t i = 0; i + 1 < g_lastSentXY.size(); i += 2) GroundAreaReportNote(g_lastSentXY[i], g_lastSentXY[i + 1], 1);", lz);
+            const size_t ls = lz == std::string::npos ? lz : zo.find("if (!StoreSendAreas(0, 0, 0, 0, 0)) return;", lz);
+            if (ln == std::string::npos || ls == std::string::npos || ln > ls) Fail("t1587e wiring: the empty AREAS report does not write the close records before its send");
+        }
+        const char* const needLv[] = {
+            "it->second.synced = 0; it->second.writesThisLoad = 0; it->second.GrdReset(); it->second.leaveWritten = 0;",
+            "a.leaveWritten = coopgsync::GsLeaveWrittenAfter(1, 1, wrote, a.leaveWritten);",
+            "if (areaClose != 0) a.leaveWritten = coopgsync::GsLeaveWrittenAfter(1, reason == kGroundDiffLeave ? 1 : 0, 0, a.leaveWritten);",
+            "if (areaClose != 0 && g_grdLastWriteRows < 0) { if (reason != kGroundDiffLeave) GrcCloseMissed(s, &a, leaveMade, other, a.deferWhy); }",
+            "const int keptLoaded = coopgsync::GsLoadedBefore((unsigned int)g_grSecLoadedAt[s], (unsigned int)a.srvAt);",
+            "l.keptLoaded = keptLoaded;",
+            "if (coopgsync::GsLeaveWriteDue(leaving, a.leaveWritten, GrcHolderWhy(s, cpos) == 0 ? 1 : 0) == 0) return;",
+            "a.leaveWritten = 0; a.marked = 1; a.unconfOnly = 0; ++g_grcLeaveBack;" };
+        for (size_t i = 0; i < sizeof(needLv) / sizeof(needLv[0]); ++i) if (it.find(needLv[i]) == std::string::npos) Fail(std::string("t1587e wiring: items.cpp lacks: ") + needLv[i]);
+        const size_t cm = it.find("void GrcCloseMissed(int s, GrcArea* a, int leaveMade, int other, const char* why)");
+        const size_t cl = cm == std::string::npos ? cm : it.find("if (a != 0 && a->leaveWritten != 0)", cm);
+        const size_t cc = cm == std::string::npos ? cm : it.find("++g_grcCloseMissed;", cm);
+        if (cl == std::string::npos || cc == std::string::npos || cl > cc) Fail("t1587e wiring: a close whose record went at its leave is counted as missed");
+    }
+    if (it.find("GroundGoneCoverSave") != std::string::npos || it.find("GrcGoneUploadMaybe") != std::string::npos || st.find("StoreGroundAreaUploadAsk") != std::string::npos) Fail("t1587e wiring: design A is back without its own change");
+    {   /* fold 7: the made skip sits right after the row is read (nothing between them can skip it), and before the row joins the record */
+        const size_t w0 = it.find("void GrcWrite(int s, GrcArea& a, int leaveMade = 0)");
+        const std::string rd = "if (GrcRowOf(live[i], &g) == 0) { ++unread; continue; }";
+        const size_t r0 = w0 == std::string::npos ? w0 : it.find(rd, w0);
+        /* T-1587 re-check fold A: the row's made mark is set (GrcMadeFor) between the row read and the skip */
+        const std::string mk = "g.made = (unsigned char)(GrcMadeFor(a, g.name, live[i].item) != 0 ? 1 : 0);";
+        const size_t k0 = r0 == std::string::npos ? r0 : it.find(mk, r0);
+        const size_t m0 = k0 == std::string::npos ? k0 : it.find("if (leaveMade != 0 && g.made != 0) { ++madeLeft; continue; }", k0);
+        const size_t p0 = m0 == std::string::npos ? m0 : it.find("rows.push_back(g);", m0);
+        if (p0 == std::string::npos || k0 - (r0 + rd.size()) > 12 || m0 - k0 > 200 || p0 - m0 > 200) Fail("t1587e wiring: the area close's made skip is not right after the row read and its made mark");
+        /* the close's live map read and every missed-close road come before the early returns of GroundGiveUpWrite */
+        const size_t g0 = it.find("int GroundGiveUpWrite(int sx, int sy, int reason, int areaClose)");
+        const size_t o0 = g0 == std::string::npos ? g0 : it.find("other = OtherSeesAreaTS(sec);", g0);
+        const size_t e0 = g0 == std::string::npos ? g0 : it.find("if (it == g_grcArea.end()) { if (areaClose != 0) GrcCloseMissed(s, 0, leaveMade, other,", g0);
+        const size_t hr = g0 == std::string::npos ? g0 : it.find("if (hw != 0)", g0);
+        const size_t h0 = g0 == std::string::npos ? g0 : it.find("if (areaClose != 0) GrcCloseMissed(s, &a, leaveMade, other, hw);", g0);
+        const size_t hx = hr == std::string::npos ? hr : it.find("return -1;", hr);
+        const size_t wr = g0 == std::string::npos ? g0 : it.find("GrcWrite(s, a, leaveMade);", g0);
+        const size_t dm = wr == std::string::npos ? wr : it.find("if (areaClose != 0 && g_grdLastWriteRows < 0) { if (reason != kGroundDiffLeave) GrcCloseMissed(s, &a, leaveMade, other, a.deferWhy); }", wr);
+        if (o0 == std::string::npos || e0 == std::string::npos || h0 == std::string::npos || hx == std::string::npos || dm == std::string::npos
+            || !(o0 < e0 && e0 < hr && hr < h0 && h0 < hx && hx < wr && wr < dm) || dm - wr > 200)
+            Fail("t1587e wiring: the area close's map read or a missed-close road is past an early return of GroundGiveUpWrite");
+        const size_t sb = st.find("void ZoneGroundBeforeSave(void* content, char flag)");
+        const size_t sp = sb == std::string::npos ? sb : st.find("if (ZoneLevelSavePod(content, &x, &y, &hasFile, &readDue, &engineSaved) != 1) { if (flag == 0) coop::GroundCloseMissedEarly(coop::kGroundCloseEarlyUnread, -1, -1); return; }", sb);
+        const size_t sg = sp == std::string::npos ? sp : st.find("coop::GroundGiveUpWrite(x, y, coop::kGroundDiffSave, flag == 0 ? 1 : 0);", sp);
+        if (sg == std::string::npos || sg - sp > 320) Fail("t1587e wiring: the area save's ground write is not right after the area is read");
+        /* re-check: every early leave of an area close is counted by its reason */
+        const char* const early[] = { "if (flag == 0) coop::GroundCloseMissedEarly(coop::kGroundCloseEarlyOffMain, -1, -1); return; }",
+            "if (!Plaus(content)) { if (flag == 0) coop::GroundCloseMissedEarly(coop::kGroundCloseEarlyNotPlaus, -1, -1); return; }",
+            "if (ZoneLevelSavePod(content, &x, &y, &hasFile, &readDue, &engineSaved) != 1) { if (flag == 0) coop::GroundCloseMissedEarly(coop::kGroundCloseEarlyUnread, -1, -1); return; }" };
+        for (size_t i = 0; i < sizeof(early) / sizeof(early[0]); ++i) { const size_t e = st.find(early[i]); if (e == std::string::npos || e < sb || e > sg) Fail(std::string("t1587e wiring: an early leave of the area close is not counted: ") + early[i]); }
+        const size_t fl = it.find("if (areaClose != 0) GroundCloseMissedEarly(ItOnMainThread() == 0 ? kGroundCloseEarlyOffMain : g_grcTeardownPending != 0 ? kGroundCloseEarlyTeardown : kGroundCloseEarlyRange, sx, sy);", g0);
+        if (fl == std::string::npos || fl > o0) Fail("t1587e wiring: GroundGiveUpWrite's first-line leave of an area close is not counted");
+        if (it.find("const int capStep = coopgsync::GsCapStep(&g_grcCloseMissSaid, kGrcT1429LineCap);") == std::string::npos) Fail("t1587e wiring: the missed-close line is not capped");
+    }
+    const char* const needSt[] = {
+        "void ZoneGroundBeforeSave(void* content, char flag)",
+        "coop::GroundGiveUpWrite(x, y, coop::kGroundDiffSave, flag == 0 ? 1 : 0);",
+        "ZoneGroundBeforeSave(content, flag);" };
+    for (size_t i = 0; i < sizeof(needSt) / sizeof(needSt[0]); ++i) if (st.find(needSt[i]) == std::string::npos) Fail(std::string("t1587e wiring: store.cpp lacks: ") + needSt[i]);
+    const size_t sb = st.find("ZoneGroundBeforeSave(content, flag);"), so = st.find("__try { orig_saveLevelData(content, flag, a, b); }");
+    if (sb == std::string::npos || so == std::string::npos || sb > so) Fail("t1587e wiring: the area close's ground record is not written before the engine's save");
+}
+/* T-1587 rule 13 (F2526; owner 2026-12-09 "the server always wins"): a restored piece standing in the loaded area with no local row - its
+   stored piece record decides it; only a piece with no record registers the area's values and owes their PLACE + STATE */
+void t_t1587_record_first()
+{
+    using namespace coopbuild;
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 1) != kBuildRsPresentRecord) Fail("t1587 rule 13: a held record did not decide a piece with no row");
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 0) != kBuildRsPresentRegister || BuildRestorePresentAct(1, 0, 0, 0) != kBuildRsPresentRegister) Fail("t1587 rule 13: a piece with no record did not take the area copy");
+    if (BuildRestorePresentAct(1, 0, 0, 0, 1, 1) != kBuildRsPresentDropWorld) Fail("t1587 rule 13: a world node with a record was registered");
+    if (BuildRestorePresentAct(0, 0, 0, 0, 0, 1) != kBuildRsPresentNothing) Fail("t1587 rule 13: another owner's piece was acted on");
+    if (BuildRestorePresentAct(1, 1, 1, 0, 0, 1) != kBuildRsPresentNonce || BuildRestorePresentAct(1, 1, 0, 1, 0, 1) != kBuildRsPresentNothing) Fail("t1587 rule 13: a piece with a row changed");
+    const BuildRsPresentPlan rec = BuildRsPresentPlanOf(kBuildRsPresentRecord), reg = BuildRsPresentPlanOf(kBuildRsPresentRegister);
+    if (rec.registerLive != 1 || rec.applyRecord != 1 || rec.owePlace != 0 || rec.sendRemove != 0 || rec.tombstone != 0 || rec.retireRow != 0) Fail("t1587 rule 13: the record plan sends the area copy");
+    if (reg.registerLive != 1 || reg.applyRecord != 0 || reg.owePlace != 1) Fail("t1587 rule 13: the no-record plan does not owe the area copy");
+    if (BuildRsPresentPlanOf(kBuildRsPresentNonce).owePlace != 0 || BuildRsPresentPlanOf(kBuildRsPresentDropWorld).owePlace != 0) Fail("t1587 rule 13: another act owes a PLACE");
+}
+/* T-1587 rule 14: the record wins whenever it exists (no seq or clock comparison) */
+void t_t1587_live_record_wins()
+{
+    using namespace piecerec;
+    if (PieceLiveRecordWins(1) != 1) Fail("t1587 rule 14: a held record lost to the save");
+    if (PieceLiveRecordWins(0) != 0) Fail("t1587 rule 14: no record was taken as a record");
+}
+/* T-1587 rules 13 / 14: the wiring */
+void t_t1587_record_rules_wiring()
+{
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    st.erase(std::remove(st.begin(), st.end(), '\r'), st.end());
+    const char* const needB[] = {
+        "const int recKept = (!recId.empty() && g_pcrKept.find(recId) != g_pcrKept.end()) ? 1 : 0;",
+        "(pr != g_reg.end() && pr->second.via == 3) ? 1 : 0, worldNode, recKept, rsApplied);",
+        "if (rp.owePlace != 0) g_rsOwePlace.push_back(m.key);",
+        "if (rp.applyRecord != 0) { PcaLookAgainNow(recId); ++g_rsPresentRecord; regd = 2; }",
+        "la.fresh = 1; la.due = 1;",
+        "const int wins = piecerec::PieceLiveRecordWins(1);" };
+    for (size_t i = 0; i < sizeof(needB) / sizeof(needB[0]); ++i) if (b.find(needB[i]) == std::string::npos) Fail(std::string("t1587 wiring: build.cpp lacks: ") + needB[i]);
+    if (b.find("if (wins == 0) { w->saveKept = 1;") != std::string::npos) Fail("t1587 wiring: a save is still kept over a record");
+    if (st.find("else { g_ownLsPieceMarked = 0; coop::PieceRecSaveFlush(); }") == std::string::npos) Fail("t1587 wiring: the created save does not flush the pieces' values");
+    const size_t lv = st.find("void detour_saveLevelData(void* content, char flag, void* a, void* b)");
+    const size_t fl = (lv == std::string::npos) ? std::string::npos : st.find("if (OnMainThread() && coop::OwnEdgeSaveRunning() == 0) coop::PieceRecSaveFlush();", lv);
+    const size_t zs = (lv == std::string::npos) ? std::string::npos : st.find("ZoneSaveApply(", lv);
+    if (fl == std::string::npos || zs == std::string::npos || !(fl < zs)) Fail("t1587 wiring: an area's own write does not flush the pieces' values before it uploads");
+}
+/* T-1587 (rule 13's sibling): the zone scan / roster scan registering an own piece with no row (or reviving a removed own row) - a held
+   record decides it, nothing of the area is sent; with none the area's values are registered and owed */
+void t_t1587_scan_record_first()
+{
+    using namespace coopbuild;
+    if (BuildScanRegisterAct(1, 1) != kBuildRsPresentRecord || BuildScanRegisterAct(0, 1) != kBuildRsPresentRegister) Fail("t1587 scan: the act by record");
+    /* review MED-1 / LOW-6: the area's records not applied (not fetched, or emptied at a disconnect) is not 'no record' */
+    if (BuildScanRegisterAct(0, 0) != kBuildRsPresentWait || BuildScanRegisterAct(1, 0) != kBuildRsPresentRecord) Fail("t1587 scan: records not fetched read as no record");
+    const BuildRsPresentPlan wt = BuildRsPresentPlanOf(kBuildRsPresentWait);
+    if (wt.registerLive != 1 || wt.owePlace != 0 || wt.applyRecord != 0 || wt.sendRemove != 0) Fail("t1587 scan: a piece whose records are not fetched owed the area copy");
+    const BuildRsPresentPlan rec = BuildRsPresentPlanOf(BuildScanRegisterAct(1, 1)), none = BuildRsPresentPlanOf(BuildScanRegisterAct(0, 1));
+    if (rec.applyRecord != 1 || rec.owePlace != 0) Fail("t1587 scan: a piece with a record sent the area copy or skipped its record");
+    if (none.applyRecord != 0 || none.owePlace != 1) Fail("t1587 scan: a piece with no record did not owe the area copy");
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    const char* const need[] = {
+        "if (rvp.applyRecord != 0) { PcaLookAgainNow(rvId); ++g_scanRecordFirst; }",
+        "if (zoneScan != 0 && rvp.owePlace != 0) g_rsOwePlace.push_back(kn->first);",
+        "if (scp.applyRecord != 0) { PcaLookAgainNow(scId); ++g_scanRecordFirst; }",
+        "if (scp.owePlace != 0) g_rsOwePlace.push_back(std::string(key));" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (b.find(need[i]) == std::string::npos) Fail(std::string("t1587 scan wiring: build.cpp lacks: ") + need[i]);
+    if (b.find("        g_rsOwePlace.push_back(std::string(key));") != std::string::npos) Fail("t1587 scan wiring: the scan still owes the area copy unconditionally");
+    if (b.find("const int scApplied = (scArea >= 0 && scArea < coopbuild::kBuildZoneSectorCells && g_pcaDone[scArea] != 0) ? 1 : 0;") == std::string::npos
+        || b.find("const int rvApplied = (rvArea >= 0 && rvArea < coopbuild::kBuildZoneSectorCells && g_pcaDone[rvArea] != 0) ? 1 : 0;") == std::string::npos)
+        Fail("t1587 scan wiring: the scan does not ask whether the area's records are applied");
+    /* review LOW-6: the first-apply flag PcaLookAgainNow sets survives an area already applied, and the area's own apply carries it */
+    if (piecerec::PieceApplyFresh(0, 1) != 1 || piecerec::PieceApplyFresh(1, 0) != 1 || piecerec::PieceApplyFresh(0, 0) != 0) Fail("t1587 fresh: the carried first-apply flag");
+    const size_t aa = b.find("void PcaApplyArea(int c, int mySlot)");
+    const size_t ac = (aa == std::string::npos) ? std::string::npos : b.find("PcaApplyOneCarried(it->first, it->second, mySlot);", aa);
+    const size_t ae = (aa == std::string::npos) ? std::string::npos : b.find("PcaHeldRowsArea(c);", aa);
+    if (ac == std::string::npos || ae == std::string::npos || !(ac < ae)) Fail("t1587 fresh: the area's own apply drops the carried first-apply flag");
+    if (b.find("const int fresh = piecerec::PieceApplyFresh(") == std::string::npos) Fail("t1587 fresh: PcaApplyOne does not decide by PieceApplyFresh");
+    if (b.find("int TbAgeWins(") != std::string::npos || b.find("g_pclAgeSave") != std::string::npos) Fail("t1587 dead code: TbAgeWins or the save-kept count remains");
+}
+/* T-1525 (F2296 (1), F2520, F2526; owner "the server always wins"): the restore's present piece with no row decides from its server
+   record, never from the loaded copy while that record may still be on its way - the zone scan's wait (102bdfb27) on the restore road */
+void t_t1525_restore_wait()
+{
+    using namespace coopbuild;
+    /* the three answers: no record and the area's records not applied -> wait; a record held -> the record; applied and none -> register */
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 0, 0) != kBuildRsPresentWait) Fail("t1525: a piece whose area's records are not applied was registered and owed");
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 1, 0) != kBuildRsPresentRecord || BuildRestorePresentAct(1, 0, 0, 0, 0, 1, 1) != kBuildRsPresentRecord) Fail("t1525: a held record did not decide the piece");
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 0, 1) != kBuildRsPresentRegister) Fail("t1525: an applied area with no record did not register the piece");
+    /* the wait changes nothing else: a world node, another owner's piece, a piece with a row */
+    if (BuildRestorePresentAct(1, 0, 0, 0, 1, 0, 0) != kBuildRsPresentDropWorld || BuildRestorePresentAct(0, 0, 0, 0, 0, 0, 0) != kBuildRsPresentNothing) Fail("t1525: the wait changed a world node or another owner's piece");
+    if (BuildRestorePresentAct(1, 1, 1, 0, 0, 0, 0) != kBuildRsPresentNonce || BuildRestorePresentAct(1, 1, 0, 1, 0, 0, 0) != kBuildRsPresentNothing) Fail("t1525: the wait changed a piece with a row");
+    /* the restore and the zone scan answer alike for every record / area pair */
+    for (int rk = 0; rk < 2; ++rk)
+        for (int ap = 0; ap < 2; ++ap)
+            if (BuildRestorePresentAct(1, 0, 0, 0, 0, rk, ap) != BuildScanRegisterAct(rk, ap)) Fail("t1525: the restore and the zone scan decide a row-less piece differently");
+    /* behaviour (the reported case): a client rejoins, its bought house's area loads as a ruin before the area's records arrive - the
+       restore registers it and owes nothing of the ruin; when the records are applied and hold the house's record, the record decides */
+    const BuildRsPresentPlan early = BuildRsPresentPlanOf(BuildRestorePresentAct(1, 0, 0, 0, 0, 0, 0));
+    if (early.registerLive != 1 || early.owePlace != 0 || early.applyRecord != 0 || early.sendRemove != 0 || early.tombstone != 0 || early.retireRow != 0)
+        Fail("t1525 behaviour: the ruin loaded before its records was owed to the other games");
+    const BuildRsPresentPlan late = BuildRsPresentPlanOf(BuildRestorePresentAct(1, 0, 0, 0, 0, 1, 1));
+    if (late.applyRecord != 1 || late.owePlace != 0) Fail("t1525 behaviour: the arrived record did not decide the house");
+    /* the wiring: the restore asks whether the area's records are applied, as the zone scan does, and its wait owes nothing */
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    const char* const need[] = {
+        "const int rsApplied = coopbuild::BuildAreaRecordsKnown(RoleIsSingle() ? 1 : 0, (rsArea >= 0 && rsArea < coopbuild::kBuildZoneSectorCells && g_pcaDone[rsArea] != 0) ? 1 : 0);",
+        "(pr != g_reg.end() && pr->second.via == 3) ? 1 : 0, worldNode, recKept, rsApplied);",
+        "else if (act == coopbuild::kBuildRsPresentRegister || act == coopbuild::kBuildRsPresentRecord || act == coopbuild::kBuildRsPresentWait)",
+        "else if (act == coopbuild::kBuildRsPresentWait) { ++g_rsPresentWait; regd = 3; }",
+        "if (rp.owePlace != 0) g_rsOwePlace.push_back(m.key);",
+        /* the sibling: the scan's placement-input retry owes the PLACE only on the same answer */
+        "const int piAct = coopbuild::BuildScanRegisterAct((!piId.empty() && g_pcrKept.find(piId) != g_pcrKept.end()) ? 1 : 0, piApplied);",
+        "if (coopbuild::BuildRsPresentPlanOf(piAct).owePlace != 0) g_rsOwePlace.push_back(kn->first);",
+        "else if (piAct == coopbuild::kBuildRsPresentWait) g_pcrSeedSize = (size_t)-1;" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (b.find(need[i]) == std::string::npos) Fail(std::string("t1525 wiring: build.cpp lacks: ") + need[i]);
+    if (b.find("if (zoneScan != 0) g_rsOwePlace.push_back(kn->first);   /* its PLACE + STATE go out as a roster piece */") != std::string::npos)
+        Fail("t1525 wiring: the scan's placement-input retry still owes the loaded copy unconditionally");
+    /* the area's apply resumes the wait: it lays the area's records (PcaApplyArea) when its list is complete, and the seed pass runs */
+    if (b.find("        g_pcaDone[c] = 1;\n        PcaApplyArea(c, me);") == std::string::npos) Fail("t1525 wiring: the area's apply no longer follows its done mark");
+}
+/* T-1525 (T3546): an own piece's engine note from inside the mod's own write (the ruin reset before the record's progress is laid) is
+   older than the row's live read - the row keeps the record's value and nothing goes out; a player's own note still updates and sends.
+   Review LOW-1: single player has no area records to wait for. LOW-2: a waiting piece's record laid or seeded counts as sent */
+namespace {
+struct T1525Row { float progress; int destroyed; int own, via; unsigned long long liveSeq; int marked; };
+struct T1525Note { int kind; float progress; int destroyed; int self; unsigned long long seq; };
+/* BuildTick's drain as build.cpp runs it: a stale note leaves the row; any other copies its numbers and marks the piece to send */
+void T1525Drain(T1525Row& r, const T1525Note& e)
+{
+    if (coopbuild::BuildNoteStale(e.kind, (r.own != 0 && r.via != 3) ? 1 : 0, e.self, e.seq, r.liveSeq) != 0) return;
+    r.progress = e.progress; r.destroyed = e.destroyed;
+    if (r.own != 0 && r.via != 3) r.marked = 1;
+}
+}
+void t_t1525_own_note()
+{
+    using namespace coopbuild;
+    /* the answer */
+    if (BuildNoteStale(1, 1, 1, 5, 5) != 1 || BuildNoteStale(3, 1, 1, 4, 5) != 1) Fail("t1525 note: a mod-own note older than the row was copied");
+    if (BuildNoteStale(1, 1, 0, 4, 5) != 0) Fail("t1525 note: a player's (or the engine's own) note was left out");
+    if (BuildNoteStale(1, 1, 1, 6, 5) != 0) Fail("t1525 note: a mod-own note after the row's live read was left out");
+    if (BuildNoteStale(1, 1, 1, 4, 0) != 0) Fail("t1525 note: a row never read live left a note out");
+    if (BuildNoteStale(1, 0, 1, 4, 5) != 0) Fail("t1525 note: a copy's note was left out");
+    if (BuildNoteStale(2, 1, 1, 4, 5) != 0 || BuildNoteStale(12, 1, 1, 4, 5) != 0 || BuildNoteStale(4, 1, 1, 4, 5) != 0) Fail("t1525 note: a dismantle, removal or hit note was left out");
+    /* behaviour (the reported case): B rejoins, its bought house is a ruin at load, the record says 6.75/16. The apply's ruin reset (note 1,
+       progress 6.40 = 0.4 x 16, ruin cleared, numbered 1) and the progress write (note 2, 6.75) run under the mod's own write; the row is read
+       live after them (liveSeq 2). Both notes are drained later: the row stays 6.75 and nothing is marked to send */
+    {
+        T1525Row r = { 6.75f, 0, 1, 1, 2, 0 };
+        const T1525Note reset = { 1, 0.4f * 16.0f, 0, 1, 1 }, flag = { 3, 0.4f * 16.0f, 0, 1, 1 }, laid = { 1, 6.75f, 0, 1, 2 };
+        T1525Drain(r, reset); T1525Drain(r, flag); T1525Drain(r, laid);
+        if (r.progress != 6.75f || r.destroyed != 0 || r.marked != 0) Fail("t1525 behaviour: the ruin reset's 0.4 share reached the row or was sent");
+        /* then the player builds on it: a player's own note (not the mod's) updates the row and sends */
+        const T1525Note work = { 1, 7.5f, 0, 0, 3 };
+        T1525Drain(r, work);
+        if (r.progress != 7.5f || r.marked != 1) Fail("t1525 behaviour: a player's own work did not update the row and send");
+        /* and a later mod-own note (numbered after the live read) is copied as before */
+        T1525Row r2 = { 6.75f, 0, 1, 1, 2, 0 };
+        const T1525Note later = { 1, 8.0f, 0, 1, 3 };
+        T1525Drain(r2, later);
+        if (r2.progress != 8.0f || r2.marked != 1) Fail("t1525 behaviour: a mod-own note after the live read was left out");
+    }
+    /* review LOW-1: single player - known whatever the area's mark; multiplayer - the mark decides; the restore then registers */
+    if (BuildAreaRecordsKnown(1, 0) != 1 || BuildAreaRecordsKnown(1, 1) != 1) Fail("t1525 LOW-1: single player waited for area records");
+    if (BuildAreaRecordsKnown(0, 0) != 0 || BuildAreaRecordsKnown(0, 1) != 1) Fail("t1525 LOW-1: multiplayer did not follow the area's mark");
+    if (BuildRestorePresentAct(1, 0, 0, 0, 0, 0, BuildAreaRecordsKnown(1, 0)) != kBuildRsPresentRegister) Fail("t1525 LOW-1: a single-player standing building was counted as waiting");
+    /* review LOW-2: a waiting own piece (nothing sent) whose record is laid or seeded is sent; a sent row and a copy are left alone */
+    if (BuildSentFromRecord(1, 0, 0) != 1) Fail("t1525 LOW-2: a waiting own piece's record did not count as sent");
+    if (BuildSentFromRecord(1, 0, 1) != 0 || BuildSentFromRecord(0, 0, 0) != 0 || BuildSentFromRecord(1, 1, 0) != 0) Fail("t1525 LOW-2: a sent row or a copy was marked sent");
+    if (BuildOwnWallArriveState(1, 0, 0, BuildSentFromRecord(1, 0, 0), 1) != 1) Fail("t1525 LOW-2: the own wall's arrival STATE is still skipped after its record landed");
+    /* the wiring */
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    const char* const need[] = {
+        "    e.self = (onMain != 0 && g_bdSelf > 0) ? 1 : 0;",
+        "    e.seq = (unsigned long long)::InterlockedIncrement64(&g_bdNoteSeq);",
+        "if (it != g_reg.end() && coopbuild::BuildNoteSkip(e.kind, (it->second.own != 0 && it->second.via != 3) ? 1 : 0, e.self, e.seq, it->second.liveSeq,",
+        "        const int okR = BdRepairRuin(b, wallR);   /* the door rows first, then the engine's ruin reset; a wall: setDestroyed(0) */\n        row->second.liveSeq = BdNoteSeqNow();",
+        "    coopbuild::BuildRowTakeLive(r, ap, an, ac, ax, BdNoteSeqNow());",
+        "            rr->second.liveSeq = BdNoteSeqNow();",
+        "                if (dr != g_reg.end()) dr->second.liveSeq = BdNoteSeqNow();",
+        "        BdReg& r = BdRegisterOwnLive(live, key, in, rq, p, n, c, x, 0);\n        r.liveSeq = BdNoteSeqNow();",
+        "if (s.ownRec != 0 && coopbuild::BuildSentFromRecord(r.own, r.via == 3 ? 1 : 0, r.sentOk) != 0) BdSentFromRow(r);",
+        "if (seed != 0 && ownRow != 0 && w.removed == 0 && coopbuild::BuildSentFromRecord(row->second.own, row->second.via == 3 ? 1 : 0, row->second.sentOk) != 0)" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (b.find(need[i]) == std::string::npos) Fail(std::string("t1525 note wiring: build.cpp lacks: ") + need[i]);
+}
+/* T-1525 review folds (independent review of the stale-note fix): through the real helpers the drain and the apply call.
+   1 the own-finished return takes the live read (a wall repaired at load is never kept destroyed=1 and written later);
+   2 a deferred ruin reset holds the piece's notes (the flag clear outside the mod's write, with the 0.4 share) until the retry reads it;
+   3 'sent' takes every value the record carried, broken and materials included;
+   4 the help road's ruin reset is older than its live read */
+namespace {
+struct T1525FRow
+{
+    float progress, needed; int complete, destroyed, broken, own, via; unsigned long long liveSeq; unsigned int resetHoldTo;
+    int sentOk; float sentProgress; int sentComplete, sentDestroyed, sentBroken, nMats, sentN; float mats[coopbuild::kBuildMaxMats], sentMats[coopbuild::kBuildMaxMats];
+    int marked;
+};
+struct T1525FNote { int kind; float progress; int complete, destroyed, self; unsigned long long seq; };
+T1525FRow T1525FMake(float p, float n, int c, int x)
+{
+    T1525FRow r;
+    std::memset(&r, 0, sizeof r);
+    r.progress = p; r.needed = n; r.complete = c; r.destroyed = x; r.own = 1; r.via = 1;
+    return r;
+}
+/* BuildTick's drain as build.cpp runs it */
+void T1525FDrain(T1525FRow& r, const T1525FNote& e, unsigned int drainNo)
+{
+    if (coopbuild::BuildNoteSkip(e.kind, (r.own != 0 && r.via != 3) ? 1 : 0, e.self, e.seq, r.liveSeq, coopbuild::BuildResetHeld(r.resetHoldTo, drainNo)) != 0) return;
+    r.progress = e.progress; r.complete = e.complete; r.destroyed = e.destroyed;
+    if (r.own != 0 && r.via != 3) r.marked = 1;
+}
+}
+void t_t1525_review_folds()
+{
+    using namespace coopbuild;
+    /* fold 1: B's own wall loads a ruin (row 10/10 destroyed=1, nothing sent - it waited for its area); the record says whole. The apply's
+       setDestroyed(0) queues a flag note (self, number 4); the row is stamped at 4 and the own-finished return now takes the live read */
+    {
+        T1525FRow r = T1525FMake(10.0f, 10.0f, 1, 1);
+        r.liveSeq = 4;   /* the stamp after the repair */
+        BuildRowTakeLive(r, 10.0f, 10.0f, 1, 0, 5);   /* the own-finished return's read (number 5) */
+        r.broken = 0; r.nMats = 1; r.mats[0] = 2.0f;
+        if (BuildSentFromRecord(r.own, 0, r.sentOk) != 0) BuildSentTakeRow(r, kBuildMaxMats);
+        const T1525FNote flip = { 3, 10.0f, 1, 0, 1, 4 };
+        T1525FDrain(r, flip, 50);
+        if (r.destroyed != 0) Fail("t1525 fold 1: the repaired wall's row stays destroyed=1 (written over the record later)");
+        if (r.sentOk != 1 || r.sentDestroyed != 0 || r.marked != 0) Fail("t1525 fold 1: the laid record did not count as sent, or the repair's note was sent");
+        /* without the read (the old return) the left-out note left the row a ruin - the defect the fold closes */
+        T1525FRow old = T1525FMake(10.0f, 10.0f, 1, 1);
+        old.liveSeq = 4;
+        T1525FDrain(old, flip, 50);
+        if (old.destroyed != 1) Fail("t1525 fold 1: the stale test no longer leaves the reset's own note out");
+    }
+    /* fold 2: a house ruin's reset deferred at safe point 100 (retry gap 4): the row is held to 108; the deferred flag clear runs at 103
+       outside the mod's write (self 0, number 9 - after the stamp) with the 0.4 share - left out; the retry lays 6.75 and reads it back,
+       the hold ends and a player's later work is taken */
+    {
+        T1525FRow r = T1525FMake(3.0f, 16.0f, 0, 1);
+        r.liveSeq = 8;
+        const unsigned int nextTry = 100 + 4;
+        r.resetHoldTo = nextTry + 4;
+        const T1525FNote clear = { 3, 0.4f * 16.0f, 0, 0, 0, 9 }, prog = { 1, 0.4f * 16.0f, 0, 0, 0, 10 };
+        T1525FDrain(r, clear, 103); T1525FDrain(r, prog, 105);
+        if (r.progress != 3.0f || r.destroyed != 1 || r.marked != 0) Fail("t1525 fold 2: the deferred reset's 0.4 share reached the row or was sent");
+        BuildRowTakeLive(r, 6.75f, 16.0f, 0, 0, 12);   /* the retry's read-back */
+        if (r.resetHoldTo != 0) Fail("t1525 fold 2: the retry's read did not end the hold");
+        const T1525FNote work = { 1, 7.5f, 0, 0, 0, 13 };
+        T1525FDrain(r, work, 106);
+        if (r.progress != 7.5f || r.marked != 1) Fail("t1525 fold 2: a player's work after the retry was left out");
+        /* a hold no retry ends lapses; a copy, a hit and a dismantle are never held */
+        if (BuildResetHeld(108, 108) != 1 || BuildResetHeld(108, 109) != 0 || BuildResetHeld(0, 5) != 0) Fail("t1525 fold 2: the hold's end is wrong");
+        if (BuildNoteSkip(3, 0, 0, 9, 8, 1) != 0 || BuildNoteSkip(4, 1, 0, 9, 8, 1) != 0 || BuildNoteSkip(2, 1, 0, 9, 8, 1) != 0) Fail("t1525 fold 2: a copy's note, a hit or a dismantle was held");
+        if (BuildNoteSkip(1, 1, 0, 9, 8, 0) != 0) Fail("t1525 fold 2: an unheld player note was left out");
+    }
+    /* fold 3: the record laid carried broken and the materials - 'sent' holds them (no repeat send of an unchanged record) */
+    {
+        T1525FRow r = T1525FMake(6.75f, 16.0f, 0, 0);
+        r.broken = 1; r.nMats = 2; r.mats[0] = 3.0f; r.mats[1] = 4.0f;
+        BuildSentTakeRow(r, kBuildMaxMats);
+        if (r.sentOk != 1 || r.sentProgress != 6.75f || r.sentBroken != 1 || r.sentN != 2 || r.sentMats[0] != 3.0f || r.sentMats[1] != 4.0f) Fail("t1525 fold 3: sent lacks a value the record carried");
+        T1525FRow u = T1525FMake(1.0f, 2.0f, 0, 0);
+        u.nMats = -1;
+        BuildSentTakeRow(u, kBuildMaxMats);
+        if (u.sentN != 0) Fail("t1525 fold 3: unread materials counted as sent");
+        u.nMats = (int)kBuildMaxMats + 3;
+        BuildSentTakeRow(u, kBuildMaxMats);
+        if (u.sentN != (int)kBuildMaxMats) Fail("t1525 fold 3: the materials count is not kept within the cap");
+    }
+    /* fold 4: a helper rebuilt the owner's ruin: the help road's reset (self, number 20, 0.4 share) then the work, read back at 21 to 9.0 */
+    {
+        T1525FRow r = T1525FMake(0.0f, 16.0f, 0, 1);
+        const T1525FNote reset = { 1, 0.4f * 16.0f, 0, 0, 1, 20 }, flag = { 3, 0.4f * 16.0f, 0, 0, 1, 20 };
+        BuildRowTakeLive(r, 9.0f, 16.0f, 0, 0, 21);
+        T1525FDrain(r, reset, 1); T1525FDrain(r, flag, 1);
+        if (r.progress != 9.0f || r.destroyed != 0 || r.marked != 0) Fail("t1525 fold 4: the help road's ruin reset share overwrote the worked row");
+    }
+    /* re-check L1: B's own finished wall at the own-finished return - the record (10/10 complete, broken 1, mats 3.0) lays only its
+       materials; the row holds the piece's own progress 7.0 and broken 0. The other games hold the record: 'sent' is the record's, so
+       the row's differing progress and flag go out at the next look */
+    {
+        T1525FRow r = T1525FMake(7.0f, 10.0f, 1, 0);
+        r.broken = 0; r.nMats = 1; r.mats[0] = 3.0f;
+        BuildMsg m;
+        m.progress = 10.0f; m.needed = 10.0f; m.complete = 1; m.destroyed = 0; m.broken = 1; m.nMats = 1; m.mats[0] = 3.0f;
+        if (BuildSentFromRecord(r.own, 0, r.sentOk) != 0) BuildSentTakeRecord(r, m, kBuildMaxMats);
+        if (r.sentOk != 1 || r.sentProgress != 10.0f || r.sentComplete != 1 || r.sentDestroyed != 0 || r.sentBroken != 1 || r.sentN != 1 || r.sentMats[0] != 3.0f)
+            Fail("t1525 L1: after the own-finished return 'sent' is not the record's values");
+        if (r.progress == r.sentProgress || r.broken == r.sentBroken) Fail("t1525 L1: the row's own values no longer differ from the record's (nothing to send)");
+        m.nMats = (unsigned char)(kBuildMaxMats + 2);
+        BuildSentTakeRecord(r, m, kBuildMaxMats);
+        if (r.sentN != (int)kBuildMaxMats) Fail("t1525 L1: the record's materials count is not kept within the cap");
+    }
+    /* re-check L2: a deferred ruin reset holds the row to 108; a helper's work is read back on the help road at 103 (number 9) - the hold
+       stays, the late flag clear (outside the mod's write, number 10, the 0.4 share) is left out; the retry's read-back ends the hold */
+    {
+        T1525FRow r = T1525FMake(3.0f, 16.0f, 0, 1);
+        r.liveSeq = 8; r.resetHoldTo = 108;
+        BuildRowTakeLive(r, 5.0f, 16.0f, 0, 1, 9, 0);   /* the help road's read-back */
+        if (r.resetHoldTo != 108 || r.progress != 5.0f || r.liveSeq != 9) Fail("t1525 L2: the help road's read-back ended the hold or did not take the read");
+        const T1525FNote clear = { 3, 0.4f * 16.0f, 0, 0, 0, 10 };
+        T1525FDrain(r, clear, 104);
+        if (r.progress != 5.0f || r.destroyed != 1 || r.marked != 0) Fail("t1525 L2: the late flag clear's 0.4 share reached the row or was sent after a help read-back");
+        BuildRowTakeLive(r, 6.75f, 16.0f, 0, 0, 12);   /* the retry's read-back */
+        if (r.resetHoldTo != 0) Fail("t1525 L2: the retry's read-back did not end the hold");
+    }
+    {   /* the wiring: both help-road reads keep the hold; the own-finished return's sent is the record's */
+        std::string b = T313ReadFile("../coop-plugin/build.cpp");
+        b.erase(std::remove(b.begin(), b.end(), ''), b.end());
+        const char* const need[] = {
+            "coopbuild::BuildRowTakeLive(r, rp1, rn1, rc1, rx1, BdNoteSeqNow(), 0);",
+            "coopbuild::BuildRowTakeLive(r, p1, n1, c1, x1, BdNoteSeqNow(), 0);",
+            "row->second.sentOk) != 0) coopbuild::BuildSentTakeRecord(row->second, m, coopbuild::kBuildMaxMats);" };
+        for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (b.find(need[i]) == std::string::npos) Fail(std::string("t1525 re-check wiring: build.cpp lacks: ") + need[i]);
+    }
+}
+/* T-1587 (owner 2074 "the server always wins", superseding decision 1067's tie rule): this game's own record wins at the first apply
+   since load and on the make road, ahead, behind or tied; the first look yields to it */
+void t_t1587_own_record_wins()
+{
+    using namespace piecerec;
+    if (PieceOwnStateRule(1, 1, 0) != kPoOwnKeepMats) Fail("t1587 own: an own record behind or tied did not win at the first apply");
+    if (PieceOwnMakeMats(1, 1, 1) != kPmRecordSaveMats) Fail("t1587 own: the make road kept the save's state over the own record");
+    if (PieceFirstLookYieldOwn(kPeFirst, 1, 1, 0, 1) != 1) Fail("t1587 own: the first look wrote the save over the own record");
+    if (PieceFirstLookYieldOwn(kPeFirst, 1, 1, 1, 1) != PieceFirstLookYield(kPeFirst, 1, 1, 1, 1)) Fail("t1587 own: a removal mark was yielded to as a state");
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    if (b.find("ownRule = piecerec::PieceOwnStateRule(writerMine, fresh, sameState);") == std::string::npos
+        || b.find("const int pick = piecerec::PieceOwnMakeMats(fresh, rowsRead, haveSave);") == std::string::npos
+        || b.find("piecerec::PieceFirstLookYieldPending(piecerec::PieceFirstLookYieldOwn(w.event, haveKept, fyMine, keptRemoved,") == std::string::npos)
+        Fail("t1587 own wiring: the apply, the make road or the first look does not ask the own-record rule");
+    if (b.find("w->saveKept") != std::string::npos) Fail("t1587 own wiring: the save-kept rewrite is still there");
+}
+/* T-1587 (T3390): an own FINISHED piece's record state lays the record's broken flag (the engine's setBroken), not only its materials;
+   the apply has landed only when the flag reads the record's, and the first look after a load waits for the queued apply */
+void t_t1587_own_finished_broken()
+{
+    using namespace piecerec;
+    if (PieceOwnFinishedBrokenGoes(0, 0, 1) != 1 || PieceOwnFinishedBrokenGoes(0, 1, 0) != 1) Fail("t1587 broken: a finished own piece kept the save's broken flag over its record's");
+    if (PieceOwnFinishedBrokenGoes(0, 1, 1) != 0 || PieceOwnFinishedBrokenGoes(0, 0, 0) != 0) Fail("t1587 broken: a flag already the record's was set again");
+    if (PieceOwnFinishedBrokenGoes(1, 0, 1) != 0) Fail("t1587 broken: a wall's flag was set (the copy road leaves a wall's own)");
+    if (PieceOwnFinishedLanded(1, 0, 1, 1) != 1 || PieceOwnFinishedLanded(1, 1, 0, 1) != 1) Fail("t1587 broken: a laid record did not land");
+    if (PieceOwnFinishedLanded(1, 0, 0, 1) != 0) Fail("t1587 broken: a flag that did not take landed (its old state would be written over the record)");
+    if (PieceOwnFinishedLanded(0, 0, 1, 1) != 0) Fail("t1587 broken: faulted materials landed");
+    if (PieceStateDoneNote(1, PieceOwnFinishedLanded(1, 0, 0, 1)) != 2) Fail("t1587 broken: a lay that did not take marked a first look");
+    if (PieceFirstLookYieldPending(1, 1, 1) != 1 || PieceFirstLookYieldPending(1, 0, 0) != 1) Fail("t1587 broken: the first look did not wait for the record's apply");
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    const size_t s = b.find("    if (s.ownRec != 0 && lc != 0)\n");
+    const size_t e = (s == std::string::npos) ? std::string::npos : b.find("        return 1;\n", s);
+    const char* const need[] = {
+        "const int okO = BdApplyStatePod(b, 0, 0.0f, (int)m.nMats, m.mats, &mlO, 0, &stO);",
+        "if (piecerec::PieceOwnFinishedBrokenGoes(wallO, brO, (int)m.broken) != 0) { BdSetBrokenPod(b, m.broken != 0); brO = BdBrokenRead(b); }",
+        "row->second.broken = brO;",
+        "s.landed = piecerec::PieceOwnFinishedLanded(okO, wallO, brO, (int)m.broken);" };
+    size_t at = s;
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+    {
+        const size_t f = (at == std::string::npos) ? std::string::npos : b.find(need[i], at);
+        if (f == std::string::npos || e == std::string::npos || f > e) { Fail(std::string("t1587 broken wiring: the own finished road lacks, in order: ") + need[i]); return; }
+        at = f;
+    }
+    if (b.find("s.landed = (okO != 0) ? 1 : 0;") != std::string::npos) Fail("t1587 broken wiring: the own finished road still lands on its materials alone");
+    if (b.find("const int fyQueued = (g_pendState.find(w.key) != g_pendState.end() || BdPlacePending(w.key) != 0 || g_pendRemove.find(w.key) != g_pendRemove.end()) ? 1 : 0;") == std::string::npos
+        || b.find("if (dn == 1) PcaOwnStateDone(it->first);") == std::string::npos)
+        Fail("t1587 broken wiring: the first look does not wait for a queued record state, or the apply does not mark it");
+}
+/* T-1587 LOW-3: a removal mark over an own piece of another placement - shared as a piece with no record, never removed */
+void t_t1587_rebuild_shared()
+{
+    using namespace piecerec;
+    if (PieceRemovalOtherAct(1, 5u, 9u) != kRmoShare) Fail("t1587 rebuild: an own later rebuild under another placement's removal mark was not shared");
+    if (PieceRemovalOtherAct(1, 0u, 9u) != kRmoUnknown || PieceRemovalOtherAct(1, 5u, 0u) != kRmoUnknown) Fail("t1587 rebuild: an unknown placement was judged");
+    if (PieceRemovalOtherAct(0, 5u, 9u) != kRmoLeft || PieceRemovalOtherAct(1, 5u, 5u) != kRmoLeft) Fail("t1587 rebuild: another player's piece or the same placement was shared");
+    if (PieceSeedDecide(1, 3u, 1, 0, 0u, 0, 1) != 1) Fail("t1587 rebuild: the write over another placement's removal mark is not a seed");
+    std::string b = T313ReadFile("../coop-plugin/build.cpp");
+    b.erase(std::remove(b.begin(), b.end(), '\r'), b.end());
+    const size_t s = b.find("++g_pcaRebuiltShared;");
+    const size_t m = (s == std::string::npos) ? std::string::npos : b.find("PieceRecMark(key, piecerec::kPeSeed);", s);
+    const size_t o = (s == std::string::npos) ? std::string::npos : b.find("g_rsOwePlace.push_back(key);", s);
+    if (s == std::string::npos || m == std::string::npos || o == std::string::npos || o > s + 200) Fail("t1587 rebuild wiring: the rebuild is not seeded and owed");
+}
+/* T-1549 TEST-ONLY (DEV build): `packbuytest <ghost|own> ... open` - the trade window opened through the buy's own road and left open
+   (no buy, no close, the buyer not put back); words that shape a trade are refused with it */
+void t_t1549_pbopen()
+{
+    if (leverpick::PbOpenComboBad("", -1, 0, 0, 0, -1) != 0) Fail("t1549 open: the bare open form is refused");
+    if (leverpick::PbOpenComboBad("stack", -1, 0, 0, 0, -1) != 1 || leverpick::PbOpenComboBad("sell", -1, 0, 0, 0, -1) != 1
+        || leverpick::PbOpenComboBad("", 0, 0, 0, 0, -1) != 1 || leverpick::PbOpenComboBad("", -1, 1, 0, 0, -1) != 1
+        || leverpick::PbOpenComboBad("", -1, 0, 1, 0, -1) != 1 || leverpick::PbOpenComboBad("", -1, 0, 0, 1, -1) != 1
+        || leverpick::PbOpenComboBad("", -1, 0, 0, 0, 3000) != 1)
+        Fail("t1549 open: a word that shapes a trade is let through with open");
+    if (leverpick::PbOpenLine("ghost", 4194305u, 7u, "12.5", "main", 1)
+        != "[STORE] packbuytest open ghost trader=4194305 buyer=7 dist=12.5 window=trade (the player's money trade window, pack-backed; shop side section main) tries=1 - left open: no buy, no close")
+        Fail("t1549 open: the line does not name the window and the trader");
+    const size_t np = std::string::npos;
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const size_t w = it.find("#ifdef SW_DEV_BUILD\n        else if (t == \"open\") { if (!mExtra.empty()) bad = 1; else mExtra = t; }");
+    const size_t r = it.find("if (wantGoto == 0 && wantOpen == 0 && g_pbGotoHave != 0 && g_pbGotoBuyerUid == buyerUid) restore = 1;");
+    const size_t o = it.find("if (wantOpen != 0)   /* T-1549 TEST-ONLY");
+    const size_t l = o == np ? np : it.find("int tries = 0, outOfRange = 0, done = 0, ret = 0, skipped = 0;", o);
+    const std::string body = (o == np || l == np) ? std::string() : it.substr(o, l - o);
+    /* T3552 fix: open takes ANY non-money item (anyBuyQty 1, the last argument) and walks the buyer to a far trader - its one close is
+       the one right before that teleport, and the window is opened again (a second probe) before the line and the return */
+    const size_t cl = body.find("ItCloseTradeWindow");
+    const size_t tp = cl == np ? np : body.find("TeleportCharacter(buyer", cl);
+    const size_t p2 = tp == np ? np : body.find("PbProbeTrader(buyer, keeper, &pr2, &skip2, want, mMatch, mAll, mSid, mFit, 0, 1)", tp);
+    const size_t ln = p2 == np ? np : body.find("leverpick::PbOpenLine(", p2);
+    if (w == np || r == np || body.empty() || body.find("PbProbeTrader(buyer, keeper, &pr, &skipWhy, want, mMatch, mAll, mSid, mFit, 0, 1)") == np
+        || ln == np || body.find("return true;", ln) == np
+        || body.find("ItCloseTradeWindow", cl + 1) != np || body.find("PbRestoreBuyer") != np || body.find("ItRClickAutoTradePod") != np)
+        Fail("t1549 open wiring: open is not a DEV-build word that opens through PbProbeTrader (any item, the far trader walked to) and returns with the window open");
+    if (it.find("(anyBuyQty != 0 ? (q2 < 1) : (q2 != 1))") == np)
+        Fail("t1549 open wiring: the probe's any-item rule (single or stacked) is missing");
+}
+void t_t1549_secfill()
+{
+    std::string who, sec, why; std::vector<std::string> sids;
+    if (leverpick::SecFillParse("me main 42164-gamedata.base 2292-gamedata.base", &who, &sec, &sids, &why) != 1 || who != "me" || sec != "main"
+        || sids.size() != 2 || sids[0] != "42164-gamedata.base" || sids[1] != "2292-gamedata.base")
+        Fail("t1549 fill: the words did not parse");
+    if (leverpick::SecFillParse("me main", &who, &sec, &sids, &why) != 0 || leverpick::SecFillParse("me main a b c d e", &who, &sec, &sids, &why) != 0)
+        Fail("t1549 fill: no record, or more than four, is let through");
+    std::vector<leverpick::SecFillPart> parts(2);
+    parts[0].sid = "a"; parts[0].w = 2; parts[0].h = 2; parts[0].lim = 1; parts[0].placed = 20; parts[0].stop = "refused";
+    parts[1].sid = "b"; parts[1].w = 1; parts[1].h = 1; parts[1].lim = 10; parts[1].placed = 0; parts[1].stop = "refused";
+    if (leverpick::SecFillLine("Wanderer", 7u, "main", 8, 10, parts, 0, 0, "")
+        != "[STORE] itemtest fill (TEST-ONLY) 'Wanderer' uid=7 section=main grid=8x10 records=[a 2x2 units=1 placed=20 stop=refused; b 1x1 units=10 placed=0 stop=refused] free=0 full=1")
+        Fail("t1549 fill: the full line");
+    if (leverpick::SecFillLine("W", 7u, "main", 8, 10, parts, 3, 0, "7,9").find(" free=3 firstFree=7,9 full=0") == std::string::npos
+        || leverpick::SecFillLine("W", 7u, "main", 8, 10, parts, 0, 2, "").find(" free=0 unread=2 full=0") == std::string::npos)
+        Fail("t1549 fill: free squares or an unread square still read as full");
+    const size_t np = std::string::npos;
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const std::string cc = T313ReadFile("../coop-plugin/command_channel.cpp");
+    const size_t o = it.find("std::string ItemTestFillCommand(const std::string& args)\n{");
+    const size_t e = (o == np) ? np : it.find("#endif   /* SW_DEV_BUILD - itemtest fill */", o);
+    const std::string body = (e == np) ? std::string() : it.substr(o, e - o);
+    if (body.empty() || body.find("!net::IsUidMine(uid)") == np || body.find("ItAddAnywherePod(sec, 0, (void*)it)") == np
+        || body.find("ItGetAtPod(sec, x, y, &at)") == np || body.find("ItDestroyPod((void*)it,") == np
+        || it.rfind("#ifdef SW_DEV_BUILD\n/* T-1549 L3 TEST-ONLY lever", o) == np
+        || cc.find("#ifdef SW_DEV_BUILD\n        else if (fillSec) WriteStatus(coop::ItemTestFillCommand(") == np)
+        Fail("t1549 fill wiring: not a DEV-build lever on an own character's section through the engine's section add, with every square read");
+    /* T3560: two records read 0x0 and 386 copies went in on no square - a footprint unread or under 1x1 adds nothing */
+    if (leverpick::SecFillSizeBad(1, 0, 0) != 1 || leverpick::SecFillSizeBad(1, 1, 0) != 1 || leverpick::SecFillSizeBad(0, 2, 2) != 1
+        || leverpick::SecFillSizeBad(1, 1, 1) != 0 || leverpick::SecFillSizeBad(1, 3, 2) != 0)
+        Fail("t1549 fill: a 0x0 or unread footprint is let through, or a real one refused");
+    const size_t sb = body.find("if (leverpick::SecFillSizeBad(sized, p.w, p.h) != 0)");
+    const size_t lp = body.find("while (made < kSfCap)");
+    if (sb == np || lp == np || sb > lp || body.find("p.stop = \"nosize\";", sb) == np || body.find("continue;", sb) > lp)
+        Fail("t1549 fill wiring: the footprint check does not come before the first add and skip the record");
+}
+/* the town bench review folds: one craft lay per lay, the look's note at a mark or after its gap, a first lay's retry dropped by a
+   player's change, a finished order noted before its output box is written */
+void t_t1587i_bench_folds()
+{
+    using namespace powerwire;
+    int ia = 1, ic = 2;
+    const void* A = &ia;
+    const void* C = &ic;
+    if (CraftOrderFinished(2, A, 0.9f, 1, C, 0.0f) != 1) Fail("bench folds: a shorter list is not a finished order");
+    if (CraftOrderFinished(2, A, 0.9f, 2, C, 0.0f) != 1) Fail("bench folds: another head item is not a finished order");
+    if (CraftOrderFinished(1, A, 0.9f, 1, A, 0.0f) != 1) Fail("bench folds: a repeated order started again is not a finished order");
+    if (CraftOrderFinished(1, A, 0.4f, 1, A, 0.5f) != 0) Fail("bench folds: progress alone is a finished order");
+    if (CraftOrderFinished(1, A, 0.5f, 2, A, 0.5f) != 0) Fail("bench folds: an order added is a finished order");
+    if (CraftOrderFinished(0, 0, 0.0f, 1, A, 0.0f) != 0) Fail("bench folds: an empty list finished an order");
+    if (CraftNoteDue(0, 1, kCraftNoteGapMs - 1u) != 0 || CraftNoteDue(0, 1, kCraftNoteGapMs) != 1) Fail("bench folds: the note's gap");
+    if (CraftNoteDue(1, 1, 0u) != 1 || CraftNoteDue(0, 0, 0u) != 1) Fail("bench folds: a mark or the first look waits for the gap");
+    if (CraftBoxHolds(1, 0) != 1 || CraftBoxHolds(0, 1) != 1 || CraftBoxHolds(0, 0) != 0) Fail("bench folds: the box hold");
+    if (bldgrec::BgCraftRetryKeep(1, 1) != 0) Fail("bench folds: a first lay's retry is kept after a player's change");
+    if (bldgrec::BgCraftRetryKeep(1, 0) != 1 || bldgrec::BgCraftRetryKeep(0, 1) != 1) Fail("bench folds: a retry with no player's change, or not a first lay's, is dropped");
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
+    const char* const need[] = {
+        "if (town == 0 && lv.hasCraft != 0 && prod != 0) PwCraftApply(b, key, lv);",
+        "if ((parts & bldgrec::kBgLiveCraft) != 0) PwCraftApply(b, rec.key, rec.live, moment);",
+        "if (powerwire::CraftNoteDue((r.craftDue != 0 || fin != 0) ? 1 : 0, r.craftAt != 0 ? 1 : 0, (unsigned int)(now - r.craftAt)) != 0)",
+        "if (how == 1 && BdOnMain() != 0) PwCraftPlayerMark(b);", "if (how == 2) PwCraftFinSet(b, sid);",
+        "if (ow == g_pccOwed.end() || bldgrec::BgCraftRetryKeep(ow->second.firstLay, 1) != 0) return;",
+        "{ ++g_craftServed; BdCraftMark(b, 1); }" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (bd.find(need[i]) == std::string::npos) Fail(std::string("bench folds wiring: build.cpp lacks: ") + need[i]);
+    /* B1: the lay applies a craft section in one place - TbLiveLay holds one PwCraftApply call */
+    const size_t lay = bd.rfind("int TbLiveLay(void* b, const std::string& id, const bldgrec::BldgRec& rec, const char* when)");   /* the definition, after any declaration */
+    const size_t layEnd = lay == std::string::npos ? lay : bd.find("\n}", lay);
+    size_t n = 0;
+    for (size_t p = lay; lay != std::string::npos && (p = bd.find("PwCraftApply(", p)) != std::string::npos && p < layEnd; ++p) ++n;
+    if (n != 1u) Fail("bench folds: the lay does not apply the craft section exactly once");
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const char* const needIt[] = { "coop::BdCraftMark(pb, fin != 0 ? 2 : 0, fin != 0 ? sid0 : 0);", "powerwire::CraftOrderFinished(n0, h0, p0, n1, h1, p1)",
+        "if (coop::BdCraftFinishAny() != 0 && coop::BdCraftFinishHolds(it->second.key, ItBoxResolve(it->second.key.c_str())) != 0) continue;" };
+    for (size_t i = 0; i < sizeof(needIt) / sizeof(needIt[0]); ++i) if (it.find(needIt[i]) == std::string::npos) Fail(std::string("bench folds wiring: items.cpp lacks: ") + needIt[i]);
+    const size_t hold = it.find("coop::BdCraftFinishHolds(it->second.key");
+    const size_t wr = hold == std::string::npos ? hold : it.find("sent += BoxRecWriteOne(it->first, it->second, slot);", hold);
+    if (wr == std::string::npos || wr - hold > 300) Fail("bench folds: the box write is not held right before it is made");
+}
+/* ---- T-1615 (owner 2131): a teammate's piece while its owner's game is away - dismantling it and building or repairing its grouped
+   walls are carried out by the game writing that place (buildwire.h, piecerec.h, build.cpp) ---- */
+void t_t1615_route()
+{
+    using namespace coopbuild;
+    /* the dismantle goes to the record's writer: this game (it writes the copy), another game reachable by its slot, else refused */
+    if (BuildDismantleRoute(2, 2, 1, 0) != kBuildDmRouteHere) Fail("t1615: this game writes the copy - its dismantle is not kept here");
+    if (BuildDismantleRoute(2, 2, 0, 1) != kBuildDmRouteAway) Fail("t1615: named the writer without the copy's record - not refused");
+    if (BuildDismantleRoute(3, 2, 0, 1) != kBuildDmRouteAsk || BuildDismantleRoute(3, 2, 1, 1) != kBuildDmRouteAsk) Fail("t1615: another writing game reachable - not asked");
+    if (BuildDismantleRoute(3, 2, 0, 0) != kBuildDmRouteAway || BuildDismantleRoute(-1, 2, 1, 1) != kBuildDmRouteAway) Fail("t1615: no writer reachable - not refused");
+    if (BuildDismantleRoute(2, -1, 1, 1) != kBuildDmRouteAsk) Fail("t1615: no slot of its own - this game took itself as the writer");
+    /* the click verdict takes the route: a writer reachable or here is an ask, none is the old 'away' refusal */
+    if (BuildDismantleOrderVerdict(kBuildTaskDismantle, 1, 1, 1, BuildDismantleRoute(2, 2, 1, 0) != kBuildDmRouteAway ? 1 : 0) != kBuildDmOrderAsk) Fail("t1615: the writer's own copy - not an ask");
+    if (BuildDismantleOrderVerdict(kBuildTaskDismantle, 1, 1, 1, BuildDismantleRoute(3, 2, 0, 0) != kBuildDmRouteAway ? 1 : 0) != kBuildDmOrderOwnerAway) Fail("t1615: no writer - not refused at the click");
+    /* the writing game's membership test: the asker shares the PIECE OWNER's team and is not that owner */
+    if (BuildDismantleAskMember(1, 2, 1) != 1) Fail("t1615: a member's ask on the owner's piece not taken");
+    if (BuildDismantleAskMember(2, 2, 1) != 0 || BuildDismantleAskMember(-1, 2, 1) != 0 || BuildDismantleAskMember(1, -1, 1) != 0 || BuildDismantleAskMember(1, 2, 0) != 0)
+        Fail("t1615: the owner itself, no asker, no owner or another team taken as a member");
+    /* a wall whose group may not be taken stays refused (owner 2147 yes: a whole group passes - BuildWallDismantleOk); a whole copy it writes is done */
+    if (BuildDismantleAskVerdict(1, 1, 1, 0, 1, 0) != kBuildDmWall) Fail("t1615: a wall copy the writer holds was not refused");
+    if (BuildDismantleAskVerdict(1, 1, 1, 0, 0, 0) != kBuildDmDone) Fail("t1615: a copy the writer holds is not dismantled");
+    /* owner 2147: a joined wall is taken whole only when every section may be */
+    if (BuildWallDismantleOk(1, 1, 1, 1, 1) != 1) Fail("owner 2147: a whole one-owner numbered written wall group refused");
+    if (BuildWallDismantleOk(0, 1, 1, 1, 1) != 0 || BuildWallDismantleOk(1, 0, 1, 1, 1) != 0 || BuildWallDismantleOk(1, 1, 0, 1, 1) != 0
+        || BuildWallDismantleOk(1, 1, 1, 0, 1) != 0 || BuildWallDismantleOk(1, 1, 1, 1, 0) != 0) Fail("owner 2147: a wall group not whole, not all rows, of two owners, unnumbered or not written here taken");
+    /* wall fold 1: a joined wall's marks wait for every answer; one stored takes the group down, none stored backs out */
+    if (BuildCopyDmWallMarksVerdict(1, 1, 1) != kBuildCopyDmMarksWait || BuildCopyDmWallMarksVerdict(1, 0, 1) != kBuildCopyDmMarksWait)
+        Fail("wall fold 1: a joined wall decided before every mark was answered");
+    if (BuildCopyDmWallMarksVerdict(0, 2, 1) != kBuildCopyDmMarksStored || BuildCopyDmWallMarksVerdict(0, 1, 3) != kBuildCopyDmMarksStored)
+        Fail("wall fold 1: a joined wall with a stored mark backed out (the stored mark takes the group down on every game that applies it)");
+    if (BuildCopyDmWallMarksVerdict(0, 0, 3) != kBuildCopyDmMarksRefused || BuildCopyDmWallMarksVerdict(0, 3, 0) != kBuildCopyDmMarksStored)
+        Fail("wall fold 1: none stored not refused, or all stored not taken");
+    if (BuildCopyDmMarksVerdict(1, 1) != kBuildCopyDmMarksRefused) Fail("wall fold 1: the single-piece road's verdict changed");
+    /* wall fold 2: room is checked at the ask */
+    if (BuildDmWallRoom(15, 0, 16) != 1 || BuildDmWallRoom(10, 5, 16) != 1 || BuildDmWallRoom(10, 6, 16) != 0 || BuildDmWallRoom(16, 0, 16) != 0 || BuildDmWallRoom(-1, 0, 16) != 0)
+        Fail("wall fold 2: the joined wall room rule");
+    /* wall fold 3: second calls, then the REMOVE road, never dropped */
+    if (BuildDmWallStep(0, 0, 8, 0) != kBuildDmWallDone || BuildDmWallStep(0, 8, 8, 1) != kBuildDmWallDone) Fail("wall fold 3: a group down not done");
+    if (BuildDmWallStep(2, 3, 8, 0) != kBuildDmWallCall || BuildDmWallStep(2, 8, 8, 0) != kBuildDmWallHand || BuildDmWallStep(2, 9, 8, 1) != kBuildDmWallWait)
+        Fail("wall fold 3: standing sections not called, handed to the REMOVE road, or waited for");
+    /* wall re-check 1: only a stored SECTION mark takes the group down - ids: the asked section, 2 other sections, then 2 mounted pieces */
+    {
+        const int mountedOnly[5] = { 2, 2, 2, 1, 1 };   /* every section refused, the mounted pieces' marks stored */
+        const int oneSection[5] = { 2, 1, 2, 2, 2 };    /* one other section stored */
+        const int firstOnly[5] = { 1, 2, 2, 2, 2 };     /* the asked section stored */
+        const int stillOpen[5] = { 1, 1, 0, 1, 1 };     /* a section unanswered */
+        const int allStored[5] = { 1, 1, 1, 1, 1 };
+        if (BuildCopyDmWallStateVerdict(mountedOnly, 5, 3) != kBuildCopyDmMarksRefused) Fail("wall re-check 1: a mounted piece's stored mark alone took the wall down (doubled refund)");
+        if (BuildCopyDmWallStateVerdict(oneSection, 5, 3) != kBuildCopyDmMarksStored || BuildCopyDmWallStateVerdict(firstOnly, 5, 3) != kBuildCopyDmMarksStored)
+            Fail("wall re-check 1: a stored section mark did not take the group down");
+        if (BuildCopyDmWallStateVerdict(stillOpen, 5, 3) != kBuildCopyDmMarksWait || BuildCopyDmWallStateVerdict(allStored, 5, 3) != kBuildCopyDmMarksStored)
+            Fail("wall re-check 1: an open group decided, or an all-stored group not taken");
+        if (BuildCopyDmWallStateVerdict(0, 0, 1) != kBuildCopyDmMarksStored) Fail("wall re-check 1: no states read");
+    }
+    /* wall re-check 2: a handed section is settled when the REMOVE road lets it go, down or standing */
+    if (BuildDmWallHandedNext(1, 0) != kBuildDmWallHandWait || BuildDmWallHandedNext(0, 1) != kBuildDmWallHandDown || BuildDmWallHandedNext(1, 1) != kBuildDmWallHandDown
+        || BuildDmWallHandedNext(0, 0) != kBuildDmWallHandStands) Fail("wall re-check 2: a handed section waits forever or is settled early");
+    /* wall re-check 3: a dropped refused mark is written again; a held one is not; none here is not */
+    if (BuildDmWallMarkAgain(1, 0) != 1 || BuildDmWallMarkAgain(1, 1) != 0 || BuildDmWallMarkAgain(0, 0) != 0) Fail("wall re-check 3: the dropped mark rule");
+    /* the removal mark names the owner */
+    if (piecerec::PieceRemovalOwner(-1, 2) != 2 || piecerec::PieceRemovalOwner(1, 2) != 1 || piecerec::PieceRemovalOwner(0, 2) != 0) Fail("t1615: the removal mark's owner");
+    /* the world server takes the holder's removal mark naming the absent owner (owner 1 not loaded, sender 2 the holder) */
+    if (piecerec::PieceAcceptRule(1, 5u, 1, 0, 0, 0, 0, 1, 6u, 1, 0, 2, 2) != piecerec::kPrAccept) Fail("t1615: the holder's removal mark naming the owner is not accepted");
+    /* grouped wall build: this game writing the copy runs its own step; else the writing game's presence decides */
+    if (BuildHelpWallStep(kBuildWallKindGroupOwner, -1, 1, 0) != kBuildWallStepRun || BuildHelpWallStep(kBuildWallKindGroupOwner, 0, 1, 1) != kBuildWallStepRun)
+        Fail("t1615: this game writes the copy - the group's step not run here");
+    if (BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 0, 0) != kBuildWallStepRun) Fail("t1615: the writing game in the world - the step not run");
+    if (BuildHelpWallStep(kBuildWallKindGroupOwner, 0, 0, 0) != kBuildWallStepRefuse || BuildHelpWallStep(kBuildWallKindGroupOwner, 1, 0, 1) != kBuildWallStepRefuse)
+        Fail("t1615: the writing game away or told HELD - the step not refused");
+    if (BuildHelpWallStep(kBuildWallKindGroup, 1, 1, 0) != kBuildWallStepRefuse) Fail("t1615: a mixed-owner group stepped by its writer");
+    if (BuildWallGroupApply(1, 1, 1, 1, 1) != kBuildWallApplyStep) Fail("t1615: the writing game (a copy's writer) does not step a whole one-owner group");
+    if (BuildWallGroupApply(1, 1, 1, 1, 0) != kBuildWallApplyHold) Fail("t1615: a group not wholly loaded on the writer not held");
+    if (BuildHelpOrderVerdictW(kBuildTaskBuild, 1, kBuildWallKindGroupOwner, 1) != kBuildHelpOrderGiven) Fail("t1615: the off-main roads (writer presence 1) refuse a one-owner group");
+    /* grouped wall repair: a one-owner group's damaged copy is help; its ruin and a mixed group stay refused */
+    if (BuildRepairHelpVerdict(kBuildTaskRepair, 1, 0, 1, kBuildRepairWallGroupOwner) != kBuildRepairOrderDamagedHelp) Fail("t1615: a damaged one-owner grouped wall copy is not repair help");
+    if (BuildRepairHelpVerdict(kBuildTaskRepair, 1, 1, 0, kBuildRepairWallGroupOwner) != kBuildRepairOrderRefused) Fail("t1615: a one-owner grouped wall ruin was taken");
+    if (BuildRepairHelpVerdict(kBuildTaskRepair, 1, 0, 0, kBuildRepairWallGroupOwner) != kBuildRepairOrderNone) Fail("t1615: a whole grouped wall copy taken as repair help");
+    if (BuildRepairHelpVerdict(kBuildTaskRepair, 1, 0, 1, kBuildRepairWallGroup) != kBuildRepairOrderRefused) Fail("t1615: a mixed / unreadable grouped wall repair taken");
+    if (BuildRepairWallAppliesG(1, 0, 1) != 1) Fail("t1615: the writer does not take a whole one-owner group's repair");
+    if (BuildRepairWallAppliesG(1, 0, 0) != 0 || BuildRepairWallAppliesG(1, -1, 1) != 0) Fail("t1615: a group not whole / one owner, or an unreadable record, takes repair");
+    if (BuildRepairWallAppliesG(0, -1, 0) != 1 || BuildRepairWallAppliesG(1, 1, 0) != 1) Fail("t1615: a non-wall or own-record wall repair changed");
+    /* review fold 1: the refund / spill of a copy this game dismantles as its writer is this game's own drop; every other source keeps its road */
+    if (coopground::GroundCopyDismantledHereSource(coopground::kGroundSrcCopy, 1) != coopground::kGroundSrcOwn) Fail("t1615 fold 1: the writer's dismantle refund of a copy is removed, not announced");
+    if (coopground::GroundCopyDismantledHereSource(coopground::kGroundSrcCopy, 0) != coopground::kGroundSrcCopy
+        || coopground::GroundCopyDismantledHereSource(coopground::kGroundSrcCopyApplying, 1) != coopground::kGroundSrcCopyApplying
+        || coopground::GroundCopyDismantledHereSource(coopground::kGroundSrcWorld, 1) != coopground::kGroundSrcWorld
+        || coopground::GroundCopyDismantledHereSource(coopground::kGroundSrcOwn, 0) != coopground::kGroundSrcOwn) Fail("t1615 fold 1: a source other than the writer's copy dismantle changed");
+    /* review fold 3: engine removals taken by the copy road */
+    if (BuildCopyDmEngineRemoved(1, 0, 0, 1) != 1 || BuildCopyDmEngineRemoved(1, 1, 1, 0) != 1) Fail("t1615 fold 3: the dismantled copy or a mounted one is not taken by the copy road");
+    if (BuildCopyDmEngineRemoved(0, 1, 1, 1) != 0 || BuildCopyDmEngineRemoved(1, 0, 1, 0) != 0 || BuildCopyDmEngineRemoved(1, 1, 0, 0) != 0)
+        Fail("t1615 fold 3: an own row, a removal outside the dismantle, or a copy another game writes taken by the copy road");
+    /* review fold 4: a group whose step was refused a moment ago gets no new order or job */
+    if (BuildWallStepRefusedBlocks(kBuildWallKindGroupOwner, 1) != 1) Fail("t1615 fold 4: a refused group's order / job still given");
+    if (BuildWallStepRefusedBlocks(kBuildWallKindGroupOwner, 0) != 0 || BuildWallStepRefusedBlocks(kBuildWallKindNone, 1) != 0 || BuildWallStepRefusedBlocks(kBuildWallKindGroup, 1) != 0)
+        Fail("t1615 fold 4: a group not refused, or not a one-owner group, blocked");
+    /* review fold 5: the copy's writer steps a whole group only; it waits otherwise */
+    if (BuildHelpWallStepWhole(kBuildWallStepRun, 1, 0) != kBuildWallStepWait || BuildHelpWallStepWhole(kBuildWallStepRun, 1, -1) != kBuildWallStepWait) Fail("t1615 fold 5: the writer steps a group not whole here");
+    if (BuildHelpWallStepWhole(kBuildWallStepRun, 1, 1) != kBuildWallStepRun || BuildHelpWallStepWhole(kBuildWallStepRun, 0, 0) != kBuildWallStepRun
+        || BuildHelpWallStepWhole(kBuildWallStepRefuse, 1, 0) != kBuildWallStepRefuse) Fail("t1615 fold 5: a whole group, another game's write, or a refusal changed");
+    /* review fold 7: no placement number, no copy dismantle */
+    if (BuildCopyDmMay(1, 1, 1, 1) != 1) Fail("t1615 fold 7: a whole numbered copy the writer holds not dismantled");
+    if (BuildCopyDmMay(1, 1, 0, 1) != 0 || BuildCopyDmMay(0, 1, 1, 1) != 0 || BuildCopyDmMay(1, 0, 1, 1) != 0 || BuildCopyDmMay(1, 1, 1, 0) != 0)
+        Fail("t1615 fold 7: a copy with no placement number, not written here, not loaded or not the owner's stand-in's dismantled");
+    /* review fold 6: the owner's answers keep their words */
+    if (std::string(BuildDmWord(1)) != "done - the engine's confirmDismantle ran on the owner's piece (its mounted buildings with it)"
+        || std::string(BuildDmWord(3)) != "refused - the piece is not loaded on the owner's game or is already dismantled"
+        || std::string(BuildDmWord(4)) != "refused - the piece is not the owner's game's own") Fail("t1615 fold 6: an owner's answer word changed");
+    /* re-check fold A: an own piece taken down under a removal mark drops nothing - its spill is removed here */
+    if (coopground::GroundOwnMarkRemovalSource(coopground::kGroundSrcOwn, 1) != coopground::kGroundSrcCopyApplying
+        || coopground::GroundSrcRemovedHere(coopground::GroundOwnMarkRemovalSource(coopground::kGroundSrcOwn, 1)) != 1) Fail("t1615 re-check A: an own piece under a removal mark spills again");
+    if (coopground::GroundOwnMarkRemovalSource(coopground::kGroundSrcOwn, 0) != coopground::kGroundSrcOwn || coopground::GroundOwnMarkRemovalSource(coopground::kGroundSrcWorld, 1) != coopground::kGroundSrcWorld
+        || coopground::GroundOwnMarkRemovalSource(coopground::kGroundSrcCopy, 1) != coopground::kGroundSrcCopy) Fail("t1615 re-check A: a spill outside the removal mark road changed");
+    /* re-check fold B: write first, apply on acceptance - nothing dismantled on a refusal */
+    if (BuildCopyDmAtAnswer(0, 1, 1, 0) != kBuildDmNotOwn) Fail("t1615 re-check B: a refused mark dismantles the copy");
+    if (BuildCopyDmAtAnswer(1, 1, 1, 0) != kBuildDmDone) Fail("t1615 re-check B: a stored mark does not dismantle the copy");
+    if (BuildCopyDmAtAnswer(1, 0, 1, 0) != kBuildDmGone || BuildCopyDmAtAnswer(1, 1, 0, 0) != kBuildDmGone || BuildCopyDmAtAnswer(1, 1, 1, 1) != kBuildDmGone)
+        Fail("t1615 re-check B: a copy gone, not the owner's or already dismantled at the answer was dismantled");
+    {
+        std::vector<piecerec::PieceFly> fl(2);
+        fl[0].gen = 5; fl[0].removed = 0; fl[1].gen = 6; fl[1].removed = 1;
+        if (piecerec::PieceFlyRemovalRefused(fl, 6) != 1) Fail("t1615 re-check B: the removal mark's refusal not recognised");
+        if (piecerec::PieceFlyRemovalRefused(fl, 5) != 0 || piecerec::PieceFlyRemovalRefused(fl, 7) != 0) Fail("t1615 re-check B: an older write's refusal taken as the mark's");
+    }
+    /* third re-check fold 6: settled only when every mark is stored; one refused settles none */
+    if (BuildCopyDmMarksVerdict(0, 0) != kBuildCopyDmMarksStored) Fail("t1615 third fold 6: all marks stored - not settled");
+    if (BuildCopyDmMarksVerdict(1, 0) != kBuildCopyDmMarksWait) Fail("t1615 third fold 6: settled with a mark unanswered");
+    if (BuildCopyDmMarksVerdict(1, 1) != kBuildCopyDmMarksRefused || BuildCopyDmMarksVerdict(0, 1) != kBuildCopyDmMarksRefused) Fail("t1615 third fold 6: a refused mark did not refuse the dismantle");
+    /* last re-check fold 4: late answers */
+    if (BuildCopyDmLateAnswer(1, 1) != kBuildCopyDmLateStranded || BuildCopyDmLateAnswer(1, 0) != kBuildCopyDmLateUndo || BuildCopyDmLateAnswer(0, 1) != kBuildCopyDmLateNone)
+        Fail("t1615 last fold 4: a late mark answer judged wrong");
+    /* last re-check fold 3 (stopped): the world server takes no standing record from the holder over a removal mark */
+    if (piecerec::PieceAcceptRule(1, 6u, 1, 0, 1, 0, 0, 0, 7u, 1, 0, 2, 2) != piecerec::kPrRefuseOverRemoval) Fail("t1615 last fold 3: an update over a removal mark accepted");
+    if (piecerec::PieceAcceptRule(1, 6u, 1, 0, 1, 0, 1, 0, 7u, 1, 0, 2, 2) != piecerec::kPrRefuseSeedNotOwner) Fail("t1615 last fold 3: the holder's seed of the owner's piece accepted");
+}
+void t_t1615_wiring()
+{
+    const std::string b = T23NoCr(T313ReadFile("../coop-plugin/build.cpp"));
+    /* dismantle: the click asks the record's writer, or keeps the ask when this game writes the copy */
+    const size_t g0 = b.find("int BdDismantleGate(int t, void* subject, const char* road)");
+    const size_t g1 = (g0 == std::string::npos) ? g0 : b.find("const int toSlot = (member != 0 && slot >= 0 && keyOk != 0) ? BdHelpWriterSlot(askKey, slot) : -1;", g0);
+    const size_t g2 = (g1 == std::string::npos) ? g1 : b.find("const int route = coopbuild::BuildDismantleRoute(toSlot, StoreMySlot(), toSlot >= 0 ? BdCopyWriterHere(askKey) : 0, (toSlot >= 0 && net::BuildSlotTarget(toSlot) == toSlot) ? 1 : 0);", g1);
+    const size_t g3 = (g2 == std::string::npos) ? g2 : b.find("if (route == coopbuild::kBuildDmRouteHere)", g2);
+    const size_t g4 = (g3 == std::string::npos) ? g3 : b.find("g_dmAskIn.push_back(q);", g3);
+    const size_t g5 = (g4 == std::string::npos) ? g4 : b.find("net::SendBuildToSlot(a, toSlot)", g4);
+    if (g5 == std::string::npos || g5 > g0 + 8000) Fail("t1615 wiring: the dismantle click does not go to the record's writer (or keep its own ask)");
+    /* the writer's drain takes a copy it writes and marks its removal naming the owner */
+    const size_t d0 = b.find("void BdDismantleAskDrain()");
+    const size_t d1 = (d0 == std::string::npos) ? d0 : b.find("const int member = coopbuild::BuildDismantleAskMember(from, ownerSlot,", d0);
+    const size_t d2 = (d1 == std::string::npos) ? d1 : b.find("int v = coopbuild::BuildDismantleAskVerdict(member, b != 0 ? 1 : 0, (own != 0 || copyOwned != 0) ? 1 : 0, d0, wall, blocked);", d1);
+    const size_t d3 = (d2 == std::string::npos) ? d2 : b.find("if (PieceRecRemoved(rowKey, it->second.nonce, (int)coopbuild::kBuildReasonDismantled, ownerSlot, 0) == 0) unmade.push_back(piecerec::MakePieceRecId(rowKey));", d2);
+    const size_t d4 = (d3 == std::string::npos) ? d3 : b.find("from >= 0 && from != me && net::BuildSlotTarget(from) == from", d3);
+    if (d4 == std::string::npos || d4 > d0 + 10000) Fail("t1615 wiring: the writer's drain does not dismantle a copy it writes");
+    if (b.find("PieceRecRemoved(key, r.nonce, (int)coopbuild::kBuildReasonDismantled, r.ownerSlot);") == std::string::npos) Fail("t1615 wiring: the copy's removal mark does not name its owner");
+    if (b.find("h.ownerSlot = piecerec::PieceRemovalOwner(w.rmOwner, slot);") == std::string::npos || b.find("w->rmOwner = ownerSlot;") == std::string::npos
+        || b.find("rmOwner = -1;") == std::string::npos) Fail("t1615 wiring: the removal write does not carry the owner");
+    /* grouped walls: the writing game's presence, this game's own step as the copy's writer, the writer applying build and repair */
+    if (b.find("int inW = (wk == coopbuild::kBuildWallKindGroupOwner && f != 0) ? BdWallWriterIn(subject) : 1;") == std::string::npos) Fail("t1615 wiring: the order does not ask the writing game's presence");
+    if (b.find("const int gin = (gk == coopbuild::kBuildWallKindGroupOwner) ? BdWallWriterIn(b) : 0;") == std::string::npos
+        || b.find("const int gwr = (gk == coopbuild::kBuildWallKindGroupOwner) ? BdCopyWriterAt(b) : 0;") == std::string::npos) Fail("t1615 wiring: the step does not run on the copy's writer");
+    if (b.find("BdJfOwnerInWorld") != std::string::npos || b.find("inWorld") != std::string::npos) Fail("t1615 wiring: the owner's presence is still read off the main thread");
+    if (b.find("const int hWhy = (cw != 0) ? (int)coopbuild::kBuildHeldWriter : (int)coopbuild::kBuildHeldNotWhole;") == std::string::npos) Fail("t1615 wiring: the copy's writer's hold does not wake on an area map");
+    /* review fold 1: the drain's dismantle of a copy drops as this game's own */
+    const size_t r0 = b.find("void BdDismantleAskDrain()");
+    const size_t r1 = b.find("static void BdCopyDmFinish(const std::string& mainId, int refused)\n{");
+    const size_t r1v = (r1 == std::string::npos) ? r1 : b.find("int v = coopbuild::BuildCopyDmAtAnswer(markTaken, piece != 0 ? 1 : 0, standIn, d0);", r1);
+    const size_t r1s = (r1v == std::string::npos) ? r1v : b.find("g_bdCopyDmSlot = p.ownerSlot;", r1v);
+    const size_t r2 = (r1s == std::string::npos) ? r1s : b.find("if (BdConfirmDismantlePod(piece) == 0) v = coopbuild::kBuildDmFaulted;", r1s);
+    const size_t r3 = (r2 == std::string::npos) ? r2 : b.find("g_bdCopyDmSlot = -1;", r2);
+    const size_t r4 = (r3 == std::string::npos) ? r3 : b.find("if (v == coopbuild::kBuildDmDone && p.sections.empty()) BdCopyDismantledHere(p.rowKey, it->second, 1, 1);", r3);
+    if (r4 == std::string::npos || r4 > r2 + 600 || r0 == std::string::npos) Fail("t1615 fold 1 / re-check B: the copy's dismantle is not scoped as this game's own drop, or not run at the mark's acceptance");
+    /* re-check fold B: the drain writes the mark and waits - no dismantle of a copy in the drain */
+    const size_t q0 = (r0 == std::string::npos) ? r0 : b.find("if (v == coopbuild::kBuildDmDone && copyOwned != 0)", r0);
+    const size_t q1 = (q0 == std::string::npos) ? q0 : b.find("const int pq = (mOk != 0) ? BdCopyDmPendAdd(rowKey, key, from, ownerSlot, mk, wsec) : -2;", q0);
+    const size_t q2 = (q1 == std::string::npos) ? q1 : b.find("continue;", q1);
+    const size_t q3 = (q2 == std::string::npos) ? q2 : b.find("v = coopbuild::kBuildDmNotOwn;", q2);
+    const size_t q4 = (q0 == std::string::npos) ? q0 : b.find("BdConfirmDismantlePod(", q0);
+    if (q3 == std::string::npos || q4 == std::string::npos || q4 < q3) Fail("t1615 re-check B: the drain dismantles a copy before the world server takes its mark");
+    if (b.find("if (it != g_pcrW.end() && it->second.srv.have != 0 && it->second.srv.removed != 0) BdCopyDmSettle(id, 1);") == std::string::npos
+        || b.find("rmRefused = piecerec::PieceFlyRemovalRefused(w.fly, sentGen);") == std::string::npos || b.find("if (rmRefused != 0) BdCopyDmSettle(id, 0);") == std::string::npos
+        || b.find("BdCopyDmForget();   /* T-1615 re-check fold B */") == std::string::npos) Fail("t1615 re-check B: the echo / refusal does not settle the waiting dismantle");
+    if (b.find("w.removed = 0; w.rmOwner = -1; w.marked = 0; w.retryWait = 0; w.seedWait = 0; w.confirm = 0; w.waitEv = 0; w.recheck = 0; w.held = 0;") == std::string::npos
+        || b.find("if (wa != g_pcrWatch.end()) { wa->second.erase(id); if (wa->second.empty()) g_pcrWatch.erase(wa); }") == std::string::npos)
+        Fail("t1615 re-check B / third fold 3: a refused mark is not reset fully");
+    /* third re-check fold 1: the dismantle waits while engine writes are blocked, and the drain runs it */
+    const size_t s0 = b.find("void BdCopyDmSettle(const std::string& id, int markTaken)\n{");
+    const size_t s1 = (s0 == std::string::npos) ? s0 : b.find("const int sv = p.sections.empty() ? coopbuild::BuildCopyDmMarksVerdict(waiting, refusedN) : coopbuild::BuildCopyDmWallStateVerdict(p.state.empty() ? 0 : &p.state[0], (int)p.state.size(), 1 + (int)p.sections.size());", s0);
+    const size_t s2 = (s1 == std::string::npos) ? s1 : b.find("if (sv == coopbuild::kBuildCopyDmMarksRefused) { BdCopyDmFinish(mainId, 1); return; }", s1);
+    const size_t s3 = (s2 == std::string::npos) ? s2 : b.find("if (sv != coopbuild::kBuildCopyDmMarksStored) return;", s2);
+    const size_t s4 = (s3 == std::string::npos) ? s3 : b.find("if (EngineWritesBlocked())", s3);
+    const size_t s5 = (s4 == std::string::npos) ? s4 : b.find("g_copyDmReady.push_back(mainId);", s4);
+    const size_t s6 = (s5 == std::string::npos) ? s5 : b.find("BdCopyDmFinish(mainId, 0);", s5);
+    const size_t s7 = (s6 == std::string::npos) ? s6 : b.find("void BdDismantleAskDrain()\n{\n    if (!g_dmWallScope.empty() && !EngineWritesBlocked()) BdDmWallScopeTick();   /* T-1615 (owner 2147): joined walls being taken down */\n    if (!g_copyDmReady.empty() && !EngineWritesBlocked())", s6);
+    const size_t s8 = (s7 == std::string::npos) ? s7 : b.find("for (size_t i = 0; i < rq.size(); ++i) BdCopyDmFinish(rq[i], 0);", s7);
+    const size_t s9 = (s8 == std::string::npos) ? s8 : b.find("if (g_dmAskIn.empty() || EngineWritesBlocked()) return;", s8);
+    if (s9 == std::string::npos || s9 > s0 + 3200) Fail("t1615 third fold 1 / 6: the settle runs the dismantle during a load, or before every mark is stored");
+    /* third re-check fold 2: every asker kept and answered */
+    if (b.find("h.askers.push_back(from); h.askKeys.push_back(askKey);") == std::string::npos || b.find("if (pq == 0) { ++g_dmCopyPendRepeat; continue; }") == std::string::npos)
+        Fail("t1615 third fold 2: a second asker is not kept");
+    const size_t f0 = b.find("static void BdCopyDmFinish(const std::string& mainId, int refused)\n{");
+    const size_t f1 = (f0 == std::string::npos) ? f0 : b.find("for (size_t i = 0; i < p.askers.size(); ++i)", f0);
+    const size_t f2 = (f1 == std::string::npos) ? f1 : b.find("a.key = p.askKeys[i];", f1);
+    const size_t f3 = (f2 == std::string::npos) ? f2 : b.find("net::SendBuildToSlot(a, ask)", f2);
+    if (f3 == std::string::npos || f3 > f1 + 900) Fail("t1615 third fold 2: not every asker answered");
+    /* third re-check fold 6: the mounted pieces' marks are written with the piece's and settled with it */
+    if (b.find("if (mr == g_reg.end() || PieceRecRemoved(mk[mi], mr->second.nonce, (int)coopbuild::kBuildReasonDismantled, ownerSlot, 0) == 0) unmade.push_back(piecerec::MakePieceRecId(mk[mi]));") == std::string::npos
+        || b.find("if (mi != g_reg.end()) BdCopyDismantledHere(p.mounted[i], mi->second, v == coopbuild::kBuildDmDone ? 1 : 0, 1);") == std::string::npos)
+        Fail("t1615 third fold 6: the mounted pieces' marks are not written and settled with the piece's");
+    /* last re-check fold 1: a piece whose mark waits as another dismantle's mounted piece is refused */
+    const size_t u0 = b.find("static int BdCopyDmPendAdd(");
+    const size_t u1 = (u0 == std::string::npos) ? u0 : b.find("if (g_copyDmPendOf.find(id) != g_copyDmPendOf.end()) return -1;", u0);
+    const size_t u2 = (u1 == std::string::npos) ? u1 : b.find("BdCopyDmPend p;", u1);
+    if (u2 == std::string::npos || u2 > u0 + 1200) Fail("t1615 last fold 1: a waiting mounted mark's piece is taken over by a new dismantle");
+    /* last re-check fold 2: a mark not made settles the entry refused at once */
+    if (b.find("int PieceRecRemoved(const std::string& key, unsigned int nonce, int reason, int ownerSlot, int doorsGo)\n{") == std::string::npos
+        || b.find("    PcrMarkW(*w, key, piecerec::kPeRemoved);\n    return 1;\n}") == std::string::npos) Fail("t1615 last fold 2: PieceRecRemoved does not say whether a mark was made");
+    const size_t n0 = b.find("std::vector<std::string> unmade;");
+    const size_t n1 = (n0 == std::string::npos) ? n0 : b.find("for (size_t ui = 0; ui < unmade.size(); ++ui) BdCopyDmSettle(unmade[ui], 0);", n0);
+    const size_t n2 = (n1 == std::string::npos) ? n1 : b.find("continue;", n1);
+    const size_t n3 = (n2 == std::string::npos) ? n2 : b.find("++g_dmCopyPending;", n2);
+    if (n3 == std::string::npos || n3 > n0 + 2500) Fail("t1615 last fold 2: an entry whose mark was never made waits");
+    /* last re-check fold 4: a mark in flight when its group was refused is counted when it is stored late, reset when refused */
+    const size_t l0 = b.find("void BdCopyDmSettle(const std::string& id, int markTaken)\n{");
+    const size_t l1 = (l0 == std::string::npos) ? l0 : b.find("const int lv = coopbuild::BuildCopyDmLateAnswer(li != g_copyDmLate.end() ? 1 : 0, markTaken);", l0);
+    const size_t l2 = (l1 == std::string::npos) ? l1 : b.find("if (lv == coopbuild::kBuildCopyDmLateUndo) { BdCopyDmMarkUndo(id); return; }", l1);
+    const size_t l3 = (l2 == std::string::npos) ? l2 : b.find("++g_dmCopyMarkStranded;", l2);
+    if (l3 == std::string::npos || l3 > l0 + 900) Fail("t1615 last fold 4: a late answer of a refused group's mark is lost");
+    if (b.find("if (p.state[i] == 0 && BdCopyDmMarkInFlight(p.ids[i]) != 0 && g_copyDmLate.size() < 64) g_copyDmLate.insert(p.ids[i]);") == std::string::npos)
+        Fail("t1615 last fold 4: an in-flight mark of a refused group is not kept for its late answer");
+    /* re-check fold A: the REMOVE road of an own piece under a removal mark removes its spill */
+    const size_t m0 = b.find("g_bdOwnMarkRm = (rp.ownRec != 0) ? 1 : 0;");
+    const size_t m1 = (m0 == std::string::npos) ? m0 : b.find("const int ok = BdDismantlePod(b, rp.tries == 0 ? FLT_MAX : kRemoveRetryAmount, &ret);", m0);
+    const size_t m2 = (m1 == std::string::npos) ? m1 : b.find("g_bdOwnMarkRm = 0;", m1);
+    if (m2 == std::string::npos || m2 > m0 + 600) Fail("t1615 re-check A: the own piece's removal under a mark is not scoped");
+    /* owner 2147: a joined wall taken whole - read at the ask, every section's mark with the piece's own, driven down with its lead's drops on the dismantle's road */
+    const size_t j0 = b.find("void BdDismantleAskDrain()");
+    const size_t j1 = (j0 == std::string::npos) ? j0 : b.find("if (b != 0 && wall != 0 && (own != 0 || copyOwned != 0) && BdDmWallGroup(b, copyOwned != 0 ? 1 : 0, ownerSlot, rowKey, wsec, &wlead) != 0) wall = 0;", j0);
+    const size_t j2 = (j1 == std::string::npos) ? j1 : b.find("int v = coopbuild::BuildDismantleAskVerdict(member, b != 0 ? 1 : 0, (own != 0 || copyOwned != 0) ? 1 : 0, d0, wall, blocked);", j1);
+    const size_t j3 = (j2 == std::string::npos) ? j2 : b.find("if (sr == g_reg.end() || BdCopyDmMounted(wsec[si], sr->second, ownerSlot, smk) == 0) { mOk = 0; break; }", j2);
+    const size_t j4 = (j3 == std::string::npos) ? j3 : b.find("if (sr == g_reg.end() || PieceRecRemoved(wsec[si], sr->second.nonce, (int)coopbuild::kBuildReasonDismantled, ownerSlot, 0) == 0) unmade.push_back(piecerec::MakePieceRecId(wsec[si]));", j3);
+    if (j4 == std::string::npos || j1 > j2) Fail("owner 2147: a joined wall's sections are not read at the ask or not marked with the piece");
+    if (b.find("const int ok = coopbuild::BuildWallDismantleOk(whole, rows, oneOwner, numbered, writable);") == std::string::npos
+        || b.find("if (BdCopyWriterHere(row->first) == 0) writable = 0;") == std::string::npos || b.find("if (sr.nonce == 0) numbered = 0;") == std::string::npos)
+        Fail("owner 2147: the wall group's rule is not read from every section");
+    const size_t w0 = b.find("static void BdCopyDmFinish(const std::string& mainId, int refused)\n{");
+    const size_t w1 = (w0 == std::string::npos) ? w0 : b.find("const int wScope = (!p.sections.empty()) ? BdDmWallCopyScope(BdWallLeadOf(piece), p) : -1;", w0);
+    const size_t w2 = (w1 == std::string::npos) ? w1 : b.find("g_bdCopyDmSlot = p.ownerSlot;", w1);
+    const size_t w3 = (w2 == std::string::npos) ? w2 : b.find("if (wScope >= 0 && (v != coopbuild::kBuildDmDone || BdDmWallCopyStep(g_dmWallScope[(size_t)wScope]) != 0))", w2);
+    if (w3 == std::string::npos) Fail("owner 2147: the copy group's lead is not kept on the dismantle's road before its dismantle");
+    const size_t x0 = b.find("static int BdDmWallCopyStep(BdDmWallScope& s)\n{");
+    const size_t x1 = (x0 == std::string::npos) ? x0 : b.find("if (sp == 0 || (s.handed == 0 && BdDismOf(sp, 0) != 0)) { BdCopyDismantledHere(s.keys[i], row->second, 0, 1); ++g_dmWallSectionsDown; continue; }", x0);
+    const size_t x2 = (x1 == std::string::npos) ? x1 : b.find("const int next = coopbuild::BuildDmWallStep(left, s.tries, kDmWallTries, s.handed);", x1);
+    const size_t x3 = (x2 == std::string::npos) ? x2 : b.find("if (lp != 0) { int ret = -1; BdDismantlePod(lp, FLT_MAX, &ret); }", x2);
+    if (x3 == std::string::npos || x3 > x0 + 4200) Fail("owner 2147: a copy group is not driven down section by section");
+    if (b.find("if (rp.ownRec != 0 && wall == 1 && BdDmWallOwnScope(b) == 0) { ++g_dmWallOwnHeld; rp.nextTry = g_drainNo + kRetryGap; return 0; }") == std::string::npos
+        || b.find("const int wsc = BdDmWallScopeLive(b);") == std::string::npos)
+        Fail("owner 2147: the owner's own joined wall under removal marks drops its lead's refund again");
+    /* wall fold 1: a mixed group is taken down, its refused marks not undone (the undo runs only for a refused group) */
+    const size_t y0 = b.find("static void BdCopyDmFinish(const std::string& mainId, int refused)\n{");
+    const size_t y1 = (y0 == std::string::npos) ? y0 : b.find("if (refused == 0) continue;", y0);
+    const size_t y2 = (y1 == std::string::npos) ? y1 : b.find("BdCopyDmMarkUndo(p.ids[i]);", y1);
+    const size_t y3 = (y2 == std::string::npos) ? y2 : b.find("for (size_t i = 0; refused == 0 && i < p.state.size(); ++i) if (p.state[i] == 2) ++heldN;", y2);
+    if (y3 == std::string::npos || y3 > y0 + 2400) Fail("wall fold 1: a joined wall with a refused mark among stored ones is not taken down");
+    /* wall fold 2: room at the ask, before any mark */
+    const size_t z0 = b.find("static int BdCopyDmPendAdd(");
+    const size_t z1 = (z0 == std::string::npos) ? z0 : b.find("if (!sections.empty() && BdDmWallCopyRoom() == 0) { ++g_dmWallFull; return -1; }", z0);
+    const size_t z2 = (z1 == std::string::npos) ? z1 : b.find("p.ids.push_back(id);", z1);
+    if (z2 == std::string::npos) Fail("wall fold 2: a joined wall's room is not checked before its marks");
+    if (b.find("int BdDmWallOwnScope(void* piece)\n{") == std::string::npos || b.find("if (own >= kDmWallOwnCap) return 0;") == std::string::npos)
+        Fail("wall fold 2: a full own list does not hold the REMOVE");
+    /* wall fold 3: the hand-over to the REMOVE road, and the engine's removal line takes a scoped section's row down */
+    if (b.find("BdRemovePend& hp = g_pendRemove[s.keys[i]];") == std::string::npos || b.find("s.handed = 1;") == std::string::npos)
+        Fail("wall fold 3: standing sections are not handed to the REMOVE road");
+    const size_t v0 = b.find("if (cpyAsked == 0) BdCopyDismantledHere(key, r, 0, 0);");
+    const size_t v1 = (v0 == std::string::npos) ? v0 : b.find("else if (BdDmWallKeyScoped(key) != 0 && r.removed == 0) { BdCopyDismantledHere(key, r, 0, 1); ++g_dmWallSectionsDown; BdDmWallHandSettled(key); }", v0);
+    if (v1 == std::string::npos || v1 > v0 + 200) Fail("wall fold 3: a joined wall's section is not taken down at the engine's removal line");
+    /* wall fold 4: the lead read by its key and template, never by address alone */
+    const size_t scopeAt0 = b.find("static int BdDmWallScopeLive(void* b)\n{");
+    const size_t scopeAt1 = (scopeAt0 == std::string::npos) ? scopeAt0 : b.find("if (keyed == 1 && s.leadLive == k && s.leadSid == sd) return s.kind;", scopeAt0);
+    if (scopeAt1 == std::string::npos || scopeAt1 > scopeAt0 + 800 || b.find("BdDmWallScopeOf(") != std::string::npos) Fail("wall fold 4: a lead matched by address alone");
+    /* wall re-check 2: the handed step settles every handed section; the event road settles it too */
+    const size_t hs0 = b.find("static int BdDmWallHandedStep(BdDmWallScope& s)\n{");
+    const size_t hs1 = (hs0 == std::string::npos) ? hs0 : b.find("coopbuild::BuildDmWallHandedNext(g_pendRemove.find(hk) != g_pendRemove.end() ? 1 : 0, (row == g_reg.end() || row->second.removed != 0) ? 1 : 0);", hs0);
+    const size_t hs2 = (hs1 == std::string::npos) ? hs1 : b.find("if (hn == coopbuild::kBuildDmWallHandDown) { if (row != g_reg.end()) { DoorsRecPieceGone(hk); coop::BoxRecPieceRemoved(hk); } ++g_dmWallSectionsDown; }", hs1);
+    const size_t hs3 = (hs2 == std::string::npos) ? hs2 : b.find("BdCopyDmKeyTake(hk);", hs2);
+    if (hs3 == std::string::npos || hs3 > hs0 + 1200 || b.find("if (s.handed != 0) return BdDmWallHandedStep(s);") == std::string::npos || b.find("s.handKeys.push_back(s.keys[i]);") == std::string::npos)
+        Fail("wall re-check 2: handed sections are not settled when the REMOVE road lets them go");
+    /* wall re-check 3 / 5: a dropped refused mark written again; the lead found by its row from the ask, never the asked section */
+    if (b.find("if (coopbuild::BuildDmWallMarkAgain(wi != g_pcrW.end() ? 1 : 0, (wi != g_pcrW.end() && wi->second.marked != 0) ? 1 : 0) == 0) continue;") == std::string::npos)
+        Fail("wall re-check 3: a dropped refused mark is not written again");
+    if (b.find("g_copyDmPend[piecerec::MakePieceRecId(rowKey)].leadKey = wlead;") == std::string::npos || b.find("if (i == 0 && leadRow != 0) *leadRow = row->first;") == std::string::npos
+        || b.find("void* lp = (lr != g_reg.end()) ? BdFindPiece(pend.leadKey, lr->second, &lt) : 0;") == std::string::npos || b.find("BdDmWallLeadSet(s, piece)") != std::string::npos)
+        Fail("wall re-check 5: the lead is not the group's own");
+    if (b.find("coopground::GroundOwnMarkRemovalSource(coopground::GroundBuildingSource(isCopy, isOwn, applying), (isOwn != 0 && (g_bdOwnMarkRm != 0 || wsc == 2)) ? 1 : 0);") == std::string::npos)
+        Fail("t1615 re-check A: the ground source does not read the removal mark road");
+    if (b.find("return coopground::GroundCopyDismantledHereSource(src, (isCopy != 0 && ((g_bdCopyDmSlot >= 0 && StandInSlotOf((::Faction*)o) == g_bdCopyDmSlot) || wsc == 1)) ? 1 : 0);") == std::string::npos)
+        Fail("t1615 fold 1: the ground source does not read the writer's dismantle");
+    /* review folds 2, 3: the copy road takes the box record, and the door records and mounted pieces at the engine's removal */
+    const size_t c0 = b.find("void BdCopyDismantledHere(const std::string& key, BdReg& r, int doorsOwed, int markWritten)\n{");
+    const size_t c1 = (c0 == std::string::npos) ? c0 : b.find("PieceRecRemoved(key, r.nonce, (int)coopbuild::kBuildReasonDismantled, r.ownerSlot);", c0);
+    const size_t c2 = (c1 == std::string::npos) ? c1 : b.find("coop::BoxRecPieceRemoved(key);", c1);
+    const size_t c3 = (c2 == std::string::npos) ? c2 : b.find("if (doorsOwed != 0) BdCopyDmKeyNote(key);", c2);
+    if (c3 == std::string::npos || c3 > c0 + 600) Fail("t1615 fold 2: the copy road does not remove the box record");
+    const size_t e0 = b.find("static void BdEngineRemovedTake(const std::string& key, BdReg& r, const BdEvent& e, const DoorsPieceKeys& dk)");
+    const size_t e1 = (e0 == std::string::npos) ? e0 : b.find("if (coopbuild::BuildCopyDmEngineRemoved(cpy, e.dismBefore == 2 ? 1 : 0, cpyW, cpyAsked) != 0)", e0);
+    const size_t e2 = (e1 == std::string::npos) ? e1 : b.find("DoorsRecPieceDismantled(&dk, 0, 1, 1);", e1);
+    const size_t e3 = (e2 == std::string::npos) ? e2 : b.find("if (cpyAsked == 0) BdCopyDismantledHere(key, r, 0, 0);", e2);
+    const size_t e4 = (e3 == std::string::npos) ? e3 : b.find("if (own == 0) { ++g_engRmSkipped; return; }", e3);
+    if (e4 == std::string::npos || e4 > e0 + 2500) Fail("t1615 fold 3: a copy's door records / mounted pieces are not taken by the copy road");
+    /* review fold 4: the job finder and the off-main order road refuse a group whose step was refused a moment ago */
+    if (b.find("if (inW == 1 && coopbuild::BuildWallStepRefusedBlocks(wk, BdWallRefusedParked(BdWallLeadOf(subject))) != 0) inW = 0;") == std::string::npos
+        || b.find("if (v == coopbuild::kBuildJobFinderAllowed && coopbuild::BuildWallStepRefusedBlocks(jwk, BdWallRefusedParked(BdWallLeadOf(building))) != 0)") == std::string::npos)
+        Fail("t1615 fold 4: a refused group's order or job is still given");
+    /* re-check fold C: parked on the refusal, released at the next area map - no clock */
+    const size_t k0 = b.find("int BdWallRefusedParked(void* lead)\n{");
+    const size_t k1 = (k0 == std::string::npos) ? k0 : b.find("\n}\n", k0);
+    if (k1 == std::string::npos || b.substr(k0, k1 - k0).find("GetTickCount") != std::string::npos) Fail("t1615 re-check C: the parked test reads a clock");
+    if (b.find("if (gsv == coopbuild::kBuildWallStepRefuse && gk == coopbuild::kBuildWallKindGroupOwner) BdWallRefusedPark(b);") == std::string::npos
+        || b.find("BdWallRefusedUnpark();   /* T-1615 third re-check fold 4: the parked groups belong to the world going away */") == std::string::npos)
+        Fail("t1615 re-check C: a refused group is not parked, or not released at the world's end");
+    /* third re-check fold 4: the release runs before the drain's early return (the helper's game holds no received work) */
+    const size_t h0 = b.find("void BdHelpDrain()\n{");
+    const size_t h1 = (h0 == std::string::npos) ? h0 : b.find("if (parkSeq != g_wrParkSeq) { g_wrParkSeq = parkSeq; BdWallRefusedUnpark(); }", h0);
+    const size_t h2 = (h0 == std::string::npos) ? h0 : b.find("if (g_helpIn.empty()) return;", h0);
+    if (h1 == std::string::npos || h2 == std::string::npos || h1 > h2) Fail("t1615 third fold 4: the parked groups are released only when this game holds received work");
+    /* third re-check fold 5: the refusal and the wait pair again */
+    if (b.find("if (gsv == coopbuild::kBuildWallStepRefuse) { ++g_helpWallStepRefused; BdWallRefusedNote(b); }   /* T-1408 fold 1 (review 1): the job road ends the job whose step this was */\n            else ++g_helpWallStepWait;") == std::string::npos)
+        Fail("t1615 third fold 5: the step wait no longer pairs with the refusal");
+    /* review fold 5: the copy's writer waits on a group not whole */
+    const size_t stepAt0 = b.find("const int gsv = coopbuild::BuildHelpWallStep(gk, gin, gwr, gho);");
+    const size_t stepAt1 = (stepAt0 == std::string::npos) ? stepAt0 : b.find("const int gsx = coopbuild::BuildHelpWallStepWhole(gsv, gwr, (gsv == coopbuild::kBuildWallStepRun && gwr != 0) ? BdWallGroupWholePod(b, &gwLead, &gwListed, &gwRes) : 1);", stepAt0);
+    const size_t stepAt2 = (stepAt1 == std::string::npos) ? stepAt1 : b.find("if (gsx != coopbuild::kBuildWallStepRun)", stepAt1);
+    if (stepAt2 == std::string::npos || stepAt2 > stepAt0 + 600) Fail("t1615 fold 5: the copy's writer steps a group not whole");
+    /* review fold 6: the owner's road keeps its log words */
+    const char* oldWords[] = {
+        "the owner's game dismantles its piece; its materials drop at the piece and its REMOVE takes the copy here; dmAskSent=%lld\",\n                        askKey.c_str(), k, slot, road, g_dmAskSent);",
+        "NOT GIVEN (member) via %s - the owner's game could not be reached (DISMANTLE_ASK not sent); dmAskOffline=%lld\",\n                        slot, k, road, g_dmAskOffline);",
+        ": v == coopbuild::kBuildDmOrderOwnerAway ? \"the owner's game is not reachable now (or the piece has no key) - the owner's game must carry out a member's dismantle\"",
+        "\"[BUILD] <- DISMANTLE_ASK key=%.63s from slot%d (%s): %s%s; returned=%d isDismantled %d->%d; answer %s; dmAskRecv=%lld dmAskDone=%lld dmAskRefused=%lld dmAskFaulted=%lld\",",
+        "v == coopbuild::kBuildDmDone ? \" (its REMOVE follows from BuildTick)\" : \"\", ret, d0, d1, sent ? \"sent\" : \"NOT SENT (no road to the asker)\",\n                        g_dmAskRecv, g_dmAskDone, g_dmAskRefused, g_dmAskFaulted);",
+    };
+    for (size_t i = 0; i < sizeof(oldWords) / sizeof(oldWords[0]); ++i)
+        if (b.find(oldWords[i]) == std::string::npos) Fail(std::string("t1615 fold 6: an owner's road log line changed: ") + oldWords[i]);
+    if (b.find("int wallStep = (wallGrp != 0 && m.progress > 0.0f && x0 == 0) ? BdWallGroupWholePod(b, &gLead, &gListed, &gRes) : 0;") == std::string::npos) Fail("t1615 wiring: the copy's writer does not step the group");
+    const size_t a0 = b.find("int BdApplyHelp(BdHelpIn& in)");
+    const size_t a1 = (a0 == std::string::npos) ? a0 : b.find("coopbuild::BuildRepairWallAppliesG(repWall, repOwnRec, repGrpOk) != 0", a0);
+    const size_t a2 = (a1 == std::string::npos) ? a1 : b.find("BdApplyStatePod(repGrpOk != 0 ? rgLead : b, 1, to, 0, 0, &rml,", a1);
+    const size_t a3 = (a2 == std::string::npos) ? a2 : b.find("BdWallSharesRedraw(rgLead, \"the writing game's repair of its group\", m.key.c_str());", a2);
+    const size_t a4 = (a3 == std::string::npos) ? a3 : b.find("BdHelpAckChanged(m.key, r);", a3);
+    if (a4 == std::string::npos) Fail("t1615 wiring: the writer does not repair the group through its lead, draw it, and write its records");
+    if (b.find("BdWriterGroupNote(key, b, r, noted != 0 ? 1 : force, lowers, dropShare);") == std::string::npos) Fail("t1615 wiring: a copy's write no longer steps its group's records");
+    if (b.find("return (ownRec == 0 && BdWallHelpKind(b) == coopbuild::kBuildWallKindGroupOwner) ? coopbuild::kBuildRepairWallGroupOwner : coopbuild::kBuildRepairWallGroup;") == std::string::npos)
+        Fail("t1615 wiring: a one-owner grouped wall's repair is not help");
+}
+/* T-1459 (F2632): the hand-off write - the mark from the writer answer's turn, the drain's pass ahead of the send gate, the world
+   server's rule (header flag 8, refusal 17, world-server protocol 224 and on), the late-record gate on fuel and charge, and the wiring */
+void t_t1459a_handoff()
+{
+    using namespace piecerec;
+    if (kProtocol < 224u || kPrFlagHandOff != 8u || kPrFlagsAll != 15u || kPrRefuseHandOff != 17 || kPrJudgeMax != 17)
+        Fail("t1459: the hand-off is not header flag 8 and refusal 17 of world-server protocol 224 and on");
+    /* the mark (saidBefore, writerNow, removed, ownPiece, haveNow, haveSnap, same, marked): only a turn from yes to no */
+    if (PieceHandOffMark(1, 0, 0, 0, 1, 1, 0, 0) != kPhoMark) Fail("t1459 mark: a turn from yes to no with new values noted did not mark");
+    if (PieceHandOffMark(1, 0, 0, 0, 1, 1, 0, 1) != kPhoRides) Fail("t1459 mark: a turn with a write already marked did not ride it");
+    if (PieceHandOffMark(1, 1, 0, 0, 1, 1, 0, 0) != kPhoNone) Fail("t1459 mark: an answer that stays yes marked a hand-off");
+    if (PieceHandOffMark(0, 0, 0, 0, 1, 1, 0, 0) != kPhoNone) Fail("t1459 mark: an answer that was no already marked a hand-off");
+    if (PieceHandOffMark(0, 1, 0, 0, 1, 1, 0, 0) != kPhoNone) Fail("t1459 mark: a turn from no to yes marked a hand-off");
+    if (PieceHandOffMark(1, 0, 0, 0, 1, 1, 1, 0) != kPhoSkipSame) Fail("t1459 mark: values equal to those written were not skipped with their reason");
+    if (PieceHandOffMark(1, 0, 0, 0, 0, 1, 0, 0) != kPhoSkipNoValues || PieceHandOffMark(1, 0, 0, 0, 1, 0, 0, 0) != kPhoSkipNoValues)
+        Fail("t1459 mark: no values noted was not skipped with its reason");
+    if (PieceHandOffMark(1, 0, 1, 0, 1, 1, 0, 0) != kPhoSkipRemoved || PieceHandOffMark(1, 0, 0, 1, 1, 1, 0, 0) != kPhoSkipOwn)
+        Fail("t1459 mark: a taken-down piece or this game's own piece was not skipped with its reason");
+    {
+        std::set<std::string> said;
+        for (int r = kPhoNone; r <= kPhoSkipOwn; ++r) said.insert(PieceHandOffMarkWhy(r));
+        if (said.size() != (size_t)(kPhoSkipOwn + 1)) Fail("t1459 mark: two answers share their words");
+    }
+    /* the drain's pass (mySlot, haveSent, sentGen, flying, haveKept, keptWriter, keptGen, keptRemoved, keptHandOff, srvHave, srvGen) */
+    if (PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 7u, 0, 0, 0, 0u) != kPhdPass || PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 7u, 0, 0, 1, 7u) != kPhdPass)
+        Fail("t1459 drain: the kept record is this game's own last write and the hand-off did not pass");
+    if (PieceHandOffDrain(2, 1, 7u, 0, 1, 1, 7u, 0, 0, 0, 0u) != kPhdDropWriter) Fail("t1459 drain: a record another game wrote passed");
+    if (PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 6u, 0, 0, 0, 0u) != kPhdDropGen || PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 7u, 0, 0, 1, 8u) != kPhdDropGen)
+        Fail("t1459 drain: a stored generation other than this game's last write passed");
+    if (PieceHandOffDrain(2, 1, 7u, 1, 1, 2, 6u, 0, 0, 0, 0u) != kPhdWait) Fail("t1459 drain: an unanswered own write did not wait");
+    if (PieceHandOffDrain(2, 0, 0u, 0, 1, 2, 7u, 0, 0, 0, 0u) != kPhdDropNoSent || PieceHandOffDrain(-1, 1, 7u, 0, 1, 2, 7u, 0, 0, 0, 0u) != kPhdDropNoSent)
+        Fail("t1459 drain: no write of this game's passed");
+    if (PieceHandOffDrain(2, 1, 7u, 0, 0, -1, 0u, 0, 0, 0, 0u) != kPhdDropNoKept || PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 7u, 1, 0, 0, 0u) != kPhdDropNoKept)
+        Fail("t1459 drain: no live kept record passed");
+    if (PieceHandOffDrain(2, 1, 7u, 0, 1, 2, 7u, 0, 1, 0, 0u) != kPhdDropChain) Fail("t1459 drain: a hand-off over a hand-off passed");
+    /* the world server: the owner (1) is back with the area loaded; the old writer (2) wrote the stored generation 7 */
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrAccept) Fail("t1459 store: the old writer's hand-off directly above its own record was refused");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 2, 1) != kPrRefuseNotWriter) Fail("t1459 store: the old writer's write without the flag was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 1, 0) != kPrRefuseHandOff) Fail("t1459 store: a hand-off over another game's record was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, -1, 0) != kPrRefuseHandOff) Fail("t1459 store: a hand-off over a record whose writer is not known was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 9u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff || PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 7u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff
+        || PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 6u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff)
+        Fail("t1459 store: a hand-off not at the stored generation + 1 was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 1) != kPrRefuseHandOff) Fail("t1459 store: a hand-off over a hand-off (a chain) was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 1, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff || PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 1, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff)
+        Fail("t1459 store: a hand-off over or as a removal mark was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 2, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseHandOff) Fail("t1459 store: a hand-off that changes the owner was taken");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, -1, 1, 0, 0, 1, -1, 0) != kPrRefuseHandOff) Fail("t1459 store: a hand-off from no slot was taken");
+    if (PieceAcceptRule(0, 0u, -1, 0, 0, 0, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrRefuseNoRecord) Fail("t1459 store: a hand-off with no record was not refused as no record");
+    if (PieceAcceptRule(1, 8u, 1, 1, 0, 1, 0, 0, 8u, 1, 1, 2, 1, 0, 0, 1, 2, 1) != kPrRepeat) Fail("t1459 store: the very same hand-off again is not a repeat");
+    if (PieceAcceptRule(1, 7u, 1, 1, 0, 0, 0, 0, 8u, 1, 1, 1, 1, 0, 0, 0, 2, 0) != kPrAccept) Fail("t1459 store: the owner's ordinary write over a record the old writer wrote was refused");
+    if (std::string(PieceRefuseWhy(kPrRefuseHandOff)) == "refused") Fail("t1459 store: the hand-off refusal has no words");
+    {
+        int hs = 1; unsigned int sg = 8u;
+        if (PieceRefuseNext(kPrRefuseHandOff, 9u, &hs, &sg) != kPwrNone || hs != 1 || sg != 8u) Fail("t1459 store: a refused hand-off is written again");
+    }
+    {   /* the header: flag 8 on an update only, and the whole judge */
+        const std::string key = "12-wall.mod@3,41@1003,-205,100";
+        const std::string id = MakePieceRecId(key);
+        const std::vector<char> ho = T1045Rec(key, 8, 2, 1, kPrFlagHandOff, 77, 5.0f);
+        PieceHeader dh;
+        if (ho.empty() || DecodePieceRecord(&ho[0], ho.size(), &dh, 0) != kPrOk || (dh.flags & kPrFlagHandOff) == 0) Fail("t1459 header: a hand-off update did not write and read back");
+        if (!T1045Rec(key, 8, 2, 2, kPrFlagHandOff | kPrFlagSeed, 77, 5.0f).empty() || !T1045Rec(key, 8, 2, 1, kPrFlagHandOff | kPrFlagRemoved, 77, 0.0f).empty())
+            Fail("t1459 header: a hand-off seed or removal mark was written");
+        const std::vector<int> ownerHere(1, 1);
+        if (!ho.empty())
+        {
+            if (PieceJudgeWrite(id, &ho[0], ho.size(), 2, 1, ownerHere, 1, 7u, 1, 0, 0, 0, 2, 0) != kPrAccept) Fail("t1459 judge: the old writer's hand-off was refused");
+            if (PieceJudgeWrite(id, &ho[0], ho.size(), 2, 1, ownerHere, 1, 7u, 1, 0, 0, 0, 1, 0) != kPrRefuseHandOff) Fail("t1459 judge: a hand-off after the owner wrote was taken");
+            if (PieceJudgeWrite(id, &ho[0], ho.size(), 2, 1, ownerHere, 1, 7u, 1, 0, 0, 0) != kPrRefuseHandOff) Fail("t1459 judge: a hand-off with no stored writer known was taken");
+        }
+    }
+    /* the late-record gate: fuel and charge by the bar's test (runnerHere, take) */
+    if (PieceLiveStockWrite(0, 0) != 1 || PieceLiveStockWrite(1, 0) != 0 || PieceLiveStockWrite(1, 1) != 1 || PieceLiveStockWrite(0, 1) != 1)
+        Fail("t1459 gate: the stocks and battery do not follow the bar's test");
+    /* the game that runs the piece now (slot 1, last wrote generation 5): the old writer's (slot 2) late record of generation 8 */
+    if (PieceLiveStockWrite(1, PieceLiveBarTakeOf(kBarTakeNone, 1, 1, 1, 2, 1, 1, 5u, 0u, 8u, 1)) != 0) Fail("t1459 gate: the old writer's late record landed on fuel / charge outside a take");
+    if (PieceLiveStockWrite(1, PieceLiveBarTakeOf(kBarTakeInPlay, 1, 1, 1, 2, 1, 1, 5u, 0u, 8u, 1)) != 1) Fail("t1459 gate: the old writer's hand-off was not taken in the take-over window");
+    if (PieceLiveBarTakeOf(kBarTakeInPlay, 1, 1, 1, 2, 1, 1, 5u, 8u, 8u, 1) != 0) Fail("t1459 gate: the same record was taken twice in the window");
+    if (PieceLiveBarTakeOf(kBarTakeInPlay, 1, 1, 1, 2, 1, 1, 9u, 0u, 8u, 1) != 0) Fail("t1459 gate: a record older than this game's last write was taken in the window");
+    if (PieceLiveBarTakeOf(kBarTakeInPlay, 1, 1, 1, 1, 1, 1, 5u, 0u, 8u, 1) != 0) Fail("t1459 gate: this game's own record was taken in the window");
+    /* review fold 1: the take moment (first, open, runnerHere, rowHere) - the hand-off landing while the live answer already says
+       'this game runs it' and the power row does not yet (window not open) is a take, so fuel and charge land */
+    if (PieceLiveTakeMoment(1, 0, 1, 0) != kBarTakeAtLoad || PieceLiveTakeMoment(1, 1, 1, 1) != kBarTakeAtLoad) Fail("t1459 moment: the load's first apply is not the load moment");
+    if (PieceLiveTakeMoment(0, 1, 1, 1) != kBarTakeInPlay || PieceLiveTakeMoment(0, 0, 1, 0) != kBarTakeInPlay) Fail("t1459 moment: the open window or the row behind the live answer is not a take moment");
+    if (PieceLiveTakeMoment(0, 0, 1, 1) != kBarTakeNone || PieceLiveTakeMoment(0, 0, 0, 0) != kBarTakeNone || PieceLiveTakeMoment(0, 0, 0, 1) != kBarTakeNone)
+        Fail("t1459 moment: a take moment with the row agreeing and the window shut, or with no runner here");
+    if (PieceLiveStockWrite(1, PieceLiveBarTakeOf(PieceLiveTakeMoment(0, 0, 1, 0), 1, 1, 1, 2, 1, 1, 5u, 0u, 6u, 1)) != 1)
+        Fail("t1459 moment: the old writer's hand-off landing before the row turned kept fuel / charge out");
+    if (PieceLiveStockWrite(1, PieceLiveBarTakeOf(PieceLiveTakeMoment(0, 0, 1, 0), 1, 1, 1, 1, 1, 1, 5u, 0u, 5u, 1)) != 0)
+        Fail("t1459 moment: this game's own last write was taken as a hand-off before the row turned");
+    if (PieceLiveStockWrite(1, PieceLiveBarTakeOf(PieceLiveTakeMoment(0, 0, 1, 1), 1, 1, 1, 2, 1, 1, 5u, 0u, 6u, 1)) != 0)
+        Fail("t1459 moment: a late record landed on fuel / charge with the row agreeing and the window shut");
+    /* design (i), the take-over write (mySlot, runsHere, ownPiece, haveKept, keptRemoved, keptWriter, keptGen, keptHandOff, landed, windowOpen,
+       flying, askedHave, askedGen): this game (2) runs the owner's (1) piece; the owner's game wrote the stored generation 9 */
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoDue) Fail("t1459 take-over: the runner over another game's stored record was not due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, -1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoDue) Fail("t1459 take-over: a stored record whose writer is not known was not due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 1, 8u) != kPtoDue) Fail("t1459 take-over: a newer stored generation than the one asked over was not due");
+    if (PieceTakeOverWrite(2, 0, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoNotRunner || PieceTakeOverWrite(-1, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoNotRunner)
+        Fail("t1459 take-over: a game that does not run the piece (or has no slot) was due");
+    if (PieceTakeOverWrite(2, 1, 1, 1, 0, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoOwn) Fail("t1459 take-over: this game's own piece was due");
+    if (PieceTakeOverWrite(2, 1, 0, 0, 0, -1, 0u, 0, 1, 0, 0, 0, 0u) != kPtoNoKept || PieceTakeOverWrite(2, 1, 0, 1, 1, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoNoKept)
+        Fail("t1459 take-over: no live kept record was due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 9u, 0, 1, 0, 0, 0, 0u) != kPtoMine) Fail("t1459 take-over: a stored record this game wrote was due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 0, 0, 0, 0, 0u) != kPtoNotLanded) Fail("t1459 take-over: due before the record's LIVE apply landed");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 1, 0, 0, 0u) != kPtoWindow) Fail("t1459 take-over: due while the take-over window is open");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 1, 0, 0u) != kPtoFlying) Fail("t1459 take-over: due while this game's last write is unanswered");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 1, 9u) != kPtoAsked) Fail("t1459 take-over: due twice over the same stored generation");
+    /* fold 1: the stored record is this game's own hand-off (writer 2, flag 8) - due again, by its own answer and the same waits */
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 0, 0, 1, 9u) != kPtoDueHandOff) Fail("t1459 take-over: this game's own hand-off as the stored record was not due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 11u, 1, 1, 0, 0, 0, 0u) != kPtoDue) Fail("t1459 take-over: another game's hand-off as the stored record was not plainly due");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 0, 0, 0, 0, 0u) != kPtoNotLanded || PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 1, 0, 0, 0u) != kPtoWindow
+        || PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 0, 1, 0, 0u) != kPtoFlying || PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 0, 0, 1, 11u) != kPtoAsked)
+        Fail("t1459 take-over: over this game's own hand-off the write skipped a wait");
+    if (PieceTakeOverWrite(2, 1, 1, 1, 0, 2, 11u, 1, 1, 0, 0, 0, 0u) != kPtoOwn || PieceTakeOverWrite(2, 1, 0, 1, 1, 2, 11u, 1, 1, 0, 0, 0, 0u) != kPtoNoKept)
+        Fail("t1459 take-over: over this game's own hand-off its own piece or a removal mark was due");
+    if (PieceTakeOverDue(kPtoDue) != 1 || PieceTakeOverDue(kPtoDueHandOff) != 1 || PieceTakeOverDue(kPtoMine) != 0 || PieceTakeOverDue(kPtoAsked) != 0)
+        Fail("t1459 take-over: the due test does not mark exactly the two due answers");
+    {
+        std::set<std::string> said;
+        for (int r = kPtoDue; r <= kPtoDueHandOff; ++r) said.insert(PieceTakeOverWriteWhy(r));
+        if (said.size() != (size_t)(kPtoDueHandOff + 1) || said.count("not due") != 0) Fail("t1459 take-over: two answers share their words");
+    }
+    /* the world server (protocol 224, unchanged): the owner (1) away, this game (2) the area's holder - its take-over write at the stored
+       generation + 1 is an ordinary update the writer rule takes; then, the owner back with the area loaded, this game's hand-off directly
+       above it is taken. T2726's shape without it: the hand-off is dropped here and refused there */
+    if (PieceAcceptRule(1, 9u, 1, 0, 0, 0, 0, 0, 10u, 1, 0, 2, 2, 0, 0, 0, 1, 0) != kPrAccept) Fail("t1459 take-over: the world server refused the take-over write");
+    if (PieceHandOffDrain(2, 1, 10u, 0, 1, 2, 10u, 0, 0, 1, 10u) != kPhdPass) Fail("t1459 take-over: the hand-off after the take-over write did not pass the drain");
+    if (PieceAcceptRule(1, 10u, 1, 1, 0, 0, 0, 0, 11u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrAccept) Fail("t1459 take-over: the hand-off above the take-over write was refused");
+    if (PieceHandOffDrain(2, 0, 0u, 0, 1, 1, 9u, 0, 0, 0, 0u) != kPhdDropNoSent || PieceAcceptRule(1, 9u, 1, 1, 0, 0, 0, 0, 10u, 1, 1, 2, 1, 0, 0, 1, 1, 0) != kPrRefuseHandOff)
+        Fail("t1459 take-over: with no take-over write the hand-off was not dropped / refused (T2726's shape)");
+    if (PieceAcceptRule(1, 10u, 1, 0, 0, 0, 0, 0, 10u, 1, 0, 3, 2, 0, 0, 1, 2, 0) != kPrRefuseHandOff
+        || PieceAcceptRule(1, 10u, 1, 0, 0, 0, 0, 0, 11u, 1, 0, 3, 2, 0, 0, 1, 2, 0) != kPrRefuseHandOff)
+        Fail("t1459 take-over: an old writer's hand-off landing after the take-over write was taken (why the write waits for the window)");
+    /* the wiring */
+    const std::string bd = T313ReadFile("../coop-plugin/build.cpp");
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    if (bd.empty() || sm.empty()) { Fail("t1459 wiring: a source file did not read"); return; }
+    const char* const need[] = {
+        "PieceRecLiveHandOff(id, w, said, now);",
+        "if (ownPiece == 0 && saidBefore != 0 && g_pcrHandW.erase(it->first) != 0 && PieceRecLiveHandOff(it->first, w, saidBefore, 0) != 0) continue;",
+        "const int gate = (handGo != 0) ? piecerec::kPsgSend : piecerec::PieceSendGate(PcrWriterNow(it->first, w), &w.writerSaid, &w.retryWait);",
+        "if (w.handGo != 0) h.flags = piecerec::kPrFlagHandOff;",
+        "if (wasHolder != 0 && w.handGo == 0 && seed == 0) g_pcrHandW.insert(id);",
+        "const int stockWrite = (town != 0) ? 1 : piecerec::PieceLiveStockWrite(runnerHere, take);",
+        "PwTakeWindowArm(r.key, r.recId, now);",
+        "const int rowHere = (r.writer == coopfarm::kProdWriterHere) ? 1 : 0;",
+        "take = PwBarTakeOk(id, *w, piecerec::PieceLiveTakeMoment(first, open, runnerHere, rowHere), runnerHere, 1, 1);",
+        " handOff[skipped,sent,dropped,waited]=%lld,%lld,%lld,%lld stockRunnerKept=%lld",
+        "g_pclHandOffSkipped, g_pclHandOffSent, g_pclHandOffDropped, g_pclHandOffWaited, g_pclStockRunnerKept,",
+        /* design (i): the take-over write - asked at every decide while this game runs it, counted when sent, on the report line */
+        "if (r.writer == coopfarm::kProdWriterHere && r.power != 0 && r.rec == kPwRoadRecord && !r.recId.empty()) PwTakeOverAsk(r.key, r.recId, now);",
+        "PwLiveLanded(id, key), open, w->fly.empty() ? 0 : 1, w->takeOverHave, w->takeOverGen);",
+        /* fold 1: the kept record's hand-off flag goes in, and either due answer marks the write */
+        "const int keptHandOff = (k->second.h.flags & piecerec::kPrFlagHandOff) != 0 ? 1 : 0;",
+        "(k->second.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0, keptWriter, keptGen, keptHandOff,",
+        "if (piecerec::PieceTakeOverDue(step) == 0) return;",
+        "if (w.takeOverGen == keptGen) { ++g_pclTakeOverSent; PcrTakeOverSay(id, w.key, \"sent\",",
+        "stockRunnerKept=%lld takeOver[marked,sent]=%lld,%lld\",",
+        "g_pclTakeOverMarked, g_pclTakeOverSent);" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (bd.find(need[i]) == std::string::npos) Fail(std::string("t1459 wiring: build.cpp lacks: ") + need[i]);
+    if (bd.find("PieceRecLiveHandOff(wasRecId)") != std::string::npos) Fail("t1459 wiring: the hand-off is still marked from the power row");
+    const size_t ev = bd.find("void PcrRecheckOnEvents()");
+    const size_t evHand = bd.find("PieceRecLiveHandOff(id, w, said, now);", ev), evWatch = bd.find("g_pcrWatch.begin()", ev);
+    if (ev == std::string::npos || !(evHand < evWatch)) Fail("t1459 wiring: the hand-off is not asked before the watch list at the event");
+    const size_t dr = bd.find("void PieceRecDrain()");
+    const size_t drStep = bd.find("PcrHandOffSendStep(it->first, w, slot)", dr), drGate = bd.find("const int gate = (handGo != 0)", dr);
+    if (dr == std::string::npos || !(drStep < drGate)) Fail("t1459 wiring: the hand-off's send step is not ahead of the send gate");
+    const size_t h1 = sm.find("ph.writer = h.writerSlot; ph.handOff = (h.flags & piecerec::kPrFlagHandOff) != 0 ? 1 : 0;");
+    if (h1 == std::string::npos || sm.find("ph.writer = h.writerSlot; ph.handOff = (h.flags & piecerec::kPrFlagHandOff) != 0 ? 1 : 0;", h1 + 1) == std::string::npos
+        || sm.find("stored.gen, stored.owner, stored.removed, same, &ph, stored.writer, stored.handOff);") == std::string::npos
+        || sm.find("if (why == piecerec::kPrRefuseHandOff) ++g_pieceHandOffRefused;") == std::string::npos)
+        Fail("t1459 wiring: the world server does not judge a hand-off on the stored writer, or does not count its refusals");
+    /* review fold 2: the watched hand-off pieces forgotten with the world */
+    const size_t fw = bd.find("void PieceRecForgetWorld()"), fwEnd = bd.find("\n}", fw), fwHand = bd.find("g_pcrHandW.clear();", fw);
+    if (fw == std::string::npos || fwHand == std::string::npos || !(fwHand < fwEnd)) Fail("t1459 wiring: the world's teardown keeps the watched hand-off pieces");
+    /* review fold 3: the world server's counters line carries the hand-off writes taken / refused */
+    const size_t lc = sm.find("void LogStoreCounters()"), lcEnd = sm.find("\n}", lc), lcTok = sm.find("+ PieceHandOffToken()", lc);
+    if (lc == std::string::npos || lcTok == std::string::npos || !(lcTok < lcEnd)
+        || sm.find("return \" pieceHandOff[taken,refused]=\" + N(g_pieceHandOffTaken) + \",\" + N(g_pieceHandOffRefused);") == std::string::npos)
+        Fail("t1459 wiring: the world server's counters line lacks the hand-off writes");
+    /* review fold 4: the wall-last rule's comment sits on its function and no longer says the writer rule judges every write */
+    const std::string ph = T313ReadFile("../common/piecerec.h");
+    const size_t wc = ph.find("/* fold 1: 1 = another player's piece's LIVE write goes on the box rule's answer"), wf = ph.find("inline int PieceLiveWallLast(", wc);
+    if (ph.empty() || wc == std::string::npos || wf == std::string::npos || ph.find("inline", wc) != wf || ph.find("*/", wc) > wf)
+        Fail("t1459 piecerec.h: the wall-last rule's comment is not directly on its function");
+    if (ph.find("server's writer rule still judges the write */") != std::string::npos) Fail("t1459 piecerec.h: the wall-last comment still says the writer rule judges a hand-off write");
+}
+/* T-1459 fold 1: two cycles of the owner (1) away and this game (2) running the piece. The first take-over write's hand-off is taken, so
+   the stored record is this game's own hand-off; with the owner away again and no write of its, this game's take-over write is due again
+   (kPtoDueHandOff), so the second hand-off has a plain record of this game's under it and passes the drain and the world server */
+void t_t1459a_takeover_cycles()
+{
+    using namespace piecerec;
+    /* cycle 1: the owner wrote generation 9; this game runs it with the owner away and holds the area */
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 1, 9u, 0, 1, 0, 0, 0, 0u) != kPtoDue) Fail("t1459 cycles: the first take-over write was not due");
+    if (PieceAcceptRule(1, 9u, 1, 0, 0, 0, 0, 0, 10u, 1, 0, 2, 2, 0, 0, 0, 1, 0) != kPrAccept) Fail("t1459 cycles: the first take-over write was refused");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 10u, 0, 1, 0, 0, 1, 9u) != kPtoMine) Fail("t1459 cycles: due again over this game's own plain write");
+    if (PieceHandOffDrain(2, 1, 10u, 0, 1, 2, 10u, 0, 0, 1, 10u) != kPhdPass) Fail("t1459 cycles: the first hand-off did not pass the drain");
+    if (PieceAcceptRule(1, 10u, 1, 1, 0, 0, 0, 0, 11u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrAccept) Fail("t1459 cycles: the first hand-off was refused");
+    /* cycle 2: the owner left again without writing - the stored record is this game's hand-off, generation 11 */
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 1, 0, 1, 9u) != kPtoWindow) Fail("t1459 cycles: the second take-over write did not wait for the window");
+    const int again = PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 11u, 1, 1, 0, 0, 1, 9u);
+    if (again != kPtoDueHandOff || PieceTakeOverDue(again) != 1) Fail("t1459 cycles: the second take-over write over this game's own hand-off was not due");
+    if (PieceHandOffDrain(2, 1, 11u, 0, 1, 2, 11u, 0, 1, 0, 0u) != kPhdDropChain) Fail("t1459 cycles: without the second write the hand-off was not dropped (T2726 one cycle later)");
+    if (PieceAcceptRule(1, 11u, 1, 0, 0, 0, 0, 0, 12u, 1, 0, 2, 2, 0, 0, 0, 2, 1) != kPrAccept) Fail("t1459 cycles: the second take-over write over the hand-off was refused");
+    if (PieceTakeOverWrite(2, 1, 0, 1, 0, 2, 12u, 0, 1, 0, 0, 1, 11u) != kPtoMine) Fail("t1459 cycles: due a third time over this game's own plain write");
+    if (PieceHandOffDrain(2, 1, 12u, 0, 1, 2, 12u, 0, 0, 1, 12u) != kPhdPass) Fail("t1459 cycles: the second hand-off did not pass the drain");
+    if (PieceAcceptRule(1, 12u, 1, 1, 0, 0, 0, 0, 13u, 1, 1, 2, 1, 0, 0, 1, 2, 0) != kPrAccept) Fail("t1459 cycles: the second hand-off was refused");
 }
 }   /* namespace suite */

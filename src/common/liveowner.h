@@ -630,9 +630,18 @@ inline int ReleaseAwakeHolds(unsigned int bodyUid, int bodyUidMine, int inBatch,
    people awake here) - a second whole-or-none offer of the same squad could go to another game and split it. wholeGiven - the squad index
    says another game took the squad whole (GivenSquadNotOffered: the open offer was accepted while these waited): kHdGiven - every person
    settles asleep here (counted; the tripwire notes the squad), never offered again. Kept / over 64 decide first, as before. */
-enum { kHdOffer = 0, kHdHold = 1, kHdKeptOut = 2, kHdOver64 = 3, kHdGiven = 4 };
-inline int HeldReleaseDecide(int count, int keptOfSquad, int awakeOfSquad, int openOfSquad = 0, int wholeGiven = 0)
+/* wanderGone - the batch's people were DELETED by this game's engine for wandering out of zone (removalreason.h
+   RemovalIsWanderGone: the squad walk ends them for good when their squad is not kept). kHdGone - they settle GONE now, on their own: the
+   squad's gone list names them and their UNLOADs go (handoff.cpp RelGoneSplit / RelGoneOffThread) - ONLY while people of their squad are
+   still awake here (awakeOfSquad > 0: part of a squad deleted, the rest awake). Then it is decided FIRST, before every other squad fact:
+   kept-out, over 64 and given each settle people ASLEEP here, and these are in no world data of this game; an open offer or people awake
+   here would hold them for a whole offer that can never carry a person the engine no longer has. Never kHdHold, so never joined to the
+   squad's held set; the squad's held batches and other members keep their own decision. Nobody awake (the whole squad deleted or put
+   away): the gone fact changes nothing - the batch is decided as every put-away is, whole. */
+enum { kHdOffer = 0, kHdHold = 1, kHdKeptOut = 2, kHdOver64 = 3, kHdGiven = 4, kHdGone = 5 };
+inline int HeldReleaseDecide(int count, int keptOfSquad, int awakeOfSquad, int openOfSquad = 0, int wholeGiven = 0, int wanderGone = 0)
 {
+    if (wanderGone != 0 && awakeOfSquad > 0) return kHdGone;
     const int wro = WorldReleaseOffer(count, keptOfSquad);
     if (wro == kWroKeptOut) return kHdKeptOut;
     if (wro == kWroOver64) return kHdOver64;
@@ -710,9 +719,50 @@ inline int XferRunHereOf(int inRun, int livingOutside, int count, int stored)
 /* the RELEASE (handoff.cpp RelHeldDecide): unaccPutAway - never-numbered people of the squad the engine put away here (each once,
    UnaccUnionCount) count as KEPT (every person settles asleep here, whole - kHdKeptOut); unaccAwake - living members of the squad's awake
    engine list with no uid of this game's count as AWAKE (held undecided - kHdHold); neither: HeldReleaseDecide as before. */
-inline int HeldReleaseDecideUnacc(int count, int kept, int awake, int unaccPutAway, int unaccAwake, int openOfSquad = 0, int wholeGiven = 0)
+inline int HeldReleaseDecideUnacc(int count, int kept, int awake, int unaccPutAway, int unaccAwake, int openOfSquad = 0, int wholeGiven = 0, int wanderGone = 0)
 {
-    return HeldReleaseDecide(count, kept + (unaccPutAway > 0 ? unaccPutAway : 0), awake + (unaccAwake > 0 ? unaccAwake : 0), openOfSquad, wholeGiven);
+    return HeldReleaseDecide(count, kept + (unaccPutAway > 0 ? unaccPutAway : 0), awake + (unaccAwake > 0 ? unaccAwake : 0), openOfSquad, wholeGiven, wanderGone);
+}
+/* THE SPLIT OF A PUT-AWAY BATCH'S WANDER-DELETED PEOPLE (handoff.cpp RelGoneSplit). The awake count leaves out the batch's people and the
+   squad's held people, each once (GoneAwakeExcept). Per member: wander, uid, wid (the squad's record name read at the put-away). With people
+   of the squad awake (HeldReleaseDecide's kHdGone) every wander member leaves: kept - the indexes that stay, in order; groups - the gone
+   people by record name, first seen first ("" is a group of its own: not filed). Nobody awake: every member stays. Returns the people gone. */
+struct GoneGroup { std::string wid; std::vector<unsigned int> uids; };
+inline std::set<unsigned int> GoneAwakeExcept(const std::vector<unsigned int>& batch, const std::vector<unsigned int>& held)
+{
+    std::set<unsigned int> u(batch.begin(), batch.end());
+    u.insert(held.begin(), held.end());
+    return u;
+}
+inline int GoneSplitPlan(const std::vector<int>& wander, const std::vector<unsigned int>& uids, const std::vector<std::string>& wids, int awake, std::vector<size_t>* kept, std::vector<GoneGroup>* groups)
+{
+    kept->clear(); groups->clear();
+    const size_t n = wander.size() < uids.size() ? (wander.size() < wids.size() ? wander.size() : wids.size()) : (uids.size() < wids.size() ? uids.size() : wids.size());
+    int nw = 0;
+    for (size_t i = 0; i < n; ++i) if (wander[i] != 0) ++nw;
+    if (nw == 0 || HeldReleaseDecide(nw, 0, awake, 0, 0, 1) != kHdGone) { for (size_t i = 0; i < n; ++i) kept->push_back(i); return 0; }
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (wander[i] == 0) { kept->push_back(i); continue; }
+        size_t g = 0;
+        while (g < groups->size() && (*groups)[g].wid != wids[i]) ++g;
+        if (g == groups->size()) { GoneGroup ng; ng.wid = wids[i]; groups->push_back(ng); }
+        (*groups)[g].uids.push_back(uids[i]);
+    }
+    return nw;
+}
+/* the batch's own facts after a split come from the first remaining member that carries them (has 1; a flight's member does not): -1 none -
+   the batch keeps what it had. Its key person: that member's key candidate unless that person is one of the gone, else that member himself. */
+inline int GoneFactsFrom(const std::vector<int>& has)
+{
+    for (size_t i = 0; i < has.size(); ++i) if (has[i] != 0) return (int)i;
+    return -1;
+}
+inline unsigned int GoneKeyUid(unsigned int keyCand, unsigned int ownUid, const std::vector<unsigned int>& gone)
+{
+    if (keyCand == 0) return ownUid;
+    for (size_t i = 0; i < gone.size(); ++i) if (gone[i] == keyCand) return ownUid;
+    return keyCand;   /* the leader stays the key person while he is not one of the gone - awake here or in the batch, as the put-away rule keys it */
 }
 /* T-1318 a4 fold 1 (review HIGH-1): THE SQUAD'S OWN SLEEPING RECORDS at the RELEASE when no awake list reads (the squad asleep, or put
    away this frame). The despawn hook never sees a never-numbered body (NotifyDespawn runs only for an address with a mirror / index row:
@@ -988,6 +1038,21 @@ inline int EngineKeepsAt(float x, float z, float minX, float minZ, float size, i
     }
     return unknown != 0 ? -1 : 1;
 }
+/* T-1586 T3438: EngineKeepsAt's answer with the side that decides it, for the lines that write the keep test out: *sideOut = 0..3 (W, E,
+   S, N) - the first side that puts the squad away (answer 0) or, with none, the first side whose bit is unread (answer -1); -1 when no
+   side decides (kept, or the area's own flag decides). *distOut = (x, z)'s distance to that side. The answer is EngineKeepsAt's own. */
+inline int EngineKeepsWhy(float x, float z, float minX, float minZ, float size, int selfLoaded, int wLoaded, int eLoaded, int sLoaded, int nLoaded, float margin, int* sideOut, float* distOut)
+{
+    *sideOut = -1; *distOut = 0.0f;
+    const int keeps = EngineKeepsAt(x, z, minX, minZ, size, selfLoaded, wLoaded, eLoaded, sLoaded, nLoaded, margin);
+    if (selfLoaded <= 0 || keeps > 0) return keeps;
+    const float strip = kEngineEdgeStrip + margin;
+    const float dist[4] = { x - minX, (minX + size) - x, z - minZ, (minZ + size) - z };
+    const int side[4] = { wLoaded, eLoaded, sLoaded, nLoaded };
+    for (int i = 0; i < 4; ++i)
+        if (dist[i] < strip && (keeps == 0 ? side[i] == 0 : side[i] < 0)) { *sideOut = i; *distOut = dist[i]; break; }
+    return keeps;
+}
 /* T-1008 (owner 1971 road b; F2342): would this game's engine, with the mod's keep-check hook, keep a squad of a STAND-IN faction whose
    centre stands in an area: its own area loaded (selfLoaded, the area's +0xB1 / +0xB0 flags as EngineKeepsAt reads them) is the whole
    answer, wherever in the area it stands. 1 = kept, 0 = not, -1 = the flag unreadable. */
@@ -1019,14 +1084,15 @@ inline int KeepCheckSpareLent(int engineKeeps, int lent, int ended, int ownAreaL
    was open, so a copy that stopped in the strip stayed awake for good and its lend never ended (T3215: Western Hive_65548 at speed 0 from
    1117 s to the end, 5 u inside its area's west side). The hook keeps, per lent copy, its stored point at the last put-away answer it
    judged (LentMoveTable, MAIN THREAD only - the hook's spare runs on the main thread) and spares it again only when that point moved more
-   than kLentMoveMinUnits since; a copy that did not move gets the engine's answer (put away), and RaidLentAtSleep gives it back
-   (raidsq::kSlAtRestNoWake) so its lender lends it again further in.
+   than kLentMoveMinUnits since; a copy that did not move gets the engine's answer (put away). T-1384 design D2 (F2413 / F2414):
+   RaidLentAtSleep then KEEPS it asleep where it was put away and leaves it to its engine's own off-screen update, as in single player
+   (raidsq::kSlAtRestNoWake, the old give-back so its lender lent it again further in, is no longer answered).
    THE THRESHOLD: the spare writes the engine's 4 s grace, so the next put-away answer for a copy still in the strip comes 4 s of GAME
    time later (T3215: about 4.6 spares a second at game speed 20 = 4 s / 20 apart - Inferred). In those 4 s the slowest walk measured
    travels 60 u (a wandering trader ~15 u/s; walkers ~27 u/s, runners 50-120 u/s - F-series speed reads), while a squad at rest moves
    its stored point (rebuilt from its people each frame, decomp_4ff930) only by its people's shuffle - a few units (Inferred). 20 u is a
-   third of the slowest walk and four times F2366's 5 u guess: an error toward "at rest" only puts a slow walker away (it is given back
-   and lent again 410 u in), an error toward "moving" is the bug itself.
+   third of the slowest walk and four times F2366's 5 u guess: an error toward "at rest" only puts a slow walker away (T-1384 D2: kept
+   asleep and travelled on by its engine's own update; before D2 it was given back and lent again 410 u in), an error toward "moving" is the bug itself.
    THE FIRST SIGHT: a copy with no row (or a row older than kLentMoveStaleMs - it left the strip, slept, or the pointer is another
    squad's) is spared once and its point recorded, so it is judged on its next answer. THE BOUND: kLentMoveRows rows; a full table with
    no free or stale row answers kLmFull and the hook gives the engine's answer (counted) - never an unbounded spare. A row is dropped when
@@ -1310,6 +1376,219 @@ inline int AreaReceiverOrder(const AreaRow* rows, int n, int mapFresh, int holde
     for (size_t i = 0; i < pick.size() && k < cap && order != 0; ++i) order[k++] = pick[i];
     return k;
 }
+
+/* ---- TAKEN (T-1586) ---------------------------------------------------------------------------------------------------------
+   The taker's word to a character's previous runner: this game registered a body of its own under the uid (its adoption sweep,
+   worldsync.cpp, right after net::SetLocalOwner). The previous runner applies the release a SPAWN of the uid applies (net/session.cpp
+   UidKeepReleaseApply): released only while it runs the uid, holds no body of it, the uid was never its player character and its world
+   load re-registered it. Without TAKEN that game kept its claim until the taker's SPAWN, which goes only into an area another game has
+   loaded (T3416 F2545: 12-16 s of the taker's MOVE / COMBATMODE refused). Message 89, game-to-game protocol 261. RELIABLE.
+     u32 'TKN1' | u32 uid | u32 gen (the taker's generation for the uid)                                                          */
+const unsigned int kMsgTaken = 89;            /* net/transport.h MSG_TAKEN, liveenvelope.h kInnerTaken */
+const unsigned int kGameProtocolTaken = 261;
+const unsigned int kTakenTag = 0x314E4B54u;   /* 'TKN1' as its four bytes read little-endian */
+const size_t kTakenBytes = 12;
+inline void TakenEncode(std::vector<char>* b, unsigned int uid, unsigned int gen)
+{
+    b->clear(); PutU32(b, kTakenTag); PutU32(b, uid); PutU32(b, gen);
+}
+/* false: not exactly 12 bytes, another tag, or uid 0 */
+inline bool TakenDecode(const char* p, size_t n, unsigned int* uid, unsigned int* gen)
+{
+    if (p == 0 || n != kTakenBytes || GetU32(p) != kTakenTag) return false;
+    *uid = GetU32(p + 4); *gen = GetU32(p + 8);
+    return *uid != 0;
+}
+/* who is told: prevSlot = the slot this game's records named as the uid's runner just before the adoption (net/session.cpp
+   TakenPrevRunnerSlot; -1 none); mySlot = this
+   game's slot; listed = the uid came from a squad's record. The recorded runner by slot; nobody when that is this game itself; every
+   other game (route WORLD) when none is recorded for a listed uid - each applies the rule to its own claim; nobody for a fresh uid. */
+/* the generation half of the TAKEN rule (TakenCase, below): 1 when the TAKEN's gen is not above this game's own (mineGen) */
+inline int TakenStale(unsigned int gen, unsigned int mineGen) { return gen <= mineGen ? 1 : 0; }
+/* T-1586 (F2551): THE TAKEN RULE - ownership goes to the game that has a live body. ownedHere: the uid is in this game's own set; gen: the
+   TAKEN's (the taker's own); mineGen: this game's; liveBodyHere: a body is registered LIVE here under the uid (spawn.cpp FindSpawned - a
+   put-away, reversibly retired row is not live). The cases:
+     kTakenNotOwned    - not this game's: the release answers 'not this game's' (net/session.cpp OnTaken counts it notOurs);
+     kTakenLower       - gen below this game's own: stale (a delayed word) - nothing released, no generation here lowered;
+     kTakenEqualLive   - gen equal and a live body here: stale - both games have a body; the taker's SPAWN decides;
+     kTakenEqualNoLive  - gen equal and no live body here (a put-away row, or none): released, a put-away row not counted as a body
+                          (TakenNoBodyHere) - the taker has the one live body (T3418: a put-away row kept a claim for 101 s);
+     kTakenHigherLive   - gen above this game's own and a live body here: the SPAWN's rule (a body here is kept);
+     kTakenHigherNoLive - gen above this game's own and no live body here: released as kTakenEqualNoLive, a put-away row not counted. */
+enum { kTakenNotOwned = 0, kTakenLower = 1, kTakenEqualLive = 2, kTakenEqualNoLive = 3, kTakenHigherLive = 4, kTakenHigherNoLive = 5 };
+inline int TakenCase(int ownedHere, unsigned int gen, unsigned int mineGen, int liveBodyHere)
+{
+    if (ownedHere == 0) return kTakenNotOwned;
+    if (TakenStale(gen, mineGen) == 0) return liveBodyHere != 0 ? kTakenHigherLive : kTakenHigherNoLive;
+    if (gen < mineGen) return kTakenLower;
+    return liveBodyHere != 0 ? kTakenEqualLive : kTakenEqualNoLive;
+}
+/* 1 = nothing is released (the lower and equal-with-a-live-body cases) */
+inline int TakenCaseStale(int takenCase) { return (takenCase == kTakenLower || takenCase == kTakenEqualLive) ? 1 : 0; }
+/* 1 = a TAKEN of this case is released with a put-away row not counted as a body here (net/session.cpp UidKeepReleaseApplyNoLive): the
+   equal and higher gens with no live body here - the taker has the one live body, whatever the gen order */
+inline int TakenIgnoresPutAway(int takenCase) { return (takenCase == kTakenEqualNoLive || takenCase == kTakenHigherNoLive) ? 1 : 0; }
+/* the release's 'no body here' (uidkeep::ReleaseOnWord's noBodyHere) for a TAKEN of this case: no live body, no other row, and no put-away
+   row - except where TakenIgnoresPutAway, where a put-away row is not counted (it stays, marked released here, and is made the runner's
+   copy if it comes back: worldsync.cpp ValidateAdopted). putAwayHere: a row marked retired and not destroyed; otherRowHere: a row neither
+   retired nor destroyed that the uid's map entry names (spawn.cpp UidKeepRowsHere: SpawnedRawObject is the row's object) though FindSpawned
+   did not hand it out - it keeps the person here in every case (T-1586 fold 2, re-check D1). The player-character and load-gap tests are ReleaseOnWord's own and still apply. */
+inline int TakenNoBodyHere(int takenCase, int liveBodyHere, int putAwayHere, int otherRowHere)
+{
+    if (liveBodyHere != 0 || otherRowHere != 0) return 0;
+    return (putAwayHere == 0 || TakenIgnoresPutAway(takenCase) != 0) ? 1 : 0;
+}
+/* T-1586 folds 3-4 (F2551): A PUT-AWAY ROW THAT COMES BACK (worldsync.cpp ValidateAdopted's restore). mine: this game runs the uid;
+   releasedHere: the uid is marked released here (net/session.cpp IsUidReleasedHere - kept past a session's end); runsElsewhere: another game
+   runs it now (net/session.cpp UidRunsElsewhereAnyLink). kRestoreAsBefore - nothing new (this game's own, or an ordinary copy's row);
+   kRestoreCopy - made the runner's copy by the twin road (spawn.cpp RestoredRowAsCopy); kRestoreTake - nobody runs it now: this game takes
+   it back as its adoption sweep takes a body (SetLocalOwner, then TAKEN to the runner its records named), never a copy no game drives. */
+enum { kRestoreAsBefore = 0, kRestoreCopy = 1, kRestoreTake = 2 };
+inline int RestoreRoad(int mine, int releasedHere, int runsElsewhere)
+{
+    if (mine != 0 || releasedHere == 0) return kRestoreAsBefore;
+    return runsElsewhere != 0 ? kRestoreCopy : kRestoreTake;
+}
+/* the copy's adoption refused (RestoredRowAsCopy 0): the row is put away again, so a later P034 pass that finds it back tries again - unless
+   the refusal was the last one and the body went to the twin sleep queue (sleepQueued: spawn.cpp RestoredRowGiveUp 1), which needs the row
+   live (TwinSleepTick drops an entry FindSpawned does not find). 1 = put away again */
+inline int RestoreRetireAgain(int road, int adopted, int sleepQueued) { return (road == kRestoreCopy && adopted == 0 && sleepQueued == 0) ? 1 : 0; }
+/* the retry's bound: after kRestoreRefusalMax refused copies of one uid (refusals: net/session.cpp RestoreRefusalsOf, cleared when the uid
+   is adopted, taken back, or handed to the twin sleep queue) a row on the copy road is no longer tried - it is left put away (1 = given up).
+   A row whose road is now the take (no game runs the uid) is still taken back. */
+const int kRestoreRefusalMax = 5;
+inline int RestoreGaveUp(int road, int refusals) { return (road == kRestoreCopy && refusals >= kRestoreRefusalMax) ? 1 : 0; }
+/* T-1586 re-check C1: the tries spaced by time - a row on the copy road with refusals is tried again only kRestoreRetrySec after the last
+   refusal (sinceLastSec: seconds since it, from net/session.cpp RestoreRefusalSinceSec), so the kRestoreRefusalMax tries span about
+   (kRestoreRefusalMax - 1) * kRestoreRetrySec; given up (RestoreGaveUp) it is not tried. Every other road is due at once. 1 = try now */
+const double kRestoreRetrySec = 2.0;
+inline int RestoreTryDue(int road, int refusals, double sinceLastSec)
+{
+    if (road != kRestoreCopy || refusals <= 0) return 1;
+    if (RestoreGaveUp(road, refusals) != 0) return 0;
+    return sinceLastSec >= kRestoreRetrySec ? 1 : 0;
+}
+inline const char* TakenCaseName(int takenCase)
+{
+    switch (takenCase)
+    {
+    case kTakenNotOwned: return "not this game's";
+    case kTakenLower: return "lower gen";
+    case kTakenEqualLive: return "equal gen, a live body here";
+    case kTakenEqualNoLive: return "equal gen, no live body here (a put-away row is not counted)";
+    case kTakenHigherLive: return "higher gen, a live body here";
+    case kTakenHigherNoLive: return "higher gen, no live body here (a put-away row is not counted)";
+    default: return "unknown";
+    }
+}
+enum { kTakenNone = 0, kTakenToRunner = 1, kTakenToAll = 2 };
+inline int TakenSendTo(int prevSlot, int mySlot, int listed)
+{
+    if (prevSlot >= 0) return prevSlot != mySlot ? (int)kTakenToRunner : (int)kTakenNone;
+    return listed != 0 ? (int)kTakenToAll : (int)kTakenNone;
+}
+/* ---- TAKEN-REFUSED (T-1586 variant 2, F2558) ------------------------------------------------------------------------------------
+   The refuser's answer to a TAKEN that its net/session.cpp OnTaken refused as stale (TakenCaseStale: a lower gen, or an equal gen with a
+   live body there), sent back to the TAKEN's sender by slot (net/session.cpp TakenRefusedSend): the refuser's own gen for the uid, the gen
+   the refused TAKEN named (so the taker can tell which of its TAKENs is answered), and whether a body of the uid is registered LIVE at the
+   refuser (spawn.cpp FindSpawned - a put-away row is not live). Message 90, game-to-game protocol 262. RELIABLE.
+     u32 'TKR1' | u32 uid | u32 gen (the refuser's) | u32 takenGen (the refused TAKEN's) | u32 liveBodyHere - the live mark:
+     0 no live body there, 1 a live body there, 2 the person is the refuser's player character (T-1586 fold 1, owner 1867: a player's
+     character is never handed to another game - the taker gives it up, whatever the gens)                                       */
+enum { kRefusedLiveNone = 0, kRefusedLiveBody = 1, kRefusedLivePlayer = 2 };
+/* the refuser's live mark: its player character first (live or put away), else whether a body is live there */
+inline int TakenRefusedLiveMark(int liveHere, int playerHere) { return playerHere != 0 ? (int)kRefusedLivePlayer : (liveHere != 0 ? (int)kRefusedLiveBody : (int)kRefusedLiveNone); }
+const unsigned int kMsgTakenRefused = 90;     /* net/transport.h MSG_TAKEN_REFUSED, liveenvelope.h kInnerTakenRefused */
+const unsigned int kGameProtocolTakenRefused = 262;
+const unsigned int kTakenRefusedTag = 0x31524B54u;   /* 'TKR1' as its four bytes read little-endian */
+const size_t kTakenRefusedBytes = 20;
+inline void TakenRefusedEncode(std::vector<char>* b, unsigned int uid, unsigned int gen, unsigned int takenGen, int liveBodyHere)
+{
+    b->clear(); PutU32(b, kTakenRefusedTag); PutU32(b, uid); PutU32(b, gen); PutU32(b, takenGen); PutU32(b, liveBodyHere == kRefusedLivePlayer ? 2u : (liveBodyHere != 0 ? 1u : 0u));
+}
+/* false: not exactly 20 bytes, another tag, uid 0, or a live mark other than 0 / 1 / 2 */
+inline bool TakenRefusedDecode(const char* p, size_t n, unsigned int* uid, unsigned int* gen, unsigned int* takenGen, int* liveBodyHere)
+{
+    if (p == 0 || n != kTakenRefusedBytes || GetU32(p) != kTakenRefusedTag) return false;
+    const unsigned int live = GetU32(p + 16);
+    if (live > 2u) return false;
+    *uid = GetU32(p + 4); *gen = GetU32(p + 8); *takenGen = GetU32(p + 12); *liveBodyHere = (int)live;
+    return *uid != 0;
+}
+/* THE TAKER'S RULE for a TAKEN-REFUSED (net/session.cpp OnTakenRefused). runsHere: the uid is in this game's own set; myGen: this game's
+   gen for it now; takenGen: the gen the refused TAKEN named; refuserLive: the refusal's live mark (kRefusedLive*); retakes: the re-takes
+   this game already made of the uid at a TAKEN-REFUSED (net/session.cpp g_takenRetakes, erased when the uid is released or handed over).
+   The acts:
+     kRefusedIgnore      - this game no longer runs the uid; or a 'no live body' refusal whose takenGen is not this game's gen now (a replay,
+                           or a late answer to an older TAKEN);
+     kRefusedYieldPlayer - the refuser's player character (mark 2): this game gives it up to the refuser, whatever the gens (owner 1867);
+     kRefusedDualRun     - a live body there (mark 1): the roster's two-body check settles it (DualRunNoteSlot -> the re-check -> DualRunResolve);
+     kRefusedRetake      - no live body there: this game takes the uid at TakenRetakeGen (above both gens) and sends TAKEN again;
+     kRefusedCapped      - as kRefusedRetake, but kTakenRetakeMax re-takes of the uid were already made: nothing more is sent (the
+                           taker's SPAWN still releases it there).
+   A refusal with a live mark (1 or 2) acts even when its takenGen no longer matches (T-1586 fold 5: several games may answer one TAKEN
+   sent to every game, and the first one's re-take moves this game's gen on); only the 'no live body' refusal needs the gen it answers.
+   The bound: one refusal makes at most one re-take, and the re-take raises this game's gen, so a replay of that refusal (its takenGen now
+   below this game's gen) is ignored; a re-taken TAKEN is above the refuser's gen, so it is never stale there again unless the refuser's gen
+   rose meanwhile; kTakenRetakeMax caps a run of such fresh refusals. */
+enum { kRefusedIgnore = 0, kRefusedRetake = 1, kRefusedDualRun = 2, kRefusedCapped = 3, kRefusedYieldPlayer = 4 };
+const int kTakenRetakeMax = 3;
+inline int TakenRefusedAct(int runsHere, unsigned int myGen, unsigned int takenGen, int refuserLive, int retakes)
+{
+    if (runsHere == 0) return kRefusedIgnore;
+    if (refuserLive == kRefusedLivePlayer) return kRefusedYieldPlayer;
+    if (refuserLive != kRefusedLiveNone) return kRefusedDualRun;
+    if (myGen != takenGen) return kRefusedIgnore;
+    return retakes < kTakenRetakeMax ? (int)kRefusedRetake : (int)kRefusedCapped;
+}
+/* the re-take's gen: above the refuser's and this game's own */
+inline unsigned int TakenRetakeGen(unsigned int myGen, unsigned int refuserGen) { return GenReadopt(myGen, refuserGen); }
+/* T-1586 fold 1 (owner 1867): THIS GAME'S PLAYER CHARACTER IS KEPT, whatever the gens. Where another game claims it (a TAKEN, or a LIVE roster
+   answer whose gen would win DualRunResolve) this game keeps it and its gen goes above the claimant's, so that game's own two-body rule
+   (the higher gen keeps it) gives it up there too: theirGen at or above this game's -> GenReadopt; below -> unchanged. */
+inline unsigned int PlayerKeepGen(unsigned int myGen, unsigned int theirGen) { return theirGen >= myGen ? GenReadopt(myGen, theirGen) : myGen; }
+/* the two-body settle's yield here (net/session.cpp RosterApplyAnswer): DualRunResolve's, never for this game's player character */
+inline int DualRunYieldsHere(int resolveYields, int playerHere) { return (resolveYields != 0 && playerHere == 0) ? 1 : 0; }
+/* T-1586 fold 2: a stale TAKEN in this world load's gap (reRegistered: net/session.cpp UidKeepLoadReRegistered - the gap closed and no body
+   waits to take the uid) is HELD, not answered - FindSpawned does not yet see a body the load is still registering, so 'no live body'
+   would be false. 1 = hold */
+inline int TakenStaleHolds(int stale, int reRegistered) { return (stale != 0 && reRegistered == 0) ? 1 : 0; }
+/* a TAKEN held in the gap waits until the gap has closed for its uid, then goes to OnTaken again to be decided afresh (never dropped by
+   the SPAWN's act: a stale one is answered then, a kept player character answered with mark 2). 1 = still waits */
+inline int HeldTakenWaits(int reRegistered) { return reRegistered == 0 ? 1 : 0; }
+/* T-1586 re-check F1: THE PLAYER MARK HOLDS ONLY ABOVE THIS GAME'S GEN. A genuine mark 2 carries the refuser's gen raised above the claim it
+   answers (PlayerKeepGen), so it is above this game's own; one at or below it (a replay after a later hand-over, or a person both games
+   still list as their player character - spawn.cpp g_everPlayerChar keeps one dismissed while its body was not there) is read as a live
+   body (mark 1: the two-body check). Gens only rise and a game sends a mark only while it runs the person, so of two crossing marks at
+   most one is above its receiver's gen: never both games give it up. The effective mark TakenRefusedAct is given. */
+inline int TakenRefusedMarkHeld(int refuserLive, unsigned int refuserGen, unsigned int myGen)
+{
+    return (refuserLive == kRefusedLivePlayer && refuserGen <= myGen) ? (int)kRefusedLiveBody : refuserLive;
+}
+inline const char* TakenRefusedActName(int act)
+{
+    switch (act)
+    {
+    case kRefusedIgnore: return "IGNORED (not this game's now, or its gen moved on since that TAKEN)";
+    case kRefusedRetake: return "RE-TAKEN (no live body there)";
+    case kRefusedDualRun: return "TWO BODIES (a live body there too) - the roster's re-check asked";
+    case kRefusedCapped: return "CAPPED (the re-takes of this uid are spent; its SPAWN decides)";
+    case kRefusedYieldPlayer: return "THE REFUSER'S PLAYER CHARACTER - given up to it";
+    default: return "unknown";
+    }
+}
+/* T-1586 variant 2 (F2558): THE GEN KEPT AT A ROSTER WITHDRAWAL. A copy withdrawn because its owner answered NOT-LIVE above gen 0 (a body
+   that game put away) loses its copy record (net/session.cpp g_copyGen), and this game's own gen of it went when it handed the person
+   over - so a later adoption here started at gen 1 again, below the put-away owner's, and its TAKEN was refused as lower. The gen kept
+   (net/session.cpp g_genSeen): the higher of the answered gen and the copy record's; 0 = nothing kept (another answer, or gen 0 - a game
+   that holds no record of the person). */
+inline unsigned int WithdrawGenKept(int notLive, unsigned int answeredGen, unsigned int copyGen)
+{
+    if (notLive == 0 || answeredGen == 0) return 0u;
+    return answeredGen > copyGen ? answeredGen : copyGen;
+}
+/* an adoption's gen with a kept gen counted as a record here: GenReadopt over the higher of the copy record and the kept gen */
+inline unsigned int GenReadoptSeen(unsigned int mineGen, unsigned int copyGen, unsigned int seenGen) { return GenReadopt(mineGen, copyGen > seenGen ? copyGen : seenGen); }
 
 }   /* namespace cooplo */
 

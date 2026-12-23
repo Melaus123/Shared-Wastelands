@@ -28,6 +28,12 @@
  *     as the undo's change to the box and is carried by every later write of the box until the shop record has the undo stored done,
  *     so a game that loads an older save (the box's stock then comes from this record) never applies the undo a second time.
  *   LEDGER (only with kBrFlagLedger): THE BOX'S LEDGER below ('BJLD' ...), after the undo list when both are there.
+ *   TOWN STAMP (only with kBrFlagTown): u32 length + the placed town's key (1..kBrTownStrMax bytes) | u32 the town's reset count
+ *     (townverwire.h TownVer.resets) the writer's copy of the box was BUILT with (or the stamp of the stored record it holds, when
+ *     higher) - only for a box no player owns standing inside one of that town's buildings. It ends the record, after the lock block.
+ *     A town reset (a new version, its count raised) rebuilds the area and deals the box fresh loot and lock, so a stored record stamped
+ *     with a lower count than the one this game's copy was built with is not laid (BoxTownResetSkip). A record without it (written
+ *     before it existed, or a box in no town building) reads as stamp 0.
  *   LOCK BLOCK (only with kBrFlagLock, T-1061, world-server protocol 145): the box's lock as its writer's engine holds it - u8 locked |
  *     u8 broken | i32 lock level (0..kBrLockLevelMax) | f32 hardness (finite) - after the undo list and the ledger. A box with no
  *     lock object, and a cage (its lock is its own cage record's, cagerec.h - T-860), carries none. A record written before it existed has
@@ -68,19 +74,32 @@
 
 namespace coopbrec {
 
-const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
+const unsigned int kProtocol = 227;            /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries box records and BOX_REFUSE (a record may carry its undo
                                                  list, kBrFlagUndos, and its ledger, kBrFlagLedger) */
 
 
 const unsigned int kMsgBoxRefuse = 72u;       /* world server -> the writer: its box record was not taken, and why */
 const unsigned int kMsgBoxTaken = 80u;        /* world server -> the writer: its box record of that generation is stored */
 const unsigned int kMsgBoxAsk = 81u;          /* a game -> world server, after a link loss: for these boxes, my newest stored write? */
+const unsigned int kMsgBoxStale = 109u;       /* the box's writer -> world server: its box could not be written as it stands; {str id | u32 base generation | u32 why} (BOX_STALE below) */
 const unsigned int kMsgBoxAsked = 82u;        /* world server -> that game: {str id | u32 generation | u32 pending} - its slot's newest accepted write (0 none) */
 
 const unsigned int kBrMarker = 0x31584F42u;   /* 'B','O','X','1' little-endian */
 const unsigned int kBrFormat = 1u;
-const unsigned int kBrMaxRows = cooppar::kParityMaxItems;   /* 1024 items per box */
-const unsigned int kBrMaxBytes = 256u << 10;  /* 256 KB per record */
+const unsigned int kBrMaxRows = 65535u;       /* items one box record holds: every item the body's u16 count carries (a PARITY_BOX answer keeps
+                                                 cooppar::kParityMaxItems) */
+const unsigned int kBrBagMaxRows = 65535u;    /* one pack's rows in a box record, every level counted (a BAGN parent is a u16) */
+const int kBrBagMaxDepth = 16;                /* pack levels under a box item in a box record */
+const unsigned int kBrBagMaxCell = 65536u;    /* a pack row's cell in a box record */
+const unsigned int kBrBagMaxQty = 0x7FFFFFFFu;   /* a pack row's quantity in a box record: any the game's own count holds */
+const unsigned int kBrTextMax = 255u;         /* a name in a box record (section, records, a pack row's names): all a u8 length carries */
+const unsigned int kBrMaxBytes = 31u << 20;   /* 31 MiB per record (T-1533 O6 / gap 7, store protocol 196; 256 KB before, which a full chest of
+                                                 packs passed, leaving the chest with no record at all): the largest a record can be and still
+                                                 cross the link whole as one RECORD - livefirst::kJoinMax (32 MiB, ENet's packet cap) less a MiB
+                                                 for the RECORD envelope (the suite checks the sum). The largest general chest (18 x 18 = 324
+                                                 cells, F728) of items with every field and mark at the plugin's bounds fits with room for about
+                                                 two hundred packs each full to the 256 rows a pack carries (bagwire.h kBagMaxRows; the suite
+                                                 measures it); a chest past even this is still written whole or not at all, and said */
 const unsigned int kBrFlagSeed = 1u;
 const unsigned int kBrFlagRetired = 2u;       /* set by games of protocol 116 and earlier on a write after the writer role moved: a
                                                  stored record carrying it still reads; no write carries it */
@@ -91,6 +110,11 @@ const unsigned int kBrFlagLedger = 8u;        /* the record ends with its ledger
 const unsigned int kBrFlagLock = 16u;         /* T-1061: the record ends with the box's lock block (A CHEST'S LOCK below), after any undo list
                                                  and ledger: set by the encoder exactly when the header says hasLock. A reader of protocol 144
                                                  refuses the flag (BoxHeaderValid) - the protocol 145 bump keeps such a reader out */
+const unsigned int kBrFlagTown = 32u;         /* the record ends with its town stamp (TOWN STAMP above), after any lock block: set by the
+                                                 encoder exactly when the header says hasTown */
+const unsigned int kBrFlagMarksStale = 64u;   /* written by a game that sends BOX_STALE when it cannot write the box: a record without it may be
+                                                 older than its area's copy with nothing saying so (keptbox.h) */
+const unsigned int kBrTownStrMax = 256u;      /* a town key or version in the stamp (townverwire.h kTvStrMax is no longer) */
 const unsigned int kBrLockBytes = 10u;        /* u8 locked | u8 broken | i32 level | f32 hardness */
 const int kBrLockLevelMax = 100000;           /* as doorrec.h kDrLevelMax: the engine clamps a new lock to 0..100, a save may hold more */
 const float kBrLockNumMax = 1.0e7f;
@@ -101,6 +125,21 @@ const unsigned int kBrIdMax = 128u;           /* longer than any id MakeBoxRecId
 const int kBrMaxSector = 63;
 const int kBrMaxSlot = 65535;
 const int kBrKindBox = 0, kBrKindShop = 1, kBrKindCage = 2, kBrKindMax = 2;
+/* the limits a box record's item list is held to (paritywire.h ParityLimits, bagwire.h BagLimits): its own, not a PARITY_BOX answer's */
+inline coopbag::BagLimits BoxBagLimits()
+{
+    coopbag::BagLimits L;
+    L.maxRows = kBrBagMaxRows; L.maxSection = kBrTextMax; L.maxSid = kBrTextMax; L.maxQty = kBrBagMaxQty; L.maxCell = kBrBagMaxCell;
+    L.maxTail = kBrBagMaxRows; L.maxDepth = kBrBagMaxDepth;
+    L.markMax = kBrTextMax; L.crafterMax = kBrTextMax;   /* a mark's or crafter's name the game holds rides whole (a trade's stay at 95) */
+    return L;
+}
+inline cooppar::ParityLimits BoxLimits()
+{
+    cooppar::ParityLimits L;
+    L.maxItems = kBrMaxRows; L.tailMax = kBrMaxRows; L.bag = BoxBagLimits();
+    return L;
+}
 const int kBrNumDigitsMax = 9;                /* a tenth of a world unit past 1e7 units is a bad read (poskey.h); 9 digits never overflow */
 
 /* decode results: anything but kBrOk is a refused record */
@@ -115,7 +154,9 @@ const int kBrAccept = 0, kBrRefuseBadId = 1, kBrRefuseUnreadable = 2, kBrRefuseW
           kBrRefuseKindChange = 14,
           kBrRefuseHeld = 15,           /* T-1429 review fold F1612 item 2 (protocol 174, unreleased - design b's unused aheadOfArea, never released, gives way): the stored
                                            camp pieces record's file is held by another program - the writer writes again at its next event */
-          kBrJudgeMax = 15;
+          kBrRefuseNotNext = 16,        /* T-1590 (protocol 203): its generation is not the stored one + 1 (townpop.h TownPopJudgeWrite) */
+          kBrRefuseSaleLower = 17,      /* T-965 (protocol 226): a counter's sale total (BoxSale) lower than the stored one, of another line under the same owner, or of an owner the record does not name */
+          kBrJudgeMax = 17;
 
 /* one cancelled shop trade whose undo a shop's box contents hold: the asker's slot, its process epoch and the request id */
 struct BoxUndoKey { unsigned int asker, epoch, id; };
@@ -140,7 +181,10 @@ struct BoxHeader
     std::vector<BoxUndoKey> undos;   /* the undo list (kBrFlagUndos), oldest first; empty = none */
     int hasLock;                     /* T-1061: the record carries the lock block (kBrFlagLock); filled by DecodeBoxRecord, read by the encoder */
     BoxLock lock;
-    BoxHeader() : format(kBrFormat), flags(0), generation(0), writerSlot(0), kind(kBrKindBox), ownerSlot(-1), bodyBytes(0), hasLock(0) {}
+    int hasTown;                     /* the record carries the town stamp (kBrFlagTown); filled by DecodeBoxRecord, read by the encoder */
+    std::string townKey;             /* the stamp: the placed town's key */
+    unsigned int townResets;         /* and the town's reset count the contents were built under */
+    BoxHeader() : format(kBrFormat), flags(0), generation(0), writerSlot(0), kind(kBrKindBox), ownerSlot(-1), bodyBytes(0), hasLock(0), hasTown(0), townResets(0) {}
 };
 
 /* the parts of a position key */
@@ -304,7 +348,7 @@ inline int BoxIsPlayerRec(int kind, int ownerSlot) { return (kind == kBrKindBox 
 inline bool BrSlotOk(int slot) { return slot >= 0 && slot <= kBrMaxSlot; }
 inline bool BoxHeaderValid(const BoxHeader& h)
 {
-    return h.format == kBrFormat && (h.flags & ~(kBrFlagSeed | kBrFlagRetired | kBrFlagUndos | kBrFlagLedger | kBrFlagLock)) == 0 && BrSlotOk(h.writerSlot)
+    return h.format == kBrFormat && (h.flags & ~(kBrFlagSeed | kBrFlagRetired | kBrFlagUndos | kBrFlagLedger | kBrFlagLock | kBrFlagTown | kBrFlagMarksStale)) == 0 && BrSlotOk(h.writerSlot)
         && (h.ownerSlot == -1 || BrSlotOk(h.ownerSlot)) && h.kind >= 0 && h.kind <= kBrKindMax && ((h.flags & kBrFlagUndos) == 0 || h.kind == kBrKindShop)
         && ((h.flags & kBrFlagLock) == 0 || h.kind != kBrKindCage)
         && !MakeBoxRecIdFor(h.key, BoxIsPlayerRec(h.kind, h.ownerSlot)).empty();
@@ -366,18 +410,226 @@ inline bool BrGetStr(const char* p, size_t size, size_t* off, unsigned int cap, 
    unresolved: is the change's id in the stored record's ledger (stored), there as doubt (unsure), or absent from the very line the save
    named and above the slot's floor (not stored)?
    marker 'BJLD' | u64 line | u32 flags (kBlFlagCapped: a slot was left out at the slot cap - an absent id reads unsure) | u32 slots |
-   per slot, ascending: u32 slot | u64 floor | u32 n | n x u64 id (ascending, each above the floor; the top bit marks doubt). */
+   per slot, ascending: u32 slot | u64 floor | u32 n | n x u64 id (ascending, each above the floor; the top bit marks doubt) |
+   with kBlFlagCraft only: u32 craft count (not 0) | u32 craft product. THE CRAFT COUNT (T-1587): a crafting bench's box holds one
+   finish count - raised in the same write as the made item, carried by every later write as the rest of the ledger is, never pushed
+   out - and the finished order's product (poskey::SidHash32 of its record id; 0 not read).
+   with kBlFlagCraftWork only (last): u32 work flags (kBwBar: the bar is the bench's; kBwHead: the head order's progress is) | f32 bar |
+   f32 head progress | u32 head product (poskey::SidHash32 of the head order's record id; 0 = no order at the head, or its id not read) |
+   u32 n (0..kBwMaxInputs) | n x f32 input amount - 20 + 4n bytes, at most 84. THE BENCH'S WORK: the current
+   order's progress (the bar, *(+0x448)), the head order's progress (its entry +0x0C) and each input record's partly-used amount
+   (+0x488 + 0x20 i, count +0x480), read in the same read as the box's contents - the ingredients a work step took out of the input
+   sections and the amounts and progress that step left are one fact in one record. The head product names the order (and so the
+   recipe) the progress and amounts belong to: a runner lays them only on a bench whose head order makes that product. Only a crafting
+   bench's own write sets it; a write of a box that is no crafting bench carries none.
+   with kBlFlagSale only (after the craft parts, last): u64 sale line (not 0) | u32 owner slot | u64 total (not 0). THE SALE TOTAL
+   (T-965, owner decisions 2132 / 2174 / 2175): what NPCs paid at this counter while its owner's game had not got the area loaded -
+   raised by a unit's price in the very write that carries the counter without that unit, carried by every later write as the rest of
+   the ledger is, by whichever game writes the box. It belongs to the record's owner slot; a record with another owner, or a seed,
+   starts again under a new line. The world server refuses a lower one (BoxSaleJudge) and books what it grew by to the owner
+   (moneywire.h BookShop). A record without it reads as total 0 */
 const unsigned int kBlMarker = 0x444C4A42u;   /* 'BJLD' */
 const unsigned int kBlMaxPerSlot = 64u, kBlMaxSlots = 256u;
 const unsigned int kBlFlagCapped = 1u;
+const unsigned int kBlFlagCraft = 2u;   /* T-1587 (world-server protocol 220): the ledger ends with the box's craft finish count and product */
+const unsigned int kBlFlagCraftWork = 4u;   /* world-server protocol 220: the ledger ends with the crafting bench's work (bar, head progress, input amounts) */
+const unsigned int kBlFlagSale = 8u;        /* world-server protocol 226 (T-965): the ledger ends with the counter's sale total */
+const unsigned int kBwBar = 1u, kBwHead = 2u, kBwFlagsAll = 3u;
+const unsigned int kBwMaxInputs = 16u;      /* as piecerec.h kPrLiveMaxStocks: the input records carried */
+const float kBwValueLimit = 1.0e7f;         /* a carried float: a number, finite, no larger than this either way (an input's amount may sit a hair below 0) */
+/* a crafting bench's work as its box's write read it (have 0 = none carried) */
+struct BoxCraftWork
+{
+    int have; unsigned int flags; float bar, head; unsigned int prod; unsigned int n; float amt[kBwMaxInputs];
+    BoxCraftWork() : have(0), flags(0u), bar(0.0f), head(0.0f), prod(0u), n(0u) { for (unsigned int i = 0; i < kBwMaxInputs; ++i) amt[i] = 0.0f; }
+};
+inline bool BwValueOk(float v) { return v == v && v >= -kBwValueLimit && v <= kBwValueLimit; }
+/* not carried is valid (nothing set); carried: known flags, at most kBwMaxInputs inputs, every value in range, a value not carried 0 (a
+   head product only with a head order) */
+inline bool BoxCraftWorkValid(const BoxCraftWork& w)
+{
+    if (w.have == 0) return w.flags == 0u && w.bar == 0.0f && w.head == 0.0f && w.prod == 0u && w.n == 0u;
+    if (w.have != 1 || (w.flags & ~kBwFlagsAll) != 0u || w.n > kBwMaxInputs || !BwValueOk(w.bar) || !BwValueOk(w.head)) return false;
+    if (((w.flags & kBwBar) == 0u && w.bar != 0.0f) || ((w.flags & kBwHead) == 0u && (w.head != 0.0f || w.prod != 0u))) return false;
+    for (unsigned int i = 0; i < w.n; ++i) if (!BwValueOk(w.amt[i])) return false;
+    return true;
+}
+/* 1 = the two carry the same work (both none, or the same flags, values and amounts) */
+inline int BoxCraftWorkSame(const BoxCraftWork& a, const BoxCraftWork& b)
+{
+    if ((a.have != 0) != (b.have != 0)) return 0;
+    if (a.have == 0) return 1;
+    if (a.flags != b.flags || a.bar != b.bar || a.head != b.head || a.prod != b.prod || a.n != b.n) return 0;
+    for (unsigned int i = 0; i < a.n; ++i) if (a.amt[i] != b.amt[i]) return 0;
+    return 1;
+}
+/* WHAT A RUNNER LAYS FROM THE STORED BOX'S WORK onto its bench (benchInputs: the input records the bench holds here; benchHeadProd: the
+   product of the bench's head order, 0 none or not read). Nothing unless the stored work's head product is the bench's head product -
+   progress or amounts of another order or recipe are never laid; neither with an order at its head (the work carries no head progress,
+   kBwHead, and the bench has no order) is the same product, a head product not read never is. Then the
+   bar and the head progress when carried (and, for the head, the bench has an order); the amounts only when the stored work names
+   exactly the bench's input records. kBwl* bits */
+const unsigned int kBwlBar = 1u, kBwlHead = 2u, kBwlAmounts = 4u;
+inline unsigned int BoxCraftWorkLayPlan(const BoxCraftWork& w, int benchInputs, int benchHasBar, int benchHasHead, unsigned int benchHeadProd)
+{
+    const int noHead = (w.prod == 0u && benchHeadProd == 0u && (w.flags & kBwHead) == 0u && benchHasHead == 0) ? 1 : 0;
+    if (w.have == 0 || !BoxCraftWorkValid(w) || (noHead == 0 && (w.prod == 0u || w.prod != benchHeadProd))) return 0u;
+    unsigned int p = 0u;
+    if ((w.flags & kBwBar) != 0u && benchHasBar != 0) p |= kBwlBar;
+    if ((w.flags & kBwHead) != 0u && benchHasHead != 0) p |= kBwlHead;
+    if (benchInputs >= 0 && (unsigned int)benchInputs == w.n && w.n > 0u) p |= kBwlAmounts;
+    return p;
+}
+/* WHAT A RUNNER EMPTIES before its bench is cleared (layPlan: BoxCraftWorkLayPlan's bits, 0 when the stored box has no work or it was
+   refused): every part of the bench's work the stored box's work does not lay - the bar, the head order's progress, the input amounts. A
+   game that did not run the bench shows the old runner's live values from the list (display only, never stored); left on the bench they
+   would become real at its first step here. Emptied, the bench holds only what the stored box holds. kBwl* bits */
+inline unsigned int BoxCraftWorkEmptyPlan(unsigned int layPlan, int benchInputs, int benchHasBar, int benchHasHead)
+{
+    unsigned int p = 0u;
+    if (benchHasBar != 0) p |= kBwlBar;
+    if (benchHasHead != 0) p |= kBwlHead;
+    if (benchInputs > 0) p |= kBwlAmounts;
+    return p & ~layPlan;
+}
+/* T-1587: THE WRITES OF ONE LAY, value by value (build.cpp PccWorkLay). The bar IS the current-order slot's progress (+0x448's first
+   float). On an EMPTY LIST (listCount <= 0) the bar is never laid or emptied: the engine's craft step does nothing there (decomp_2b5a00
+   needs count > 0) and never resets an idle bench, and a slot set with progress < 1.0 over an empty list is the T1884 crash shape (the
+   window update reads entry 0). An open slot there (progress < 1.0) is only CLOSED, to 1.0 - powerwire.h CraftSlotPlan's rule (the
+   engine's finished state); a closed slot (1.0, as a copy keeps it, items.cpp CrSlotCloseIfEmptyPod) is left. The head progress only
+   with an order at the head; the bar, head and input amounts take the stored work's value where the lay plan carries it, else 0 where
+   the empty plan names it - and each is written only when it differs from the bench's (a value already so is never written). emptied:
+   a value the empty plan or a close changed (the lay's own values are not counted there) */
+struct BoxCraftWrites
+{
+    int barWrite; float barTo; int headWrite; float headTo; unsigned int n; int inWrite[kBwMaxInputs]; float inTo[kBwMaxInputs]; int emptied;
+    BoxCraftWrites() : barWrite(0), barTo(0.0f), headWrite(0), headTo(0.0f), n(0u), emptied(0) { for (unsigned int i = 0; i < kBwMaxInputs; ++i) { inWrite[i] = 0; inTo[i] = 0.0f; } }
+};
+inline BoxCraftWrites BoxCraftWorkWrites(const BoxCraftWork& w, unsigned int layPlan, unsigned int emptyPlan, int hasBar, float bar,
+                                          long long listCount, float head, int nIn, const float* inputs)
+{
+    BoxCraftWrites o;
+    if (hasBar != 0 && ((layPlan | emptyPlan) & kBwlBar) != 0u)
+    {
+        if (listCount <= 0) { if (bar < 1.0f) { o.barWrite = 1; o.barTo = 1.0f; o.emptied = 1; } }
+        else
+        {
+            const float to = ((layPlan & kBwlBar) != 0u) ? w.bar : 0.0f;
+            if (to != bar) { o.barWrite = 1; o.barTo = to; if ((layPlan & kBwlBar) == 0u) o.emptied = 1; }
+        }
+    }
+    if (listCount > 0 && ((layPlan | emptyPlan) & kBwlHead) != 0u)
+    {
+        const float to = ((layPlan & kBwlHead) != 0u) ? w.head : 0.0f;
+        if (to != head) { o.headWrite = 1; o.headTo = to; if ((layPlan & kBwlHead) == 0u) o.emptied = 1; }
+    }
+    const int lay = ((layPlan & kBwlAmounts) != 0u) ? 1 : 0;
+    if (nIn > 0 && inputs != 0 && (lay != 0 || (emptyPlan & kBwlAmounts) != 0u))
+    {
+        o.n = (unsigned int)nIn < kBwMaxInputs ? (unsigned int)nIn : kBwMaxInputs;
+        if (lay != 0 && w.n < o.n) o.n = w.n;
+        for (unsigned int i = 0; i < o.n; ++i)
+        {
+            const float to = (lay != 0) ? w.amt[i] : 0.0f;
+            if (to != inputs[i]) { o.inWrite[i] = 1; o.inTo[i] = to; if (lay == 0) o.emptied = 1; }
+        }
+    }
+    return o;
+}
+/* the one line for a bench whose lay emptied a value (o.emptied): each part before -> after, 'unwritten' / 'none' where not written
+   (hasHead 0: no order at the head). No work number */
+inline std::string BoxCraftEmptiedLine(const char* key, const BoxCraftWrites& o, int hasBar, float bar, int hasHead, float head, const float* inputs)
+{
+    char buf[160];
+    std::string s = "[POWER] craft work emptied key=";
+    s += (key != 0 && key[0] != 0) ? std::string(key).substr(0, 63) : std::string("?");
+    if (hasBar != 0) { _snprintf(buf, sizeof buf - 1, " bar %.3f->", bar); buf[sizeof buf - 1] = 0; s += buf; } else s += " bar none->";
+    if (o.barWrite != 0) { _snprintf(buf, sizeof buf - 1, "%.3f", o.barTo); buf[sizeof buf - 1] = 0; s += buf; } else s += "unwritten";
+    if (hasHead != 0) { _snprintf(buf, sizeof buf - 1, " head %.3f->", head); buf[sizeof buf - 1] = 0; s += buf; } else s += " head none->";
+    if (o.headWrite != 0) { _snprintf(buf, sizeof buf - 1, "%.3f", o.headTo); buf[sizeof buf - 1] = 0; s += buf; } else s += "none";
+    for (unsigned int i = 0; i < o.n; ++i)
+    {
+        if (o.inWrite[i] == 0) continue;
+        _snprintf(buf, sizeof buf - 1, " inputs[%u] %.3f->%.3f", i, inputs != 0 ? inputs[i] : 0.0f, o.inTo[i]);
+        buf[sizeof buf - 1] = 0;
+        s += buf;
+    }
+    return s;
+}
+/* WHAT THE RUNNER'S READ OF ITS BENCH'S WORK FOUND, before the lay (build.cpp PccWorkLay). A production building that is no crafting
+   bench (a farm, a generator, a well) has no craft list and no craft work: nothing is laid or emptied on it and it is cleared - its
+   craft-list fields are never read (on such a class those offsets hold other fields). On a crafting bench an empty list is a read, not a
+   fault (no head order: count 0, head product 0). A read that faults is named (the first that faulted): the bench stays not cleared */
+const int kBwrNotCraft = 0, kBwrRead = 1, kBwrFaultProd = 2, kBwrFaultHead = 3, kBwrFaultHeadProd = 4, kBwrFaultWriteProd = 5, kBwrFaultWriteHead = 6;
+/* the craft step's own reads of the list (items.cpp CraftStepRoad): before the step (the guard's) and after it (the finish's) */
+const int kBwrFaultStepBefore = 7, kBwrFaultStepAfter = 8;
+/* THE CRAFT STEP ON A GUARDED BENCH (guarded: the bench's runner, not single player) whose list read before the step faulted: the step
+   waits, as on a bench not cleared - it never runs without the box's hold. 1 = wait */
+inline int BoxCraftStepFaultWaits(int guarded, int headRead) { return (guarded != 0 && headRead == 0) ? 1 : 0; }
+inline int BoxCraftWorkReadVerdict(int craftBench, int prodRead, int headRead, int headProdRead)
+{
+    if (craftBench == 0) return kBwrNotCraft;
+    if (prodRead == 0) return kBwrFaultProd;
+    if (headRead == 0) return kBwrFaultHead;
+    if (headProdRead == 0) return kBwrFaultHeadProd;
+    return kBwrRead;
+}
+inline const char* BoxCraftWorkFaultName(int v)
+{
+    switch (v)
+    {
+    case kBwrFaultProd: return "production part (bar and input amounts)";
+    case kBwrFaultHead: return "craft list (count and head order)";
+    case kBwrFaultHeadProd: return "head order's product";
+    case kBwrFaultWriteProd: return "production part write";
+    case kBwrFaultWriteHead: return "head order's progress write";
+    case kBwrFaultStepBefore: return "craft list read before a step";
+    case kBwrFaultStepAfter: return "craft list read after a step";
+    default: return "?";
+    }
+}
+inline const char* BoxCraftWorkFaultWhat(int v)
+{
+    if (v == kBwrFaultStepBefore) return "the step waits, as on a bench not cleared, and is tried again at its next turn";
+    if (v == kBwrFaultStepAfter) return "a finish in that step cannot be seen: it is not counted";
+    return "the bench stays not cleared and is tried again at the next look";
+}
+/* a lay fault's line for one bench: said at its first fault and then at most once per kBwFaultSayGapMs (haveLast 0: never said) */
+const unsigned int kBwFaultSayGapMs = 60000u;
+inline int BoxCraftWorkFaultSay(int haveLast, unsigned int lastMs, unsigned int nowMs)
+{
+    return (haveLast == 0 || (unsigned int)(nowMs - lastMs) >= kBwFaultSayGapMs) ? 1 : 0;
+}
 const unsigned long long kBlDoubt = 0x8000000000000000ULL;
 const int kBlAbsent = 0, kBlExact = 1, kBlDoubtful = 2;
 inline unsigned long long BlId(unsigned long long e) { return e & ~kBlDoubt; }
 /* bit 62: a RETURN's id (itemreturn.h coopret::LedgerId), never an id a game mints from its clock (BoxChangeIdNext, below 2^62) */
 const unsigned long long kBlReturnBit = 0x4000000000000000ULL;
 inline int BlIsReturnId(unsigned long long e) { return (BlId(e) & kBlReturnBit) != 0ULL ? 1 : 0; }
+/* T-1533 F2458: a kept lay's receipt (keptwire.h KeptLedgerId / KeptItemLedgerId: bit 62 with 0x3FFFFFFF - a row's - or 0x3FFFFFFE - an
+   item's - in bits 32-61, which no RETURN's id holds). A slot keeps at most kBlMaxReceipts of them, and they leave before its RETURN ids */
+const unsigned int kBlMaxReceipts = 16u;
+inline int BlIsKeptReceipt(unsigned long long e)
+{
+    const unsigned long long f = (BlId(e) >> 32) & 0x3FFFFFFFULL;
+    return (BlIsReturnId(e) != 0 && (f == 0x3FFFFFFFULL || f == 0x3FFFFFFEULL)) ? 1 : 0;
+}
 struct BoxLedgerSlot { int slot; unsigned long long floor; std::vector<unsigned long long> ids; BoxLedgerSlot() : slot(-1), floor(0ULL) {} };
-struct BoxLedger { unsigned long long line; unsigned int flags; std::vector<BoxLedgerSlot> slots; BoxLedger() : line(0ULL), flags(0u) {} };
+/* a counter's sale total (the ledger's kBlFlagSale part): line 0 = none */
+struct BoxSale
+{
+    unsigned long long line; unsigned int owner; unsigned long long total;
+    BoxSale() : line(0ULL), owner(0u), total(0ULL) {}
+};
+inline bool BoxSaleValid(const BoxSale& s) { return s.line == 0ULL ? s.total == 0ULL : (s.total != 0ULL && BrSlotOk((int)s.owner)); }
+struct BoxLedger
+{
+    unsigned long long line; unsigned int flags; std::vector<BoxLedgerSlot> slots;
+    unsigned int craftCount, craftProd;   /* T-1587: the crafting bench's finish count (0 none) and its last finished product */
+    BoxCraftWork work;                    /* the crafting bench's work, read with the contents this write carries (have 0 = none) */
+    BoxSale sale;                         /* T-965: what NPCs paid at this counter while its owner was away (line 0 = none) */
+    BoxLedger() : line(0ULL), flags(0u), craftCount(0u), craftProd(0u) {}
+};
 /* one id of a slot (its top bit: doubt) - a writer's entries not written yet, an ask's carried entries */
 struct BoxLedgerEntry
 {
@@ -416,7 +668,9 @@ inline int BoxLedgerFind(const BoxLedger& l, int slot, unsigned long long id)
 /* e into the ledger (its top bit: doubt). Already there: exact when either is. At or below the slot's floor: nothing (it reads below the
    floor already). Over kBlMaxPerSlot: the oldest leave and the floor rises to them - a clock id's only: a RETURN's id (BlIsReturnId, above
    every clock id) leaving never moves the floor, so the slot's clock ids never read 'too old to tell' and new ones are still taken (T-1533).
-   A new slot past kBlMaxSlots is left out (flags). */
+   T-1533 F2458 review fold (M3): once no clock id is left to go, a kept receipt (BlIsKeptReceipt, the lowest first) leaves before any
+   RETURN id - a receipt gone costs at most a lay made again, a RETURN id gone a RETURN placed again; over kBlMaxReceipts a receipt leaves
+   whatever the slot holds. A new slot past kBlMaxSlots is left out (flags). */
 inline void BoxLedgerAdd(BoxLedger* l, int slot, unsigned long long e)
 {
     const unsigned long long id = BlId(e);
@@ -436,10 +690,16 @@ inline void BoxLedgerAdd(BoxLedger* l, int slot, unsigned long long e)
     while (at < s.ids.size() && BlId(s.ids[at]) < id) ++at;
     if (at < s.ids.size() && BlId(s.ids[at]) == id) { if ((e & kBlDoubt) == 0) s.ids[at] = id; return; }
     s.ids.insert(s.ids.begin() + (long)at, e);
-    while (s.ids.size() > kBlMaxPerSlot)
+    size_t rc = 0;
+    for (size_t i = 0; i < s.ids.size(); ++i) if (BlIsKeptReceipt(s.ids[i]) != 0) ++rc;
+    while (s.ids.size() > kBlMaxPerSlot || rc > kBlMaxReceipts)
     {
-        if (BlIsReturnId(s.ids[0]) == 0 && BlId(s.ids[0]) > s.floor) s.floor = BlId(s.ids[0]);
-        s.ids.erase(s.ids.begin());
+        size_t v = 0;   /* a clock id first (the oldest), then a receipt (the lowest), a RETURN's id last */
+        if (rc > kBlMaxReceipts || BlIsReturnId(s.ids[0]) != 0)
+            for (size_t i = 0; i < s.ids.size(); ++i) if (BlIsKeptReceipt(s.ids[i]) != 0) { v = i; break; }
+        if (BlIsReturnId(s.ids[v]) == 0 && BlId(s.ids[v]) > s.floor) s.floor = BlId(s.ids[v]);
+        if (BlIsKeptReceipt(s.ids[v]) != 0) --rc;
+        s.ids.erase(s.ids.begin() + (long)v);
     }
 }
 /* the id leaves the ledger (an ask served and then put back): it reads absent; the floor is unchanged */
@@ -485,6 +745,92 @@ inline int BoxLedgerEntrySet(std::vector<BoxLedgerEntry>* v, int slot, unsigned 
         if ((*v)[i].slot == slot && BlId((*v)[i].id) == BlId(e)) { if ((e & kBlDoubt) == 0) (*v)[i].id = BlId(e); return 0; }
     v->push_back(BoxLedgerEntry(slot, e));
     return 1;
+}
+/* T-1533 F2458 review fold: A KEPT RECEIPT NOT STORED YET, and the version of the box's contents it vouches for. seq: the receipt counter
+   when it was recorded - after the lay put its items in the box. A write carries it only when its contents were read at or after that
+   (BoxRcpInto: a copy read before the lay never does - M1); it leaves once a kept record holds it exactly (BoxRcpPrune), and the reads
+   (BoxRcpStored) look only at the stored record - never at this game's receipts not stored yet (H1) */
+struct BoxRcp { int slot; unsigned long long id; unsigned long long seq; BoxRcp() : slot(-1), id(0ULL), seq(0ULL) {} };
+inline void BoxRcpSet(std::vector<BoxRcp>* v, int slot, unsigned long long id, unsigned long long seq)
+{
+    if (v == 0 || slot < 0 || BlId(id) == 0ULL) return;
+    for (size_t i = 0; i < v->size(); ++i) if ((*v)[i].slot == slot && BlId((*v)[i].id) == BlId(id)) { (*v)[i].seq = seq; return; }
+    BoxRcp r; r.slot = slot; r.id = BlId(id); r.seq = seq;
+    v->push_back(r);
+}
+/* T-1587: a crafting bench's finish count into the ledger a write carries - only ever raised; the finished order's product with it */
+inline void BoxLedgerCraftRaise(BoxLedger* l, unsigned int count, unsigned int prod)
+{
+    if (l == 0 || count == 0u || count <= l->craftCount) return;
+    l->craftCount = count; l->craftProd = prod;
+}
+/* T-965: THE SALE TOTAL A WRITE CARRIES. l: the write's ledger (its base's total in it); ownerSlot: the write's header's owner; seed: the
+   box's first record; add: the prices of the sales this write is the first to carry; newLine: the line a total that starts here gets.
+   A seed, a box nobody owns and another owner's total start from nothing - the old owner's total stands in the stored record and is
+   booked before this write is taken (store_main.cpp). */
+inline void BoxSaleForWrite(BoxLedger* l, int seed, int ownerSlot, unsigned long long add, unsigned long long newLine)
+{
+    if (l == 0) return;
+    if (seed != 0 || ownerSlot < 0 || (l->sale.line != 0ULL && l->sale.owner != (unsigned int)ownerSlot)) l->sale = BoxSale();
+    if (ownerSlot < 0 || add == 0ULL || (l->sale.line == 0ULL && newLine == 0ULL)) return;
+    if (l->sale.line == 0ULL) { l->sale.line = newLine; l->sale.owner = (unsigned int)ownerSlot; }
+    l->sale.total = (l->sale.total > 0xFFFFFFFFFFFFFFFFULL - add) ? 0xFFFFFFFFFFFFFFFFULL : l->sale.total + add;
+}
+/* T-965: the world server's test of a write's sale total (sent, under the header's owner sentOwner) against the stored record's.
+   The total names the record's own owner; under the same owner it never goes down and never starts again; under another owner it is a
+   new one. 1 = right */
+inline int BoxSaleJudge(int exists, int storedOwner, const BoxSale& stored, int sentOwner, const BoxSale& sent)
+{
+    if (sent.line != 0ULL && (sentOwner < 0 || sent.owner != (unsigned int)sentOwner)) return 0;
+    if (exists == 0 || stored.line == 0ULL) return 1;
+    if (storedOwner == sentOwner) return (sent.line == stored.line && sent.total >= stored.total) ? 1 : 0;
+    return (sent.line != stored.line) ? 1 : 0;
+}
+/* T-965: 1 = the write ends the stored total (it holds none, or another line's): what that total earned is on paper elsewhere before the
+   write is stored. A write that goes on with the total loses nothing of it */
+inline int BoxSaleEnds(const BoxSale& stored, const BoxSale& sent) { return (stored.line != 0ULL && sent.line != stored.line) ? 1 : 0; }
+/* F2586 (T-1587 review fold L2): THE BENCH'S PART OF THE LEDGER A WRITE WOULD CARRY, for its change check (BoxWriteCheck's craft): the work
+   read with the contents, and the finish count - the stored record's (kept, 0 none; a record with no ledger line has none), raised by this
+   game's own count not stored yet (myCount / myProd, made at mySeq) only when it was made before these contents were read (mySeq <= readSeq) */
+inline BoxLedger BoxCraftCheckPart(const BoxLedger* kept, unsigned int myCount, unsigned int myProd, unsigned long long mySeq,
+                                   unsigned long long readSeq, const BoxCraftWork& work)
+{
+    BoxLedger c;
+    if (kept != 0 && kept->line != 0ULL) { c.craftCount = kept->craftCount; c.craftProd = kept->craftProd; }
+    if (myCount != 0u && mySeq <= readSeq) BoxLedgerCraftRaise(&c, myCount, myProd);
+    c.work = work;
+    return c;
+}
+/* T-1587 review fold (L1): the box tick's stops before its write scan (link down, area records not all here) are counted once a second, as
+   the scan runs - not on every call. 1 = count this one (*at stamped; 0 is never a stamp), 0 = within a second of the last counted */
+inline int BoxTickStopDue(unsigned long now, unsigned long* at)
+{
+    if (at == 0) return 0;
+    if (*at != 0ul && (unsigned long)(now - *at) < 1000ul) return 0;
+    *at = (now != 0ul) ? now : 1ul;
+    return 1;
+}
+/* the receipts a write whose contents were read at receipt counter readSeq carries, onto its additions */
+inline void BoxRcpInto(const std::vector<BoxRcp>& v, unsigned long long readSeq, std::vector<BoxLedgerEntry>* add)
+{
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].seq <= readSeq) (void)BoxLedgerEntrySet(add, v[i].slot, v[i].id);
+}
+inline void BoxRcpPrune(std::vector<BoxRcp>* v, const BoxLedger& kept)
+{
+    if (v == 0 || kept.line == 0ULL) return;
+    size_t k = 0;
+    for (size_t i = 0; i < v->size(); ++i)
+    {
+        if (BoxLedgerFind(kept, (*v)[i].slot, (*v)[i].id) == kBlExact) continue;
+        if (k != i) (*v)[k] = (*v)[i];
+        ++k;
+    }
+    v->resize(k);
+}
+/* 1 = the stored record holds the receipt exactly - doubt (a write on a new line that did not know its base) does not vouch for the items */
+inline int BoxRcpStored(int keptHave, const BoxLedger& kept, int slot, unsigned long long id)
+{
+    return (keptHave != 0 && kept.line != 0ULL && BoxLedgerFind(kept, slot, id) == kBlExact) ? 1 : 0;
 }
 /* 1 = the entry was in the list (it leaves) */
 inline int BoxLedgerEntryDrop(std::vector<BoxLedgerEntry>* v, int slot, unsigned long long id)
@@ -544,12 +890,34 @@ inline bool BrGet8(const char* p, size_t size, size_t* off, unsigned long long* 
     *v = ((unsigned long long)hi << 32) | (unsigned long long)lo;
     return true;
 }
+/* THE LEDGER'S CRAFT TAIL: the craft finish count and product (when the count is not 0), then the bench's work (when carried) - the
+   bytes BoxLedgerPut ends a ledger with, and the ones a write's change check (BoxWriteCheck) adds. Nothing for a box with neither */
+inline void BoxLedgerCraftTailPut(std::vector<char>* t, const BoxLedger& l)
+{
+    if (t == 0) return;
+    if (l.craftCount != 0u) { BrPutU32(t, l.craftCount); BrPutU32(t, l.craftProd); }
+    if (l.work.have != 0)
+    {
+        unsigned int u = 0;
+        const unsigned int n = (l.work.n <= kBwMaxInputs) ? l.work.n : kBwMaxInputs;
+        BrPutU32(t, l.work.flags);
+        std::memcpy(&u, &l.work.bar, 4); BrPutU32(t, u);
+        std::memcpy(&u, &l.work.head, 4); BrPutU32(t, u);
+        BrPutU32(t, l.work.prod);
+        BrPutU32(t, l.work.n);
+        for (unsigned int i = 0; i < n; ++i) { std::memcpy(&u, &l.work.amt[i], 4); BrPutU32(t, u); }
+    }
+}
 /* false = not encodable (no line, a slot or an id count out of range) */
 inline bool BoxLedgerPut(std::vector<char>* b, const BoxLedger& l)
 {
     if (b == 0 || l.line == 0ULL || l.slots.size() > kBlMaxSlots) return false;
     std::vector<char> t;
-    BrPutU32(&t, kBlMarker); BrPutU64(&t, l.line); BrPutU32(&t, l.flags & kBlFlagCapped); BrPutU32(&t, (unsigned int)l.slots.size());
+    if (!BoxCraftWorkValid(l.work)) return false;
+    BrPutU32(&t, kBlMarker); BrPutU64(&t, l.line);
+    if (!BoxSaleValid(l.sale)) return false;
+    BrPutU32(&t, (l.flags & kBlFlagCapped) | (l.craftCount != 0u ? kBlFlagCraft : 0u) | (l.work.have != 0 ? kBlFlagCraftWork : 0u) | (l.sale.line != 0ULL ? kBlFlagSale : 0u));
+    BrPutU32(&t, (unsigned int)l.slots.size());
     for (size_t k = 0; k < l.slots.size(); ++k)
     {
         const BoxLedgerSlot& s = l.slots[k];
@@ -557,6 +925,8 @@ inline bool BoxLedgerPut(std::vector<char>* b, const BoxLedger& l)
         BrPutU32(&t, (unsigned int)s.slot); BrPutU64(&t, s.floor); BrPutU32(&t, (unsigned int)s.ids.size());
         for (size_t i = 0; i < s.ids.size(); ++i) BrPutU64(&t, s.ids[i]);
     }
+    BoxLedgerCraftTailPut(&t, l);   /* T-1587: the craft count, then the bench's work */
+    if (l.sale.line != 0ULL) { BrPutU64(&t, l.sale.line); BrPutU32(&t, l.sale.owner); BrPutU64(&t, l.sale.total); }   /* T-965: the sale total ends the ledger */
     b->insert(b->end(), t.begin(), t.end());
     return true;
 }
@@ -566,8 +936,8 @@ inline bool BoxLedgerGet(const char* p, size_t size, size_t* off, BoxLedger* out
     BoxLedger l;
     unsigned int mk = 0, fl = 0, ns = 0;
     if (p == 0 || !BrGet4(p, size, off, &mk) || mk != kBlMarker || !BrGet8(p, size, off, &l.line) || l.line == 0ULL || !BrGet4(p, size, off, &fl)
-        || (fl & ~kBlFlagCapped) != 0 || !BrGet4(p, size, off, &ns) || ns > kBlMaxSlots) return false;
-    l.flags = fl;
+        || (fl & ~(kBlFlagCapped | kBlFlagCraft | kBlFlagCraftWork | kBlFlagSale)) != 0 || !BrGet4(p, size, off, &ns) || ns > kBlMaxSlots) return false;
+    l.flags = fl & kBlFlagCapped;
     int prev = -1;
     for (unsigned int k = 0; k < ns; ++k)
     {
@@ -586,6 +956,21 @@ inline bool BoxLedgerGet(const char* p, size_t size, size_t* off, BoxLedger* out
         }
         l.slots.push_back(s);
     }
+    if ((fl & kBlFlagCraft) != 0u && (!BrGet4(p, size, off, &l.craftCount) || l.craftCount == 0u || !BrGet4(p, size, off, &l.craftProd))) return false;
+    if ((fl & kBlFlagCraftWork) != 0u)
+    {   /* the bench's work: out of range refused */
+        unsigned int u = 0;
+        if (!BrGet4(p, size, off, &l.work.flags) || !BrGet4(p, size, off, &u)) return false;
+        std::memcpy(&l.work.bar, &u, 4);
+        if (!BrGet4(p, size, off, &u)) return false;
+        std::memcpy(&l.work.head, &u, 4);
+        if (!BrGet4(p, size, off, &l.work.prod) || !BrGet4(p, size, off, &l.work.n) || l.work.n > kBwMaxInputs) return false;
+        for (unsigned int i = 0; i < l.work.n; ++i) { if (!BrGet4(p, size, off, &u)) return false; std::memcpy(&l.work.amt[i], &u, 4); }
+        l.work.have = 1;
+        if (!BoxCraftWorkValid(l.work)) return false;
+    }
+    if ((fl & kBlFlagSale) != 0u && (!BrGet8(p, size, off, &l.sale.line) || l.sale.line == 0ULL || !BrGet4(p, size, off, &l.sale.owner)
+                                     || !BrGet8(p, size, off, &l.sale.total) || !BoxSaleValid(l.sale))) return false;
     if (out != 0) *out = l;
     return true;
 }
@@ -794,28 +1179,67 @@ inline bool DecodeBoxLockMsg(const char* p, size_t size, BoxLockMsg* out)
    kBrMaxRows items, the item list will not encode as a PARITY_BOX answer, the undo list is not one a record may carry, or the record
    would pass kBrMaxBytes. led (may be 0): the record's ledger - the ledger flag is set exactly when one with a line is given. After
    the body: the undo list, then the ledger. */
-inline bool EncodeBoxRecord(std::vector<char>* out, const BoxHeader& h, const std::vector<cooppar::ParityItem>& items, const BoxLedger* led = 0)
+/* a town stamp's town key: 1..kBrTownStrMax bytes, no control byte */
+inline bool BoxTownStampValid(const std::string& townKey)
 {
-    if (out == 0) return false;
+    if (townKey.empty() || townKey.size() > kBrTownStrMax) return false;
+    for (size_t i = 0; i < townKey.size(); ++i) if ((unsigned char)townKey[i] < 0x20 || (unsigned char)townKey[i] == 0x7F) return false;
+    return true;
+}
+/* why EncodeBoxRecordWhy wrote nothing: the header (or a retired flag), an item's own fields, more than kBrMaxRows items, a name past
+   kBrTextMax, a pack's rows past the box record's pack limits, the record past kBrMaxBytes, the undo list / lock / town stamp / ledger,
+   or the body would not encode */
+const int kBeOk = 0, kBeHeader = 1, kBeItem = 2, kBeRows = 3, kBeText = 4, kBePack = 5, kBeTooBig = 6, kBeExtra = 7, kBeBody = 8;
+/* a game's own write check's results (BoxWriteCheck below; BoxWriteWhyOf maps the encoder's) */
+const int kBwOk = 0, kBwOverCap = 1, kBwBadItem = 2, kBwBadHeader = 3, kBwTooBig = 4, kBwBadText = 5, kBwBadPack = 6, kBwBadExtra = 7, kBwBadBody = 8;
+inline int BoxTextFits(const cooppar::ParityItem& it)
+{
+    return (it.section.size() <= kBrTextMax && it.baseSid.size() <= kBrTextMax && it.companySid.size() <= kBrTextMax
+            && it.materialSid.size() <= kBrTextMax && it.colorSid.size() <= kBrTextMax) ? 1 : 0;
+}
+inline int BoxPackFits(const std::vector<coopbag::BagRow>& rows)
+{
+    if (rows.empty()) return 1;
+    const coopbag::BagLimits L = BoxBagLimits();
+    if (rows.size() > (size_t)L.maxRows || !coopbag::BagNestValid(rows, L)) return 0;
+    for (size_t i = 0; i < rows.size(); ++i) if (!coopbag::BagRowValid(rows[i], L)) return 0;
+    return 1;
+}
+inline int EncodeBoxRecordWhy(std::vector<char>* out, const BoxHeader& h, const std::vector<cooppar::ParityItem>& items, const BoxLedger* led = 0)
+{
+    if (out == 0) return kBeBody;
     out->clear();
     BoxHeader hh = h;
     hh.format = kBrFormat;
-    hh.flags &= ~(kBrFlagLedger | kBrFlagUndos | kBrFlagLock);
+    hh.flags &= ~(kBrFlagLedger | kBrFlagUndos | kBrFlagLock | kBrFlagTown);
+    if (hh.hasTown != 0)
+    {   /* the town stamp: only a valid one */
+        if (!BoxTownStampValid(hh.townKey)) return kBeExtra;
+        hh.flags |= kBrFlagTown;
+    }
     if (led != 0 && led->line != 0ULL) hh.flags |= kBrFlagLedger;
     if (!hh.undos.empty()) hh.flags |= kBrFlagUndos;
     if (hh.hasLock != 0)
     {   /* T-1061: the lock block - only a valid lock, never on a cage (BoxHeaderValid) */
-        if (!BoxLockValid(hh.lock)) return false;
+        if (!BoxLockValid(hh.lock)) return kBeExtra;
         hh.flags |= kBrFlagLock;
     }
-    if ((hh.flags & kBrFlagRetired) != 0 || !BoxHeaderValid(hh) || !BoxItemsValid(items) || !BoxUndoListValid(hh.undos, hh.kind)) return false;
+    if ((hh.flags & kBrFlagRetired) != 0 || !BoxHeaderValid(hh)) return kBeHeader;
+    if (items.size() > kBrMaxRows) return kBeRows;
+    if (!BoxItemsValid(items)) return kBeItem;
+    if (!BoxUndoListValid(hh.undos, hh.kind)) return kBeExtra;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        if (BoxTextFits(items[i]) == 0) return kBeText;
+        if (BoxPackFits(items[i].bag) == 0) return kBePack;
+    }
     cooppar::ParityBox m;
     m.status = cooppar::kParityStatusContents;
     m.key = hh.key;
     m.digest = cooppar::ParityDigestOf(items);
     m.items = items;
     std::vector<char> body;
-    if (!cooppar::EncodeParityBox(&body, m)) return false;
+    if (!cooppar::EncodeParityBox(&body, m, BoxLimits())) return kBeBody;
     std::vector<char> b;
     BrPutU32(&b, kBrMarker);
     BrPutU32(&b, hh.format);
@@ -827,8 +1251,8 @@ inline bool EncodeBoxRecord(std::vector<char>* out, const BoxHeader& h, const st
     BrPutU32(&b, hh.flags);
     BrPutU32(&b, (unsigned int)body.size());
     std::vector<char> lb;
-    if ((hh.flags & kBrFlagLedger) != 0 && !BoxLedgerPut(&lb, *led)) return false;
-    if (b.size() + body.size() + lb.size() > (size_t)kBrMaxBytes) return false;
+    if ((hh.flags & kBrFlagLedger) != 0 && !BoxLedgerPut(&lb, *led)) return kBeExtra;
+    if (b.size() + body.size() + lb.size() > (size_t)kBrMaxBytes) return kBeTooBig;
     b.insert(b.end(), body.begin(), body.end());
     if (!hh.undos.empty())
     {
@@ -837,9 +1261,14 @@ inline bool EncodeBoxRecord(std::vector<char>* out, const BoxHeader& h, const st
     }
     b.insert(b.end(), lb.begin(), lb.end());
     if ((hh.flags & kBrFlagLock) != 0) BoxLockPut(&b, hh.lock);
-    if (b.size() > (size_t)kBrMaxBytes) return false;
+    if ((hh.flags & kBrFlagTown) != 0) { BrPutStr(&b, hh.townKey); BrPutU32(&b, hh.townResets); }
+    if (b.size() > (size_t)kBrMaxBytes) return kBeTooBig;
     out->swap(b);
-    return true;
+    return kBeOk;
+}
+inline bool EncodeBoxRecord(std::vector<char>* out, const BoxHeader& h, const std::vector<cooppar::ParityItem>& items, const BoxLedger* led = 0)
+{
+    return EncodeBoxRecordWhy(out, h, items, led) == kBeOk;
 }
 
 /* The header alone (through the body length; the body is not needed) - what the world server reads back from a stored record's
@@ -920,11 +1349,16 @@ inline int DecodeBoxRecord(const char* p, size_t size, BoxHeader* hOut, std::vec
             if (!BoxLockGet(p, size, &lo, &h.lock)) return kBrBadLock;
             h.hasLock = 1;
         }
+        if ((h.flags & kBrFlagTown) != 0)
+        {   /* the town stamp ends the record */
+            if (!BrGetStr(p, size, &lo, kBrTownStrMax, &h.townKey) || !BrGet4(p, size, &lo, &h.townResets) || !BoxTownStampValid(h.townKey)) return kBrTrailing;
+            h.hasTown = 1;
+        }
         if (lo != size) return kBrTrailing;
     }
     if (h.bodyBytes == 0) return kBrBadBody;
     cooppar::ParityBox m;
-    const int br = cooppar::DecodeParityBox(p + off, (size_t)h.bodyBytes, &m);
+    const int br = cooppar::DecodeParityBox(p + off, (size_t)h.bodyBytes, &m, BoxLimits());
     if (br == cooppar::kParityDecodeTooMany && p[off] == (char)cooppar::kParityStatusContents) return kBrOverCap;
     if (br != cooppar::kParityDecodeOk) return kBrBadBody;
     if (m.status != cooppar::kParityStatusContents || m.key != h.key || !BoxItemsValid(m.items)) return kBrBadBody;
@@ -1075,19 +1509,24 @@ inline int BoxAcceptRule(int exists, unsigned int storedGen, int storedOwner, in
    storedKind: the STORED record's owner slot (-1 = nobody's, or no record) and kind (-1 = not known, or no record); storedUndos: 1 when
    the stored record carries an undo list (its header's kBrFlagUndos; 0 = none, not known or no record). sameBytes: 1 when the bytes are exactly the stored record's (the
    server tests it when the generations are equal). *hOut (may be 0): the decoded header (left default when the bytes do not
-   decode). kBrAccept: store it; kBrRepeat: taken, nothing to store; anything else: refused. */
+   decode). storedSale: the stored record's sale total (BoxSaleJudge). kBrAccept: store it; kBrRepeat: taken, nothing to store; anything
+   else: refused. */
 inline int BoxJudgeWrite(const std::string& id, const char* p, size_t size, int senderSlot, int holderSlot, const std::vector<int>& loadedSlots,
-                         int exists, unsigned int storedGen, int storedOwner, int storedKind, int sameBytes, BoxHeader* hOut, int storedUndos = 0)
+                         int exists, unsigned int storedGen, int storedOwner, int storedKind, int sameBytes, BoxHeader* hOut, int storedUndos = 0,
+                         const BoxSale& storedSale = BoxSale())
 {
     if (BoxRecIdParse(id, 0, 0, 0, 0, 0) == 0) return kBrRefuseBadId;
     BoxHeader h;
-    if (DecodeBoxRecord(p, size, &h, 0) != kBrOk) return kBrRefuseUnreadable;
+    BoxLedger led;
+    if (DecodeBoxRecord(p, size, &h, 0, &led) != kBrOk) return kBrRefuseUnreadable;
     if (hOut) *hOut = h;
     if (BoxRecIdOfHeader(h) != id) return kBrRefuseWrongBox;
     if (senderSlot < 0 || h.writerSlot != senderSlot) return kBrRefuseWriter;
-    return BoxAcceptRule(exists, storedGen, storedOwner, BrSlotIn(loadedSlots, storedOwner), sameBytes, (h.flags & kBrFlagSeed) != 0 ? 1 : 0,
+    const int rule = BoxAcceptRule(exists, storedGen, storedOwner, BrSlotIn(loadedSlots, storedOwner), sameBytes, (h.flags & kBrFlagSeed) != 0 ? 1 : 0,
                          h.generation, h.ownerSlot, BrSlotIn(loadedSlots, h.ownerSlot), h.kind, senderSlot, holderSlot, storedKind,
                          storedUndos, h.undos.empty() ? 0 : 1);
+    if (rule != kBrAccept) return rule;
+    return BoxSaleJudge(exists, storedOwner, storedSale, h.ownerSlot, led.sale) != 0 ? kBrAccept : kBrRefuseSaleLower;
 }
 /* A removal judged: the id must parse and the sender be the stored record's owner or the area's holder - whichever of the two is the
    writer now. A removal is sent only when the box's piece is taken down (by its owner's game, perhaps queued while the link was down
@@ -1120,9 +1559,11 @@ inline const char* BoxRefuseWhy(int why)
          : why == kBrRefuseOwnerChange ? "it changes the box's owner, and only the area's holder may"
          : why == kBrRefuseOwnerKind ? "it gives a shop or a cage an owner, and only a storage box has one"
          : why == kBrRefuseSameGen ? "its generation equals the stored record's and its bytes differ"
+         : why == kBrRefuseSaleLower ? "its counter's sale total is lower than the stored record's, or is not the record's owner's"
          : why == kBrRepeat ? "the very same bytes again (taken, nothing written)"
          : why == kBrRefuseKindChange ? "it changes the kind (storage box, shop or cage) of a box a player owns, or drops the stored record's undo list"
          : why == kBrRefuseHeld ? "the stored record's file is held by another program (written again at the writer's next event)"
+         : why == kBrRefuseNotNext ? "its generation is not the stored record's + 1"
          : "refused";
 }
 
@@ -1197,6 +1638,146 @@ inline int DecodeBoxAsked(const std::vector<char>& b, std::string* id, unsigned 
     if (gen) *gen = g;
     if (pending) *pending = (int)pd;
     return 1;
+}
+/* ---- BOX_STALE (kMsgBoxStale): {str id | u32 base generation | u32 why} - the box's writer could not write the box as it stands now
+   (owner decision 2052 a), so the stored record - generation `base` or older - is out of date. Sent once per state of the box (BoxStaleDue).
+   The world server keeps it as <id>.stale until it stores a record of that id above `base` (BoxStaleClears); a keep-buildings reset lays
+   such a chest from its area copy (keptbox.h). ---- */
+const unsigned int kBsUnreadable = 1u, kBsOverCap = 2u, kBsBadItem = 3u, kBsBadHeader = 4u, kBsTooBig = 5u, kBsBadText = 6u, kBsBadPack = 7u,
+                   kBsBadExtra = 8u, kBsBadBody = 9u, kBsNoGeneration = 10u, kBsEncode = 11u, kBsMax = 11u;
+inline unsigned int BoxStaleWhyOfCheck(int cw)
+{
+    return cw == kBwOverCap ? kBsOverCap : cw == kBwBadItem ? kBsBadItem : cw == kBwBadHeader ? kBsBadHeader : cw == kBwTooBig ? kBsTooBig
+         : cw == kBwBadText ? kBsBadText : cw == kBwBadPack ? kBsBadPack : cw == kBwBadExtra ? kBsBadExtra : kBsBadBody;
+}
+inline const char* BoxStaleWhyName(unsigned int w)
+{
+    return w == kBsUnreadable ? "unreadable" : w == kBsOverCap ? "overCap" : w == kBsBadItem ? "badItem" : w == kBsBadHeader ? "badHeader"
+         : w == kBsTooBig ? "tooBig" : w == kBsBadText ? "badText" : w == kBsBadPack ? "badPack" : w == kBsBadExtra ? "badExtra"
+         : w == kBsBadBody ? "badBody" : w == kBsNoGeneration ? "noGeneration" : w == kBsEncode ? "encode" : "?";
+}
+inline std::vector<char> EncodeBoxStale(const std::string& id, unsigned int base, unsigned int why)
+{
+    std::vector<char> b = EncodeBoxTaken(id, base);
+    BrPutU32(&b, why);
+    return b;
+}
+/* 1 = read whole: a box record id, a why 1..kBsMax, nothing after it; 0 = refused, outputs untouched */
+inline int DecodeBoxStale(const std::vector<char>& b, std::string* id, unsigned int* base, unsigned int* why)
+{
+    if (b.size() < 4) return 0;
+    unsigned int w = 0;
+    std::memcpy(&w, &b[b.size() - 4], 4);
+    if (w < 1u || w > kBsMax) return 0;
+    const std::vector<char> head(b.begin(), b.end() - 4);
+    std::string s; unsigned int g = 0;
+    if (DecodeBoxTaken(head, &s, &g) == 0 || !IsBoxRecId(s)) return 0;
+    if (id) *id = s;
+    if (base) *base = g;
+    if (why) *why = w;
+    return 1;
+}
+/* the game: 1 = send a BOX_STALE for this state of the box (base, why and the items' digest) - not when the last one it sent said the same */
+inline int BoxStaleDue(int sent, unsigned int sentBase, unsigned int sentWhy, unsigned int sentDigest, unsigned int base, unsigned int why, unsigned int digest)
+{
+    return (sent == 0 || sentBase != base || sentWhy != why || sentDigest != digest) ? 1 : 0;
+}
+/* the base a BOX_STALE names: the newest generation this game knows stored or sent (0 = none) - any write of the box above it is newer */
+inline unsigned int BoxStaleBase(int haveKept, unsigned int keptGen, int haveSent, unsigned int sentGen)
+{
+    unsigned int b = 0;
+    if (haveKept != 0) b = keptGen;
+    if (haveSent != 0 && sentGen > b) b = sentGen;
+    return b;
+}
+/* <id>.stale beside the record: one line "stale <base> <why>" */
+inline std::string EncodeStaleMark(unsigned int base, unsigned int why)
+{
+    char t[64];
+    std::sprintf(t, "stale %u %u\n", base, why);
+    return std::string(t);
+}
+/* 1 = read (*base, *why); 0 = not a mark this build reads */
+inline int DecodeStaleMark(const std::string& t, unsigned int* base, unsigned int* why)
+{
+    unsigned int b = 0, w = 0;
+    char tail = 0;
+    if (t.size() > 64 || std::sscanf(t.c_str(), "stale %u %u%c", &b, &w, &tail) < 2 || (tail != 0 && tail != '\n' && tail != '\r') || w < 1u || w > kBsMax) return 0;
+    if (base) *base = b;
+    if (why) *why = w;
+    return 1;
+}
+/* the world server: a record of generation `gen` that landed clears the mark only when it is above the mark's base (an older write still
+   queued when the mark came lands at or below it) */
+inline int BoxStaleClears(int haveMark, unsigned int markBase, unsigned int gen) { return (haveMark != 0 && gen > markBase) ? 1 : 0; }
+/* the reset: the mark stands against the stored record of generation `gen` (a record above the base is newer than the mark) */
+inline int BoxStaleStands(int haveMark, unsigned int markBase, unsigned int gen) { return (haveMark != 0 && gen <= markBase) ? 1 : 0; }
+/* the world server serves a box record (every road: feed, preload, area answer, relay): 1 = a BOX_STALE notice goes first, on the same
+   line - its mark stands against the stored generation. The game keeps such a record for its numbering and never lays it: its own box
+   (the area copy) stands until the box's writer writes a newer generation, which clears the mark. */
+inline int BoxServeNotice(int haveMark, unsigned int markBase, unsigned int storedGen) { return BoxStaleStands(haveMark, markBase, storedGen); }
+/* the game: a kept record of generation `gen` and the newest BOX_STALE notice the world server sent of its id (base). kBlhLay: laid as
+   any record; kBlhHeld: never laid - this game's box stands; kBlhClear: the record is newer than the notice - the notice is forgotten
+   and the record laid */
+const int kBlhLay = 0, kBlhHeld = 1, kBlhClear = 2;
+inline int BoxLayHeld(int haveNotice, unsigned int noticeBase, unsigned int gen)
+{
+    if (haveNotice == 0) return kBlhLay;
+    return BoxStaleStands(1, noticeBase, gen) != 0 ? kBlhHeld : kBlhClear;
+}
+/* the game's write of a box it writes: 1 = written even when its contents are what it last sent - a BOX_STALE of the box is sent or owed,
+   or the world server holds its record out of date; only a newer generation stored clears the mark */
+inline int BoxStaleForcesWrite(int staleSent, int staleOwed, int held) { return (staleSent != 0 || staleOwed != 0 || held != 0) ? 1 : 0; }
+/* the link to the world server dropped: a BOX_STALE the link took may never have reached it - owed again, sent after the next WELCOME */
+inline void BoxStaleLinkLost(int* sent, int* owed) { if (*sent != 0) { *owed = 1; *sent = 0; } }
+/* the apply scan, a box whose kept record was decided held (latched at latchGen / latchBase): 1 = decide it again - the latch is off, the
+   record is no longer held, or the record or the notice changed. Held and unchanged: nothing is decided again (an event, not a scan) */
+inline int BoxHeldRedecide(int latched, unsigned int latchGen, unsigned int latchBase, int heldNow, unsigned int gen, unsigned int base)
+{
+    return (latched == 0 || heldNow == 0 || gen != latchGen || base != latchBase) ? 1 : 0;
+}
+
+/* ---- THE GAME'S OWN READING OF A BOX, MADE WRITABLE (owner decision 2052 a: the record holds what the game's own save holds) ----
+   As the game's own save and load do: a quantity below 1 becomes 1 (the load's "Item quantity error"), a quality or charges that is not
+   a finite number 0; an item with no base record (the game makes none from it) is dropped alone - a pack with the rows inside it - and
+   never the whole box. Counted in *st. */
+struct BoxFixStats { int qtyFixed, numFixed, noBase, innerLost; BoxFixStats() : qtyFixed(0), numFixed(0), noBase(0), innerLost(0) {} };
+inline void BoxFixRows(std::vector<coopbag::BagRow>* rows, BoxFixStats* st)
+{
+    std::vector<int> dropped(rows->size(), 0);
+    std::vector<unsigned int> moved(rows->size(), 0u);   /* a kept row's new 1-based index */
+    std::vector<coopbag::BagRow> keep;
+    for (size_t i = 0; i < rows->size(); ++i)
+    {
+        coopbag::BagRow r = (*rows)[i];
+        const unsigned int p = r.parent;
+        const int inDropped = (p != 0 && (size_t)p <= i && dropped[p - 1] != 0) ? 1 : 0;
+        if (inDropped != 0) { dropped[i] = 1; ++st->innerLost; continue; }
+        if (r.baseSid.empty()) { dropped[i] = 1; ++st->noBase; continue; }
+        if (r.qty < 1u) { r.qty = 1u; ++st->qtyFixed; }
+        if (!coopbag::BagFloatOk(r.quality)) { r.quality = 0.0f; ++st->numFixed; }
+        if (!coopbag::BagFloatOk(r.charges)) { r.charges = 0.0f; ++st->numFixed; }
+        if (p != 0 && (size_t)p <= i) r.parent = moved[p - 1];
+        keep.push_back(r);
+        moved[i] = (unsigned int)keep.size();
+    }
+    rows->swap(keep);
+}
+inline void BoxItemsFix(std::vector<cooppar::ParityItem>* items, BoxFixStats* st)
+{
+    std::vector<cooppar::ParityItem> keep;
+    keep.reserve(items->size());
+    for (size_t i = 0; i < items->size(); ++i)
+    {
+        cooppar::ParityItem& it = (*items)[i];
+        if (it.baseSid.empty()) { ++st->noBase; st->innerLost += (int)it.bag.size(); continue; }
+        if (it.quantity < 1) { it.quantity = 1; ++st->qtyFixed; }
+        if (!coopbag::BagFloatOk(it.quality)) { it.quality = 0.0f; ++st->numFixed; }
+        if (!coopbag::BagFloatOk(it.charges)) { it.charges = 0.0f; ++st->numFixed; }
+        BoxFixRows(&it.bag, st);
+        keep.push_back(it);
+    }
+    items->swap(keep);
 }
 /* ---- BOX_ASK (kMsgBoxAsk): {u32 n | n x str id}, at most kBoxAskMaxIds ids ---- */
 const size_t kBoxAskMaxIds = 256u;
@@ -1325,12 +1906,29 @@ inline int BoxIntakeJudge(const std::string& id, const char* p, size_t size, int
 /* ---- a game's own write of a box record ----
    The record a writer sends: the box read whole, its header naming this game as the writer. No record when the box has more than
    kBrMaxRows items or would pass kBrMaxBytes (a box written in part would lose the rest). */
-const int kBwOk = 0, kBwOverCap = 1, kBwBadItem = 2, kBwBadHeader = 3;
+inline int BoxWriteWhyOf(int be)
+{
+    return be == kBeOk ? kBwOk : be == kBeHeader ? kBwBadHeader : be == kBeItem ? kBwBadItem : be == kBeRows ? kBwOverCap : be == kBeText ? kBwBadText
+         : be == kBePack ? kBwBadPack : be == kBeTooBig ? kBwTooBig : be == kBeExtra ? kBwBadExtra : kBwBadBody;
+}
+inline const char* BoxWriteWhyName(int cw)
+{
+    return cw == kBwOk ? "ok" : cw == kBwOverCap ? "more items than a box record holds" : cw == kBwBadItem ? "an item is not valid"
+         : cw == kBwBadHeader ? "the header is out of range" : cw == kBwTooBig ? "the record would pass the byte cap"
+         : cw == kBwBadText ? "a name longer than a box record carries" : cw == kBwBadPack ? "a pack's rows past a box record's pack limits"
+         : cw == kBwBadExtra ? "its undo list, lock, town stamp or ledger is not one a record carries" : "the item list would not encode";
+}
 /* The record for header h (its generation and flags as they are) and items, into *out (may be 0; emptied unless kBwOk). kBwOk: the
    record; kBwOverCap: more items than kBrMaxRows, or the record would not fit (kBrMaxBytes or the item list's own limits);
    kBwBadItem: an item is not valid (no base record, a quantity below 1, a number that is not finite); kBwBadHeader: the header is out
-   of range. Encoding the same box twice with generation 0 and no flags gives the same bytes: the caller's "unchanged" test. */
-inline int BoxWriteCheck(const BoxHeader& h, const std::vector<cooppar::ParityItem>& items, std::vector<char>* out)
+   of range. Encoding the same box twice with generation 0 and no flags gives the same bytes: the caller's "unchanged" test.
+   craft (may be 0): the crafting bench's part of the ledger the write will carry - its finish count and its work (orders' progress, bar,
+   input amounts) - added after the record's bytes, so a change to them with the same items is not "unchanged" (F2586). A box with
+   neither (or craft 0) gives exactly the bytes it gave before. A counter's sale total (T-965) is added after them the same way.
+   These bytes never leave the game. */
+const unsigned int kBrProbeCraft = 0x31574342u;   /* 'BCW1': the check's craft part follows (the check's bytes only) */
+const unsigned int kBrProbeSale = 0x31534C42u;    /* 'BLS1': the check's sale total follows (the check's bytes only) */
+inline int BoxWriteCheck(const BoxHeader& h, const std::vector<cooppar::ParityItem>& items, std::vector<char>* out, const BoxLedger* craft = 0)
 {
     if (out) out->clear();
     if (items.size() > kBrMaxRows) return kBwOverCap;
@@ -1339,7 +1937,15 @@ inline int BoxWriteCheck(const BoxHeader& h, const std::vector<cooppar::ParityIt
     if (!BoxHeaderValid(hh)) return kBwBadHeader;
     if (!BoxItemsValid(items)) return kBwBadItem;
     std::vector<char> b;
-    if (!EncodeBoxRecord(&b, hh, items)) return kBwOverCap;
+    const int be = EncodeBoxRecordWhy(&b, hh, items);
+    if (be != kBeOk) return BoxWriteWhyOf(be);
+    if (craft != 0 && (craft->craftCount != 0u || craft->work.have != 0))
+    {   /* the bench's count and work, as the write's ledger carries them */
+        BrPutU32(&b, kBrProbeCraft);
+        BrPutU32(&b, (craft->craftCount != 0u ? kBlFlagCraft : 0u) | (craft->work.have != 0 ? kBlFlagCraftWork : 0u));
+        BoxLedgerCraftTailPut(&b, *craft);
+    }
+    if (craft != 0 && craft->sale.line != 0ULL) { BrPutU32(&b, kBrProbeSale); BrPutU32(&b, craft->sale.owner); BrPutU64(&b, craft->sale.total); }   /* T-965 */
     if (out) out->swap(b);
     return kBwOk;
 }
@@ -1356,8 +1962,21 @@ inline int BoxWriteGen(int haveKept, unsigned int keptGen, int haveSent, unsigne
     if (gen) *gen = base + 1u;
     return 0;
 }
+/* the copy of a box that is gone from this game's ground may go out: wg = BoxWriteGen's answer. It is an update; a first record only
+   for a box built where a removal of the old record was owed (goneSeed) - its own write waited for that removal */
+inline int BoxCopyGenOk(int wg, int goneSeed) { return (wg == 0 || (wg == 1 && goneSeed != 0)) ? 1 : 0; }
 /* 1 = nothing to write: this game's last write carried these very contents (sameContents: the same key, kind, owner, writer and
    items) and no record newer than that write has reached this game since */
+/* T-1533 gap 6: a BOX_ASKED (this game's writes the link lost, or that had no answer) naming this game's newest STORED write below the
+   write it last sent, with nothing of it still queued on the world server: that write was never stored and nobody said so - the box is
+   written again (its contents not skipped as unchanged) - only when that write is the one this game had sent when it asked (askHave /
+   askGen: a write sent after the ask gets its own answer) and another game is not the box's writer now (writerNow, BoxRecWriterNow's
+   answer: 0 = another game writes it - never re-marked; 1 = this game; -1 = the box is not loaded here; 2 = cannot be told yet - the
+   box is marked and the mark waits until the writer can be read, as any mark does). 1 = write it again */
+inline int BoxAskedRewrite(int haveSent, unsigned int sentGen, unsigned int storedGen, int pending, int askHave, unsigned int askGen, int writerNow)
+{
+    return (haveSent != 0 && pending == 0 && storedGen < sentGen && askHave != 0 && askGen == sentGen && writerNow != 0) ? 1 : 0;
+}
 inline int BoxWriteUnchanged(int haveSent, unsigned int sentGen, int haveKept, unsigned int keptGen, int sameContents)
 {
     if (haveSent == 0 || sameContents == 0) return 0;
@@ -1365,14 +1984,15 @@ inline int BoxWriteUnchanged(int haveSent, unsigned int sentGen, int haveKept, u
     return 1;
 }
 /* What a BOX_REFUSE changes in this game's own write state - it applies nothing to the box. Older, the same generation with other
-   bytes, or a seed where a record exists: the stored generation is known, so the next write is an update above it (kBwrRaise). No
+   bytes, a seed where a record exists, or a sale total below the stored one: the stored generation is known, so the next write is an
+   update above it, made on the stored record (kBwrRaise). No
    record to update: the next write is a seed (kBwrSeed). Not the writer, or an owner change: the games read the box's writer or owner
    differently right now - the write is tried again later, once their reads may agree (kBwrRetry; the write state is unchanged). Any
    other reason: nothing (kBwrNone). */
 const int kBwrNone = 0, kBwrRaise = 1, kBwrSeed = 2, kBwrRetry = 3;
 inline int BoxRefuseNext(int reason, unsigned int storedGen, int* haveSent, unsigned int* sentGen)
 {
-    if (reason == kBrRefuseOlder || reason == kBrRefuseSameGen || reason == kBrRefuseSeedExists)
+    if (reason == kBrRefuseOlder || reason == kBrRefuseSameGen || reason == kBrRefuseSeedExists || reason == kBrRefuseSaleLower)
     {
         if (*haveSent == 0 || storedGen > *sentGen) *sentGen = storedGen;
         *haveSent = 1;
@@ -1417,6 +2037,43 @@ const int kBasHeldFail = 7;   /* the record was not laid at this load for a reas
                                  stored record, the area loaded again, or a link loss) */
 const int kBasMax = 7;
 
+/* A TOWN RESET (the town's holder decided a new version and raised the town's reset count, townverwire.h TownVer.resets): the engine
+   rebuilds the town's area - at once on the deciding game, at the next visit on a game that had the area loaded or loads a save built
+   under the old version (townver.cpp) - and deals its boxes fresh loot and locks. Each game notes per (area, town) the count ITS copy
+   was built with (builtWith; -1 = built before any count this game knows, a rebuild still owed). The stamp of a record: its count when
+   it names the box's town, else 0 (unstamped, or another town).
+   THE APPLY: 1 = a stored record of a box no player owns, standing inside one of a town's buildings (townBox), is NOT laid - exactly
+   when this game's copy was rebuilt by a later reset than the record's stamp (builtWith > stamp). The box keeps the engine's fresh loot
+   and lock, and its next write becomes the record. Nothing else is skipped: no note of the copy's build (builtKnown 0), a player's box,
+   a box in no town building. */
+inline unsigned int BoxTownStampOf(int recHasTown, const std::string& recTownKey, unsigned int recResets, const std::string& townKey)
+{
+    return (recHasTown != 0 && recTownKey == townKey) ? recResets : 0u;
+}
+inline int BoxTownResetSkip(int playerBox, int townBox, int builtKnown, int builtWith, unsigned int stamp)
+{
+    if (playerBox != 0 || townBox == 0 || builtKnown == 0 || builtWith < 0) return 0;
+    return (unsigned int)builtWith > stamp ? 1 : 0;
+}
+/* THE WRITE of such a box: the stamp it carries is the count its contents were built under - this game's copy's builtWith, or the
+   stamp of the stored record the box holds now (holdsRec: the record's generation is the box's) when higher. kBtsGated = those
+   contents are older than the town's count this game knows (known: the copy was not rebuilt yet - a save built under the old version,
+   or a version that arrived while the area was loaded; the engine rebuilds it at the next visit): not written, the mark stays, so stale
+   contents never go out under a newer stamp; a copy built before any count (builtWith < 0) is gated once a count is known. kBtsNone = no
+   stamp (a player's box, a box in no town building, no note of the build, a copy built before any count while none is known). */
+enum { kBtsNone = 0, kBtsStamp = 1, kBtsGated = 2 };
+inline int BoxTownWriteStamp(int playerBox, int townBox, int builtKnown, int builtWith, int knownHave, unsigned int known, int holdsRec,
+                             unsigned int recStamp, unsigned int* stamp)
+{
+    *stamp = 0u;
+    if (playerBox != 0 || townBox == 0 || builtKnown == 0) return kBtsNone;
+    long long contents = builtWith;
+    if (holdsRec != 0 && (long long)recStamp > contents) contents = (long long)recStamp;
+    if (knownHave == 0 && contents < 0) return kBtsNone;   /* T-1575 G4 review fold 5: built before any count, and still none known here */
+    if ((knownHave != 0 && contents < (long long)known) || contents < 0) return kBtsGated;
+    *stamp = (unsigned int)contents;
+    return kBtsStamp;
+}
 /* 1 = the stored record must be put into this game's box: one is stored, and the box is not already that record or a newer one
    (haveMine 0: nothing put into or written from the box in this world - a game that loaded the world again always applies) */
 inline int BoxApplyNeeded(int haveStored, unsigned int storedGen, int haveMine, unsigned int mineGen)
@@ -1555,8 +2212,11 @@ inline int BoxCopyNewerIn(int copyOwed, int baseHave, unsigned int base, int see
    load reached its first running tick) - a loss when it was never answered. 1 = end them now. */
 inline int BoxTornAwaitEnds(long long tornN, int loadDone) { return (tornN > 0 && loadDone != 0) ? 1 : 0; }
 /* L4: a box change marked off the main thread is queued for a town box only; a player's box keeps its old road (dropped, counted
-   markOffMain). 1 = marked from the queue. */
-inline int BoxMarkQueueKeep(int playerBox) { return (playerBox == 0) ? 1 : 0; }
+   markOffMain) - except a crafting bench's work change (craft 1: the craft step's tenth or finish, or an order list change, made on
+   the bench's runner, which runs on the AI worker thread): the work rides only in the box's write, so its mark is kept (T-1587).
+   1 = marked from the queue. The queue entry's flags: kBmqFlagFill (an engine fill's change), kBmqFlagCraft (a bench's work change). */
+const int kBmqFlagFill = 1, kBmqFlagCraft = 2;
+inline int BoxMarkQueueKeep(int playerBox, int craft) { return (playerBox == 0 || craft != 0) ? 1 : 0; }
 /* A refusal of this game's write named a stored generation (knownGen) above this game's box: the apply waits for that record (or a
    newer one) to arrive here (keptHave / keptGen: the copy this game keeps). No clock: the box table's arrival of the record ends the
    wait; a link loss or the box's area leaving forgets the named generation. */
@@ -1768,6 +2428,10 @@ inline int BoxJrnKey(const cooppar::ParityItem& it, int withBag, std::string* ou
     m.status = cooppar::kParityStatusContents; m.key = "j"; m.items.push_back(it);
     m.items[0].section = "s"; m.items[0].x = 0; m.items[0].y = 0; m.items[0].quantity = 1;
     if (withBag == 0) m.items[0].bag.clear();
+    /* F2499: a mark by its owner's slot, not its spelling - the stored record carries "@slot:<n>:<name>", this game's own reading
+       "@slot:<n>". One owner must give one identity, or an unchanged marked item reads as a take plus a put (in a pack: a change) */
+    m.items[0].owner = coopmark::OwnerKeyForm(m.items[0].owner);
+    for (size_t r = 0; r < m.items[0].bag.size(); ++r) m.items[0].bag[r].owner = coopmark::OwnerKeyForm(m.items[0].bag[r].owner);
     m.digest = 0;
     std::vector<char> b;
     if (!cooppar::EncodeParityBox(&b, m) || b.empty()) return 0;
@@ -2821,6 +3485,300 @@ inline void BoxJrnClose(BoxJrnState* s)
 {
     if (s == 0) return;
     s->open = 0; s->base.clear(); s->baseGen = 0;
+}
+
+/* ---- T-1603: A LONE CHANGE THIS GAME MADE TO A PLAYER'S BOX ANOTHER GAME WRITES ----
+   A change no pairing took (a combined drop, a unit added or merged, hauling, a last unit removed) is never written here: the box as
+   this game left it is compared with the journal's BASE - the writer's last record laid here (BoxJrnRebase opens it at every lay; a
+   parity answer swapped in opens it at its reading, BoxLoneSwapped) - and the difference goes to the writer as TAKE / GIVE asks
+   (BoxJrnPlan, BoxJrnAsk), each ended on this game's characters by BoxJrnEnding (a refused take leaves the character, a refused put is
+   made again on it). The writer's own moves never land on this copy (a player's box follows its record only: ApplyItemMove refuses
+   them), so the base is behind the writer only by records not laid yet - and those are laid over the box only after the change is asked.
+   THE ROAD IS SERIAL (re-check 3): a lone change waits while any ask of this game on the box is out (a paired take or give, a hold /
+   land, or an earlier lone change's asks - each ends by its answer or its 10 s lapse), so nothing of this game is in flight when it is
+   planned. The box then still shows this game's paired takes answered yes since the last lay (shown gone, T-338, kept in loneKept): they
+   come off a copy of the base exactly once (BoxLoneTakeOff), and once the change is asked the base is the box as read and loneKept is
+   emptied - every such take is then in the base's absence, once. A paired give never shows in the box before a record holds it. Puts are asked only for units this game's characters put in (BoxJrnOriginSplit) and takes only for units they took
+   out (BoxLoneTakeSplit): a change of this copy by no character of this game (the engine's own, which the writer's copy makes too) is
+   never asked. */
+struct BoxLoneUnits
+{
+    std::string section, sid;   /* the cell's section and the item's record (inPack: the cell inside the pack) */
+    int x, y, units;
+    int inPack;                 /* 1 = the units were in a pack in the box: packSection / packX / packY is the pack's cell in the box */
+    std::string packSection;
+    int packX, packY;
+    BoxLoneUnits() : x(0), y(0), units(0), inPack(0), packX(0), packY(0) {}
+};
+/* T-1603 fold (review M3): a copy of the base with the shown-gone units of this game's own takes taken off, each at its cell (inside its
+   pack for a pack's units). 1 = done (*out); 0 = one cannot be taken off (the base holds no such units at that cell) - the change waits */
+inline int BoxLoneTakeOff(const std::vector<cooppar::ParityItem>& base, const std::vector<BoxLoneUnits>& held, std::vector<cooppar::ParityItem>* out)
+{
+    if (out == 0) return 0;
+    std::vector<cooppar::ParityItem> b = base;
+    for (size_t h = 0; h < held.size(); ++h)
+    {
+        const BoxLoneUnits& u = held[h];
+        if (u.units <= 0) continue;
+        int done = 0;
+        for (size_t i = 0; i < b.size() && done == 0; ++i)
+        {
+            cooppar::ParityItem& r = b[i];
+            if (u.inPack == 0)
+            {
+                if (r.baseSid != u.sid || r.section != u.section || r.x != u.x || r.y != u.y || r.quantity < u.units) continue;
+                if (r.quantity == u.units) b.erase(b.begin() + (long)i); else r.quantity -= u.units;
+                done = 1;
+                break;
+            }
+            if (r.section != u.packSection || r.x != u.packX || r.y != u.packY || r.bag.empty()) continue;
+            for (size_t k = 0; k < r.bag.size() && done == 0; ++k)
+            {
+                coopbag::BagRow& g = r.bag[k];
+                if (g.baseSid != u.sid || g.section != u.section || (int)g.x != u.x || (int)g.y != u.y || (long long)g.qty < (long long)u.units) continue;
+                if ((long long)g.qty == (long long)u.units) r.bag.erase(r.bag.begin() + (long)k); else g.qty -= (unsigned int)u.units;
+                done = 1;
+            }
+            break;   /* the pack at that cell: found or not, no other row is it */
+        }
+        if (done == 0) return 0;
+    }
+    out->swap(b);
+    return 1;
+}
+/* T-1603 fold (review H1, re-check H): A LONE CHANGE'S TAKES ARE THOSE OF THIS GAME'S CHARACTERS ONLY. Each take keeps at most the
+   units this game's characters' origin-ledger rows took out of the box (a character's net of an item below 0: its rows' units, a move
+   in counted against a move out), matched as BoxJrnOriginSplit matches a put: by the item's identity first, then by its kind through
+   the rows matched to no item, then by its kind through rows matched to another item of that kind (an identity read differently at the
+   row's reading); its takers go in from, newest first (the ask is made by the first - never by a character that took no part). The rest
+   - units this copy lost by no character of this game, or by one the ledger has no row of - is dropped and counted in *dropped.
+   Returns the number of takes changed */
+struct BoxLoneTakeNet { unsigned int uid; std::string where, section, ident, kind; long long net; size_t ord; };
+inline int BoxLoneTakeSplit(std::vector<BoxJrnDelta>* d, const std::vector<BoxJrnLedRow>& led, long long* dropped)
+{
+    if (d == 0) return 0;
+    std::vector<BoxLoneTakeNet> v;
+    for (size_t i = 0; i < led.size(); ++i)
+    {
+        const BoxJrnLedRow& r = led[i];
+        if (r.units == 0) continue;
+        const std::string kk = BoxJrnLedKind(r);
+        if (r.ident.empty() && kk.empty()) continue;
+        size_t j = 0;
+        for (; j < v.size(); ++j)
+            if (v[j].ident == r.ident && v[j].kind == kk && ((r.uid != 0 && v[j].uid == r.uid) || (r.uid == 0 && v[j].uid == 0 && v[j].where == r.where))) break;
+        if (j == v.size())
+        {
+            BoxLoneTakeNet n; n.uid = r.uid; n.where = r.where; n.section = r.section; n.ident = r.ident; n.kind = kk; n.net = 0; n.ord = i;
+            v.push_back(n);
+        }
+        v[j].net += r.units;
+        if (r.units < 0) { v[j].ord = i; if (!r.section.empty()) v[j].section = r.section; }
+    }
+    /* every take's identity match first, then every take's match by kind through unmatched rows, then through rows of another identity:
+       a by-kind match never takes a row an identity match of a later take needed (re-check 3) */
+    std::vector<BoxJrnDelta> x = *d;
+    std::vector<long long> want(x.size(), 0);
+    for (size_t k = 0; k < x.size(); ++k) if (x[k].dir == kBjTake) { x[k].from.clear(); want[k] = (x[k].quantity > 0) ? (long long)x[k].quantity : 0; }
+    for (int pass = 0; pass < 3; ++pass)
+        for (size_t k = 0; k < x.size(); ++k)
+        {
+            if (x[k].dir != kBjTake || want[k] <= 0) continue;
+            const std::string key = BoxJrnOriginKey(x[k]), kk = BoxJrnDeltaKind(x[k]);
+            if ((pass == 0 && key.empty()) || (pass != 0 && kk.empty())) continue;
+            while (want[k] > 0)
+            {
+                int best = -1;
+                for (size_t j = 0; j < v.size(); ++j)
+                {
+                    const BoxLoneTakeNet& n = v[j];
+                    if (n.net >= 0) continue;
+                    const int match = (pass == 0) ? (!n.ident.empty() && n.ident == key)
+                                    : (pass == 1) ? (n.ident.empty() && n.kind == kk)
+                                                  : (!n.ident.empty() && n.ident != key && n.kind == kk);
+                    if (match != 0 && (best < 0 || n.ord > v[(size_t)best].ord)) best = (int)j;
+                }
+                if (best < 0) break;
+                BoxLoneTakeNet& n = v[(size_t)best];
+                const long long t = (-n.net < want[k]) ? -n.net : want[k];
+                n.net += t;
+                want[k] -= t;
+                BoxJrnFrom o; o.uid = n.uid; o.where = n.where; o.section = n.section; o.units = (int)t;
+                x[k].from.push_back(o);
+            }
+        }
+    int changed = 0;
+    std::vector<BoxJrnDelta> keep;
+    for (size_t k = 0; k < x.size(); ++k)
+    {
+        if (x[k].dir != kBjTake) { keep.push_back(x[k]); continue; }
+        const long long q = (x[k].quantity > 0) ? (long long)x[k].quantity : 0;
+        if (dropped != 0) *dropped += want[k];
+        if (want[k] != 0) ++changed;
+        if (q - want[k] <= 0) continue;
+        x[k].quantity = (int)(q - want[k]);
+        keep.push_back(x[k]);
+    }
+    d->swap(keep);
+    return changed;
+}
+/* T-1603 fold (re-check M): a lone change's plan split into the part this game's own characters made (*own: puts by BoxJrnOriginSplit,
+   takes by BoxLoneTakeSplit, each with its characters in from) and the rest (*other: a change of this copy no character of this game
+   made - the engine's own, which the writer's copy makes too). Neither is ever asked or laid twice: *own is asked, laid again or ended
+   on the characters; *other is never asked */
+inline void BoxLoneOwnPart(const std::vector<BoxJrnDelta>& plan, const std::vector<BoxJrnLedRow>& led, std::vector<BoxJrnDelta>* own, std::vector<BoxJrnDelta>* other)
+{
+    std::vector<BoxJrnDelta> t = plan;
+    for (size_t i = 0; i < t.size(); ++i) t[i].askId = (unsigned long long)(i + 1);   /* a tag through the splits (each keeps or drops a part) */
+    long long dp = 0, dt = 0;
+    (void)BoxJrnOriginSplit(&t, led, &dp);
+    (void)BoxLoneTakeSplit(&t, led, &dt);
+    std::vector<long long> kept(plan.size(), 0);
+    for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].askId >= 1 && t[i].askId <= (unsigned long long)plan.size()) kept[(size_t)(t[i].askId - 1)] += t[i].quantity;
+    for (size_t i = 0; i < t.size(); ++i) if (t[i].askId >= 1 && t[i].askId <= (unsigned long long)plan.size()) t[i].askId = plan[(size_t)(t[i].askId - 1)].askId;
+    if (other != 0)
+        for (size_t i = 0; i < plan.size(); ++i)
+        {
+            const long long rest = (long long)plan[i].quantity - kept[i];
+            if (rest <= 0) continue;
+            BoxJrnDelta x = plan[i];
+            x.quantity = (int)rest;
+            x.from.clear();
+            other->push_back(x);
+        }
+    if (own != 0) own->swap(t);
+}
+/* T-1603 (re-check M, re-check 3): the parts no character of this game made (BoxLoneOwnPart's *other) laid into the base, so the
+   writer's road (BoxLoneJournal toWriter) lays again only its own characters' part: a take leaves the row of that item at its cell (else
+   any row of that item; in a pack: the pack of that record at that cell, its row at that cell), a put adds to the row of that item at
+   its cell (else is a new row there); a row left with no units goes. A put inside a pack is not laid here: it goes to *notLaid (the
+   writer's road lays it again - at worst a unit the engine made counted twice, never a character's item lost). 1 = done (*out); 0 = a
+   take's units are not in the base, or an item cannot be encoded, or a pack holds a pack */
+inline int BoxLoneLayInto(const std::vector<cooppar::ParityItem>& base, const std::vector<BoxJrnDelta>& d, std::vector<cooppar::ParityItem>* out,
+                          std::vector<BoxJrnDelta>* notLaid)
+{
+    if (out == 0) return 0;
+    std::vector<cooppar::ParityItem> v = base;
+    for (size_t k = 0; k < d.size(); ++k)
+    {
+        if (d[k].quantity <= 0) continue;
+        if (d[k].inPack != 0)
+        {
+            if (d[k].dir == kBjPut) { if (notLaid != 0) notLaid->push_back(d[k]); continue; }
+            std::string id;
+            if (BoxJrnIdentity(d[k].row, &id) == 0) return 0;
+            cooppar::ParityItem* pk = 0;
+            for (size_t i = 0; i < v.size() && pk == 0; ++i)
+                if (v[i].section == d[k].packSection && v[i].x == d[k].packX && v[i].y == d[k].packY && v[i].baseSid == d[k].packSid) pk = &v[i];
+            if (pk == 0) return 0;
+            for (size_t r = 0; r < pk->bag.size(); ++r) if (pk->bag[r].parent != 0) return 0;   /* a pack in the pack: row indexes would move */
+            int need = d[k].quantity;
+            for (size_t r = 0; r < pk->bag.size() && need > 0;)
+            {
+                coopbag::BagRow& g = pk->bag[r];
+                std::string ri;
+                if (g.section != d[k].row.section || (int)g.x != d[k].row.x || (int)g.y != d[k].row.y || BoxJrnIdentity(BoxJrnRowItem(g), &ri) == 0 || ri != id) { ++r; continue; }
+                const int t = ((int)g.qty < need) ? (int)g.qty : need;
+                g.qty -= (unsigned int)t; need -= t;
+                if (g.qty == 0) pk->bag.erase(pk->bag.begin() + (long)r); else ++r;
+            }
+            if (need > 0) return 0;
+            continue;
+        }
+        std::string full;
+        if (BoxJrnKey(d[k].row, 1, &full) == 0) return 0;
+        int need = d[k].quantity;
+        for (int pass = 0; pass < 2 && need > 0; ++pass)
+            for (size_t i = 0; i < v.size() && need > 0;)
+            {
+                cooppar::ParityItem& m = v[i];
+                std::string mi;
+                const int here = (m.section == d[k].row.section && m.x == d[k].row.x && m.y == d[k].row.y) ? 1 : 0;
+                if ((pass == 0 && here == 0) || (d[k].dir == kBjPut && here == 0) || BoxJrnKey(m, 1, &mi) == 0 || mi != full) { ++i; continue; }
+                if (d[k].dir == kBjPut) { m.quantity += need; need = 0; break; }
+                const int t = (m.quantity < need) ? m.quantity : need;
+                m.quantity -= t; need -= t;
+                if (m.quantity <= 0) v.erase(v.begin() + (long)i); else ++i;
+            }
+        if (need > 0 && d[k].dir == kBjPut) { cooppar::ParityItem it = d[k].row; it.quantity = need; v.push_back(it); need = 0; }
+        if (need > 0) return 0;
+    }
+    out->swap(v);
+    return 1;
+}
+/* WHAT A LONE CHANGE NOT ASKED YET DOES NOW. loaded: the box is here; read: its contents were read; movesOut: a move of the box not
+   drained, held on the cursor or as a split, or a hold / land of this game on it unanswered (what it shows in the box is not known);
+   baseOpen: the journal has a base; placed: BoxLoneTakeOff took every shown-gone unit off the base (and no more such takes were kept than
+   the cap); atLay: a stored record is about to go into the box; owedMs: how long the change has waited. kBlnAsk: the plan goes to the
+   writer now; kBlnWait: tried again at the next box tick - a record's lay waits too (fold, review M3); kBlnLost: it cannot be asked - the
+   box is not here, or a record waited kBlnLayHoldCapMs and the box does not read - counted and logged (main's drop); kBlnNoBase: no
+   record of the box is known under it - counted and logged; kBlnEndHere (re-check M): a record waited kBlnLayHoldCapMs and the box
+   reads - on the lay's road the change is ended as a refusal ends it (each part this game's own characters made undone on them, then
+   the record goes in); on the writer role's road it is split and laid again as the writer's (BoxLoneJournal toWriter). No wait is
+   unbounded at a lay (re-check 3) */
+const int kBlnAsk = 0, kBlnWait = 1, kBlnLost = 2, kBlnNoBase = 3, kBlnEndHere = 4;
+const unsigned int kBlnLayHoldCapMs = 30000u;   /* the longest a stored record's lay waits for a lone change that cannot be asked yet */
+inline int BoxLoneDo(int loaded, int read, int movesOut, int baseOpen, int placed, int atLay, unsigned int owedMs)
+{
+    if (loaded == 0) return kBlnLost;
+    if (baseOpen == 0) return kBlnNoBase;
+    if (read == 0 || movesOut != 0 || placed == 0)
+    {
+        if (atLay == 0 || owedMs < kBlnLayHoldCapMs) return kBlnWait;
+        return (read != 0) ? kBlnEndHere : kBlnLost;
+    }
+    return kBlnAsk;
+}
+/* the change is asked (its plan handed over, which closed the base of generation gen): the base is the reading it was asked from, so a
+   later change here is planned on its own - the asked one is the writer's to answer, and the next record laid here opens the base again */
+inline void BoxLoneAsked(BoxJrnState* s, const std::vector<cooppar::ParityItem>& asked, unsigned int gen)
+{
+    if (s == 0) return;
+    BoxJrnOpen(s, asked, gen);
+}
+/* 1 = the writer's contents may not go over the box now (the re-ask, a parity answer): a lone change is not asked yet, or its asks
+   are not all sent */
+inline int BoxLoneHoldsBox(int owed, size_t queued) { return (owed != 0 || queued != 0) ? 1 : 0; }
+/* T-1603 (review M2, re-checks 3 and 4): THIS GAME TAKES THE BOX'S WRITER ROLE while it has a lone change of the box. asksOut: asks of a
+   lone change queued or not answered; newer: a stored record of the old writer this box never laid goes in first (BoxRoleTakeApply);
+   yesHeld: every lone ask of this game answered yes since the last lay here is in that record's ledger (BoxLoneLedgerHolds - the box
+   here holds them, the record may not yet: the old writer writes after it answers); yesWaitMs: since the first such yes.
+   kBlrtWait: the role's first write waits - for the asks' answers, or for a record holding the yeses (at most kBlnLayHoldCapMs); kBlrtOwn:
+   no record goes in - the box as it stands, with the change and the yeses, is this game's first write; kBlrtToWriter: the newer record
+   (holding the yeses) goes in first and this game's own characters' part of the unasked change is laid again on top of it as the
+   writer's. Never a refused ending on this road (no record would follow it); a record older than this game's answered asks is never laid
+   here. kBlrtNone: nothing lone. BoxApplyOne, as the writer, lays nothing while BoxLoneHoldsApply: this road decides first */
+const int kBlrtNone = 0, kBlrtWait = 1, kBlrtToWriter = 2, kBlrtOwn = 3;
+inline int BoxLoneRoleTake(int owed, int asksOut, int newer, int yesHeld, unsigned int yesWaitMs)
+{
+    if (asksOut != 0) return kBlrtWait;
+    if (newer != 0 && yesHeld == 0) return (yesWaitMs < kBlnLayHoldCapMs) ? kBlrtWait : kBlrtOwn;
+    if (owed == 0) return kBlrtNone;
+    return (newer != 0) ? kBlrtToWriter : kBlrtOwn;
+}
+inline int BoxLoneHoldsApply(int owed, int asksOut, int yesPending) { return (owed != 0 || asksOut != 0 || yesPending != 0) ? 1 : 0; }
+/* 1 = the record's ledger holds every one of this game's (slot's) answered ask ids - or an id at or below the slot's floor (too old to
+   tell: the record is long past it) */
+inline int BoxLoneLedgerHolds(const BoxLedger& l, int slot, const std::vector<unsigned long long>& ids)
+{
+    const unsigned long long fl = BlId(BoxLedgerFloor(l, slot));
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        if (BlId(ids[i]) == 0ULL) continue;
+        if (BoxLedgerFind(l, slot, ids[i]) == kBlAbsent && BlId(ids[i]) > fl) return 0;
+    }
+    return 1;
+}
+/* T-1603 fold (review H1): a parity answer of the writer swapped into the box (no lone change owed or queued: it waits for them). The
+   base becomes the box as read now (kBlsRebase); unreadable, no base is kept (kBlsNoBase: the kept record is not the box - a later lone
+   change has no base and is logged, and the writer's record is laid again); kBlsSkip: this game writes the box, or a writer change of its
+   own waits on the journal */
+const int kBlsSkip = 0, kBlsRebase = 1, kBlsNoBase = 2;
+inline int BoxLoneSwapDo(int roleMine, int latestHave, int parked, int read)
+{
+    if (roleMine == 1 || latestHave != 0 || parked != 0) return kBlsSkip;
+    return (read != 0) ? kBlsRebase : kBlsNoBase;
 }
 
 /* ---- THE BOX CHANGES A SAVE HOLDS UNRESOLVED (kBoxOwedFile, beside the save) ----

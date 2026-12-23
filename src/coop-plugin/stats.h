@@ -59,7 +59,7 @@ void StatsTick();
 // any character's main combat values here, read now.
 std::string StatsTestLever(const std::string& args);
 
-// The counters for the [P014] REPORT line, starting with a space.
+// The counters for the [MEDICAL] REPORT line, starting with a space.
 std::string StatsReportFields();
 
 // T-189 runboost (H051). MAIN THREAD; fault-guarded; the caller has validated `character` (a live copy).

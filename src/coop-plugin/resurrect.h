@@ -21,6 +21,11 @@ void ResurrectTick();
 // left note, OwnLeftNoteDeath), else 0. Plain reads of the ring.
 int ResurrectDeathsWaiting();
 
+// MAIN THREAD (T-1578, store.cpp OwnOverlayPrepare): the listed rows of the last TABLE on THIS link - each row's uid and its death's
+// own-record write number (0 unknown), kept through a world teardown (the next load's overlay strips by them). 1 = a TABLE of this link
+// is held; 0 = none (nothing is filled).
+int ResurrectFallenRecSeqs(std::vector<unsigned int>* uids, std::vector<unsigned long long>* seqs);
+
 // MAIN THREAD (T-1062, the records report line): the deaths whose left note was never asked for, by why - the death queue full
 // (queueFull), dropped while a world loaded or closed (blocked), the character gone before its snapshot (gone), the snapshot's
 // read faulted (fault, the note may or may not be written); then leftRepeat, a death of a uid already snapshotted (its note was

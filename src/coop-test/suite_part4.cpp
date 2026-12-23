@@ -231,17 +231,20 @@ void t_t904_wall_hit()
     if (coopbuild::BuildOwnWallArriveState(1, 0, 1, 1, 1) != 0) Fail("T-904: a removed own wall sent an arrival STATE");
     if (coopbuild::BuildOwnWallArriveState(1, 0, 0, 0, 1) != 0) Fail("T-904: an own wall sent an arrival STATE before its PLACE went out");
     if (coopbuild::BuildOwnWallArriveState(1, 0, 0, 1, 0) != 0) Fail("T-904: a piece that is not a wall sent an arrival STATE");
-    /* the progress lever on a complete piece: (complete, destroyed, p, n, amount) */
+    /* the progress lever on a complete piece: (complete, destroyed, ownedHere, p, n, amount) */
     {
         float to = -1.0f;
-        if (coopbuild::BuildTestRepairTarget(1, 0, 3.7f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 4.0f) Fail("T-904: the progress lever took a complete wall past its needed amount");
-        if (coopbuild::BuildTestRepairTarget(1, 0, 2.0f, 4.0f, 1.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 3.0f) Fail("T-904: the progress lever did not add a part repair to a complete wall");
-        if (coopbuild::BuildTestRepairTarget(1, 0, 4.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairNone || to != 4.0f) Fail("T-904: the progress lever changed a wall already at its needed amount");
-        if (coopbuild::BuildTestRepairTarget(1, 0, 58.65f, 4.0f, 0.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 4.0f) Fail("T-904: the progress lever left a complete wall above its needed amount");
-        if (coopbuild::BuildTestRepairTarget(1, 0, 3.0f, 4.0f, -1.0f, &to) != coopbuild::kBuildTestRepairNone || to != 3.0f) Fail("T-904: the progress lever lowered a complete wall on a negative amount");
-        if (coopbuild::BuildTestRepairTarget(0, 0, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever took an unfinished piece off the engine's routine");
-        if (coopbuild::BuildTestRepairTarget(1, 1, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever took a ruin off the engine's routine");
-        if (coopbuild::BuildTestRepairTarget(1, 0, 3.0f, 0.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever wrote a piece whose needed amount is unknown");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 3.7f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 4.0f) Fail("T-904: the progress lever took a complete wall past its needed amount");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 2.0f, 4.0f, 1.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 3.0f) Fail("T-904: the progress lever did not add a part repair to a complete wall");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 4.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairNone || to != 4.0f) Fail("T-904: the progress lever changed a wall already at its needed amount");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 58.65f, 4.0f, 0.0f, &to) != coopbuild::kBuildTestRepairWrite || to != 4.0f) Fail("T-904: the progress lever left a complete wall above its needed amount");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 3.0f, 4.0f, -1.0f, &to) != coopbuild::kBuildTestRepairNone || to != 3.0f) Fail("T-904: the progress lever lowered a complete wall on a negative amount");
+        if (coopbuild::BuildTestRepairTarget(0, 0, 1, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever took an unfinished piece off the engine's routine");
+        if (coopbuild::BuildTestRepairTarget(1, 1, 1, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever took a ruin off the engine's routine");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 1, 3.0f, 0.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-904: the progress lever wrote a piece whose needed amount is unknown");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 0, 2.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairRefused || to != 2.0f) Fail("T-1615: the progress lever wrote the health of a whole, damaged piece another game owns");
+        if (coopbuild::BuildTestRepairTarget(1, 0, 0, 4.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairRefused || to != 4.0f) Fail("T-1615: the progress lever did not refuse a whole piece another game owns");
+        if (coopbuild::BuildTestRepairTarget(0, 0, 0, 0.0f, 4.0f, 999.0f, &to) != coopbuild::kBuildTestRepairEngine) Fail("T-1615: the progress lever refused an unfinished piece instead of leaving it to the engine's routine");
     }
     /* the owner's STATE on the writer, compared as shares: (stateP, stateN, destroyed, after, n, now, sentAt, sent, seqChanged, gap) */
     if (coopbuild::BuildHitOwedOnState(22.5f, 40.0f, 0, 22.5f, 40.0f, 100, 0, 0, 1, 5000) != coopbuild::kBuildHitOwedClear) Fail("T-904: the owner at the expected share did not clear the owed entry");
@@ -829,7 +832,7 @@ void t_par16_farm()
             const std::string fm = T313ReadFile("../coop-plugin/farm.cpp");
             if (fm.find("\"[SPOT] ask dropped key=%s uid=%u from slot %d why=%s writer=slot %d rule=%s owner=slot %d ownerMap=%s\"") == std::string::npos
                 || fm.find("\"[SPOT] ask unanswered key=%s uid=%u runner=slot %d runnerMapLoaded=%s rule=%s waited=%.1f\"") == std::string::npos
-                || fm.find(" T-1500 dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld") == std::string::npos)
+                || fm.find(" dropped[notLoaded,noSpot,otherWriter,noWriter,unsaid]=%lld,%lld,%lld,%lld,%lld unanswered[seen,unsaid]=%lld,%lld") == std::string::npos)
                 Fail("T-1500 pins: the [SPOT] ask dropped / ask unanswered lines or the REPORT counters");
         }
         if (SpotReleaseDue(kSpotGranted, 1) != 1) Fail("T-674: a granted worker's leaving was not released");
@@ -2611,7 +2614,7 @@ void t_m4f_minter_asks_at_three_quarters_and_refuses_stale_grants()
     if (!coopuidblk::DecodeUidBlock(&buf[0], buf.size(), &r) || r.kind != (unsigned int)coopuidblk::kUbAsk) Fail("an ASK from a game with no seat did not decode");
     w.kind = coopuidblk::kUbNoSeat; buf.clear(); coopuidblk::EncodeUidBlock(&buf, w);
     if (!coopuidblk::DecodeUidBlock(&buf[0], buf.size(), &r) || r.kind != (unsigned int)coopuidblk::kUbNoSeat) Fail("a NO_SEAT answer did not decode");
-    w.slot = 1; w.kind = 9; buf.clear(); coopuidblk::EncodeUidBlock(&buf, w);
+    w.slot = 1; w.kind = 10; buf.clear(); coopuidblk::EncodeUidBlock(&buf, w);   /* T-1533 D1: kinds 6-9 are the ground id blocks (groundid.h) */
     if (coopuidblk::DecodeUidBlock(&buf[0], buf.size(), &r)) Fail("an unknown UID_BLOCK kind decoded");
 }
 void t_m4f_spawn_for_own_uid_refused()
@@ -3311,9 +3314,17 @@ void t_filename_non_ascii_distinct()
     if (coopwq::GateKey("Holy Nation_3") != coopwq::GateKey("holy_nation_3")) Fail("two ids that name ONE file got two gate keys");
     if (!coopwq::EarlierNameOnly("_____________14", a) || !coopwq::EarlierNameOnly("_____________14", b)) Fail("the shared earlier name is not seen as each id's earlier name");
     if (coopwq::EarlierNameOnly(coopwq::FileName(a), a)) Fail("a file under the new name was taken as under its earlier name");
-    if (!coopwq::EarlierNameMaybe("_____________14") || !coopwq::EarlierNameMaybe("caf_") || coopwq::EarlierNameMaybe("HolyNation")
-        || coopwq::EarlierNameMaybe(coopwq::FileName(a)))
-        Fail("the sieve for earlier names chose the wrong names");
+    {   /* the carry's stem test is the line read's own: an index file under its id's earlier name is noted, once per stem (case
+           ignored); a file under the only name its id has - '_' standing for '#' or a space included - is not */
+        coopwq::EarlierStems s;
+        if (!s.Met("_____________14.meta", a) || !s.Met("_____________14.META.prev", b) || s.stems.size() != 1 || s.stems[0] != "_____________14")
+            Fail("an index file under its id's earlier name was not noted, once for its stem");
+        if (s.Met("Nest_12.meta", "Nest#12") || s.Met("Nest_12.meta.prev", "Nest#12") || s.Met("Holy_Nation_3.meta", "Holy Nation_3")
+            || s.Met(coopwq::FileName(a) + ".meta", a) || s.Met("caf_.meta", "caf#") || s.stems.size() != 1)
+            Fail("an index file under the only name its id has was taken for an earlier name");
+        if (s.Met("caf_.platoon", "caf\xE9")) Fail("a data file was taken for an index file");
+        if (!s.Met("caf_.meta", "caf\xE9") || s.stems.size() != 2) Fail("the earlier name of an id with one byte from 0x80 up was not noted");
+    }
 }
 /* A file left under its earlier name is moved to an id's new name ONLY when its own index line names that id. */
 void t_filename_earlier_carry_decide()
@@ -3328,64 +3339,6 @@ void t_filename_earlier_carry_decide()
     if (coopwq::EarlierNameDecide(a, coopwq::FileName(a), true, a, false) != coopwq::kEarlierNothing) Fail("a file already under the new name was moved");
     if (coopwq::EarlierNameDecide(b, stem, true, b, false) != coopwq::kEarlierCarry) Fail("the shared name's file was not carried for the id its line names");
 }
-/* A folder held in memory for coopwq::EarlierCarryAll, answering as the world folder does: names compared with case ignored, a
-   locked file unreadable and immovable, a move refused onto a taken name. A .meta file holds an id (empty = no index line). */
-struct EarlierSimFile { bool locked; bool isLine; std::string id; int version; long long len; unsigned int crc; };
-struct EarlierSim : public coopwq::EarlierFolder
-{
-    std::map<std::string, EarlierSimFile> files;
-    int said, movesMade;
-    std::string refuseFrom;   /* a move from this name is refused: a failure at run time, after the plan */
-    EarlierSim() : said(0), movesMade(0) {}
-    static std::string K(const std::string& n)
-    {
-        std::string k = n;
-        for (size_t i = 0; i < k.size(); ++i) if (k[i] >= 'A' && k[i] <= 'Z') k[i] = (char)(k[i] - 'A' + 'a');
-        return k;
-    }
-    void Data(const std::string& n, long long len, unsigned int crc) { EarlierSimFile f = { false, false, std::string(), 0, len, crc }; files[K(n)] = f; }
-    void Meta(const std::string& n, const std::string& id, long long len, unsigned int crc) { EarlierSimFile f = { false, true, id, 7, len, crc }; files[K(n)] = f; }
-    void Lock(const std::string& n) { files[K(n)].locked = true; }
-    bool There(const std::string& n) const { return files.find(K(n)) != files.end(); }
-    std::string IdAt(const std::string& n) const
-    { std::map<std::string, EarlierSimFile>::const_iterator it = files.find(K(n)); return it == files.end() ? std::string("<none>") : it->second.id; }
-    long long LenAt(const std::string& n) const
-    { std::map<std::string, EarlierSimFile>::const_iterator it = files.find(K(n)); return it == files.end() ? -1 : it->second.len; }
-    std::vector<std::string> Names() const
-    {
-        std::vector<std::string> v;
-        for (std::map<std::string, EarlierSimFile>::const_iterator it = files.begin(); it != files.end(); ++it) v.push_back(it->first);
-        return v;
-    }
-    bool Has(const std::string& n) { return There(n); }
-    bool Matches(const std::string& n, long long len, unsigned int crc)
-    {
-        std::map<std::string, EarlierSimFile>::const_iterator it = files.find(K(n));
-        return it != files.end() && !it->second.locked && !it->second.isLine && it->second.len == len && it->second.crc == crc;
-    }
-    coopwq::EarlierLineFacts Line(const std::string& n)
-    {
-        coopwq::EarlierLineFacts l;
-        std::map<std::string, EarlierSimFile>::const_iterator it = files.find(K(n));
-        if (it == files.end()) return l;
-        if (it->second.locked) { l.state = coopwq::kEarlierFileUnreadable; return l; }
-        l.state = coopwq::kEarlierFileReadable;
-        if (it->second.isLine && !it->second.id.empty())
-        { l.parsed = true; l.id = it->second.id; l.version = it->second.version; l.len = it->second.len; l.crc = it->second.crc; }
-        return l;
-    }
-    bool Move(const std::string& from, const std::string& to, std::string* why)
-    {
-        std::map<std::string, EarlierSimFile>::iterator it = files.find(K(from));
-        if (it == files.end() || it->second.locked || There(to) || K(from) == refuseFrom) { *why = "refused"; return false; }
-        const EarlierSimFile f = it->second;
-        files.erase(it);
-        files[K(to)] = f;
-        ++movesMade;
-        return true;
-    }
-    void Said(const std::string&, const coopwq::EarlierStep&, bool, const std::string&) { ++said; }
-};
 /* Record files left under an earlier name, over real folder shapes: each index file goes to the names of the id its own line
    names, in a shape the index reader recovers; a second start changes nothing; English files are never touched. */
 void t_filename_earlier_carry_folder()
@@ -5025,7 +4978,7 @@ void t_p105b2_trailers()
     HoldTail g;
     if (TakeHoldTail(&b[0], b.size(), &g) != 1 || g.holdId != 0xA1B2C3D4u || g.how != kHowSwap || g.slot != 3) Fail("P105b2: HLD1 round trip");
     if (TakeHoldTail(&b[0], b.size() - 1, &g) != 0) Fail("P105b2: a cut HLD1 is refused (its tag is not where it should be)");
-    std::vector<char> bad(b); bad[bad.size() - 5] = (char)9;
+    std::vector<char> bad(b); bad[bad.size() - 5] = (char)16;   /* 9 is now a LAND's how 1 with its rest bit (holdwire.h kLandRestBit) */
     if (TakeHoldTail(&bad[0], bad.size(), &g) != 0) Fail("P105b2: an HLD1 'how' out of range is refused");
     HoldTail m1; m1.slot = -1; std::vector<char> b1; PutHoldTail(&b1, m1);
     if (TakeHoldTail(&b1[0], b1.size(), &g) != 1 || g.slot != -1) Fail("P105b2: slot -1 (no notebook slot) survives the wire");
@@ -5705,7 +5658,7 @@ void t_t1266_take_ending()
         Fail("T-1266 endings: an ending that removes nothing is counted under another");
     for (int a = 0; a < kEbCount; ++a)
     {
-        if (std::string(EndedByText(a)).find("T-1266 ending") == std::string::npos) Fail("T-1266 endings: a line does not name its ending");
+        if (std::string(EndedByText(a)).find("ending: ") == std::string::npos) Fail("T-1266 endings: a line does not name its ending");
         for (int b = a + 1; b < kEbCount; ++b) if (std::string(EndedByName(a)) == EndedByName(b)) Fail("T-1266 endings: two endings share a name");
     }
     if (std::string(EndedByText(kEbRemoved)).find("only on the game that writes") == std::string::npos) Fail("T-1266 endings: a removed leftover does not say the item is now once");
@@ -5835,7 +5788,7 @@ void t_t1266_wiring()
     if (it.find("ItSendOurStack(dst, dstUid, kx, ky, live, undoarm::KeptStackPublish(eb, found, live, units, haveRecord));") == std::string::npos)
         Fail("T-1266 wiring (N1): a kept merged stack is not re-sent");
     /* M5: the right-click piece is moved back by its caller, never removed under it; the take-one's consume is kept */
-    if (it.find("(pr == rcgive::kPrMergedGive) ? 1 : 0,\n                        0, 1);   /* T-1266 fold 1 (M5): callerEnds") == std::string::npos)
+    if (it.find("(pr == rcgive::kPrMergedGive) ? 1 : 0,\n                        0, 1, 1);   /* T-1266 fold 1 (M5): callerEnds") == std::string::npos)
         Fail("T-1266 wiring (M5): the right-click piece's call does not say its caller ends a failed move");
     if (it.find("else { ++g_t1TransferFellBack; ItTakeOneConsume(cur, s_uid[s_pair[k]], &par); }") == std::string::npos
         || it.find("ItCrossTransfer(0, t1e, s_uid[k], par, s_uid[s_pair[k]], s_box[k], 1);") == std::string::npos)
@@ -5880,7 +5833,7 @@ void t_t1266_undofail_lever()
     const size_t pl = it.find("undoFailPlaced = ItUndoFailPlacePod(srcC, srcSec, src.x, src.y, &phFields, &undoFailPh);");
     const size_t rv = (pl == std::string::npos) ? std::string::npos : it.find(": ItRevert(dstInv, dstSec, dst.item, dst.x, dst.y, srcC, srcSec, src.x, src.y, allowRelocate,", pl);
     const size_t rm = (rv == std::string::npos) ? std::string::npos : it.find("ItUndoFailRemovePod(srcInv, srcSec, undoFailPh)", rv);
-    const size_t ln = (rm == std::string::npos) ? std::string::npos : it.find("[ITEMS] T-1266 undofail lever FIRED (TEST-ONLY)", rm);
+    const size_t ln = (rm == std::string::npos) ? std::string::npos : it.find("[ITEMS] undofail lever FIRED (TEST-ONLY)", rm);
     const size_t ex = (ln == std::string::npos) ? std::string::npos : it.find("    const int putRoad = rcgive::PutBackRoad(undone, dir);", ln);
     if (ex == std::string::npos) Fail("T-1266 lever wiring: the placeholder is not put before the put-back, removed after it and said, before the exit");
     if (it.find("g_undoFailArmed = 0;\n        ++g_undoFailFired;") == std::string::npos) Fail("T-1266 lever wiring: a firing does not disarm it (one take per arming)");
@@ -6746,10 +6699,11 @@ void t_m7b2f1_items_wait_for_world()
     {
         const bool item = (t >= 37 && t <= 41) || t == 53 || t == 54 || t == 59 || t == 50 || t == 42   /* M7b slice 4: TALK, BUILD, DOOR_STATE wait too */
             || t == 51 || t == 52 || t == 55   /* NAME, SLAVE, HIRE wait too */
-            || t == 75   /* TOWN_PRICES waits too */
             || t == 79   /* T-889 step 2: ITEM_HANDOVER waits too - a CLOSED / VERDICT arriving during a load is kept, not lost */
             || t == 85   /* T-1061: BOX_LOCK waits too */
             || t == 88   /* T-1242: RESEARCH_BOOK waits too */
+            || t == 89   /* T-1586: TAKEN waits too */
+            || t == 90   /* T-1586 variant 2: TAKEN_REFUSED waits too */
             || t == 48 || t == 49;   /* PRISON and TREAT wait too */
         if (!item && cooplive::LiveInnerWaitsForWorld(t)) { Fail("a non-item relayed type now waits for a world"); break; }
     }
@@ -8737,6 +8691,72 @@ void t_ctx_key_faction()
     if (!CtxKeyIdOf("id|Nameless_0").empty()) Fail("a key with no faction part read as an id");
     if (!CtxKeyIdOf("squad123|5:6|town9").empty() || !CtxKeyIdOf("").empty() || !CtxKeyIdOf("id|").empty()) Fail("a key that is not an id key read as one");
 }
+/* T-1599: a squad made here when a copy follows its owner's split (store.cpp CmMove) goes on the context list by the announcement road's
+   step (src/common/ctxkey.h): the copy in it finds its row (ContextKeyOfCopy), the NOT-LIVE gen-0 answer for its last member retires it
+   once, it is never entered twice, its destroy takes its row off, and its owner leaving takes it. */
+struct T1599ActiveOf
+{
+    const std::map<void*, const void*>* m;
+    const void* operator()(void* p) const { const std::map<void*, const void*>::const_iterator i = m->find(p); return i != m->end() ? i->second : 0; }
+};
+void t_ctx_split_follow_row()
+{
+    using namespace coopctx;
+    int sq6 = 0, sq8 = 0, sq8b = 0, ap6 = 0, ap8 = 0, ap8b = 0;
+    const std::string k6 = CtxKeyMake("Dust Bandits_6", "0x1000"), k8 = CtxKeyMake("Dust Bandits_8", "0x1000"), k9 = CtxKeyMake("Dust Bandits_9", "0x1000");
+    const int ownerA = 0, otherB = 1;
+    std::map<void*, const void*> act; act[&sq6] = &ap6; act[&sq8] = &ap8; act[&sq8b] = &ap8b;
+    T1599ActiveOf ao; ao.m = &act;
+    CtxRows rows; CtxSlots slots;
+    CtxRowPut(&rows, &slots, k6, &sq6, ownerA);   /* the announcement road's row: _6, its people A's */
+    if (!CtxKeyOfActive(rows, &ap8, ao).empty()) Fail("split row: a squad on no row was found");
+    /* review fold: the man moved is one this game runs (taken over, his squad's newest record another game's) - his squad is never entered,
+       whatever the list holds; a copy's is */
+    if (CtxSplitEnterDecide(rows, k8, &sq8, 1) != kCtxEnterRunHere || CtxSplitEnterDecide(rows, k6, &sq6, 1) != kCtxEnterRunHere) Fail("split row: the squad of a man this game runs was entered as another game's");
+    if (rows.size() != 1) Fail("split row: a refused squad changed the list");
+    /* the split-follow's squad _8 entered by the same step */
+    if (CtxSplitEnterDecide(rows, k8, &sq8, 0) != kCtxEnterNew) Fail("split row: a squad made for the owner's split was not entered");
+    CtxRowPut(&rows, &slots, k8, &sq8, ownerA);
+    if (CtxKeyOfActive(rows, &ap8, ao) != k8) Fail("split row: the copy in the split squad did not find its row (ContextKeyOfCopy)");
+    if (CtxKeyIdOf(k8) != "Dust Bandits_8") Fail("split row: the row's key does not carry the owner's squad id");
+    if (CtxKeyOfActive(rows, &ap6, ao) != k6) Fail("split row: the announced squad's row was lost");
+    if (CtxKeyOfActive(rows, 0, ao) != "") Fail("split row: a copy with no squad found a row");
+    /* never entered twice: the same squad again under any key; another squad never takes a row */
+    if (CtxSplitEnterDecide(rows, k8, &sq8, 0) != kCtxEnterHas || CtxSplitEnterDecide(rows, k9, &sq8, 0) != kCtxEnterHas) Fail("split row: a squad on the list was entered a second time");
+    if (CtxSplitEnterDecide(rows, k8, &sq8b, 0) != kCtxEnterHeld || CtxSplitEnterDecide(rows, k6, &sq8b, 0) != kCtxEnterHeld) Fail("split row: a second squad took another squad's row");
+    if (CtxSplitEnterDecide(rows, "squad123|5:6|town9", &sq8b, 0) != kCtxEnterNoKey || CtxSplitEnterDecide(rows, k9, 0, 0) != kCtxEnterNoKey) Fail("split row: a row with no squad id or no squad was entered");
+    if (rows.size() != 2 || slots.size() != 2) Fail("split row: the list does not hold exactly the two squads");
+    /* its owner leaving takes it (RetirePeerContextPlatoons reads the row's slot); another player leaving does not */
+    if (!cooppg::PlayerGoneTakesRow(slots[k8], ownerA) || cooppg::PlayerGoneTakesRow(slots[k8], otherB)) Fail("split row: the player-gone rule does not take exactly its owner's row");
+    /* the NOT-LIVE gen-0 answer for its last member (RetireContextPlatoonAfterWithdraw): retired once - the row taken before the destroy;
+       a repeated answer finds no row */
+    {
+        const std::string key = CtxKeyOfActive(rows, &ap8, ao);   /* read before the withdrawal */
+        if (coopsquad::ContextRetireOnWithdraw(1, 1, 0, rows.count(key) != 0 ? 1 : 0, 0) != 1) Fail("split row: the emptied split squad of a restarted runner was not retired");
+        slots.erase(key); rows.erase(key);
+        if (coopsquad::ContextRetireOnWithdraw(1, 1, 0, rows.count(key) != 0 ? 1 : 0, 0) != 0) Fail("split row: a repeated answer retired the split squad a second time");
+        if (coopsquad::ContextRetireOnWithdraw(1, 1, 0, 1, 1) != 0) Fail("split row: a split squad still holding a person a game runs was retired");
+    }
+    /* its destroy takes its row and slot off (ForgetContextPlatoon), whichever road entered it; the other rows stay */
+    if (CtxSplitEnterDecide(rows, k8, &sq8b, 0) != kCtxEnterNew) Fail("split row: a squad made again after the retire was not entered");
+    CtxRowPut(&rows, &slots, k8, &sq8b, ownerA);
+    if (CtxRowsForget(&rows, &slots, &sq8b) != 1 || rows.count(k8) != 0 || slots.count(k8) != 0) Fail("split row: the destroyed split squad's row stayed");
+    if (CtxRowsForget(&rows, &slots, &sq8b) != 0) Fail("split row: a second forget took a row");
+    if (CtxKeyOfActive(rows, &ap8b, ao) != "" || rows.count(k6) != 1 || slots.count(k6) != 1) Fail("split row: the destroy took the wrong rows");
+    /* wiring: one entry step on both roads; CmMove enters its squad after its bind and before the add; the readers use these helpers */
+    const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp"), st = T313ReadFile("../coop-plugin/store.cpp");
+    size_t n = 0; for (size_t p = 0; (p = sp.find("CtxEnterRow(", p)) != std::string::npos; ++p) ++n;
+    if (n != 3 || sp.find("CtxEnterRow(key, platoon, uid); ++g_ctxPlatoonsCreated;") == std::string::npos || sp.find("if (d == coopctx::kCtxEnterNew) { CtxEnterRow(key, platoon, uid); ++g_ctxSplitEntered; }") == std::string::npos)
+        Fail("split row wiring: the announcement road and the split-follow do not share the one entry step");
+    if (sp.find("g_ctxPlatoons[key] =") != std::string::npos) Fail("split row wiring: a row entered by hand beside the entry step");
+    if (sp.find("coopctx::CtxRowsForget(&g_ctxPlatoons, &g_ctxPlatoonSlot, platoon);") == std::string::npos || sp.find("return coopctx::CtxKeyOfActive(g_ctxPlatoons, coop::SquadActivePlatoonOf(c), CtxActiveOf());") == std::string::npos)
+        Fail("split row wiring: the delete hook or ContextKeyOfCopy does not use the list helpers");
+    const size_t mv = st.find("static int CmMove(const CmMan& m, const std::string& to, std::string* why)");
+    const size_t mg = mv != std::string::npos ? st.find("g_cmMadeGen[toPlatoon] = bg->second;", mv) : std::string::npos;
+    const size_t en = mg != std::string::npos ? st.find("const int ent = EnterSplitCopyPlatoon(f, toPlatoon, to, m.uid, net::IsUidMine(m.uid) ? 1 : 0);", mg) : std::string::npos;
+    const size_t ad = mv != std::string::npos ? st.find("const int a = CopyOwnerSquadAdd(toAp, m.c);", mv) : std::string::npos;
+    if (mg == std::string::npos || en == std::string::npos || ad == std::string::npos || !(en < ad)) Fail("split row wiring: CmMove does not enter its squad after the bind and before the add");
+}
 /* A player who leaves takes only the rows kept for that player (src/common/peergone.h PlayerGoneTakesRow) - names, slave states, hire
    requests and promises, context platoons, squads handed over. */
 void t_player_gone_takes_row()
@@ -9559,6 +9579,285 @@ void t_t1039_ground_exact_item()
     /* fold 3: finds by key and by spot counted and said */
     if (itx.find("how == hovrec::kGfByKey ? &g_hovGroundByKey") == std::string::npos || itx.find("how == hovrec::kGfBySpot ? &g_hovGroundBySpot") == std::string::npos)
         Fail("T-1039 fold 3: finds by key / by spot are not counted");
+}
+
+/* T-1549: a buy from a trader another game runs lands where it was dropped. The road (coopshop::LandRoad), each step's units
+   (LandUnits), the merge's arithmetic (addQuantity's, MergeLeftover), the drop's cover rule and the confirmation's re-read (owner 2118:
+   as the plain game - DropCoverRule, CoverCount, UnderAtConfirm, SwapNow) and the room test over the drop window and the character's
+   own inventory (BuyFitTwo). */
+void t_t1549_land()
+{
+    using namespace coopshop;
+    int road[kLandRoadCap]; int room[kLandKept + 1]; int took[kLandKept + 1];
+    for (int i = 0; i <= kLandKept; ++i) room[i] = 0;
+    /* the exact square: an empty footprint is tried first and takes the whole stack */
+    int n = LandRoad(1, 1, 1, kUnderEmpty, 0, 0, road);
+    if (n < 1 || road[0] != kLandExact) Fail("t1549: an empty dropped square is not the first step");
+    if (n != 5 || road[1] != kLandWindow || road[2] != kLandOwn || road[3] != kLandFeet || road[4] != kLandKept)
+        Fail("t1549: the empty square's road is not square, window, own, feet, kept (the put-back's road, never another square)");
+    room[kLandExact] = 5;
+    if (LandUnits(road, n, room, 5, took) != 0 || took[kLandExact] != 5 || took[kLandOwn] != 0) Fail("t1549: the dropped square did not take the bought stack");
+    room[kLandExact] = 0;
+    /* the square holding one other item: the drop's swap, then the put-back's road (the window), never another square of the section */
+    n = LandRoad(1, 1, 1, kUnderOther, 0, 0, road);
+    if (n != 5 || road[0] != kLandSwap || road[1] != kLandWindow || road[2] != kLandOwn) Fail("t1549: a square holding another item is not the swap, then the window");
+    for (int i = 0; i < n; ++i) if (road[i] == kLandSection) Fail("t1549: a swap not made went to another square of the section");
+    if (std::string(LandName(kLandSwap)) != "swap") Fail("t1549: the swap step's name");
+    /* a square the drop would refuse by the time of the confirmation: no square step at all - the window */
+    n = LandRoad(1, 1, 1, kUnderRefused, 0, 0, road);
+    if (n != 4 || road[0] != kLandWindow || road[1] != kLandOwn) Fail("t1549: a square the drop would refuse is not the put-back's road (window, own)");
+    /* the pack taken off before the confirmation: its inventory no longer leads to the buyer - the character's own inventory */
+    n = LandRoad(1, 0, 1, kUnderEmpty, 0, 0, road);
+    if (n != 3 || road[0] != kLandOwn || road[1] != kLandFeet || road[2] != kLandKept) Fail("t1549: a pack no longer carried did not fall back to the character");
+    n = LandRoad(0, 0, 0, kUnderUnread, 0, 0, road);
+    if (n != 3 || road[0] != kLandOwn) Fail("t1549: a buy with no dropped square is not the whole-inventory add as before");
+    n = LandRoad(1, 1, 0, kUnderUnread, 0, 0, road);
+    if (road[0] != kLandWindow || road[1] != kLandOwn) Fail("t1549: a section not found again does not go to that window, then the character");
+    n = LandRoad(1, 1, 1, kUnderEmpty, 1, 0, road);
+    for (int i = 0; i < n; ++i) if (road[i] == kLandOwn) Fail("t1549: the character's own window was offered twice");
+    n = LandRoad(1, 1, 1, kUnderEmpty, 0, 1, road);
+    for (int i = 0; i < n; ++i) if (road[i] == kLandFeet || road[i] == kLandKept) Fail("t1549: the kept retry dropped the item at the feet or kept it again");
+    /* a merge with leftover: onto the matching stack up to its limit, the rest to the section's first free square */
+    /* review fold: addQuantity's part units (+0x118 / +0x114, decomp_75d6e0) - whole part units carry (count + added), part units
+       that do not make a whole one become one unit (count + added - 1) */
+    if (MergeCarry(1.0f, 1.0f, 1.0f) != 1 || MergeCarry(0.25f, 0.5f, 1.0f) != 0 || MergeCarry(0.75f, 0.5f, 1.0f) != 1)
+        Fail("t1549: the part-unit carry is not addQuantity's (sum over one whole unit)");
+    if (MergeLeftover(6, 5, 8, 1) != 3 || MergeLeftover(2, 5, 8, 1) != 0 || MergeLeftover(8, 5, 8, 1) != 5)
+        Fail("t1549: the merge's leftover is not addQuantity's arithmetic (whole part units)");
+    if (MergeLeftover(6, 5, 8, 0) != 2 || MergeLeftover(3, 1, 8, 0) != 0 || MergeLeftover(8, 1, 8, 0) != 0)
+        Fail("t1549: the merge's leftover does not take addQuantity's one-unit loss when the part units make less than a whole one");
+    if (LandStepTakes(kLandExact, 9, 4) != 4 || LandStepTakes(kLandOwn, 2, 4) != 2 || LandStepTakes(kLandWindow, -3, 4) != 0
+        || LandStepTakes(kLandKept, 0, 4) != 4 || LandStepTakes(kLandMerge, 5, 0) != 0)
+        Fail("t1549: one step's units are not at most its room and the units left (kept: all left)");
+    n = LandRoad(1, 1, 1, kUnderMatch, 0, 0, road);
+    if (road[0] != kLandMerge || road[1] != kLandWindow) Fail("t1549: a matching stack under the square is not merged first, then the window");
+    for (int i = 0; i < n; ++i) if (road[i] == kLandSection) Fail("t1549: a merge went on to another square of the section");
+    room[kLandMerge] = 0; room[kLandWindow] = 8;
+    if (LandUnits(road, n, room, 5, took) != 0 || took[kLandWindow] != 5) Fail("t1549: a merge not made did not take the put-back's road (the window)");
+    n = LandRoad(1, 1, 1, kUnderUnread, 0, 0, road);
+    if (road[0] != kLandWindow) Fail("t1549: a cover list unread at the confirmation did not take the put-back's road");
+    /* all full: the feet, and when the ground does not take it either, kept */
+    for (int i = 0; i <= kLandKept; ++i) room[i] = 0;
+    n = LandRoad(1, 1, 1, kUnderEmpty, 0, 0, road);
+    room[kLandFeet] = 4;
+    if (LandUnits(road, n, room, 4, took) != 0 || took[kLandFeet] != 4 || took[kLandKept] != 0) Fail("t1549: a full inventory did not drop the bought stack at the feet");
+    room[kLandFeet] = 0;
+    if (LandUnits(road, n, room, 4, took) != 0 || took[kLandKept] != 4) Fail("t1549: nothing taking it did not keep the bought stack");
+    if (LandUnits(road, n - 1, room, 4, took) != 4) Fail("t1549: a road without the kept step lost count of the units nobody took");
+}
+/* T-1549 (owner 2118, F2597): the drop's cover rule as the plain game's drop 0x714990 - 0 free: on; 0 with the section at its limit:
+   refused; 1 ordinary: on (merge or swap); 1 locked: refused with result 7; 2 or more: refused - and the confirmation's re-read */
+void t_t1549_cover()
+{
+    using namespace coopshop;
+    if (DropCoverRule(0, 0, 0, 0) != kCoverSend) Fail("t1549 cover: an empty square in a section with room is refused");
+    if (DropCoverRule(0, 1, 0, 0) != kCoverRefuse) Fail("t1549 cover: nothing covered in a section at its item limit is not refused (:196-198)");
+    if (DropCoverRule(1, 0, 0, 0) != kCoverSend || DropCoverRule(1, 1, 0, 0) != kCoverSend) Fail("t1549 cover: one ordinary item covered is not sent (the swap)");
+    if (DropCoverRule(1, 0, 1, 0) != kCoverLocked || DropCoverRule(1, 1, 1, 0) != kCoverLocked) Fail("t1549 cover: one locked item covered is not refused locked (:215-236)");
+    if (DropCoverRule(2, 0, 0, 0) != kCoverRefuse || DropCoverRule(3, 0, 1, 0) != kCoverRefuse || DropCoverRule(2, 1, 0, 0) != kCoverRefuse)
+        Fail("t1549 cover: two or more covered are not refused (:194)");
+    /* the DROPPED item's own lock (:238-261): after the covered checks, refused with the same result 7 */
+    if (DropCoverRule(0, 0, 0, 1) != kCoverLocked || DropCoverRule(1, 0, 0, 1) != kCoverLocked) Fail("t1549 cover: a locked dropped item is sent");
+    if (DropCoverRule(2, 0, 0, 1) != kCoverRefuse || DropCoverRule(0, 1, 0, 1) != kCoverRefuse) Fail("t1549 cover: the dropped item's lock asked before the cover refusals");
+    /* the square (:148-160): fits -> on; no fit -> refused, with result 6 only when the section does not take the kind; unread -> refused */
+    if (DropCellRule(1, 1, 1) != kCellOn) Fail("t1549 cell: a square that fits is refused");
+    if (DropCellRule(0, 0, 1) != kCellRefuse) Fail("t1549 cell: no fit in a section that takes the kind is not a silent refusal");
+    if (DropCellRule(0, 0, 0) != kCellRefuseInvalid || kTrInvalidContainer != 6) Fail("t1549 cell: no fit in a section that does not take the kind is not result 6");
+    if (DropCellRule(0, 1, 1) != kCellRefuse || DropCellRule(0, 1, 0) != kCellRefuse) Fail("t1549 cell: a square that did not read went anywhere");
+    /* the container test (:130-143): a non-empty container into a window whose owner is type 0x2E -> result 0x11; unread -> refused */
+    if (DropContainerRule(1, 0, 1, 0x2E) != kCellOn || DropContainerRule(1, 1, 1, 0x2E) != kCellOn || DropContainerRule(1, 1, 0, 3) != kCellOn)
+        Fail("t1549 container: an item with no inventory, an empty container, or another window type refused");
+    if (DropContainerRule(1, 1, 0, 0x2E) != kCellRefuseContainer || kTrContainerNotEmpty != 0x11) Fail("t1549 container: a non-empty container is not result 0x11");
+    if (DropContainerRule(0, 0, 1, -1) != kCellRefuse) Fail("t1549 container: a test not read was let through");
+    {
+        const std::string itc = T313ReadFile("../coop-plugin/items.cpp");
+        const size_t ct = itc.find("cellRule = coopshop::DropContainerRule(ctRead, ctHas, ctEmpty, ctOwnerType);");
+        const size_t sq = (ct == std::string::npos) ? ct : itc.find("else if (tgt.has == 0)", ct);
+        if (ct == std::string::npos || sq == std::string::npos || itc.find("ShopShowResultPod(coopshop::kTrContainerNotEmpty);") == std::string::npos)
+            Fail("t1549 container wiring: the container test is not asked before the square, or its refusal is not the engine's result 0x11");
+    }
+    /* the wear test (:162-176): a section of type 7 takes any item; any other asks; no -> result 5; not asked -> refused silently */
+    if (DropWearRule(7, -1) != kCellOn || DropWearRule(7, 0) != kCellOn || DropWearRule(3, 1) != kCellOn) Fail("t1549 wear: a wearable item or a type-7 section refused");
+    if (DropWearRule(3, 0) != kCellRefuseWear || kTrCantWear != 5) Fail("t1549 wear: an item the owner cannot wear is not result 5");
+    if (DropWearRule(3, -1) != kCellRefuse) Fail("t1549 wear: a wear test not asked was let through");
+    /* the confirmation's one-item square, as :560-611 */
+    if (CoverPlan(kUnderMatch, 3, 4, 10, 0, 0, 0) != kPlanWhole) Fail("t1549 merge: a matching stack that all fits is not merged whole (no cursor needed)");
+    if (CoverPlan(kUnderMatch, 7, 4, 10, 1, 1, 0) != kPlanCursor) Fail("t1549 merge: a matching stack that does not all fit does not put its remainder on the cursor");
+    if (CoverPlan(kUnderMatch, 7, 4, 10, 0, 1, 0) != kPlanNone || CoverPlan(kUnderMatch, 7, 4, 10, 1, 0, 0) != kPlanNone)
+        Fail("t1549 merge: the remainder went on a busy cursor or with the window closed");
+    if (CoverPlan(kUnderOther, 1, 1, 1, 1, 1, 0) != kPlanCursor || CoverPlan(kUnderOther, 1, 1, 1, 0, 1, 0) != kPlanNone) Fail("t1549 swap: the swap's cursor rule");
+    if (CoverPlan(kUnderMatch, 3, 4, 10, 1, 1, 1) != kPlanNone || CoverPlan(kUnderOther, 1, 1, 1, 1, 1, 1) != kPlanNone) Fail("t1549 kept: a kept retry merged or swapped");
+    if (CoverPlan(kUnderEmpty, 0, 1, 1, 1, 1, 0) != kPlanNone || CoverPlan(kUnderRefused, 1, 1, 1, 1, 1, 0) != kPlanNone || CoverPlan(kUnderUnread, 1, 1, 1, 1, 1, 0) != kPlanNone)
+        Fail("t1549 merge: a merge or swap planned on a square without one covered item");
+    /* the edge: the old units plus the bought exactly at the limit still all fit (:568 is <=) */
+    if (CoverPlan(kUnderMatch, 6, 4, 10, 0, 0, 0) != kPlanWhole || CoverPlan(kUnderMatch, 6, 5, 10, 0, 0, 0) != kPlanNone)
+        Fail("t1549 merge: the all-fits edge (old + bought == limit) is not a whole merge, or one over it is");
+    /* the bought units placed: a merge's absorbed old units never count as bought ones */
+    if (LandPlaced(5, 0, 0) != 5 || LandPlaced(5, 7, 2) != 0 || LandPlaced(5, 3, 0) != 2 || LandPlaced(5, 4, 2) != 3 || LandPlaced(5, 0, 9) != 5)
+        Fail("t1549 merge: the placed count after a merge moved old units into the bought object");
+    {
+        const std::string itm = T313ReadFile("../coop-plugin/items.cpp");
+        const size_t np2 = std::string::npos;
+        const size_t cl = itm.find("int ShopCoverLand(int plan, void* mouse, void* gui, const char* secName");
+        const size_t wh = (cl == np2) ? np2 : itm.find("if (plan == coopshop::kPlanWhole)", cl);
+        const size_t rmv = (wh == np2) ? np2 : itm.find("if (ShopSecRemovePod(sec, old) != 1) return -1;", wh);
+        const size_t mrg = (rmv == np2) ? np2 : itm.find("if (ShopMergePod(item, &left, old, (void*)sec) != 1) left = oldQty;", rmv);
+        const size_t bk = (mrg == np2) ? np2 : itm.find("a = (ShopPlaceCell(sec, old, ox, oy) == 1) ? 1 : 0;", mrg);
+        const size_t ds = (bk == np2) ? np2 : itm.find("if (left < 1) ItDestroyPod(old,", bk);
+        if (rmv == np2 || mrg == np2 || bk == np2 || ds == np2)
+            Fail("t1549 merge wiring: the whole merge is not remove, addQuantity, the old put back when units are left, destroyed only when empty");
+        if (itm.find("const int m = ShopStackMatchPod(one, item);") == np2) Fail("t1549 merge wiring: the match is not the game's own test (slot 0x2A0, 0x75C930)");
+        /* the drop's order: the range (:81-90) before the container test, the wear test (:162-176) before the cover list (:193) */
+        const size_t pr = itm.find("++g_shopIcPre;");
+        const size_t cr2 = itm.find("if (cellRule != coopshop::kCellOn)");
+        if (pr == np2 || cr2 == np2 || pr > cr2) Fail("t1549 order wiring: the container test refuses before the range");
+        const size_t we = itm.find("canWear = ShopWearPod(gui, held);");
+        const size_t cv = itm.find("ShopCoverPod((::InventorySection*)dstSec, held, tgt.x, tgt.y");
+        if (we == np2 || cv == np2 || we > cv) Fail("t1549 order wiring: the cover list is read before the wear test");
+        if (itm.find("const int locked = (buy == 0 && ShopItemLockedPod(held) == 1) ? 1 : 0;") == np2)
+            Fail("t1549 order wiring: a buy's lock is asked at the range, not where the drop asks it (:238)");
+    }
+    /* the old stack's back-road: every unit accounted for, each step offered only what the earlier ones left */
+    {
+        int room[kOldBackSteps], took[kOldBackSteps];
+        const int r1[kOldBackSteps] = { 5, 9, 9, 9 };
+        for (int i = 0; i < kOldBackSteps; ++i) room[i] = r1[i];
+        if (OldBackWalk(5, room, took) != 0 || took[kOldBackSquare] != 5 || took[kOldBackWindow] != 0) Fail("t1549 back: its square takes the old stack first");
+        const int r2[kOldBackSteps] = { 0, 2, 1, 9 };
+        for (int i = 0; i < kOldBackSteps; ++i) room[i] = r2[i];
+        if (OldBackWalk(6, room, took) != 0 || took[kOldBackWindow] != 2 || took[kOldBackOwn] != 1 || took[kOldBackGround] != 3)
+            Fail("t1549 back: the window's part, then own, then the ground do not add up to the old stack");
+        const int r3[kOldBackSteps] = { 0, 1, 0, 0 };
+        for (int i = 0; i < kOldBackSteps; ++i) room[i] = r3[i];
+        if (OldBackWalk(4, room, took) != 3) Fail("t1549 back: units no step took are not counted");
+        for (int n = 0; n <= 7; ++n)
+        {
+            const int r4[kOldBackSteps] = { n % 3, n % 2, 1, n };
+            for (int i = 0; i < kOldBackSteps; ++i) room[i] = r4[i];
+            const int rest = OldBackWalk(7, room, took);
+            if (rest + took[0] + took[1] + took[2] + took[3] != 7 || rest < 0) Fail("t1549 back: the old stack's units do not add up");
+        }
+    }
+    /* the split note's units (made only when units moved) and the re-read after a square that refused the bought stack */
+    if (SplitNoteUnits(5, 5) != 0 || SplitNoteUnits(5, 2) != 3 || SplitNoteUnits(5, 0) != 5 || SplitNoteUnits(5, 7) != 0) Fail("t1549 note: the split note's units");
+    if (AbsorbedAfter(4, 4) != 0 || AbsorbedAfter(4, 9) != 5 || AbsorbedAfter(4, 1) != 0) Fail("t1549 re-read: the absorbed units after result 2");
+    {
+        const std::string itn = T313ReadFile("../coop-plugin/items.cpp");
+        size_t cnt = 0;
+        for (size_t at = itn.find("ShopSplitNotePod(old, item, coopshop::SplitNoteUnits(oldQty, left));"); at != std::string::npos;
+             at = itn.find("ShopSplitNotePod(old, item, coopshop::SplitNoteUnits(oldQty, left));", at + 1)) ++cnt;
+        if (cnt != 2u) Fail("t1549 note wiring: the split note is not made after both addQuantity calls (:574; :586 / :594 share one call)");
+        if (itn.find("if (ItIntPod(item, kItemQuantity, &nq) != 0) { const int ab = coopshop::AbsorbedAfter(left, nq); absorbed += ab; left += ab; }") == std::string::npos)
+            Fail("t1549 re-read wiring: result 2 does not re-read the bought stack");
+        if (itn.find("if (same(stack, dropped) == 0) return 0;") == std::string::npos
+            || itn.find("(g_base + (uintptr_t)kItemStackCompatRva))(stack, dropped)") == std::string::npos
+            || itn.find("const int m = ShopStackMatchPod(one, item);") == std::string::npos)
+            Fail("t1549 match wiring: the match test's arguments are not (covered stack, dropped item) as :563-565");
+        if (itn.find("if (coopshop::OldBackWalk(left, room, took) != 0)") == std::string::npos || itn.find("ItShowDropAtFeetPod((void*)((own != 0) ? own : inv), old)") == std::string::npos)
+            Fail("t1549 back wiring: the old stack's back-road has no own-inventory or ground step");
+    }
+    /* the kept item's later try: its square only when nothing covers it, else the put-back's road */
+    if (KeptRetryUnder(kUnderEmpty) != kUnderEmpty || KeptRetryUnder(kUnderMatch) != kUnderRefused || KeptRetryUnder(kUnderOther) != kUnderRefused
+        || KeptRetryUnder(kUnderUnread) != kUnderRefused)
+        Fail("t1549 kept: the retry may land on a square holding another item");
+    int road[kLandRoadCap];
+    const int n = LandRoad(1, 1, 1, KeptRetryUnder(kUnderOther), 0, 1, road);
+    for (int i = 0; i < n; ++i) if (road[i] == kLandSwap || road[i] == kLandMerge || road[i] == kLandSection) Fail("t1549 kept: the retry's road holds a square step");
+    if (kTrLocked != 7) Fail("t1549 cover: the locked refusal is not the engine's TradeResult 7 (decomp_70ec10 :163-166)");
+    /* 0x7460D0's count: records overlapping the footprint, none off the section */
+    const int rx[3] = { 0, 2, 4 }, ry[3] = { 0, 0, 2 }, rw[3] = { 2, 1, 2 }, rh[3] = { 2, 3, 1 };   /* a 2x2 at 0,0; a 1x3 at 2,0; a 2x1 at 4,2 */
+    if (CoverCount(0, 3, 2, 2, 6, 5, rx, ry, rw, rh, 3) != 0) Fail("t1549 cover: a free footprint counted an item");
+    if (CoverCount(1, 1, 1, 1, 6, 5, rx, ry, rw, rh, 3) != 1) Fail("t1549 cover: one item under a 1x1 not counted once");
+    if (CoverCount(1, 1, 2, 2, 6, 5, rx, ry, rw, rh, 3) != 2) Fail("t1549 cover: two items under a 2x2 not counted");
+    if (CoverCount(2, 0, 3, 3, 6, 5, rx, ry, rw, rh, 3) != 2) Fail("t1549 cover: edge-touching records miscounted");
+    if (CoverCount(2, 0, 1, 1, 6, 5, rx, ry, rw, rh, 3) != 1 || CoverCount(1, 0, 1, 1, 6, 5, rx, ry, rw, rh, 3) != 1) Fail("t1549 cover: a record's own cells");
+    if (CoverCount(3, 2, 1, 1, 6, 5, rx, ry, rw, rh, 3) != 0 || CoverCount(4, 1, 2, 1, 6, 5, rx, ry, rw, rh, 3) != 0) Fail("t1549 cover: a footprint beside a record counted it");
+    if (CoverCount(5, 0, 2, 2, 6, 5, rx, ry, rw, rh, 3) != 0 || CoverCount(0, 4, 2, 2, 6, 5, rx, ry, rw, rh, 3) != 0) Fail("t1549 cover: a footprint past the section counted (0x7460D0 lists none)");
+    /* the confirmation re-reads the square: what lies there now decides, in the drop's order */
+    if (UnderAtConfirm(-1, 0, 0, 0) != kUnderUnread) Fail("t1549 confirm: an unread list is not unread");
+    if (UnderAtConfirm(0, 0, 0, 0) != kUnderEmpty || UnderAtConfirm(0, 1, 0, 0) != kUnderRefused) Fail("t1549 confirm: an empty square, or one in a full section");
+    if (UnderAtConfirm(1, 0, 0, 1) != kUnderMatch || UnderAtConfirm(1, 0, 0, 0) != kUnderOther || UnderAtConfirm(1, 1, 0, 0) != kUnderOther)
+        Fail("t1549 confirm: one item is not the merge (matching with room) or the swap");
+    if (UnderAtConfirm(1, 0, 1, 1) != kUnderRefused || UnderAtConfirm(1, 0, 1, 0) != kUnderRefused) Fail("t1549 confirm: a locked item is merged or swapped");
+    if (UnderAtConfirm(2, 0, 0, 0) != kUnderRefused || UnderAtConfirm(5, 1, 1, 1) != kUnderRefused) Fail("t1549 confirm: two or more now covered are swapped");
+    /* wiring: the drop asks the rule before anything is sent; the confirmation's swap is the engine's own calls */
+    const size_t np = std::string::npos;
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    const size_t d = it.find("coverRule = coopshop::DropCoverRule(coverN, coverFull, coverLocked, heldLocked);");
+    const size_t r = it.find("if (coverRule != coopshop::kCoverSend)");
+    const size_t sent = (r == np) ? np : it.find("ShopSendTrade(", r);
+    const size_t c = it.find("if (cellRule != coopshop::kCellOn)");
+    if (c == np || c > r || it.find("ShopShowResultPod(coopshop::kTrInvalidContainer);", c) > r || it.find("ShopTgtClear(&tgt)", d) < sent)
+        Fail("t1549 cell wiring: the square check is not asked before the cover rule, or a drag with no square still goes anywhere");
+    if (d == np || r == np || sent == np || d > r || it.find("ShopShowResultPod(coopshop::kTrLocked);", r) > sent)
+        Fail("t1549 cover wiring: the drop's cover rule is not asked before the trade is sent, or the locked text is not the engine's");
+    const size_t sw = it.find("int ShopCoverLand(int plan, void* mouse, void* gui, const char* secName");
+    const size_t mg = (sw == np) ? np : it.find("if (ShopMergePod(item, &left, old, (void*)sec) != 1) return -1;", it.find("else\n    {", sw));
+    const size_t tk = (mg == np) ? np : it.find("if (ShopMouseTakePod(mouse, old, gui, &secStr) != 1) return -1;", mg);
+    const size_t rm = (tk == np) ? np : it.find("if (ShopSecRemovePod(sec, old) != 1) return -1;", tk);
+    const size_t pl = (rm == np) ? np : it.find("ShopPlaceCell(sec, item, x, y);", rm);
+    if (mg == np || tk == np || rm == np || pl == np)
+        Fail("t1549 swap wiring: not addQuantity(bought, old) :582, the cursor (0x712990) :604, removeItem (0x748EE0) :605, the square :611, in the drop's order");
+    if (it.find("const int plan = coopshop::CoverPlan(under, oq, bq, blim, (ItCursorLiveState() == heldmark::kLiveEmpty) ? 1 : 0,") == np)
+        Fail("t1549 swap wiring: the confirmation does not re-read the cursor three ways (unreadable = not empty) before the merge or swap");
+    /* the kept item's later try passes keptRetry 1 and the settle 0; the retry never merges or swaps */
+    if (it.find("ShopLandBought(k.tgt, (void*)c, inv, k.item, &keptUnits, &keptWords, 1)") == np || it.find("ShopLandBought(p->tgt, (void*)mine, inv, (void*)it, &buyUnits, &landWords, 0)") == np
+        || it.find("if (keptRetry != 0) under = coopshop::KeptRetryUnder(under);") == np)
+        Fail("t1549 kept wiring: the kept retry is not told apart, or can still merge or swap");
+    /* the square checks refuse before the money is asked (the drop's order: :148-261 before :442-514) */
+    const size_t cr = it.find("if (cellRule != coopshop::kCellOn)");
+    const size_t af = (cr == np) ? np : it.find("if (n <= 0 && afford == 0)", cr);
+    if (cr == np || af == np || it.find("if (coverRule != coopshop::kCoverSend)", cr) > af)
+        Fail("t1549 order wiring: the square or cover refusal comes after the can't-afford answer");
+    if (it.find("if (cellRule == coopshop::kCellRefuseWear) ShopShowResultPod(coopshop::kTrCantWear);") == np || it.find("canWear = ShopWearPod(gui, held);") == np)
+        Fail("t1549 wear wiring: the drop's wear test (:162-176) is not asked, or its refusal is not the engine's result 5");
+    if (it.find("ShopNearCell") != np || it.find("NearestFreeCell") != np) Fail("t1549 swap wiring: the nearest-free-square rule is still there");
+}
+void t_t1549_fit()
+{
+    using namespace coopshop;
+    /* the main inventory full, the pack the buyer dropped onto roomy: sent (the old one-inventory test refused it) */
+    if (BuyFit(1, 0, 0, 2) != kFitNoRoom) Fail("t1549: the old one-inventory room test's premise changed");
+    if (BuyFitTwo(1, 0, 0, 1, CellRoom(2, 1), 0, 2) != kFitSend) Fail("t1549: a full main inventory with a roomy pack was refused");
+    if (BuyFitTwo(1, CellRoom(1, 1), 0, 1, CellRoom(1, 1), 0, 2) != kFitSend) Fail("t1549: the two inventories' room is not summed");
+    if (BuyFitTwo(1, 0, 0, 0, CellRoom(9, 9), 9, 2) != kFitNoRoom) Fail("t1549: an unread pack's room was counted");
+    if (BuyFitTwo(0, CellRoom(9, 9), 0, 1, CellRoom(1, 1), 0, 2) != kFitNoRoom) Fail("t1549: an unread main inventory's room was counted");
+    if (BuyFitTwo(0, 0, 0, 0, 0, 0, 1) != kFitNoRoom) Fail("t1549: nothing read was sent");
+    if (BuyFitTwo(1, CellRoom(1, 8), 0, 0, 0, 0, 8) != BuyFit(1, CellRoom(1, 8), 0, 8)) Fail("t1549: with no pack the room test is not the old one");
+    /* wiring: the drop passes its point, the settle and the kept retry land through ShopLandBought, the room test is BuyFitTwo */
+    const std::string itx = T313ReadFile("../coop-plugin/items.cpp");
+    if (itx.find("ShopInterceptPlace(gui, sectionStr, point, &shopR)") == std::string::npos
+        || itx.find("ShopLandBought(p->tgt, (void*)mine, inv, (void*)it, &buyUnits, &landWords, 0)") == std::string::npos
+        || itx.find("ShopLandBought(k.tgt, (void*)c, inv, k.item, &keptUnits, &keptWords, 1)") == std::string::npos
+        || itx.find("k.tgt = p->tgt;") == std::string::npos
+        || itx.find("coopshop::BuyFitTwo(fitRead, fitCells, fitRoom, tgtRead, tgtCells, tgtRoom, a.n)") == std::string::npos
+        || itx.find("if (buy != 0) ShopDropTargetAt(gui, dstInv, dstSec, secName, held, point, &tgt);") == std::string::npos)
+        Fail("t1549 wiring: the drop square is not carried from the drop to the settle and the kept retry");
+    {   /* review fold: the settle's steps take their units through LandStepTakes and the merge is decided by MergeLeftover; the stored
+           drop inventory is never read before a live pack's live inventory matches it */
+        const size_t la = itx.find("int ShopLandBought("), lb = itx.find("int ShopPendSaveTakeOut(ShopPend* p);   /* a save hold taken out first (below) */", la);
+        const std::string land = (la == std::string::npos || lb == std::string::npos) ? std::string() : itx.substr(la, lb - la);
+        /* owner 2118 fold: the one-item square is the drop's own merge / swap (coopshop::CoverPlan, addQuantity's own leftover) */
+        if (land.find("const int plan = coopshop::CoverPlan(under, oq, bq, blim,") == std::string::npos
+            || land.find("took = coopshop::LandStepTakes(st, (r == 1) ? left : 0, left);") == std::string::npos
+            || land.find("took = coopshop::LandStepTakes(st, (a == 1) ? left : ((u > 0 && u <= left) ? u : 0), left);") == std::string::npos
+            || land.find("took = left") != std::string::npos)
+            Fail("t1549 fold: ShopLandBought does not take its units and its merge's leftover from the pure functions the suite tests");
+        const size_t ia = itx.find("int ShopInvLeadsTo(void* inv, void* mine)"), ib = itx.find("::InventorySection* ShopSecByName(", ia);
+        const std::string leads = (ia == std::string::npos || ib == std::string::npos) ? std::string() : itx.substr(ia, ib - ia);
+        const size_t cmp = leads.find("if (bag == inv) return 1;"), live = leads.find("ItPtrPod(item, kBagInventory, &bag)");
+        if (leads.empty() || cmp == std::string::npos || live == std::string::npos || live > cmp
+            || leads.find("ItOwnerOf(inv") != std::string::npos || leads.find("ItPtrPod(inv") != std::string::npos
+            || leads.find("ItPlaus(inv") != std::string::npos || leads.find("ItObj(inv") != std::string::npos)
+            Fail("t1549 fold: ShopInvLeadsTo reads the stored inventory, or matches it before a live pack's inventory was read");
+    }
+    if (itx.find("ItTakerAdd(") != std::string::npos && itx.find("ShopLandBought") != std::string::npos)
+    {
+        const size_t a = itx.find("int ShopLandBought("), b = itx.find("int ShopPendSaveTakeOut(ShopPend* p);   /* a save hold taken out first (below) */\r\nint ShopSettle(");
+        const size_t b2 = (b == std::string::npos) ? itx.find("int ShopPendSaveTakeOut(ShopPend* p);   /* a save hold taken out first (below) */\nint ShopSettle(") : b;
+        if (a == std::string::npos || b2 == std::string::npos || itx.substr(a, b2 - a).find("ItTakerAdd") != std::string::npos)
+            Fail("t1549: the landing uses ItTakerAdd (it destroys on a refusal)");
+    }
 }
 
 }   /* namespace suite */

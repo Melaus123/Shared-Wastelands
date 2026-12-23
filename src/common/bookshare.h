@@ -8,17 +8,27 @@
  *   COUNT  the bench list 0x82D880, when the book count 0x82D940 asks for it, also holds the CURRENT teammates' research benches in the
  *          same range (the teammates read at that moment: PolicyTeammateFactionList), so the Add button and canPay see them.
  *   SPEND  the pay 0x8334F0 (the only place the engine takes Books, through 0x832050 -> 0x82DA30) first asks canPay with the counts
- *          recorded per cost row (PlanShares). Own Books enough = the engine's own road, unchanged. Otherwise nothing is paid or queued
- *          now: each game whose bench holds the missing Books is ASKED to take its share from its own bench through the engine's own
- *          take (0x82DA30 over that one bench) and answers. Only after every yes does this game queue through the engine's own
- *          addToQueue, its count asking its own benches for need - remote (CommitNeed), so the engine pays the own share and writes its
- *          own 'already paid' record. A no, a lost link or no answer within kAnswerWaitMs: refused, and every game that may have taken
- *          is told to GIVE BACK. The holder takes at the ask (the reservation: a second ask for the same Book finds it gone).
+ *          recorded per cost row (PlanShares). Own Books enough = the engine's own road, unchanged. Otherwise each teammate bench's
+ *          share goes to the game that WRITES that bench now (AskTarget: the bench's owner while its game holds the bench, else the
+ *          holder of the bench's area - the owner need not be in the world). A writer of another team is never asked: the start is
+ *          refused (AskTarget kAskNotMate). When this game writes every bench used, it takes each share through the engine's own take
+ *          (0x82DA30 over that one bench) and pays at once. Otherwise every other writer is ASKED to take its share the same way and
+ *          answers; only after every yes does this game take the shares of the benches it wrote at the start (Hold::localDue), each
+ *          bench read again by the writer's test (HolderBench, RowVerdict: a bench it no longer writes refuses the start), and queue
+ *          through the engine's own addToQueue, its count asking its own benches for need - remote (CommitNeed), so the engine pays
+ *          the own share and writes its own 'already paid' record. A no, a lost link or no answer within kAnswerWaitMs: refused
+ *          (nothing was taken here yet) and every game that may have taken is told to GIVE BACK. One refusal 'not the bench's writer now' (or 'no
+ *          such bench loaded') is retried once with the writer read again (RetryOnRefusal). The writer takes at the ask (the
+ *          reservation: a second ask for the same Book finds it gone); only the writer's take is kept by the bench's record.
+ *          The writer takes from a research bench of this game's own faction or of a current teammate's (HolderBench).
  *   Single player and own Books are the engine's own road.
  *
  * MSG_RESEARCH_BOOK (88, game-to-game protocol 211), to one player by slot, RELIABLE:
  *   u8 op | u32 reqId | u16 askerSlot | u8 why | u8 len + tech sid | u8 n | n x (u8 len + bench key | u8 len + item sid | i32 count)
- *   ASK      asker -> holder: take these counts from these benches of yours (n >= 1, count >= 1).
+ *   ASK      asker -> holder: take these counts from these benches you write now (n >= 1, count >= 1). The holder is the bench's
+ *            writer as the asker read it at the ask; a game that does not write the bench answers kWhyNotWriter (9), the newest
+ *            answer: a game built before it was added reads it as a plain no (any why but 0 is a no, and Decode does not bound why),
+ *            so that game neither retries nor names it.
  *   ANSWER   holder -> asker: why 0 = yes, rows = what was taken; else no (kWhy*), rows empty.
  *   GIVEBACK asker -> holder: put back what you took for reqId (rows empty: the holder gives back its own record).
  *   DONE     asker -> holder: queued; forget reqId (rows empty).
@@ -46,8 +56,9 @@ const unsigned int kMsgResearchBook = 88;      /* net/transport.h MSG_RESEARCH_B
 const unsigned int kGameProtocolBooks = 211;   /* the game-to-game protocol that carries it */
 
 const unsigned char kOpAsk = 1, kOpAnswer = 2, kOpGiveBack = 3, kOpDone = 4, kOpAck = 5;
-const unsigned char kWhyYes = 0, kWhyShort = 1, kWhyNoBench = 2, kWhyNotOwn = 3, kWhyNoResearch = 4, kWhyBlocked = 5,
-                    kWhyTakeFault = 6, kWhyNotMate = 7, kWhyUnknownItem = 8;
+const unsigned char kWhyYes = 0, kWhyShort = 1, kWhyNoBench = 2, kWhyNotTeamBench = 3, kWhyNoResearch = 4, kWhyBlocked = 5,
+                    kWhyTakeFault = 6, kWhyNotMate = 7, kWhyUnknownItem = 8, kWhyNotWriter = 9;
+const unsigned char kWhyLast = kWhyNotWriter;
 inline const char* WhyName(unsigned char w)
 {
     switch (w)
@@ -55,7 +66,8 @@ inline const char* WhyName(unsigned char w)
     case kWhyYes: return "yes";
     case kWhyShort: return "short (the bench holds fewer)";
     case kWhyNoBench: return "no such bench loaded";
-    case kWhyNotOwn: return "the bench is not this game's own";
+    case kWhyNotTeamBench: return "not a research bench of this faction or a current teammate's";
+    case kWhyNotWriter: return "not the bench's writer now";
     case kWhyNoResearch: return "no research object";
     case kWhyBlocked: return "world loading or tearing down";
     case kWhyTakeFault: return "the engine's take did not take it all (given back)";
@@ -199,13 +211,115 @@ inline int RemoteOf(const std::vector<Row>& taken, const std::string& sid)
 /* THE COMMIT: the engine's count asks this game's own benches for what the teammates did not take */
 inline int CommitNeed(int need, int remote) { const int n = need - (remote > 0 ? remote : 0); return n < 0 ? 0 : n; }
 
+/* ---- WHO IS ASKED FOR A TEAMMATE BENCH'S SHARE: its writer now ---- */
+/* the bench's writer as items.cpp ItBenchWriter reads it at the ask: kWriterHere this game, kWriterOther another game (its slot),
+   kWriterNone nobody writes it now (the owner's area map not fresh, its stored copy still loading, the bench unreadable) */
+const int kWriterNone = 0, kWriterHere = 1, kWriterOther = 2;
+const int kAskNone = 0, kAskLocal = 1, kAskSlot = 2, kAskNotMate = 3;
+/* kAskLocal: this game takes the share itself; kAskSlot: *slot is asked; kAskNone: no writer now - the start is refused (a writer
+   named by this game's own slot, or by no slot, is no answer); kAskNotMate: the writer *slot is not a current teammate
+   (writerIsMate != 1) - never asked, the start is refused (a teammate's bench is spent only through a teammate's game) */
+inline int AskTarget(int writer, int writerSlot, int mySlot, int writerIsMate, int* slot)
+{
+    *slot = -1;
+    if (writer == kWriterHere) return kAskLocal;
+    if (writer == kWriterOther && writerSlot >= 0 && writerSlot != mySlot) { *slot = writerSlot; return writerIsMate == 1 ? kAskSlot : kAskNotMate; }
+    return kAskNone;
+}
+/* whose bench: this game's own player faction's, a current teammate's (PolicyTeammateSlot), another faction's; -1 unreadable */
+const int kTeamOwn = 1, kTeamMate = 2, kTeamOther = 0;
+/* the bench codes RowVerdict takes */
+const int kBenchOk = 1, kBenchNone = 0, kBenchNotTeam = -1, kBenchNotWriter = -2;
+/* THE WRITER'S TEST of one asked bench: found = exactly one loaded bench has the key (1) or none / several (0); research = it is a
+   research bench (1); team = whose it is (kTeam*); writesNow = this game writes it now (1). Any member may use the faction's bench;
+   only its writer takes from it. */
+inline int HolderBench(int found, int research, int team, int writesNow)
+{
+    if (found != 1) return kBenchNone;
+    if (research != 1 || (team != kTeamOwn && team != kTeamMate)) return kBenchNotTeam;
+    if (writesNow != 1) return kBenchNotWriter;
+    return kBenchOk;
+}
+/* a refusal answer the starter retries once, with every bench's writer read again: the asked game no longer writes the bench, or no
+   longer has it loaded (a writer that lost the bench's area) */
+inline bool RetryOnRefusal(unsigned char why, bool retried) { return !retried && (why == kWhyNotWriter || why == kWhyNoBench); }
+
+/* ---- WHY A START WAS REFUSED (one line per refusal, rate-limited per reason and tech; a counter each) ---- */
+const int kRefShort = 0, kRefNoWriter = 1, kRefBusy = 2, kRefNoSlot = 3, kRefNotSent = 4, kRefAnswer = 5, kRefTimeout = 6,
+          kRefWriterLeft = 7, kRefCommit = 8, kRefLocalTake = 9, kRefTeardown = 10, kRefProbe = 11, kRefRetryFault = 12, kRefWriterNotMate = 13,
+          kRefCount = 14;
+inline const char* RefusalName(int r)
+{
+    switch (r)
+    {
+    case kRefShort: return "the benches in range do not hold enough Books";
+    case kRefNoWriter: return "no game writes a teammate's bench now";
+    case kRefBusy: return "another start still waits for answers";
+    case kRefNoSlot: return "this game's slot or the tech's id is unknown";
+    case kRefNotSent: return "the bench's writer could not be reached (not in the world)";
+    case kRefAnswer: return "the bench's writer said no";
+    case kRefTimeout: return "no answer in time";
+    case kRefWriterLeft: return "the bench's writer left the world";
+    case kRefCommit: return "the engine's queue refused it after the Books were taken";
+    case kRefLocalTake: return "this game's own take from a teammate's bench failed";
+    case kRefTeardown: return "the world was torn down";
+    case kRefProbe: return "the cost read faulted";
+    case kRefRetryFault: return "the retry's queue call could not run";
+    case kRefWriterNotMate: return "the game that writes the bench now is not a teammate";
+    default: return "?";
+    }
+}
+/* the refusals that mean 'no bench has enough Books' to the player (the rest are a link, timing or read fault) */
+inline bool RefusalIsShortage(int r, unsigned char why)
+{
+    return r == kRefShort || (r == kRefLocalTake && (why == kWhyTakeFault || why == kWhyShort)) || (r == kRefAnswer && why == kWhyShort);
+}
+/* how a refusal is counted: not a shortage, a shortage, or a shortage met while the one retry runs - counted apart, because a writer
+   that said yes before the retry may not have put its Books back yet (its GIVEBACK still on the way), so the retry's count can be
+   short for that reason alone */
+const int kShortNone = 0, kShortPlain = 1, kShortInRetry = 2;
+inline int ShortageKind(int r, unsigned char why, bool inRetry) { return !RefusalIsShortage(r, why) ? kShortNone : inRetry ? kShortInRetry : kShortPlain; }
+
+/* ---- THE GAME'S OWN MESSAGE FOR A START WHOSE BOOKS CANNOT BE HAD (owner decision 2134) ----
+   the exact text the game's research Add button shows on the game's message line when the Books are short: the exe's own bytes, the
+   two sentences joined by one LF, no CR, no '#'. Shown on the clicking player's own game only, once per refusal. */
+inline const char* NotEnoughBooksLine() { return "Not enough artifacts, research cannot begin.\nFind artifacts and place them in your research bench."; }
+/* which refusals show it. kGameLineShow: the Books cannot be had - short at the count (the retry's too), the writer of a bench is not a
+   teammate or no game writes it, this game's own take or own share failed (not an unknown item record: a read fault), a writer's 'no'
+   for a shortage, the queue refused after the Books were taken. kGameLineLink: a link problem - the ask not sent, no answer in time, the
+   writer left. kGameLineNone: another start waits, this game's slot unknown, a read or call fault (fault = true), the teardown, any other
+   'no' answer. */
+const int kGameLineNone = 0, kGameLineShow = 1, kGameLineLink = 2;
+inline int RefusalGameLineKind(int r, unsigned char why, bool fault)
+{
+    if (fault) return kGameLineNone;
+    switch (r)
+    {
+    case kRefShort: case kRefWriterNotMate: case kRefNoWriter: case kRefCommit: return kGameLineShow;
+    case kRefLocalTake: return why == kWhyUnknownItem ? kGameLineNone : kGameLineShow;
+    case kRefAnswer: return why == kWhyShort ? kGameLineShow : kGameLineNone;
+    case kRefNotSent: case kRefTimeout: case kRefWriterLeft: return kGameLineLink;
+    default: return kGameLineNone;
+    }
+}
+/* THE LINK SWITCH: whether a link problem (kGameLineLink) shows the game's message too. false = it shows nothing (the owner is deciding) */
+const bool kLinkRefusalsShowGameLine = false;
+inline bool RefusalShowsGameLine(int r, unsigned char why, bool fault, bool linkOn)
+{
+    const int kind = RefusalGameLineKind(r, why, fault);
+    return kind == kGameLineShow || (kind == kGameLineLink && linkOn);
+}
+
 /* ---- THE ASKER'S HOLD (one at a time) ---- */
 struct Hold
 {
     bool on; unsigned int reqId; std::string tech; unsigned long startMs;
+    bool retried;                     /* this start is the one retry after a 'not the writer now' (RetryOnRefusal) */
     std::set<int> asked, yes, no;
     std::map<int, std::vector<Row> > taken;
-    Hold() : on(false), reqId(0), startMs(0) {}
+    std::vector<Row> localDue;        /* the shares of teammate benches this game wrote at the start (grouped), taken at the commit */
+    std::vector<Row> local;           /* what this game took from teammate benches it writes, for this start (set at the commit) */
+    Hold() : on(false), reqId(0), startMs(0), retried(false) {}
 };
 const int kHoldWait = 0, kHoldCommit = 1, kHoldRefuse = 2, kHoldIgnored = 3;
 /* an ANSWER: ignored unless it is this hold's, from a game asked and not yet answered; a no refuses at once; the last yes commits */
@@ -226,10 +340,10 @@ inline std::vector<int> GiveBackSlots(const Hold& h)
     for (std::set<int>::const_iterator it = h.asked.begin(); it != h.asked.end(); ++it) if (h.no.count(*it) == 0) v.push_back(*it);
     return v;
 }
-/* every row the teammates confirmed */
+/* every row taken for the start: this game's own takes from teammate benches it writes, then every row the other writers confirmed */
 inline std::vector<Row> TakenAll(const Hold& h)
 {
-    std::vector<Row> v;
+    std::vector<Row> v(h.local);
     for (std::map<int, std::vector<Row> >::const_iterator it = h.taken.begin(); it != h.taken.end(); ++it) v.insert(v.end(), it->second.begin(), it->second.end());
     return v;
 }
@@ -282,11 +396,13 @@ inline std::vector<Row> GroupRows(const std::vector<Row>& rows)
     }
     return v;
 }
-/* one grouped row on the holder: bench found (1 own, 0 none, -1 another's), the item record known, the total it holds now */
+/* one grouped row on the holder: the bench code (HolderBench: kBenchOk / kBenchNone / kBenchNotTeam / kBenchNotWriter), the item
+   record known, the total it holds now */
 inline unsigned char RowVerdict(int bench, int itemKnown, long long have, int want)
 {
-    if (bench == 0) return kWhyNoBench;
-    if (bench < 0) return kWhyNotOwn;
+    if (bench == kBenchNone) return kWhyNoBench;
+    if (bench == kBenchNotWriter) return kWhyNotWriter;
+    if (bench != kBenchOk) return kWhyNotTeamBench;
     if (!itemKnown) return kWhyUnknownItem;
     return have >= (long long)want ? kWhyYes : kWhyShort;
 }

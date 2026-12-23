@@ -12,14 +12,18 @@
  * camera; the remote rule is the engine's own camera rule, 0x5C94D0:41-84), where the engine's own loaded-area test passes - so
  * whatever any player looks at runs as it does in single player.
  * T-1494 (owner decision 1926 d): the hook ALSO answers 'keep' for a character within the near radius R (horizontal x, z distance)
- * of any player's character - this game's own and every copy of another player's (towngen.cpp TownGenPlayerPositions) - where the
- * same loaded-area test passes: off camera the engine's rotation (0x7862F0: about 6 a frame, the rest banked) moves a character in
- * jumps (F2204). That is the release behaviour ('near'), with no switch. The modes below exist for the TEST-ONLY `fightdetail`
- * lever of the DEV build (02-project-rules.md:36):
- *   kOff    - nothing more: the engine's answer (and the carry keep of T-1411) exactly as before;
- *   kCamera - another player's camera alone (T-1481's behaviour; for measuring);
- *   kAll    - every character the view pass asks about (the measuring upper bound);
- *   kNear   - a camera sees it OR it stands within R of any player's character - the release behaviour (the default).
+ * of a player's character (towngen.cpp TownGenPlayerPositions, each position tagged: this game's own player character, or a copy
+ * of another player's) where the same loaded-area test passes: off camera the engine's rotation (0x7862F0: about 6 a frame, the
+ * rest banked) moves a character in jumps (F2204). Which player's characters count depends on who runs the character (RunKind,
+ * NearDecide): one this game runs - within R of ANOTHER player's character; a copy of a character another game runs - within R
+ * of this game's OWN player character, and only while this game runs faster than normal speed (SpeedFast); one whose runner is
+ * not known - within R of any player's character. That is the release behaviour ('near'), with no switch. The modes below exist
+ * for the TEST-ONLY `fightdetail` lever of the DEV build (02-project-rules.md:36):
+ *   kOff     - nothing more: the engine's answer (and the carry keep of T-1411) exactly as before;
+ *   kCamera  - another player's camera alone (T-1481's behaviour; for measuring);
+ *   kAll     - every character the view pass asks about (the measuring upper bound);
+ *   kNear    - a camera sees it OR the near rule above keeps it - the release behaviour (the default);
+ *   kNearAny - a camera sees it OR it stands within R of any player's character, whoever runs it (the untagged test; for comparing).
  *
  * And the counters of one phase (the time between two mode switches, or a world's start): frame time, how many characters had the
  * every-frame flag each frame, the blows this game decided and the blows it received, the cameras known, written as one [DETAIL]
@@ -41,6 +45,7 @@ const int kOff    = 0;
 const int kCamera = 1;
 const int kAll    = 2;
 const int kNear   = 3;
+const int kNearAny = 4;   /* TEST-ONLY (DEV lever): near with the untagged test - within R of any player's character, whoever runs it */
 
 /* The mode every build starts in, and the only one a release build has (owner decisions 1921 b, 1926 d). */
 const int kDefaultMode = kNear;
@@ -58,16 +63,17 @@ const size_t kMaxFrameSamples = 200000;
 
 inline const char* ModeName(int m)
 {
-    return m == kOff ? "off" : m == kCamera ? "camera" : m == kAll ? "all" : m == kNear ? "near" : "?";
+    return m == kOff ? "off" : m == kCamera ? "camera" : m == kAll ? "all" : m == kNear ? "near" : m == kNearAny ? "nearany" : "?";
 }
 
-/* `fightdetail off|camera|all|near` -> the mode, or -1 for anything else. */
+/* `fightdetail off|camera|all|near|nearany` -> the mode, or -1 for anything else. */
 inline int ParseMode(const std::string& s)
 {
     if (s == "off") return kOff;
     if (s == "camera") return kCamera;
     if (s == "all") return kAll;
     if (s == "near") return kNear;
+    if (s == "nearany") return kNearAny;
     return -1;
 }
 
@@ -95,13 +101,13 @@ inline bool ParseNearR(const std::string& s, float* r)
 }
 
 /* The hook's extra answer by mode, asked only after the engine said 'no' (the loaded-area test comes after it, camview::Keeps):
-   all - every character; camera - when another player's camera sees it; near - when a camera sees it or it stands within R of a
-   player's character; off (or an unknown mode) - never. */
+   all - every character; camera - when another player's camera sees it; near and nearany - when a camera sees it or the mode's
+   near test keeps it (near: NearDecide's keep; nearany: NearKeeps); off (or an unknown mode) - never. */
 inline bool ModeKeeps(int mode, bool cameraKeeps, bool nearKeeps)
 {
     if (mode == kAll) return true;
     if (mode == kCamera) return cameraKeeps;
-    if (mode == kNear) return cameraKeeps || nearKeeps;
+    if (mode == kNear || mode == kNearAny) return cameraKeeps || nearKeeps;
     return false;
 }
 
@@ -120,6 +126,71 @@ inline bool NearKeeps(const float* px, const float* pz, int n, float x, float z,
         if (dx * dx + dz * dz <= r2) return true;
     }
     return false;
+}
+
+/* WHO RUNS A CHARACTER, for the near rule. kRunsHere: this game decides it (its uid is in this game's owned set); kCopy: another
+   game decides it (a uid the mod knows that is not this game's, while the owned mirror is exact - only then is its 'not mine'
+   proof); kUnknown: a character the mod has no uid for (0), or a 'not mine' while the mirror is not exact. */
+const int kRunsHere = 0;
+const int kCopy     = 1;
+const int kUnknown  = 2;
+
+inline int RunKind(unsigned int uid, bool mine, bool mirrorExact)
+{
+    if (uid == 0) return kUnknown;
+    if (mine) return kRunsHere;
+    return mirrorExact ? kCopy : kUnknown;
+}
+
+/* Each published player-character position carries a tag: whose player character stands there. Any tag but kTagOwn counts as
+   another player's. */
+const unsigned char kTagOwn    = 0;   /* this game's own player character */
+const unsigned char kTagRemote = 1;   /* a copy of another player's character */
+
+/* FAST: this game runs faster than normal speed. m = its recent game speed (replicate.cpp g_gameSpeedM =
+   followplay::SpeedRecentMul: the highest live speed over the last 1-2 real seconds, never below 1; the speed steps are whole
+   numbers). Above 1.5: 1x reads as not fast, 2x and above as fast; a value that is not a number is not fast. */
+const float kFastSpeed = 1.5f;
+inline bool SpeedFast(float m) { return m > kFastSpeed; }
+
+/* The near rule's answer for one character (NearDecide). */
+const int kNearNo             = 0;   /* within R of no published position */
+const int kNearKeepRun        = 1;   /* runs here, within R of another player's character */
+const int kNearKeepCopy       = 2;   /* a copy, within R of this game's own player character while this game runs fast */
+const int kNearKeepUnk        = 3;   /* runner not known, within R of any player's character */
+const int kNearSkipOwnOnly    = 4;   /* runs here, within R only of this game's own player character: not kept by nearness */
+const int kNearSkipCopySlow   = 5;   /* a copy within R of this game's own player character at normal speed: not kept by nearness */
+const int kNearSkipCopyRemote = 6;   /* a copy within R only of other players' characters: not kept by nearness */
+
+inline bool NearHowKeeps(int how) { return how == kNearKeepRun || how == kNearKeepCopy || how == kNearKeepUnk; }
+
+/* THE NEAR RULE. kind = RunKind's answer (any other value counts as kUnknown); px / pz / tag = the n published positions and their
+   tags (no tags: every kind counts as kUnknown); fast = the publish's fast flag; (x, z) the character; r the radius (horizontal,
+   squared compare, the edge counts as within, a position that is not a number is never within). n < 0 = more player characters
+   than kMaxNear were found: every character counts as near every player (a copy still only while fast). n is clamped to kMaxNear.
+   runs here - kept when within r of a position tagged another player's; within r only of own positions: kNearSkipOwnOnly.
+   copy      - kept when within r of a position tagged own AND fast; own near but not fast: kNearSkipCopySlow; only other
+               players' positions near: kNearSkipCopyRemote.
+   unknown   - kept when within r of any position (NearKeeps' answer). */
+inline int NearDecide(int kind, const float* px, const float* pz, const unsigned char* tag, int n, bool fast, float x, float z, float r)
+{
+    if (kind != kRunsHere && kind != kCopy) kind = kUnknown;
+    if (tag == 0) kind = kUnknown;
+    if (n < 0) return kind == kRunsHere ? kNearKeepRun : kind == kCopy ? (fast ? kNearKeepCopy : kNearSkipCopySlow) : kNearKeepUnk;
+    if (px == 0 || pz == 0 || n == 0) return kNearNo;
+    if (n > kMaxNear) n = kMaxNear;
+    const float r2 = r * r;
+    bool own = false, remote = false;
+    for (int i = 0; i < n; ++i)
+    {
+        const float dx = x - px[i], dz = z - pz[i];
+        if (!(dx * dx + dz * dz <= r2)) continue;
+        if (tag != 0 && tag[i] == kTagOwn) own = true; else remote = true;
+    }
+    if (!own && !remote) return kNearNo;
+    if (kind == kRunsHere) return remote ? kNearKeepRun : kNearSkipOwnOnly;
+    if (kind == kCopy) return !own ? kNearSkipCopyRemote : (fast ? kNearKeepCopy : kNearSkipCopySlow);
+    return kNearKeepUnk;
 }
 
 /* Is a publish of the player positions due (never published, or kNearPublishMs since the last; millisecond ticks, wrap-safe)? */
@@ -259,7 +330,7 @@ struct Cams
     int       published;   /* of them, the ones the hook tests now (a camera whose view could not be made is held, not tested) */
     long long kept;        /* the hook's extra 'keep' answers in the phase (by a camera or nearness; every one in all) */
     long long keptCam;     /* T-1494: of them, kept by a camera (in near mode: a camera with no player near - nearness is asked first) */
-    long long keptNear;    /* T-1494: of them, kept by nearness to a player's character (near mode) */
+    long long keptNear;    /* T-1494: of them, kept by nearness to a player's character (near and nearany modes) */
     long long zoneRefused; /* answers a camera (or all) would have given but the engine's loaded-area test refused */
     long long zoneUnread;  /* of them, the area could not be read at all */
     long long staleDrops;  /* cameras dropped with no message for camview::kStaleMs */
@@ -273,6 +344,15 @@ struct Cams
     int       nearMax;     /* T-1494: the most in one publish in the phase */
     long long nearPubs;    /* T-1494: publishes in the phase (near mode only, every kNearPublishMs) */
     long long nearOver;    /* T-1494: of them, more player characters than kMaxNear - published as 'all near' */
+    long long keptNearRun;     /* of keptNear (near mode): characters this game runs, near another player's character */
+    long long keptNearCopy;    /* ... copies near this game's own player character while this game ran fast */
+    long long keptNearUnk;     /* ... characters whose runner was not known, near any player's character */
+    long long skipOwnOnly;     /* near-rule refusals (near mode; a camera may still keep the character): runs here, near only this
+                                  game's own player character */
+    long long skipCopySlow;    /* ... a copy near this game's own player character while this game ran at normal speed */
+    long long skipCopyRemote;  /* ... a copy near only other players' characters */
+    int       nearFast;        /* the last publish's fast flag (1 = this game ran faster than normal speed) */
+    long long nearFastPubs;    /* publishes in the phase with the fast flag set */
 };
 
 inline void CamsClear(Cams* c)
@@ -281,6 +361,8 @@ inline void CamsClear(Cams* c)
     c->kept = c->zoneRefused = c->zoneUnread = c->staleDrops = c->leftDrops = c->malformed = c->sent = c->sendFailed = c->camUnread = 0;
     c->keptCam = c->keptNear = 0;
     c->nearR = 0.0f; c->nearLast = 0; c->nearMax = 0; c->nearPubs = 0; c->nearOver = 0;
+    c->keptNearRun = c->keptNearCopy = c->keptNearUnk = c->skipOwnOnly = c->skipCopySlow = c->skipCopyRemote = 0;
+    c->nearFast = 0; c->nearFastPubs = 0;
 }
 
 /* The [DETAIL] REPORT line of one phase. p95 is computed by the caller (Percentile); range = this game's own NPC View Range as it
@@ -308,7 +390,10 @@ inline std::string ReportLine(int mode, double secs, const Frames& f, float p95M
       << " stagger=" << m.decStagger << " dmgFlesh=" << m.decDmgFlesh << " dmgStun=" << m.decDmgStun << " dmgUnread=" << m.decDmgUnread
       << " | received arrived=" << m.recvArrived << " echo=" << m.recvEcho << " played=" << m.recvPlayed << " applied=" << m.recvApplied
       << " healthChanged=" << m.recvHealthChanged << " stagger=" << m.recvStagger << " staggerUnknown=" << m.recvStaggerUnknown
-      << " | hook=" << (hook != 0 ? hook : "?");
+      << " | hook=" << (hook != 0 ? hook : "?")
+      << " | nearRule keptNearRun=" << c.keptNearRun << " keptNearCopy=" << c.keptNearCopy << " keptNearUnk=" << c.keptNearUnk
+      << " skipOwnOnly=" << c.skipOwnOnly << " skipCopySlow=" << c.skipCopySlow << " skipCopyRemote=" << c.skipCopyRemote
+      << " fast=" << c.nearFast << " fastPublishes=" << c.nearFastPubs;
     return o.str();
 }
 

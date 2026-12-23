@@ -886,6 +886,7 @@ void TabChangedBody(MyGUI::TabControl* sender, size_t index)
     if (!coop::EngineWritesBlocked()) Refresh();
     if (g_rebuilds == rebuilt) LogTable();
     DebugLog("[FALLEN] tab opened (" + S((long long)g_rows.size()) + " row(s), " + S((long long)g_mates.size()) + " squadmate(s); fallenTab " + S(g_tabOpened) + ")");
+    /* PROBE-START: P381 */ coop::PlayersTabFontStaleProbe(g_item, "fallen", g_tabOpened); /* PROBE-END: P381 */
 }
 void TabChangedCatching(MyGUI::TabControl* sender, size_t index) { try { TabChangedBody(sender, index); } catch (...) { ++g_throws; } }
 void OnTabChanged(MyGUI::TabControl* sender, size_t index) { __try { TabChangedCatching(sender, index); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
@@ -1034,5 +1035,6 @@ void ReportFallenTab()
 }
 
 void* FallenTabItemPtr() { return g_item; }
+void* FallenTabListPtr() { return g_list; }
 
 }

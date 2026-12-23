@@ -22,12 +22,13 @@
 #include <vector>
 #include "ownerwire.h"   /* inv6 phase 2: the kit's owner tail */
 #include "gearwire.h"    /* the kit's gear tail */
+#include "gameid.h"     /* kGarmentMaxColor */
 
 namespace coopgarment {
 
 const unsigned int kGarmentDetailMarker = 0x31544C51u;   /* 'Q','L','T','1' little-endian */
 const unsigned int kGarmentMaxQuantity = 1000000u;
-const unsigned int kGarmentMaxColor = 96u;
+const unsigned int kGarmentMaxColor = gameid::kGameIdMax;   /* T-1579: a colour id up to 255 characters; a longer one is written empty (refused, counted) */
 
 const size_t kEntryFixed = 21;   /* quality 4 + charges 4 + quantity 4 + functionKind 4 + unique 1 + len 4 */
 
@@ -61,9 +62,10 @@ inline bool DetailFloatOk(float f)
     return (b & 0x7F800000u) != 0x7F800000u;   /* not NaN, not infinite (by the bits: /fp:fast) */
 }
 
-/* Appends the block. An entry out of range is written clamped (quantity 1.., colour cut to kGarmentMaxColor, a non-finite
-   float as 0), so the block always decodes. */
-inline void EncodeGarmentDetails(std::vector<char>* b, const std::vector<GarmentDetail>& d)
+/* Appends the block. An entry out of range is written clamped (quantity 1.., a non-finite float as 0), so the block always decodes;
+   a colour id over kGarmentMaxColor is never cut: it is written empty (the item goes without its colour) and counted in
+   *colourRefused (may be 0). */
+inline void EncodeGarmentDetails(std::vector<char>* b, const std::vector<GarmentDetail>& d, unsigned int* colourRefused = 0)
 {
     if (b == 0) return;
     const size_t at0 = b->size();
@@ -76,7 +78,9 @@ inline void EncodeGarmentDetails(std::vector<char>* b, const std::vector<Garment
         unsigned int n = d[i].quantity;
         if (n < 1) n = 1;
         if (n > kGarmentMaxQuantity) n = kGarmentMaxQuantity;
-        const std::string col = d[i].colorSid.size() > kGarmentMaxColor ? d[i].colorSid.substr(0, kGarmentMaxColor) : d[i].colorSid;
+        const bool colLong = d[i].colorSid.size() > kGarmentMaxColor;
+        if (colLong && colourRefused != 0) ++*colourRefused;
+        const std::string col = colLong ? std::string() : d[i].colorSid;
         const unsigned int len = (unsigned int)col.size();
         const size_t at = b->size();
         b->resize(at + kEntryFixed + len);

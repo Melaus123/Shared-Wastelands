@@ -26,5 +26,8 @@ std::string FallenTabCommand(const std::string& args);
 void ReportFallenTab();
 // The FALLEN tab's item in the management window's tab control (a MyGUI::TabItem*), 0 while it is not in.
 void* FallenTabItemPtr();
+// The FALLEN tab's table (a MyGUI::MultiListBox*), 0 while it is not made or after MyGUI destroyed it. MAIN THREAD (fontguard.cpp:
+// its column headers are set to their font again after each font rebuild).
+void* FallenTabListPtr();
 
 }

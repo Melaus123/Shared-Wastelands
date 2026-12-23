@@ -12,7 +12,7 @@ void CampInstall();                                  // preload, main thread (fr
 void CampArrive(const std::vector<char>& payload);   // MAIN THREAD (store pump): a CAMP message from the world server
 void CampWorldLoadBegan();                           // MAIN THREAD (StoreWorldLoadBegan): waiting builds, the proposal and the list end with the world
 void CampTick();                                     // MAIN THREAD, every frame: a drawn camp goes out (or is answered here in single player); build results
-std::string CampReportToken();                       // camps[...] for the [P032] REPORT line
+std::string CampReportToken();                       // camps[...] for the [WORLDGEN] REPORT line
 // T-929 part 6 (src/common/campgame.h CampHomeWay), MAIN THREAD: a group's home camp by the world's camp list key.
 void CampWorldTeardown();                            // MAIN THREAD (the store's world teardown): this game's camps by key, and the removals, end with the world
 std::string CampListKeyOfTown(void* town);           // the list key of this game's camp `town` ("?" = a camp on the engine's camp list this game names no key for while it holds the whole list; "" = not a camp, or no list)

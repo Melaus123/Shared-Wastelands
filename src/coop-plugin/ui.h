@@ -25,8 +25,9 @@ void InstallUiTitleClose();
 // 1 when InstallUiTitleClose hooked closeTheOtherBits, so an Escape quit at the title screen writes its [EXIT] quit route line
 // (src/common/crashkeep.h; store.cpp prints the start-up's marker from it). ANY THREAD.
 int UiTitleEscGateOn();
+int UiStartedServerGone();   /* T-1586 gap 1 (F2563): MAIN THREAD - 1 this game started the world server and it has ended, 0 it runs, -1 none started here */
 
-// One token for the [P005] periodic title-pump line. Locale-safe: RE_Kenshi imbues a process-wide
+// One token for the [TITLE] periodic title-pump line. Locale-safe: RE_Kenshi imbues a process-wide
 // locale that inserts digit-group separators into numbers (F030).
 std::string UiReportToken();
 // mmo5 (e47-mmo-design.md 6): the host-left window, drawn in a RUNNING WORLD. MAIN THREAD only (store.cpp OwnHostLeftTick).
@@ -44,6 +45,15 @@ const char* UiHostLeftLayer();
 // already there is stale and dropped first), 0 refused, -1 a MyGUI throw, -2 a fault. OkClicked: 1 once per click. Close: 1
 // closed, 0 none, -1 / -2 as Show. Hide (T-246 fold 2 item 4, after a failed Close): 1 hidden, 0 none, -1 / -2 as Show.
 int UiModsWarnShow(const char* text);
+// T-1634 (owner 2171 / 2173 / 2178): THE MODS QUESTION, in the notice's place for an admin or the host (the same window name, so Close
+// and Hide serve both): title, two lines, the tick box "Don't ask again for this world", NO, YES and the title bar's X. MAIN THREAD
+// (store.cpp ModsWarnTick). Show as UiModsWarnShow. Poll: once a tick while it is up - the answer pressed since the last call
+// (coopmods::ModsAskAnswer: 0 none, 1 NO, 2 YES, 3 the X) and the tick box's state. Ticked / TickStore: is this world's id in
+// mods-ask.cfg on this computer (common/modsask.h); 1 = it is there now, 0 = it could not be kept.
+int UiModsAskShow(const char* title, const char* line1, const char* line2);
+int UiModsAskPoll(int* ticked);
+int UiModsAskTicked(const std::string& worldId);
+int UiModsAskTickStore(const std::string& worldId);
 int UiModsWarnOkClicked();
 int UiModsWarnClose();
 int UiResetBoxShow(const char* title, const char* text);   /* T-36: the reset box in the reset world, MAIN THREAD (store.cpp ResetBoxTick) - 1 built */
@@ -54,7 +64,7 @@ int UiModsWarnHide();
 // -1 a MyGUI throw, -2 a fault. MAIN THREAD only.
 int UiQuietNotice(const char* text, int on);
 // T-1390: the loading screen's progress panel above Kenshi's LOADING box - on 1 shows `text` over a bar (fill 0-100, or
-// coopui::kLoadFillSliding / kLoadFillHidden), on 0 takes it down. 1 done, 0 refused, -1 a MyGUI throw, -2 a fault. MAIN THREAD only.
+// coopui::kLoadFillSliding / kLoadFillHidden; what follows a line break in `text` goes on a line below the bar), on 0 takes it down. 1 done, 0 refused, -1 a MyGUI throw, -2 a fault. MAIN THREAD only.
 int UiLoadPanel(const char* text, int fill, int on);
 // T-1390: MAIN THREAD, each held frame - moves the sliding piece (the drawing only). 1 moved, 0 nothing to move, -1 / -2 as above.
 int UiLoadPanelTick();

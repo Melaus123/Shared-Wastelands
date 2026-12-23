@@ -20,7 +20,7 @@
 #include "addresses.h"  /* PROBE P072: AddrReg */
 namespace coop {
 void P072Install(unsigned long long imgBase);   /* PROBE P072: from InstallWorldGen, two log-only detours */
-std::string P072ReportToken();                  /* PROBE P072: counters for the [P032] REPORT line */
+std::string P072ReportToken();                  /* PROBE P072: counters for the [WORLDGEN] REPORT line */
 }
 #include "spawn.h"
 #include "worldsync.h"   // F322: WorldPtr   // P038 / F319: RetireOnDestroy
@@ -240,7 +240,7 @@ void P116Tick()   /* MAIN THREAD (WorldGenTick) */
 #ifdef SW_DEV_BUILD   /* T-879 F: P116 is a DEV probe - its lines are the test build's only; the stages still advance */
             const int m = P116Members(r.owner);
             std::ostringstream o;
-            o << "[PROBE] P116 refusal phase=" << (i >= kP116Half ? "later" : "load") << " n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy
+            o << "[PROBE] LOADREFUSAL refusal phase=" << (i >= kP116Half ? "later" : "load") << " n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy
               << " callerRva=0x" << std::hex << r.rva << " owner=0x" << (unsigned long long)(uintptr_t)r.owner << std::dec
               << " membersAtLog=";
             if (m < 0) o << "none"; else o << m;
@@ -256,7 +256,7 @@ void P116Tick()   /* MAIN THREAD (WorldGenTick) */
             r.freshAt = now; r.stage = 2;
 #ifdef SW_DEV_BUILD   /* T-879 F: P116 - test build only */
             std::ostringstream o;
-            o << "[PROBE] P116 map back n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy << " followUpIn=60s";
+            o << "[PROBE] LOADREFUSAL map back n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy << " followUpIn=60s";
             DebugLog(o.str());
 #endif   /* SW_DEV_BUILD - T-879 F */
         }
@@ -265,7 +265,7 @@ void P116Tick()   /* MAIN THREAD (WorldGenTick) */
 #ifdef SW_DEV_BUILD   /* T-879 F: P116 - test build only */
             const int m = P116Members(r.owner);
             std::ostringstream o;
-            o << "[PROBE] P116 follow-up phase=" << (i >= kP116Half ? "later" : "load") << " n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy
+            o << "[PROBE] LOADREFUSAL follow-up phase=" << (i >= kP116Half ? "later" : "load") << " n=" << (long)r.nth << " world=" << (long)w << " sector=" << r.sx << "," << r.sy
               << " owner=0x" << std::hex << (unsigned long long)(uintptr_t)r.owner << std::dec << " members=";
             if (r.owner == 0) o << "noOwner"; else if (m < 0) o << "gone"; else o << m;
             o << " refusalsThisWorld=" << (long)::InterlockedCompareExchange(&g_p116Refusals, 0, 0);
@@ -487,6 +487,11 @@ bool detour_destroy(GameWorld* self, RootObject* obj, bool justUnloaded, const c
     // 3 are ours would make `destroyOurs - destroyUnloadedAll` read -397 for a quantity that is 0.
     coop::ItemsLootNoteDestroy(obj, justUnloaded ? 1 : 0);   /* loot2c fold (3c): the engine's just-unloaded flag rides along - an unload is never a touch; a registered research copy the engine destroys (the cursor item on closeInventory, a swap) is retired here - pointer compare only, any thread */
     if (justUnloaded) InterlockedIncrement64(&g_destroyUnloadedAll);
+    /* T-1627 (second re-check): a held prisoner's body put away by an UNLOAD - asked here, before RetireOnDestroy retires his uid row and
+       before NotifyDespawn's early return for a body with no uid; hasUid is the uid read above (0 = none). Asked only on the main thread with a
+       hold open (one set test); the store reads the body's death state only after its save handle names a held person, then the unload test. */
+    if (obj != 0 && coop::StorePlacedHeldAnyHere() != 0)
+        coop::StorePlacedHeldUnloaded(obj, uid != 0 ? 1 : 0, justUnloaded ? 1 : 0, coopremoval::EngineRemovalReasonClass(debugInfo));
 
     if (obj != 0 && coop::RetireOnDestroy(obj, debugInfo))
     {
@@ -554,6 +559,7 @@ void detour_populateBuilding(RootObjectFactory* self, Building* building)
     if (mode == townreoffer::kPopRunAside) InterlockedIncrement64(&g_deferPopulate); else InterlockedIncrement64(&g_populateBld);
     __try { orig_populateBuilding(self, building); }
     __finally { coop::TownGenResidentsDone(AbnormalTermination() ? 0 : 1); }   /* t438-r1 (review LOW): a fault inside the engine call is not counted as a run */   /* T-392 fold / T-438: the context and the set-aside flag end with the call */
+    coop::TownPopAfterResidents((void*)building);   /* T-1590: the step raised the town's group 1 cap and target (dec68_57f820:199-200) - the holder writes the town population record; another game lays the record again */
 }
 namespace coop {
 /* T-392 (owner 335 a): the re-offer's call, MAIN THREAD (towngen's post-hook on Town::periodicTick) - the same gate and
@@ -667,7 +673,7 @@ bool DestroyLocalObject(void* obj)
     // header: `destroyOurs=46` requires the `RootObject*` the engine hands `detour_destroy` to
     // compare equal to the `Character*` in our mirror. F332's identity test depends on the same
     // equality.
-    w->destroy((RootObject*)obj, false, "kenshi-coop despawn (F322)");
+    w->destroy((RootObject*)obj, false, "Shared Wastelands despawn");
     return true;
 }
 
@@ -680,7 +686,7 @@ std::string TownRepopCommand(const std::string& arg)
     else if (!arg.empty() && arg != "show") return "error townrepop: usage `townrepop on|off|show`";
     const std::string s = std::string("ok townrepop ") + (InterlockedCompareExchange(&g_repopForceOn, 0, 0) != 0 ? "on" : "off")
                         + " forced=" + S(g_repopForced) + " asked=" + S(g_repopTown);
-    SW_DEVLOG("[P032] " + s);
+    SW_DEVLOG("[WORLDGEN] " + s);
     return s;
 }
 
@@ -689,20 +695,20 @@ void SetWorldGenMode(int mode)
     InterlockedExchange(&g_worldGenOn, (LONG)mode);
     const char* what =
         (mode == kGenOn)   ? "ON - the engine generates its own world exactly as it does normally (the control; LEAF is the default)" :
-        (mode == kGenLeaf) ? "LEAF - area-gated (decisions 25/31(b) (creation) with decision 33's no-map fallback): createRandomCharacter creates where this"
+        (mode == kGenLeaf) ? "LEAF - area-gated (creation, with the no-map fallback): createRandomCharacter creates where this"
                              " game holds the area and refuses where another player holds it; the three"
                              " upstream hooks run"
                              " untouched. This is the clean arm, the DEFAULT since AUD 2026-09-17, and the one Option A would ship." :
                              "OFF - ALL FOUR hooks refuse. Note the upstream three change WHICH code"
-                             " paths run, not just what they produce (F271), so a failure in this"
+                             " paths run, not just what they produce, so a failure in this"
                              " mode is harder to attribute than one in LEAF.";
-    SW_DEVLOG(std::string("[P032] worldgen ") + what
+    SW_DEVLOG(std::string("[WORLDGEN] worldgen ") + what
              + " | NOTE: characters that already exist are NOT removed by this.");
 }
 
 void ReportWorldGen()
 {
-    SW_DEVLOG(std::string("[P032] REPORT mode=")
+    SW_DEVLOG(std::string("[WORLDGEN] REPORT mode=")
              + (g_worldGenOn == kGenOn ? "on" : (g_worldGenOn == kGenLeaf ? "leaf" : "off"))
              + " charCreated=" + S(g_charCreated)
              + " charForBuilding=" + S(g_charForBld)
@@ -716,7 +722,7 @@ void ReportWorldGen()
              + " blockedPopulate=" + S(g_blkPopulate)
              + " deferredPopulate=" + S(g_deferPopulate)   /* T-392: residents set aside by the gate (each re-offer that sets it aside again counts again). T-438: at load the engine call still ran (faction, furniture) with its squads set aside */
              + " blockedRepop=" + S(g_blkRepop)
-             + P072ReportToken()   /* PROBE P072 - this [P032] REPORT is a SW_DEVLOG line, built in the test build only (T-879 E) */
+             + P072ReportToken()   /* PROBE P072 - this [WORLDGEN] REPORT is a SW_DEVLOG line, built in the test build only (T-879 E) */
              // P038 / F319. `destroySeen` climbing proves the hook is live at all; `destroyOurs`
              // is the number that matters - how many of the engine's destructions concerned a
              // character we were still holding a pointer to. If `destroyOurs` is 0 across a whole
@@ -727,7 +733,7 @@ void ReportWorldGen()
              + " destroyOurs=" + S(g_destroyOurs)
              // F334 - `destroyOurs` alone reads as "the engine destroyed this many of ours", and
              // T091 proved that reading wrong: 46 of the client's 46 were our own despawn call
-             // re-entering the hook. The correction lived in a DIFFERENT log line ([M1]), so the
+             // re-entering the hook. The correction lived in a DIFFERENT log line ([LIFE]), so the
              // number was still misleading where it is actually read. Its companions now sit
              // beside it.
              //
@@ -750,14 +756,14 @@ void ReportWorldGen()
              // F337 - `markDestroyedDeclined` used to be printed here, three lines below a comment
              // complaining that a correction printed in a different log line from the number it
              // corrects is still misleading. Its siblings (`stalePointers`, `retired`, `falseGone`)
-             // are all in `[P034]`, so it lives there now.
+             // are all in `[WITHDRAW]`, so it lives there now.
              + " tidDestroy=" + S(g_tidDestroy)
              + " | threads char=" + S(g_tidChar)
              + " bld=" + S(g_tidBld)
              + " pop=" + S(g_tidPop)
              + " repop=" + S(g_tidRepop)
              + " main=" + S((long long)::GetCurrentThreadId()));
-    SW_DEVLOG("[P032]   |  P8e (build/read-host-audit.md C4): the leaf gate's no-map arm no longer asks the session role.  gatedNoMap is printed as leafRefusedNoMap and allowedNoMapHost is RETIRED - a readout should write ABSENT for it and not zero.  P97 (owner 334 a / 337 a): allowedNoMapFallback is RETIRED with the bounded no-map wait - a readout should write ABSENT for it and not zero.  leafRefusedNoMap is every creation refused because there was no fresh area map, on EVERY game whatever its slot (the player's own faction still passes, counted in charPlayerPass); world population freezes during an outage and resumes when the map is back.");
+    SW_DEVLOG("[WORLDGEN]   |  the leaf gate's no-map arm no longer asks the session role.  gatedNoMap is printed as leafRefusedNoMap and allowedNoMapHost is RETIRED - a readout should write ABSENT for it and not zero.  allowedNoMapFallback is RETIRED with the bounded no-map wait - a readout should write ABSENT for it and not zero.  leafRefusedNoMap is every creation refused because there was no fresh area map, on EVERY game whatever its slot (the player's own faction still passes, counted in charPlayerPass); world population freezes during an outage and resumes when the map is back.");
 }
 
 void InstallWorldGen()
@@ -787,7 +793,7 @@ void InstallWorldGen()
                                ? (unsigned long long)((uintptr_t)t[i].got - imgBase) : 0ull;
         // gog1 fold: the address IS the table row (expect), so a MATCH/MISMATCH verdict here could never fail; whether
         // the table describes this executable is AddrInit's gate. The line names the row's value and the table.
-        SW_DEVLOG(std::string("[P032] ") + t[i].name + " = " + H((unsigned long long)t[i].got)
+        SW_DEVLOG(std::string("[WORLDGEN] ") + t[i].name + " = " + H((unsigned long long)t[i].got)
                  + " rva=" + H(rva) + " (the loaded table's row " + H(t[i].expect) + ", table '" + coop::AddrTableName() + "')");
     }
 
@@ -799,10 +805,10 @@ void InstallWorldGen()
     {
         coop::HookStatus s = coop::AddHook((void*)cc, (void*)&detour_createRandomCharacter,
                                                     (void**)&orig_createRandomCharacter);
-        DebugLog(s == coop::SUCCESS ? "[P032] createRandomCharacter AddHook SUCCESS"
-                                         : "[P032] createRandomCharacter AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[WORLDGEN] createRandomCharacter AddHook SUCCESS"
+                                         : "[WORLDGEN] createRandomCharacter AddHook FAILED");
     }
-    else ErrorLog("[P032] createRandomCharacter resolved to 0 - charCreated will read zero for a"
+    else ErrorLog("[WORLDGEN] createRandomCharacter resolved to 0 - charCreated will read zero for a"
                   " reason that has NOTHING to do with the engine");
 
     // P038 / F319 - installed FIRST among the rest, because it is the one that keeps the process
@@ -811,45 +817,45 @@ void InstallWorldGen()
     {
         coop::HookStatus s = coop::AddHook((void*)dy, (void*)&detour_destroy,
                                                     (void**)&orig_destroy);
-        SW_DEVLOG_OR_FAIL(s != coop::SUCCESS, s == coop::SUCCESS ? "[P038] GameWorld::destroy AddHook SUCCESS - a destroyed"
+        SW_DEVLOG_OR_FAIL(s != coop::SUCCESS, s == coop::SUCCESS ? "[WORLDEND] GameWorld::destroy AddHook SUCCESS - a destroyed"
                                            " character is now withdrawn AT THE MOMENT it dies,"
                                            " instead of whenever the sampled handle check next"
                                            " reaches its row"
-                                         : "[P038] GameWorld::destroy AddHook FAILED - the crash"
-                                           " class from T086/T087/T088 is NOT closed, and the only"
+                                         : "[WORLDEND] GameWorld::destroy AddHook FAILED - the crash"
+                                           " class this hook guards against is NOT closed, and the only"
                                            " protection left is the sampled check that already"
                                            " failed to prevent three crashes");
     }
-    else ErrorLog("[P038] GameWorld::destroy resolved to 0 - NOT HOOKED. Dead characters will only"
-                  " be withdrawn by P034's sampled check, which has a window and has already been"
+    else ErrorLog("[WORLDEND] GameWorld::destroy resolved to 0 - NOT HOOKED. Dead characters will only"
+                  " be withdrawn by the sampled check, which has a window and has already been"
                   " crashed through three times.");
 
     if (cb != 0)
     {
         coop::HookStatus s = coop::AddHook((void*)cb, (void*)&detour_createCharacterForBuilding,
                                                     (void**)&orig_createCharacterForBuilding);
-        DebugLog(s == coop::SUCCESS ? "[P032] createCharacterForBuilding AddHook SUCCESS"
-                                         : "[P032] createCharacterForBuilding AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[WORLDGEN] createCharacterForBuilding AddHook SUCCESS"
+                                         : "[WORLDGEN] createCharacterForBuilding AddHook FAILED");
     }
-    else ErrorLog("[P032] createCharacterForBuilding resolved to 0");
+    else ErrorLog("[WORLDGEN] createCharacterForBuilding resolved to 0");
 
     if (pb != 0)
     {
         coop::HookStatus s = coop::AddHook((void*)pb, (void*)&detour_populateBuilding,
                                                     (void**)&orig_populateBuilding);
-        DebugLog(s == coop::SUCCESS ? "[P032] populateBuilding AddHook SUCCESS"
-                                         : "[P032] populateBuilding AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[WORLDGEN] populateBuilding AddHook SUCCESS"
+                                         : "[WORLDGEN] populateBuilding AddHook FAILED");
     }
-    else ErrorLog("[P032] populateBuilding resolved to 0");
+    else ErrorLog("[WORLDGEN] populateBuilding resolved to 0");
 
     if (rt != 0)
     {
         coop::HookStatus s = coop::AddHook((void*)rt, (void*)&detour_checkForRepopulateTown,
                                                     (void**)&orig_checkForRepopulateTown);
-        DebugLog(s == coop::SUCCESS ? "[P032] checkForRepopulateTown AddHook SUCCESS"
-                                         : "[P032] checkForRepopulateTown AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[WORLDGEN] checkForRepopulateTown AddHook SUCCESS"
+                                         : "[WORLDGEN] checkForRepopulateTown AddHook FAILED");
     }
-    else ErrorLog("[P032] checkForRepopulateTown resolved to 0");
+    else ErrorLog("[WORLDGEN] checkForRepopulateTown resolved to 0");
     coop::TownVerInstall();   /* the town-version world-state hooks */
     coop::CampInstall();      /* T-929: the camp pass, its two pickers and the build */
 
@@ -1072,18 +1078,18 @@ void P072Install(unsigned long long imgBase)
     {
         coop::HookStatus s = coop::AddHook((void*)(imgBase + (uintptr_t)kP072SetupRva),
                                                     (void*)&detour_p072Setup, (void**)&orig_p072Setup);
-        DebugLog(s == coop::SUCCESS ? "[P072] setupLevelData AddHook SUCCESS"
-                                         : "[P072] setupLevelData AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[LEVELDATA] setupLevelData AddHook SUCCESS"
+                                         : "[LEVELDATA] setupLevelData AddHook FAILED");
     }
-    else ErrorLog("[P072] Building_prepareLevel not in the address table - NOT HOOKED");
+    else ErrorLog("[LEVELDATA] Building_prepareLevel not in the address table - NOT HOOKED");
     if (kP072LoadRva != 0)
     {
         coop::HookStatus s = coop::AddHook((void*)(imgBase + (uintptr_t)kP072LoadRva),
                                                     (void*)&detour_p072Load, (void**)&orig_p072Load);
-        DebugLog(s == coop::SUCCESS ? "[P072] interior load switch AddHook SUCCESS"
-                                         : "[P072] interior load switch AddHook FAILED");
+        DebugLog(s == coop::SUCCESS ? "[LEVELDATA] interior load switch AddHook SUCCESS"
+                                         : "[LEVELDATA] interior load switch AddHook FAILED");
     }
-    else ErrorLog("[P072] BuildingInterior_toggleLoaded not in the address table - NOT HOOKED");
+    else ErrorLog("[LEVELDATA] BuildingInterior_toggleLoaded not in the address table - NOT HOOKED");
 }
 void P072Tick()
 {
@@ -1099,11 +1105,11 @@ void P072Tick()
         const std::string key = (r->haveKey != 0) ? std::string(r->key) : std::string("-");
         std::string line;
         if (r->kind == 1)
-            line = "[P072] setup key=" + key + " interior='" + r->a + "' exterior='" + r->b + "' zone=" + P072Zone(r)
+            line = "[LEVELDATA] setup key=" + key + " interior='" + r->a + "' exterior='" + r->b + "' zone=" + P072Zone(r)
                  + " thread=" + thr + " squad='" + r->squad + "' bld=" + H((unsigned long long)r->bld)
                  + " int=" + H((unsigned long long)r->interior);
         else
-            line = "[P072] load key=" + key + " on=" + S((long long)r->on) + " zone=" + P072Zone(r)
+            line = "[LEVELDATA] load key=" + key + " on=" + S((long long)r->on) + " zone=" + P072Zone(r)
                  + " thread=" + thr + " layout='" + r->a + "' already=" + S((long long)r->already)
                  + " mapped=" + S((long long)r->mapped) + " int=" + H((unsigned long long)r->interior);
         SW_DEVLOG(line);   /* T-879: the setup / load lines are test-build only (P072 is a DEV probe); the ring and its counts are unchanged */

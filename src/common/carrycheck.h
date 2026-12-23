@@ -131,21 +131,38 @@ inline int CarryReadParse(const std::string& args, std::string* tag, int* full)
     return 1;
 }
 
-const int kCarrySetBad = 0, kCarrySetResearch = 1, kCarrySetMap = 2, kCarrySetStanding = 3;
+const int kCarrySetBad = 0, kCarrySetResearch = 1, kCarrySetMap = 2, kCarrySetStanding = 3, kCarrySetRecent = 4, kCarrySetSquadName = 5;
 /* `carryset research <techStringID|any>` | `carryset map <townStringID|town name|any> [explored]` | `carryset standing <faction
-   stringID or name>`. A town or faction name may hold blanks (single blanks kept as typed); the outputs are untouched on a refusal. */
-inline int CarrySetParse(const std::string& args, std::string* target, int* explored)
+   stringID or name>` | `carryset recent <townStringID|town name|town list index> 0|1` (T-1580: *explored carries the 0 / 1) |
+   `carryset squadname <own squad index|squad stringID> <name>` (T-1580 squad rename: *target the squad, *name the new name - refused
+   when the caller gives no name output). A town, faction or squad name may hold blanks (single blanks kept as typed); the outputs are
+   untouched on a refusal. */
+inline int CarrySetParse(const std::string& args, std::string* target, int* explored, std::string* name = 0)
 {
     std::vector<std::string> w = CarryWords(args);
     if (w.size() < 2) return kCarrySetBad;
     const std::string kind = w[0];
+    if (kind == "squadname")
+    {
+        if (w.size() < 3 || name == 0) return kCarrySetBad;
+        std::string nm;
+        for (size_t i = 2; i < w.size(); ++i) nm += (i > 2 ? " " : "") + w[i];
+        *target = w[1]; *explored = 0; *name = nm;
+        return kCarrySetSquadName;
+    }
     int ex = 0;
     if (kind == "map" && w.size() >= 3 && w[w.size() - 1] == "explored") { ex = 1; w.pop_back(); }
+    if (kind == "recent")
+    {
+        if (w.size() < 3 || (w[w.size() - 1] != "0" && w[w.size() - 1] != "1")) return kCarrySetBad;
+        ex = w[w.size() - 1] == "1" ? 1 : 0; w.pop_back();
+    }
     std::string rest;
     for (size_t i = 1; i < w.size(); ++i) rest += (i > 1 ? " " : "") + w[i];
     if (kind == "research") { if (w.size() != 2) return kCarrySetBad; *target = rest; *explored = 0; return kCarrySetResearch; }
     if (kind == "map") { *target = rest; *explored = ex; return kCarrySetMap; }
     if (kind == "standing") { *target = rest; *explored = 0; return kCarrySetStanding; }
+    if (kind == "recent") { *target = rest; *explored = ex; return kCarrySetRecent; }
     return kCarrySetBad;
 }
 

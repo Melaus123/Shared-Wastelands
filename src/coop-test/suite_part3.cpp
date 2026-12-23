@@ -1104,7 +1104,7 @@ void t_settings5_mod_check()
         || d.changed.size() != 1 || d.changed[0] != "Alpha")
         Fail("missing Beta and helper.dll, extra Delta, a different Alpha");
     txt = coopmods::ModRefusalText(d);
-    if (txt != "This world only accepts players whose mods match the world's, and yours don't.") Fail("T-247: a version difference is never named - the mixed sentence reads '" + txt + "'");
+    if (txt != "This world only accepts players with its mods. Yours differ.") Fail("T-247: a version difference is never named - the mixed sentence reads '" + txt + "'");
     if (coopmods::ModDetailText(d).find("missing (2): Beta, helper.dll | extra (1): Delta | different version or file (1): Alpha") == std::string::npos)
         Fail("the detail line counts and names every kind");
     /* words1 (wording audit 10): the player's detail - one line per kind that differs, no counts */
@@ -1150,7 +1150,7 @@ void t_settings5_mod_check()
 void t_t246_mods_warn_and_admit()
 {
     using namespace coopmods;
-    const std::string tail(" You can still play, but some things may look or work differently for you than for the host.");
+    const std::string tail(" You can play, but some things may look or work differently for you.");
     /* the verdict path: t_t247_world_list (owner 1686 superseded the policy constant, the first-game list and the owner's rewrite) */
     /* the notice text: missing + extra */
     ModList w; w.known = 1;
@@ -1202,7 +1202,7 @@ void t_t246_mods_warn_and_admit()
 void t_t246_fold_notice()
 {
     using namespace coopmods;
-    const std::string plain("Your mods don't match the world's. You can still play, but some things may look or work differently for you than for the host.");
+    const std::string plain("Your mods don't match the world's. You can play, but some things may look or work differently for you.");
     /* 1: a version difference (or nothing nameable) reads the plain sentence; missing/extra are still named; the log keeps versions */
     if (ModWarnPlainText() != plain || coopui::NoticeTitle(ModWarnPlainText()) != "MODS DON'T MATCH") Fail("fold 1: the plain sentence is owner 201's, titled MODS DON'T MATCH");
     ModList w; w.known = 1; w.active.push_back("Alpha|3|0000aaaa"); w.active.push_back("Beta|1|0000bbbb");
@@ -1212,7 +1212,7 @@ void t_t246_fold_notice()
     if (ModDetailText(ModListDiff(w, v)).find("Beta") == std::string::npos) Fail("fold 1: the log's detail still names the version difference");
     if (ModWarnText(ModDiff()) != plain) Fail("fold 1: nothing nameable reads plain");
     ModList mi = w; mi.active.pop_back();
-    if (ModWarnText(ModListDiff(w, mi)) != "Your mods don't match the world's: missing Beta. You can still play, but some things may look or work differently for you than for the host.")
+    if (ModWarnText(ModListDiff(w, mi)) != "Your mods don't match the world's: missing Beta. You can play, but some things may look or work differently for you.")
         Fail("fold 1: missing only is still named");
     /* 2: an unreadable own list is admitted under warn and shown the plain notice */
     ModList unread;
@@ -1324,7 +1324,7 @@ void t_t247_world_list()
             const ModDiff u = ModListDiff(w, m1);
             if (!u.missing.empty() || !u.extra.empty() || !u.changed.empty() || u.orderDiffers || u.unreadable.size() != 1 || u.unreadable[0] != "(unreadable mod 5)")
                 Fail("t247 fold (1680 notice): a placeholder-only difference is one unreadable slot");
-            if (ModWarnText(u) != "Your mods don't match the world's: 1 mod could not be read. You can still play, but some things may look or work differently for you than for the host.")
+            if (ModWarnText(u) != "Your mods don't match the world's: 1 mod could not be read. You can play, but some things may look or work differently for you.")
                 Fail("t247 fold (1680 notice): the notice reads '" + ModWarnText(u) + "'");
             if (ModDetailText(u) != "Details: missing (0): none | extra (0): none | different version or file (0): none | load order: same | could not be read (1): (unreadable mod 5)")
                 Fail("t247 fold (1680 notice): the log line reads '" + ModDetailText(u) + "'");
@@ -1332,7 +1332,7 @@ void t_t247_world_list()
             if (!uw.missing.empty() || !uw.extra.empty() || uw.unreadable.size() != 1 || uw.unreadable[0] != "(unreadable mod 2)") Fail("t247 fold (1680 notice): the world's placeholder is not Alpha extra");
             const ModDiff ub = ModListDiff(w2, m3);  /* both sides */
             if (!ub.missing.empty() || !ub.extra.empty() || ub.orderDiffers || ub.unreadable.size() != 2) Fail("t247 fold (1680 notice): placeholders on both sides are two unreadable slots");
-            if (ModWarnText(ub) != "Your mods don't match the world's: 2 mods could not be read. You can still play, but some things may look or work differently for you than for the host.")
+            if (ModWarnText(ub) != "Your mods don't match the world's: 2 mods could not be read. You can play, but some things may look or work differently for you.")
                 Fail("t247 owner 1708: two unreadable slots are counted in the plural - '" + ModWarnText(ub) + "'");
             if (ModWarnText(u).find("(unreadable mod") != std::string::npos) Fail("t247 owner 1708: a slot is named to the player");
             const ModDiff uf = ModListDiff(w, unrM);   /* a file this game could not read */
@@ -1412,14 +1412,19 @@ void t_t247_world_list()
         if (ModListFromText(std::string(), &r) || ModListFromText("# only a comment\n", &r)) Fail("t247: no file (or a torn one) is no list");
         if (!ModListFromText("known=1\nhash=\na=Alpha|3|0000aaaa\n", &r, &by, &at) || by != "" || at != "" || r.active.size() != 1) Fail("t247: a hand-made file with no by= / at= is a list");
         if (ModListToText(w, "A\nB", "2026-11-15").find("by=A B\n") == std::string::npos) Fail("t247: a name's line break never splits the file");
+        if (ModListToText(none, "Ana", "2026-11-15").find("# the world's mod list: set by an admin in the game, or edited here by hand. Delete this file and nobody's mods are checked until an admin sets the list again.\nknown=1\n") != 0) Fail("2172: mods.txt's first line is the approved header word for word");
+        if (!ModListFromText("# the world's mod list: set by the host's game when the world was made, by an admin's USE MY MODS FOR THIS WORLD, or edited here by hand. Delete this file and the world has no list (nobody's mods are checked).\nknown=1\nhash=h1\nby=Ana\nat=2026-11-15\na=Alpha|3|0000aaaa\n", &r, &by, &at) || r.hash != "h1" || by != "Ana" || at != "2026-11-15" || r.active.size() != 1) Fail("2172: a mods.txt with owner 2060's header still reads");
+        if (!ModListFromText("# the world's mod list (T-247): set by an admin's USE MY MODS FOR THIS WORLD, or edited here by hand. Delete this file and the world has no list (nobody's mods are checked).\nknown=1\nhash=h1\nby=Ana\nat=2026-11-15\na=Alpha|3|0000aaaa\n", &r, &by, &at) || r.hash != "h1" || by != "Ana" || at != "2026-11-15" || r.active.size() != 1) Fail("2060: a mods.txt with the older header still reads");
     }
     /* the rule */
     if (std::string(kModsRuleKey) != "modcheck" || !ModsRuleValueOk("accepted") || !ModsRuleValueOk("rejected") || ModsRuleValueOk("") || ModsRuleValueOk("Rejected"))
         Fail("t247: modcheck takes accepted / rejected");
-    if (ModsPolicyOfRule("") != kModsMismatchWarn || ModsPolicyOfRule("accepted") != kModsMismatchWarn || ModsPolicyOfRule("rejected") != kModsMismatchRefuse) Fail("t247: absent = Accepted (owner 1679)");
+    if (ModsPolicyOfRule("") != kModsMismatchRefuse || ModsPolicyOfRule("accepted") != kModsMismatchWarn || ModsPolicyOfRule("rejected") != kModsMismatchRefuse
+        || ModsPolicyOfRule("Accepted") != kModsMismatchRefuse || ModsPolicyOfRule("junk") != kModsMismatchRefuse) Fail("t1634: only a stored accepted is Accepted; absent, rejected and junk are Rejected (owner 2162)");
     if (!worldopt::ValueOk("modcheck", "rejected") || worldopt::ValueOk("modcheck", "maybe")) Fail("t247: the world server's option check knows modcheck");
-    { const int i = coopui::OptIndexOfKey("modcheck"); if (i < 0 || coopui::OptDefs()[i].tab != coopui::kOptTabMods || std::string(coopui::OptDefs()[i].label) != "DIFFERENT MODS" || std::string(coopui::OptDefs()[i].dflt) != "accepted" || coopui::OptTabRows(coopui::kOptTabMods) != 1)
-        Fail("t247: the MODS tab holds DIFFERENT MODS, default accepted"); }
+    { const int i = coopui::OptIndexOfKey("modcheck"); if (i < 0 || coopui::OptDefs()[i].tab != coopui::kOptTabMods || std::string(coopui::OptDefs()[i].label) != "DIFFERENT MODS" || std::string(coopui::OptDefs()[i].dflt) != "rejected" || coopui::OptTabRows(coopui::kOptTabMods) != 1)
+        Fail("t247: the MODS tab holds DIFFERENT MODS, default rejected");
+      else if (ModsPolicyOfRule(coopui::OptDefs()[i].dflt) != ModsPolicyOfRule("")) Fail("t1634: the menu's DIFFERENT MODS default is not what the world server makes of no stored row"); }
     if (rulesfile::RuleIndex("modcheck") < 0) Fail("t247: rules.txt knows DIFFERENT MODS");
     /* the re-check never disconnects (1681): its verdicts */
     if (ModsRecheck(0, w, diff) != kMrNotChecked || ModsRecheck(1, w, same) != kMrMatch || ModsRecheck(1, w, diff) != kMrDiffers || ModsRecheck(1, w, unk) != kMrUnreadable
@@ -1433,13 +1438,13 @@ void t_t247_world_list()
     { admincmd::Asker a; a.loggedIn = true; if (admincmd::MayAsk(admincmd::kVerbUseMyMods, a) != admincmd::kRepOk) Fail("t247: any admin may press USE MY MODS (not the owner only)"); }
     /* the words (the approved page, version 3) */
     const ModDiff dd = ModListDiff(w, diff);
-    if (ModAdminLetInText(dd, 1) != "Your mods don't match the world's: extra Delta. You were let in because you are an admin of this world. You can change the world's list in GAME OPTIONS > MODS.")
+    if (ModAdminLetInText(dd, 1) != "Your mods don't match the world's: extra Delta. You got in as an admin. Change the world's list in GAME OPTIONS > MODS.")
         Fail("t247: section 5's words read '" + ModAdminLetInText(dd, 1) + "'");
-    if (ModNoListAdminText() != "This world has no mod list yet, so nobody's mods are checked. You can set it in GAME OPTIONS > MODS.") Fail("t247: section 3's words");
+    if (ModNoListAdminText() != "This world has no mod list yet, so mods aren't checked. Set it in GAME OPTIONS > MODS.") Fail("t247: section 3's words");
     if (ModChangedMatchText("Ana") != "The world's mod list was changed by Ana. Your mods match.") Fail("t247: section 7's match line");
     if (ModChangedDiffersText(dd, 1, kModsMismatchWarn) != ModWarnText(dd)) Fail("t247: section 7 Accepted is the let-in notice again");
-    if (ModChangedDiffersText(dd, 1, kModsMismatchRefuse) != ModWarnText(dd) + " This world rejects players whose mods differ, so you will be turned away the next time you join.") Fail("t247: section 7 Rejected adds its sentence");
-    if (ModsWorldLine(0, ModList(), "", "", 0) != "World's mods: none set yet \xE2\x80\x94 nobody's mods are checked. An admin can set them with the button below.") Fail("t247: the no-list line");
+    if (ModChangedDiffersText(dd, 1, kModsMismatchRefuse) != ModWarnText(dd) + " This world rejects players whose mods differ: you'll be turned away next time.") Fail("t247: section 7 Rejected adds its sentence");
+    if (ModsWorldLine(0, ModList(), "", "", 0) != "World's mods: none set \xE2\x80\x94 mods aren't checked. An admin can set them below.") Fail("t247: the no-list line");
     if (ModsWorldLine(1, none, "Ana", "2026-11-15", 0) != "World's mods: no mods \xE2\x80\x94 set by Ana, 15 Nov") Fail("t247: the list-of-no-mods line reads '" + ModsWorldLine(1, none, "Ana", "2026-11-15", 0) + "'");
     if (ModsWorldLine(1, w, "Ana", "2026-11-15", 1) != "World's mods: 2 mods, 1 plugins \xE2\x80\x94 set by you, 15 Nov") Fail("t247: the list line reads '" + ModsWorldLine(1, w, "Ana", "2026-11-15", 1) + "'");
     if (ModsYourLine(1, w, same) != "Your mods: match" || ModsYourLine(1, w, diff) != "Your mods: differ \xE2\x80\x94 extra Delta" || ModsYourLine(0, w, diff) != "") Fail("t247: the your-mods line");
@@ -1507,9 +1512,9 @@ void t_t247_world_list()
         c.flags |= playermods::kFlagYouSetIt; if (!playermods::NoticeOfWorld(c, diff).empty()) Fail("t247: the admin who set it gets no notice");
         c.flags = 0; if (!playermods::NoticeOfWorld(c, diff).empty()) Fail("t247: the list at admission is no change notice");
         playermods::World n; n.hasList = 0; n.flags = playermods::kFlagTellAdmin;
-        if (playermods::NoticeOfWorld(n, diff) != ModNoListAdminText()) Fail("t247: an admin is told the world has no list");
+        if (playermods::NoticeOfWorld(n, diff) != ModNoListAdminText()) Fail("t247: an admin's no-list notice (the chat line of one whose own list cannot be read whole; what waits for the question, T-1634)");
         n.flags = 0; if (!playermods::NoticeOfWorld(n, diff).empty()) Fail("t247: a player who is not an admin is told nothing about no list");
-        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 187u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 187");
+        if (playermods::kMsgPlayerMods != 104u || playermods::kProtocol != 227u || playermods::kProtocol != authproof::kProtocol) Fail("t938: PLAYER_MODS is message 104 of world-server protocol 216");
     }
 }
 
@@ -1517,7 +1522,7 @@ void t_t247_world_list()
 void t_settings5_fold_operator_only_and_recheck()
 {
     using namespace coopmods;
-    if (ModUnreadableText() != "Your game could not read its own mod list, so it can't be checked against the world's.") Fail("the unreadable sentence");
+    if (ModUnreadableText() != "Your game couldn't read its own mod list, so it can't be checked.") Fail("the unreadable sentence");
     ModList op; op.known = 1; op.active.push_back("Alpha|1|0000aaaa");
     ModList same = op;
     /* 4: placeholder rows and unreadable files never match - not even each other */
@@ -2039,7 +2044,8 @@ void t_t608_npc_buy_road()
     using namespace coopinv;
     /* the class and the gate */
     if (NpcBuyBoxClass(1, 0, 1, 0, 1) != kBuyBoxPeerOwner || NpcBuyBoxClass(1, 0, 0, 0, 1) != kBuyBoxPeerOwner) Fail("npc road: another player's counter its game writes is the peer class");
-    if (NpcBuyBoxClass(1, 1, 0, 0, 1) != kBuyBoxMine) Fail("npc road: a counter this game writes stays mine");
+    if (NpcBuyBoxClass(1, 1, 0, 0, 1) != kBuyBoxPeerOwner) Fail("npc road: another player's counter this game writes for the area is the peer class too (T-965)");
+    if (NpcBuyBoxClass(1, 1, 0, 0, 0) != kBuyBoxMine) Fail("npc road: a counter this game writes that is no other player's stays mine");
     if (NpcBuyBoxClass(0, 0, 0, 0, 1) != kBuyBoxNone) Fail("npc road: an unkeyed seller is none");
     if (NpcBuyBoxClass(1, 0, 1, 0) != kBuyBoxPlayerWait) Fail("npc road: the old four-argument class is unchanged");
     if (NpcBuyGate(0, 0, kBuyBoxPeerOwner) != kBuySendOwner) Fail("npc road: the peer class sends");
@@ -2050,7 +2056,7 @@ void t_t608_npc_buy_road()
     if (NpcBuySendDecide(0, 1, 1, 1, 1) != kNbBuyerGone) Fail("npc road: the NPC gone -> not sent");
     if (NpcBuySendDecide(1, 0, 1, 1, 1) != kNbNoCounter) Fail("npc road: no counter -> not sent");
     if (NpcBuySendDecide(1, 1, 0, 1, 1) != kNbNoLink) Fail("npc road: no link (owner offline) -> refused");
-    if (NpcBuySendDecide(1, 1, 1, 0, 1) != kNbNotOwnerGame) Fail("npc road: area not loaded on the owner's game -> refused, never a local sale");
+    if (NpcBuySendDecide(1, 1, 1, 0, 1) != kNbNotOwnerGame) Fail("npc road: no game can be named as the counter's writer -> refused, never a local sale");
     if (NpcBuySendDecide(1, 1, 1, 1, 0) != kNbNotOwnerGame) Fail("npc road: no other player owner resolved -> refused");
     /* one in flight per NPC */
     {
@@ -2895,8 +2901,23 @@ void t_carry_sums()
     if (CarrySetParse("map any explored", &t, &ex) != kCarrySetMap || t != "any" || ex != 1) Fail("carryset map any explored");
     if (CarrySetParse("map  The   Hub ", &t, &ex) != kCarrySetMap || t != "The Hub" || ex != 0) Fail("carryset map <name with blanks>");
     if (CarrySetParse("standing Holy Nation", &t, &ex) != kCarrySetStanding || t != "Holy Nation" || ex != 0) Fail("carryset standing <name>");
+    if (CarrySetParse("recent The  Hub 1", &t, &ex) != kCarrySetRecent || t != "The Hub" || ex != 1) Fail("carryset recent <name> 1");   /* T-1580 */
+    if (CarrySetParse("recent 12 0", &t, &ex) != kCarrySetRecent || t != "12" || ex != 0) Fail("carryset recent <index> 0");
+    {   /* T-1580 squad rename: carryset squadname <own squad index|squad stringID> <name> */
+        std::string nm = "keep";
+        if (CarrySetParse("squadname 0 Night  Watch", &t, &ex, &nm) != kCarrySetSquadName || t != "0" || nm != "Night Watch" || ex != 0) Fail("carryset squadname <index> <name with blanks>");
+        if (CarrySetParse("squadname 1234-gamedata.base Dawn", &t, &ex, &nm) != kCarrySetSquadName || t != "1234-gamedata.base" || nm != "Dawn") Fail("carryset squadname <stringID> <name>");
+        if (CarrySetParse("map Dawn", &t, &ex, &nm) != kCarrySetMap || nm != "Dawn") Fail("carryset: another kind wrote the name output");
+        t = "keep"; ex = 7; nm = "keep";
+        const char* const badName[] = { "squadname", "squadname 0", "squadname  ", "Squadname 0 Dawn" };
+        for (size_t k = 0; k < sizeof(badName) / sizeof(badName[0]); ++k)
+            if (CarrySetParse(badName[k], &t, &ex, &nm) != kCarrySetBad) Fail(std::string("carryset must refuse '") + badName[k] + "'");
+        if (CarrySetParse("squadname 0 Dawn", &t, &ex) != kCarrySetBad) Fail("carryset squadname: a caller with no name output is refused");
+        if (t != "keep" || ex != 7 || nm != "keep") Fail("carryset squadname: a refused shape leaves the outputs untouched");
+    }
     t = "keep"; ex = 7;
-    const char* const badSet[] = { "", "research", "research a b", "map", "standing", "relation x", "Research any" };
+    const char* const badSet[] = { "", "research", "research a b", "map", "standing", "relation x", "Research any",
+                                   "recent", "recent 1", "recent The Hub", "recent The Hub 2", "recent The Hub on" };
     for (size_t k = 0; k < sizeof(badSet) / sizeof(badSet[0]); ++k)
         if (CarrySetParse(badSet[k], &t, &ex) != kCarrySetBad) Fail(std::string("carryset must refuse '") + badSet[k] + "'");
     if (t != "keep" || ex != 7) Fail("carryset: a refused shape leaves the outputs untouched");
@@ -3846,29 +3867,34 @@ void t_ui5_panel_screens()
         const int pw = kRes[k][0], ph = kRes[k][1];
         const std::string at = I(pw) + "x" + I(ph);
         const coopui::PanelGeom g = coopui::PanelGeomIn(pw, ph);
-        const int innerMaxH = g.maxRect.h - coopui::kWindowCXChromeH - 2 * g.padY;
+        const int innerMaxH = coopui::PanelMaxInnerH(g, coopui::kWindowCXChromeH);
         const int gap = coopui::PanelGapOf(g.rowH);
         if (!coopui::PanelWindowAllowed(g.maxRect.w, g.maxRect.h)) Fail("ui5: the largest panel is refused at " + at);
         if (g.rowH < coopui::kPanelMinRowH) Fail("ui5: a row of " + I(g.rowH) + " px at " + at);
-        if (2 * coopui::PanelBottomBtnW(g.innerW) + gap > g.innerW) Fail("ui5: BACK and the action overlap at " + at);
         for (int lay = 0; lay < coopui::kLayCount; ++lay)
         {
             const std::string where = "layout " + I(lay) + " at " + at;
-            const int innerH = coopui::PanelLayoutInnerH(lay, g.rowH);
-            if (coopui::PanelLayoutHalves(lay) > coopui::kPanelMaxHalves) Fail("ui5: more than thirteen rows on " + where);
+            const int W = coopui::PanelLayoutInnerWIn(g, lay);
+            if (2 * coopui::PanelBottomBtnW(W) + gap > W) Fail("ui5: BACK and the action overlap on " + where);
+            /* T-1631: every text area at its ceiling; a list too tall for the screen gives up rows (PanelListFitHalves) */
+            coopui::PanelLive live;
+            live.list = coopui::PanelListFitHalves(lay, g.rowH, live, innerMaxH);
+            const int innerH = coopui::PanelLayoutInnerH(lay, g.rowH, live);
             if (innerH > innerMaxH) Fail("ui5: " + where + " is " + I(innerH) + " px, over the inner " + I(innerMaxH));
-            const coopui::PanelRect r = coopui::PanelScreenRect(g, ph, lay, coopui::kWindowCXChromeH);
+            const coopui::PanelRect r = coopui::PanelScreenRect(g, ph, lay, coopui::kWindowCXChromeH, live);
             if (r.h != innerH + 2 * g.padY + coopui::kWindowCXChromeH) Fail("ui5: the window is not sized to its rows on " + where);
             if (r.left < 0 || r.top < 0 || r.left + r.w > pw || r.top + r.h > ph) Fail("ui5: the window leaves the screen on " + where);
-            if (r.top != (ph - r.h) / 2 || r.w != g.maxRect.w) Fail("ui5: the window is not centred at the panel's width on " + where);
+            if (r.top != (ph - r.h) / 2 || r.w != W + 2 * g.padX + coopui::kWindowCXChromeW || r.left != g.maxRect.left + (g.maxRect.w - r.w) / 2)
+                Fail("ui5: the window is not centred at its own width on " + where);
+            const int labelCol = coopui::PanelLabelColOf(11 * g.lineH * 2 / 3, g.rowH, W);   /* "PLAYER NAME" at the fallback estimate */
             int n = 0;
             const coopui::PanelSlot* s = coopui::PanelRowsOf(lay, &n);
             if (n < 1 || s[n - 1].slot != coopui::kSlotButtons) Fail("ui5: the bottom button row is not last on " + where);
             int end = 0;
             for (int i = 0; i < n; ++i)
             {
-                if (s[i].slot == coopui::kSlotGap) continue;
-                const coopui::PanelBand b = coopui::PanelSlotBand(lay, s[i].slot, g.rowH);
+                if (coopui::PanelSlotIsGap(s[i].slot) != 0) continue;
+                const coopui::PanelBand b = coopui::PanelSlotBand(lay, s[i].slot, g.rowH, live);
                 if (b.top < end || b.h < coopui::kPanelMinRowH || b.top + b.h > innerH)
                     Fail("ui5: slot " + I(s[i].slot) + " (" + I(b.top) + "+" + I(b.h) + ") overflows or overlaps on " + where);
                 end = b.top + b.h;
@@ -3876,11 +3902,11 @@ void t_ui5_panel_screens()
                 if (sl == coopui::kSlotNameRow || sl == coopui::kSlotPortRow || sl == coopui::kSlotAddrRow || sl == coopui::kSlotDlgName
                     || sl == coopui::kSlotHomeAddr || sl == coopui::kSlotPwRow)   /* T-290: PASSWORD, SHOW / HIDE at the right */
                 {
-                    const int reserve = (sl == coopui::kSlotAddrRow || sl == coopui::kSlotHomeAddr || sl == coopui::kSlotPwRow) ? coopui::PanelSideBtnW(g.innerW) + gap : 0;
-                    const coopui::PanelPairRect p = coopui::PanelLabelBoxIn(g.innerW, gap, b, sl == coopui::kSlotPortRow ? coopui::PanelPortBoxW(g.innerW) : 0, reserve);
+                    const int reserve = (sl == coopui::kSlotAddrRow || sl == coopui::kSlotHomeAddr || sl == coopui::kSlotPwRow) ? coopui::PanelSideBtnW(W) + gap : 0;
+                    const coopui::PanelPairRect p = coopui::PanelLabelBoxAt(W, labelCol, b, sl == coopui::kSlotPortRow ? coopui::PanelPortBoxW(W) : 0, reserve);
                     /* the label and the box: the same band, so the same vertical centre; side by side; inside the row */
                     if (2 * p.top + p.h != 2 * b.top + b.h || p.h != b.h) Fail("ui5: a label is not level with its box on " + where);
-                    if (p.labelX + p.labelW >= p.boxX || p.boxW < coopui::kPanelMinFieldW || p.boxX + p.boxW + reserve > g.innerW)
+                    if (p.labelX + p.labelW > p.boxX || p.boxW < coopui::kPanelMinFieldW || p.boxX + p.boxW + reserve > W)
                         Fail("ui5: a label / box row does not fit across on " + where);
                 }
             }
@@ -3911,7 +3937,7 @@ void t_ui5_panel_screens()
         Fail("ui5: the LOCAL ADDRESS value: " + coopui::PanelHomeAddrLine("192.168.1.20", 7777));
     /* the error box: explicit CAN'T JOIN titles, the rest unchanged */
     if (coopui::NoticeTitle(coopui::NameTakenText("Anna")) != "CAN'T JOIN"
-        || coopui::NoticeTitle("Your game could not read its own mod list, so it can't be checked against the world's.") != "CAN'T JOIN"
+        || coopui::NoticeTitle("Your game couldn't read its own mod list, so it can't be checked.") != "CAN'T JOIN"
         || coopui::NoticeTitle("The multiplayer menu couldn't open.") != "MULTIPLAYER"
         || coopui::NoticeTitle("Profile deleted. Its save couldn't be moved to the Recycle Bin and is still at C:\\x.") != "MULTIPLAYER"
         || coopui::NoticeTitle(coopui::kSaveNotHereText) != "CAN'T LOAD" || coopui::NoticeTitle(coopui::kSaveNoBackupText) != "CAN'T LOAD"
@@ -3941,10 +3967,11 @@ void t_ui5_panel_screens()
                 const int H = nh - coopui::kNoticeFramePx;
                 const coopui::NoticeLayout lay = coopui::NoticeLayoutIn(H);
                 const int lines = coopui::NoticeLinesFor(bt[t], (bw[k] - 22) / coopui::kNoticeCharW);
-                if (lay.textY != coopui::kNoticePadPx || lay.textH != lines * coopui::kNoticeLineH + coopui::kNoticeSparePx   /* review-ui6 #2: the 9 px wrap guard */
-                    || lay.btnY - (lay.textY + lay.textH) != coopui::kNoticeLineH
-                    || lay.btnH != coopui::kNoticeBtnH || lay.btnY + lay.btnH + coopui::kNoticePadPx != H)
-                    Fail("ui6: a box is not text + one blank line + buttons at width " + I(bw[k]) + " (text " + I((int)t) + ")");
+                const int g18 = coopui::NoticeGapOf(coopui::kNoticeLineH);   /* T-1631: the small gap around the text and its buttons */
+                if (lay.textY != g18 || lay.textH != lines * coopui::kNoticeLineH + coopui::kNoticeSparePx   /* review-ui6 #2: the 9 px wrap guard */
+                    || lay.btnY - (lay.textY + lay.textH) != g18
+                    || lay.btnH != coopui::NoticeBtnHOf(coopui::kNoticeLineH) || lay.btnY + lay.btnH + g18 != H)
+                    Fail("ui6: a box is not text + the small gap + buttons at width " + I(bw[k]) + " (text " + I((int)t) + ")");
             }
         if (coopui::NoticeBoxH("OK", 380) < 120) Fail("ui6: a one-line box is below the 120 px the builders refuse under");
         /* ui7 - THE MEASURED BOX (ui.cpp BoxFitToText; the measurement itself is MyGUI's and cannot run offline): for every
@@ -3956,9 +3983,10 @@ void t_ui5_panel_screens()
                 const int H = coopui::NoticeClientHFor(th, lh);
                 const coopui::NoticeLayout ml = coopui::NoticeLayoutFor(H, lh);
                 const int want = th < lh ? lh : th;
-                if (ml.textY != coopui::kNoticePadPx || ml.textH != want || ml.btnY - (ml.textY + ml.textH) != lh
-                    || ml.btnH != coopui::kNoticeBtnH || ml.btnY + ml.btnH + coopui::kNoticePadPx != H)
-                    Fail("ui7: a measured box is not text + one measured blank line + buttons (lineH " + I(lh) + ", textH " + I(th) + ")");
+                const int gl = coopui::NoticeGapOf(lh);
+                if (ml.textY != gl || ml.textH != want || ml.btnY - (ml.textY + ml.textH) != gl
+                    || ml.btnH != coopui::PanelRowHOfLine(lh) || ml.btnY + ml.btnH + gl != H)
+                    Fail("T-1631: a measured box is not text + the small gap + a 2.25-line button row (lineH " + I(lh) + ", textH " + I(th) + ")");
             }
         for (int H = 20; H <= 400; H += 13)
         {
@@ -3974,7 +4002,7 @@ void t_ui5_panel_screens()
         if (coopui::kNoticeCharW < 9) Fail("ui5b: the box's character estimate is below 9 px");
         {
             const coopui::NoticeLayout sq = coopui::NoticeLayoutIn(40);   /* cut short by a tiny screen: one line of text kept */
-            if (sq.textY != coopui::kNoticePadPx || sq.textH < coopui::kNoticeLineH || sq.btnY < sq.textY)
+            if (sq.textY != coopui::NoticeGapOf(coopui::kNoticeLineH) || sq.textH < coopui::kNoticeLineH || sq.btnY < sq.textY)
                 Fail("ui6: the squeezed box layout");
         }
     }
@@ -4013,12 +4041,11 @@ void t_ui5_panel_screens()
             }
     }
     /* ui5c: the areas below are CEILINGS now - on screen each is as tall as its live text (the ui5c block after this one).
-       ui5b - NO DEAD SPACE: each status / text area at 1280x720 is the most lines its screen shows (the longest sentences
-       that can be up together, wrapped at kPanelTextCharW) plus one half-row - HOSTING's one row more (review LOW) - and no
-       more; MULTIPLAYER's buttons are the bottom row's height, HOST GAME straight under PLAYER NAME. */
+       ui5b - NO DEAD SPACE: each status / text area's ceiling at 1280x720 holds the most lines its screen shows (the longest
+       sentences that can be up together, wrapped at kPanelTextCharW across the screen's own width, at the fallback pitch -
+       PanelTextHalves) and at most one half-row more than its listed spare; MULTIPLAYER's buttons are the bottom row's height, HOST GAME straight under PLAYER NAME. */
     {
         const coopui::PanelGeom g = coopui::PanelGeomIn(1280, 720);
-        const int per = g.innerW / coopui::kPanelTextCharW;
         std::vector<int> lay, slot, extra;
         std::vector<std::string> txt;
         /* JOIN GAME's status: its ceiling keeps room for six lines at the smallest row height (the ui5c check below), more than its
@@ -4029,7 +4056,7 @@ void t_ui5_panel_screens()
         /* T-201 N1b, T-290: HOST GAME says only its own lines (T-201 N1 - failures are boxes): a press's line with the name-not-saved line -
            four lines at 1280x720 */
         lay.push_back(coopui::kLayHost); slot.push_back(coopui::kSlotStatus); extra.push_back(0);
-        txt.push_back(coopui::PressStatusText(0, "World 1", "") + "\n\nYour name couldn't be saved. You'll need to enter it again next time.");
+        txt.push_back(coopui::PressStatusText(0, "World 1", "") + "\n\nYour name couldn't be saved. Enter it again next time.");
         /* HOSTING's status at its most: the hosting line and the copy note */
         lay.push_back(coopui::kLayHosting); slot.push_back(coopui::kSlotStatus); extra.push_back(2);
         txt.push_back(coopui::PanelHostingText(1, 0)
@@ -4041,8 +4068,9 @@ void t_ui5_panel_screens()
             int n = 0, halves = 0;
             const coopui::PanelSlot* rows = coopui::PanelRowsOf(lay[t], &n);
             for (int i = 0; i < n; ++i) if (rows[i].slot == slot[t]) halves = rows[i].halves;
-            const int lines = coopui::NoticeLinesFor(txt[t], per);
-            if (halves < lines + 1 || halves > lines + 1 + extra[t])
+            const int lines = coopui::NoticeLinesFor(txt[t], coopui::PanelLayoutInnerWIn(g, lay[t]) / coopui::kPanelTextCharW);
+            const int need = coopui::PanelTextHalves(lines, g.rowH);   /* T-1631: the lines at the fallback pitch, in this row height's half-rows */
+            if (halves < need || halves > need + 1 + extra[t])
                 Fail("ui5b: layout " + I(lay[t]) + " slot " + I(slot[t]) + " holds " + I(halves) + " half-rows for " + I(lines) + " line(s)");
         }
         /* T-201 N1b (owner 166): MULTIPLAYER is HOST GAME, JOIN GAME and BACK only, one height, no name row */
@@ -4072,7 +4100,7 @@ void t_ui5_panel_screens()
                 if ((k % 2) == 1)
                 {
                     if (hb.top != nb.top + nb.h) Fail("N1b: the hint is not straight under the box on layout " + I(la[k]));
-                    const coopui::PanelPairRect p = coopui::PanelLabelBoxIn(g.innerW, coopui::PanelGapOf(g.rowH), nb, 0, 0);
+                    const coopui::PanelPairRect p = coopui::PanelLabelBoxAt(g.innerW, coopui::PanelLabelColOf(11 * g.lineH * 2 / 3, g.rowH, g.innerW), nb, 0, 0);
                     const int perBox = p.boxW / coopui::kPanelTextCharW;
                     int n = 0, halves = 0;
                     const coopui::PanelSlot* rows = coopui::PanelRowsOf(la[k], &n);
@@ -4095,7 +4123,8 @@ void t_ui5_panel_screens()
     }
     /* ui5c - NO DEAD SPACE, LIVE (user 2026-09-27: every screen is sized to its content).  The status / dialog text area is as
        tall as its live text (liveHalves), never taller than its row list's ceiling; the bottom row (on a name dialog, the name
-       row) is one gap band under the text's last line; the lists keep their size; the window is its rows, centred. */
+       row) is one gap band under the text's last line; the lists keep their size unless 1280x720 is too short for them; the window
+       is its rows, centred. */
     {
         const coopui::PanelGeom g = coopui::PanelGeomIn(1280, 720);
         const int lays[] = { coopui::kLayHost, coopui::kLayJoin, coopui::kLayHosting, coopui::kLayProfiles, coopui::kLayNewWorld,
@@ -4112,14 +4141,23 @@ void t_ui5_panel_screens()
                 const int want = live < cap ? live : cap;
                 const coopui::PanelBand tb = coopui::PanelSlotBand(lay, ts, g.rowH, live);
                 const coopui::PanelBand nb = coopui::PanelSlotBand(lay, next, g.rowH, live);
-                if (coopui::PanelLayoutHalves(lay, live) != coopui::PanelLayoutHalves(lay) - cap + want)
+                /* T-1631: with no text at all, the large gap beside the empty area goes with it (PanelWalkTo) - one half-row less */
+                const int full = coopui::PanelLayoutHalves(lay) - cap + want, got = coopui::PanelLayoutHalves(lay, live);
+                if (want > 0 ? got != full : (got != full && got != full - 1))
                     Fail("ui5c: layout " + I(lay) + " is not as tall as its text at " + I(live) + " half-rows");
                 if (nb.top - (tb.top + tb.h) > g.rowH / 2 + 1)
                     Fail("ui5c: layout " + I(lay) + " leaves an empty band under its text at " + I(live) + " half-rows");
                 if (coopui::PanelSlotBand(lay, coopui::kSlotList, g.rowH, live).h != coopui::PanelSlotBand(lay, coopui::kSlotList, g.rowH).h)
                     Fail("ui5c: layout " + I(lay) + "'s list changed size with its text");
-                const coopui::PanelRect r = coopui::PanelScreenRect(g, 720, lay, coopui::kWindowCXChromeH, live);
-                if (r.h != coopui::PanelLayoutInnerH(lay, g.rowH, live) + 2 * g.padY + coopui::kWindowCXChromeH || r.top != (720 - r.h) / 2)
+                /* T-1631: when the text makes the window taller than 1280x720 allows, the list gives up rows (PanelListFitHalves, as
+                   PanelLayout does) - never under its floor - and the window is then its rows, centred */
+                coopui::PanelLive fit(live);
+                fit.list = coopui::PanelListFitHalves(lay, g.rowH, fit, coopui::PanelMaxInnerH(g, coopui::kWindowCXChromeH));
+                if (fit.list != -1 && (fit.list < coopui::kPanelListMinHalves
+                                       || coopui::PanelLayoutInnerH(lay, g.rowH, fit) > coopui::PanelMaxInnerH(g, coopui::kWindowCXChromeH)))
+                    Fail("ui5c: layout " + I(lay) + "'s list does not shrink to fit at " + I(live) + " half-rows");
+                const coopui::PanelRect r = coopui::PanelScreenRect(g, 720, lay, coopui::kWindowCXChromeH, fit);
+                if (r.h != coopui::PanelLayoutInnerH(lay, g.rowH, fit) + 2 * g.padY + coopui::kWindowCXChromeH || r.top != (720 - r.h) / 2)
                     Fail("ui5c: layout " + I(lay) + "'s window is not its rows, centred, at " + I(live) + " half-rows");
             }
         }
@@ -4185,22 +4223,24 @@ void t_ui5_panel_screens()
             int n = 0, gaps = 0;
             const coopui::PanelSlot* s = coopui::PanelRowsOf(coopui::kLayHosting, &n);
             for (int i = 0; i < n; ++i) if (s[i].slot == coopui::kSlotGap) ++gaps;
-            if (gaps != 0 || coopui::PanelLayoutHalves(coopui::kLayHosting) != 22) Fail("ui5d: HOSTING's row list (no gap rows, 22 half-rows)");
+            /* T-1631: a large gap after STEAM, after PLAYERS and above BACK; the address rows one group (the small gap) - 25 half-rows */
+            if (gaps != 3 || coopui::PanelLayoutHalves(coopui::kLayHosting) != 25 || coopui::PanelLayoutSmallGaps(coopui::kLayHosting) != 1)
+                Fail("ui5d: HOSTING's row list (three large gaps, one small, 25 half-rows)");
             const coopui::PanelGeom g7 = coopui::PanelGeomIn(1280, 720);
             const int per7 = g7.innerW / coopui::kPanelTextCharW;
             coopui::PanelLive t485(coopui::PanelTextHalves(coopui::NoticeLinesFor(coopui::PanelHostingText(0, 0), per7), g7.rowH));
             t485.players = coopui::PanelTextHalves(coopui::NoticeLinesFor(coopui::PanelPlayersText("PlayerB", std::vector<std::string>()), per7), g7.rowH);
             t485.net = 2;   /* T-510: an address on the INTERNET ADDRESS row (one line) */
-            if (t485.text != 2 || t485.players != 4 || coopui::PanelLayoutHalves(coopui::kLayHosting, t485) != 16)
-                Fail("ui5d: HOSTING at T485's texts at 1280x720 is " + I(coopui::PanelLayoutHalves(coopui::kLayHosting, t485)) + " half-rows, not 16 (text "
+            if (t485.text != 2 || coopui::PanelLayoutHalves(coopui::kLayHosting, t485) != 4 + 1 + t485.players + 1 + 2 + 2 + 2 + 1 + 2)
+                Fail("ui5d: HOSTING at T485's texts at 1280x720 is " + I(coopui::PanelLayoutHalves(coopui::kLayHosting, t485)) + " half-rows, not its rows' sum (text "
                      + I(t485.text) + ", players " + I(t485.players) + ")");
             const coopui::PanelGeom g10 = coopui::PanelGeomIn(1920, 1080);
             const int per10 = g10.innerW / coopui::kPanelTextCharW;
             coopui::PanelLive t486(coopui::PanelTextHalves(coopui::NoticeLinesFor(coopui::PanelHostingText(0, 0), per10), g10.rowH));
             t486.players = coopui::PanelTextHalves(coopui::NoticeLinesFor(coopui::PanelPlayersText("PlayerB", std::vector<std::string>()), per10), g10.rowH);
             t486.net = 2;
-            if (t486.text != 2 || t486.players != 3 || coopui::PanelLayoutHalves(coopui::kLayHosting, t486) != 15)
-                Fail("ui5d: HOSTING at T486's texts at 1920x1080 is " + I(coopui::PanelLayoutHalves(coopui::kLayHosting, t486)) + " half-rows, not 15 (text "
+            if (t486.text != 2 || coopui::PanelLayoutHalves(coopui::kLayHosting, t486) != 4 + 1 + t486.players + 1 + 2 + 2 + 2 + 1 + 2)
+                Fail("ui5d: HOSTING at T486's texts at 1920x1080 is " + I(coopui::PanelLayoutHalves(coopui::kLayHosting, t486)) + " half-rows, not its rows' sum (text "
                      + I(t486.text) + ", players " + I(t486.players) + ")");
         }
         const int parents[][2] = { { 1280, 720 }, { 1920, 1080 }, { 1024, 768 }, { 800, 600 } };
@@ -4212,14 +4252,19 @@ void t_ui5_panel_screens()
                 coopui::PanelLive v(3);
                 v.players = p;
                 const int wantP = p < capP ? p : capP;
-                if (coopui::PanelLayoutHalves(coopui::kLayHosting, v) != coopui::PanelLayoutHalves(coopui::kLayHosting, 3) - capP + wantP)
+                /* T-1631: with no PLAYERS text its area and one of the two large gaps beside it go (PanelWalkTo) */
+                if (coopui::PanelLayoutHalves(coopui::kLayHosting, v) != coopui::PanelLayoutHalves(coopui::kLayHosting, 3) - capP + wantP - (wantP == 0 ? 1 : 0))
                     Fail("ui5d: HOSTING is not as tall as its PLAYERS text at players " + I(p));
                 const coopui::PanelBand tb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotSteamRow, g.rowH, v);
                 const coopui::PanelBand pb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotPlayers, g.rowH, v);
                 const coopui::PanelBand hb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotHomeAddr, g.rowH, v);
                 const coopui::PanelBand nb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotNetAddr, g.rowH, v);
                 const coopui::PanelBand sb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotStatus, g.rowH, v);
-                if (pb.top != tb.top + tb.h || hb.top != pb.top + pb.h || nb.top != hb.top + hb.h || sb.top != nb.top + nb.h)   /* each area's spare is the gap */
+                /* T-1631: STEAM, PLAYERS and the address block are three groups (the large gap, half a row, between them); LOCAL and
+                   INTERNET ADDRESS one group (the small gap); the status area straight under (its spare is the gap) */
+                const int lo = g.rowH / 2, hi = (g.rowH + 1) / 2;
+                const int d1 = (p > 0 ? pb.top : hb.top) - (tb.top + tb.h), d2 = hb.top - (pb.top + pb.h);
+                if (d1 < lo || d1 > hi || (p > 0 && (d2 < lo || d2 > hi)) || nb.top != hb.top + hb.h + coopui::PanelGapOf(g.rowH) || sb.top != nb.top + nb.h)
                     Fail("ui5d: a gap row in HOSTING at players " + I(p));
                 if (hb.h != coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotHomeAddr, g.rowH).h)
                     Fail("ui5d: LOCAL ADDRESS changed size with the PLAYERS text");
@@ -4264,8 +4309,8 @@ void t_ui5_panel_screens()
     /* the approved texts later efforts show, exactly */
     if (coopui::NameTakenText("Anna") != "The name \"Anna\" is already taken in this world."
         || coopui::ProfLoadingText("Scott") != "Loading \"Scott\"..." || coopui::ProfOpeningNewGameText("Scott") != "Opening NEW GAME for \"Scott\"..."
-        || coopui::SaveDamagedText("3 hours ago") != "This profile's save is damaged and can't be loaded. Load the backup from 3 hours ago instead?"
-                                                     " Progress the world has kept since then is added back after loading."
+        || coopui::SaveDamagedText("3 hours ago") != "This profile's save is damaged. Load the backup from 3 hours ago?"
+                                                     " Progress the world kept since then is added back."
         || coopui::StanceChangedText("Anna", coopui::kStanceAlly) != "Anna now treats you as an ALLY."
         || coopui::StanceChangedText("Anna", coopui::kStanceNeutral) != "Anna now treats you as NEUTRAL.")
         Fail("ui5: an approved text for a later effort");
@@ -4450,7 +4495,7 @@ void t_n1_press()
             { 6, "You're already playing in this world from another Kenshi window." },
             { 1, "Couldn't join: your player ID couldn't be sent." },
             { 100, "Couldn't join: no profile is available." },
-            { 0, "Version mismatch: this multiplayer mod is a different version from the one running the world." } };
+            { 0, "Version mismatch: your mod version differs from the world's." } };
         for (size_t i = 0; i < sizeof(kRef) / sizeof(kRef[0]); ++i)
         {
             j.refusal = kRef[i].r;
@@ -4619,15 +4664,15 @@ void t_reset_world_panel()
     const std::string want =
         "Reset \"World 1\" for every player? Towns, people, loot and the time of day start over.\n"
         "\n"
-        "Every player keeps their characters, gear, money, research, map and their own faction's standings.";
+        "Every player keeps their characters, gear, money, research and map.";   /* T-1592 (decision 2081): "and their own faction's standings" removed */
     if (dlg != want) Fail("reset: the RESET WORLD? dialog's words above the tick boxes are not the approved ones:\n" + dlg);
     if (std::string(coopui::kResetKeepLabel) != "Keep players' buildings and stored items") Fail("reset: the keep-buildings tick box's label");
     if (std::string(coopui::kResetKeepDeadLabel) != "Keep named characters who died" || std::string(coopui::kResetKeepRelLabel) != "Keep how the factions feel about each other")
         Fail("T-1383: the reset's two new tick boxes' labels");
-    if (std::string(coopui::kResetHoverDead) != "Named characters who are dead in this world stay dead after the reset."
-        || std::string(coopui::kResetHoverRel) != "Factions keep the standings they have with each other now.") Fail("T-1383: the reset's two hover notes");
+    if (std::string(coopui::kResetHoverDead) != "Dead named characters stay dead after the reset."
+        || std::string(coopui::kResetHoverRel) != "Factions keep today's standings, with each other and every player.") Fail("T-1383 / T-1592 (decision 2081): the reset's two hover notes");
     const std::string tail = coopui::ResetWorldDlgTail(worldreset::ResetOldWorldName("World 1", 1));
-    if (tail != "The old world is saved as \"World 1 - before reset 1\". Players who aren't here join the reset world the next time they connect.")
+    if (tail != "The old world is saved as \"World 1 - before reset 1\". Absent players join the reset world when they next connect.")
         Fail("reset: the RESET WORLD? dialog's last paragraph is not the approved one:\n" + tail);
     if (coopui::ResetWorldBusyText("World 1") != "Resetting \"World 1\"...") Fail("reset: the line while the reset runs");
     if (coopui::ResetWorldOutcomeText("World 1", 0) != "\"World 1\" was reset.") Fail("reset: the finished line");
@@ -4658,12 +4703,15 @@ void t_reset_world_panel()
         Fail("reset: the world dialog's titles");
     if (coopui::PanelLayoutOf(4, coopui::kWorldDlgReset) != coopui::kLayResetWorld || coopui::PanelLayoutOf(4, 0) != coopui::kLayDeleteWorld)
         Fail("reset: the world dialog's layouts");
-    if (coopui::PanelLayoutHalves(coopui::kLayResetWorld) > coopui::kPanelMaxHalves) Fail("reset: RESET WORLD? is taller than the panel's rows");
-    /* at the panel's width, the dialog's two pieces at the fallback line pitch fit their areas with the tick-box row (a whole row)
-       between them, the tick box's label fits one line beside it, and the window stays on the screen, at both sizes, for a short
-       world name and two 48-character ones (the name's limit; the old world's name is cut to 48 too).  At 1280x720 the fallback's
-       17 lines above the tick box fill its 18 half-rows exactly, so the areas are held to the lines themselves, not the lines with
-       the 9 px spare under them */
+    {   /* T-1631: at its ceilings RESET WORLD? fits the tallest window 1280x720 allows (it has no list to give up rows) */
+        const coopui::PanelGeom g7 = coopui::PanelGeomIn(1280, 720);
+        if (coopui::PanelLayoutInnerH(coopui::kLayResetWorld, g7.rowH) > coopui::PanelMaxInnerH(g7, coopui::kWindowCXChromeH))
+            Fail("reset: RESET WORLD? is taller than the panel allows at 1280x720");
+    }
+    /* T-1631: at its own width (PanelLayoutInnerW), the dialog's two pieces at the fallback line pitch fit their areas with the three
+       tick-box rows (whole rows, one group at the small gap) between them, each tick box's label fits one line beside it, and the
+       window stays on the screen, at both sizes, for a short world name and two 48-character ones (the name's limit; the old world's
+       name is cut to 48 too).  The areas are held to the lines themselves, not the lines with the 9 px spare under them */
     const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 } };
     std::string spaced;
     for (int i = 0; i < 15; ++i) spaced += "Wo ";
@@ -4674,9 +4722,10 @@ void t_reset_world_panel()
         const int pw = sizes[k][0], ph = sizes[k][1];
         const std::string at = I(pw) + "x" + I(ph);
         const coopui::PanelGeom g = coopui::PanelGeomIn(pw, ph);
-        if (coopui::PanelScreenRect(g, ph, coopui::kLayResetWorld, coopui::kWindowCXChromeH).w != g.maxRect.w)
-            Fail("reset: RESET WORLD? is not at the panel's width at " + at);
-        const int perLine = g.innerW / coopui::kPanelTextCharW;
+        const int Wr = coopui::PanelLayoutInnerWIn(g, coopui::kLayResetWorld);
+        if (coopui::PanelScreenRect(g, ph, coopui::kLayResetWorld, coopui::kWindowCXChromeH).w != Wr + 2 * g.padX + coopui::kWindowCXChromeW)
+            Fail("reset: RESET WORLD? is not at its own width at " + at);
+        const int perLine = Wr / coopui::kPanelTextCharW;
         const int capHead = coopui::PanelSlotBand(coopui::kLayResetWorld, coopui::kSlotDlgText, 2).h;   /* the list's values, in half-rows */
         const int capTail = coopui::PanelSlotBand(coopui::kLayResetWorld, coopui::kSlotDlgTail, 2).h;
         for (size_t t = 0; t < sizeof(names) / sizeof(names[0]); ++t)
@@ -4703,20 +4752,21 @@ void t_reset_world_panel()
             if (tb.h < headLines * coopui::kPanelTextLinePx || kb.top < tb.top + tb.h) Fail("reset: RESET WORLD?'s text runs into its tick box" + what);
             const coopui::PanelBand k2 = coopui::PanelSlotBand(coopui::kLayResetWorld, coopui::kSlotDlgTick2, g.rowH, live);   /* T-1383 */
             const coopui::PanelBand k3 = coopui::PanelSlotBand(coopui::kLayResetWorld, coopui::kSlotDlgTick3, g.rowH, live);
-            if (kb.h < g.rowH || k2.h < g.rowH || k3.h < g.rowH || k2.top != kb.top + kb.h || k3.top != k2.top + k2.h || lb.top < k3.top + k3.h)
+            const int gs = coopui::PanelGapOf(g.rowH);
+            if (kb.h < g.rowH || k2.h < g.rowH || k3.h < g.rowH || k2.top != kb.top + kb.h + gs || k3.top != k2.top + k2.h + gs || lb.top < k3.top + k3.h)
                 Fail("reset: RESET WORLD?'s three tick-box rows are not whole rows together above the last paragraph" + what);
             if (lb.h < tailLines * coopui::kPanelTextLinePx || bb.top < lb.top + lb.h) Fail("reset: RESET WORLD?'s last paragraph runs into CANCEL / RESET WORLD" + what);
             const char* const labs[3] = { coopui::kResetKeepLabel, coopui::kResetKeepDeadLabel, coopui::kResetKeepRelLabel };
             for (int li = 0; li < 3; ++li)
-                if (coopui::NoticeLinesFor(labs[li], (g.innerW - kb.h - coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW) != 1)
+                if (coopui::NoticeLinesFor(labs[li], (Wr - kb.h - coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW) != 1)
                     Fail(std::string("reset: the tick box's label does not fit one line beside it: ") + labs[li] + what);
         }
         /* T-1505: HOST GAME's five world buttons (NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD) in one row, one width:
            each holds a 12-character caption (GAME OPTIONS, RENAME WORLD, DELETE WORLD - the longest) at the text estimate */
         const int gap = coopui::PanelGapOf(g.rowH);
-        const int fw = coopui::PanelFifthBtnW(g.innerW, gap);
-        if (5 * fw + 4 * gap > g.innerW || 5 * (fw + 1) + 4 * gap <= g.innerW) Fail("reset: the five world buttons do not fill the panel's row at " + at);
-        if (fw < 12 * coopui::kPanelTextCharW) Fail("reset: a world button is narrower than RENAME WORLD at " + at);
+        const int Wh = coopui::PanelLayoutInnerWIn(g, coopui::kLayHost);   /* T-1631: HOST GAME's own width */
+        for (int k = 0; k < 5; ++k)
+            if (coopui::PanelRowBtnAt(Wh, gap, 5, k).w < 12 * coopui::kPanelTextCharW) Fail("reset: a world button is narrower than RENAME WORLD at " + at);
     }
     /* the driver: resetworld presses the button; resetcancel / resetok press the dialog's two only while they read CANCEL / RESET (the approved v3 confirm word) */
     const coopui::UiDriveName* rb = coopui::UiDriveFind("resetworld", coopui::kDriveButton);
@@ -4965,13 +5015,9 @@ void t_t810_money_fold3()
                     }
             }
     }
-    {   /* F1: THE HOLD ENDS ONLY WHEN THE RECORD IS LAID (or a late read finds it is not to be laid at all) - never by time or a purse change */
-        for (int arm = -1; arm <= 1; ++arm)
-        {
-            if (mw::HeldEnds(arm, true) != mw::kHeldEndsLaid) Fail("T-810 fold 3: a laid record ends the hold");
-            const int e = mw::HeldEnds(arm, false);
-            if (arm == 0 ? e != mw::kHeldEndsNotNewer : e != mw::kHeldStays) Fail("T-810 fold 3: a record not laid keeps the hold");
-        }
+    {   /* F1: THE HOLD ENDS ONLY WHEN THE RECORD IS LAID - never by time or a purse change */
+        if (mw::HeldEnds(true) != mw::kHeldEndsLaid) Fail("T-810 fold 3: a laid record ends the hold");
+        if (mw::HeldEnds(false) != mw::kHeldStays) Fail("T-810 fold 3: a record not laid keeps the hold");
         /* the story (the finding): record 5000 (applied 9) newer than the save's 1000 (applied 7); the restore refused (no-player). Every money
            check for 10 minutes, the purse changing: no base each time - so no pp.money write of 1000 with the save's ledger over the record */
         int purse = 1000, writes = 0;
@@ -5002,18 +5048,14 @@ void t_t810_money_fold3()
         for (int wn = mw::kNoneHeld; wn <= mw::kNoneUnwritable; ++wn)
         {
             if (!mw::MoneyRecordAnyAge(wn)) Fail("T-810 fold 3: every none reason lays the record whatever its age");
-            /* before: the record (seq 40, written at 10) older than the save (mark 50, quick.save at 1000) - the load's rule refused it, so
-               no ledger paired and every later save inherited the reason */
-            if (coopown::RestoreGate(true, coopown::kRuleMark, 50, 0, 40, 10, true) != coopown::kRsOlder) Fail("T-810 fold 3: the mark rule refuses an older record");
+            /* before T-1578 A1 the record (seq 40) older than the save's mark (50) was refused, so no ledger paired and every later save
+               inherited the reason; since A1 every record there is laid, whatever its age */
             int why = -1;
             if (mw::SaveLedgerPick(false, false, false, false, wn, false, 1, true, &why) != (wn == mw::kNoneUnreadable ? mw::kPickLive : mw::kPickNone))
                 Fail("T-810 fold 3: (the finding) an unlaid none load hands its reason on");
-            /* now: the money category's rule is "all" */
-            const int rule = mw::MoneyRecordAnyAge(wn) ? coopown::kRuleAll : coopown::kRuleMark;
-            if (coopown::RestoreGate(true, rule, 50, 0, 40, 10, true) != coopown::kRsRestore) Fail("T-810 fold 3: a none save's money record is laid whatever its age (mark)");
-            if (coopown::RestoreGate(true, rule, 0, 1000, 40, 10, true) != coopown::kRsRestore) Fail("T-810 fold 3: ... and whatever its age (quick.save time)");
-            if (coopown::RestoreGate(false, rule, 50, 0, 0, 0, true) != coopown::kRsAbsent) Fail("T-810 fold 3: no record - nothing to lay");
-            if (coopown::RestoreGate(true, rule, 50, 0, 40, 10, false) != coopown::kRsBad) Fail("T-810 fold 3: a bad record is still never laid");
+            if (coopown::RestoreGate(true, true) != coopown::kRsRestore) Fail("T-810 fold 3: a none save's money record is laid whatever its age");
+            if (coopown::RestoreGate(false, true) != coopown::kRsAbsent) Fail("T-810 fold 3: no record - nothing to lay");
+            if (coopown::RestoreGate(true, false) != coopown::kRsBad) Fail("T-810 fold 3: a bad record is still never laid");
             if (mw::LedgerFrom(true, false, wn) != mw::kFromRecord) Fail("T-810 fold 3: the laid record's ledger pairs");
             /* the next save: the record's ledger (not read yet) or the live one - never none */
             for (int landed = 0; landed < 2; ++landed)
@@ -5105,7 +5147,7 @@ void t_t810_money_fold4()
     {   /* IN A SESSION'S HOLD: below zero -> 0 + the shortfall (the hold ends); above a purse's range never laid, nothing set */
         int v = 77; long long sb = -1;
         if (!mw::HeldLayValue(100, 1000, 0, &v, &sb) || v != 0 || sb != 900) Fail("T-810 fold 4: below zero in a hold is laid as 0 with the shortfall");
-        if (mw::HeldEnds(-1, true) != mw::kHeldEndsLaid) Fail("T-810 fold 4: a 0 laid ends the hold");
+        if (mw::HeldEnds(true) != mw::kHeldEndsLaid) Fail("T-810 fold 4: a 0 laid ends the hold");
         if (!mw::HeldLayValue(100, 1000, 900, &v, &sb) || v != 0 || sb != 0) Fail("T-810 fold 4: exactly zero is no shortfall");
         v = 77; sb = -1;
         if (mw::HeldLayValue(2147483647, 0, 1, &v, &sb) || v != 77 || sb != -1) Fail("T-810 fold 4: above a purse's range never laid, nothing set");
@@ -5171,13 +5213,9 @@ void t_mmo3_records()
         Fail("mmo3: faction round trip, sorted by faction");
     { std::vector<char> c = b; c.resize(c.size() - 4); if (DecodeFaction(c, &f2)) Fail("mmo3: a cut faction record is refused"); }
     if (PlatoonIdsAfterRestore(50, 41) != 50 || PlatoonIdsAfterRestore(30, 41) != 41) Fail("mmo3: platoonIDs never steps back");
-    if (RestoreGate(false, kRuleMark, 10, 0, 0, 0, true) != kRsAbsent) Fail("mmo3: no record -> the save's value stays");
-    if (RestoreGate(true, kRuleMark, 10, 0, 11, 0, true) != kRsRestore) Fail("mmo3: a record newer than the save's mark is restored");
-    if (RestoreGate(true, kRuleMark, 10, 0, 10, 999999, true) != kRsOlder) Fail("mmo3: a record at the mark is already in the save");
-    if (RestoreGate(true, kRuleSaveTime, 0, 1000, 1, 1001, true) != kRsRestore || RestoreGate(true, kRuleSaveTime, 0, 1000, 99, 1000, true) != kRsOlder)
-        Fail("mmo3: no mark -> quick.save's time decides");
-    if (RestoreGate(true, kRuleAll, 0, 0, 1, 0, true) != kRsRestore) Fail("mmo3: no mark and no quick.save -> every record");
-    if (RestoreGate(true, kRuleMark, 10, 0, 11, 0, false) != kRsBad) Fail("mmo3: a newer record whose bytes fail the CRC is refused");
+    if (RestoreGate(false, true) != kRsAbsent) Fail("mmo3: no record -> the save's value stays");
+    if (RestoreGate(true, true) != kRsRestore) Fail("T-1578 A1: a record there is restored, whatever the save's age");
+    if (RestoreGate(true, false) != kRsBad) Fail("mmo3: a record whose bytes fail the CRC is refused");
     if (std::string(RestoreWhyName(kRsOlder)) != "older-than-save" || std::string(RestoreWhyName(kRsNoFinished)) != "no-finished-tech"
         || std::string(RestoreWhyName(kRsAbsent)) != "no-record")
         Fail("mmo3: refusal names");
@@ -5205,10 +5243,10 @@ void t_mmo3_fold()
     if (HeldWriteDecision(true, kHoldGraceMs, kHoldGraceMs, 7, 9, 7, 9) != kHoldSkip) Fail("mmo3 fold: no change after the grace is still held (the record is kept)");
     if (HeldWriteDecision(true, kHoldGraceMs, kHoldGraceMs, 7, 9, 8, 9) != kHoldRelease || HeldWriteDecision(true, 999999, kHoldGraceMs, 7, 9, 7, 10) != kHoldRelease)
         Fail("mmo3 fold: a real change after the grace releases the hold");
-    const char* fin[] = { "older-than-save", "no-record", "identity", "single", "record-crc", "decode", "no-finished-tech", "no-resolvable-tech" };
-    for (int i = 0; i < 8; ++i) if (!RestoreRefusalFinal(fin[i])) Fail("mmo3 fold: a final refusal writes as before");
-    const char* tr[] = { "claim-busy", "fault", "no-address", "no-research", "scratch", "no-player", "no-player-faction", "newRecord", "no-town-list" };
-    for (int i = 0; i < 9; ++i) if (RestoreRefusalFinal(tr[i])) Fail("mmo3 fold: a transient refusal holds the writes");
+    const char* fin[] = { "older-than-save", "no-record", "single", "decode", "no-finished-tech", "no-resolvable-tech", "claim-busy" };
+    for (int i = 0; i < 7; ++i) if (!RestoreRefusalFinal(fin[i])) Fail("mmo3 fold: a final refusal writes as before");
+    const char* tr[] = { "fault", "no-address", "no-research", "scratch", "no-player", "no-player-faction", "newRecord", "no-town-list", "record-crc", "identity" };
+    for (int i = 0; i < 10; ++i) if (RestoreRefusalFinal(tr[i])) Fail("mmo3 fold: a transient refusal holds the writes (F2578: an unreadable record the server holds too)");
     if (MapMergeByte(1, 0) != 1 || MapMergeByte(0, 1) != 1 || MapMergeByte(0, 0) != 0 || MapMergeByte(1, 1) != 1) Fail("mmo3 fold: map bytes are max(live, record)");
     if (RestoreWorldChanged(5, 5) || !RestoreWorldChanged(5, 6)) Fail("mmo3 fold: the restore runs only into a newly loaded world");
     ResearchRec r;
@@ -5267,12 +5305,8 @@ void t_mmo2_overlay_roster()
     std::vector<std::string> il; il.push_back("oh1\tw1\tp-7"); il.push_back("o1\tpp.squad.a\t9\t4\t0000000a\t5\t1");
     int badl = 0;
     if (MaxSeqOf(il, &badl) != 9 || badl != 0) Fail("mmo2: the header line is not a bad index line");
-    /* the overlay rule: mark / quick.save time / neither */
+    /* the overlay rule's name: mark / quick.save time / neither (T-1578 A1: a name only - every record is laid) */
     if (OverlayRule(true, true) != kRuleMark || OverlayRule(false, true) != kRuleSaveTime || OverlayRule(false, false) != kRuleAll) Fail("mmo2: rule choice");
-    if (OverlayCandidate(kRuleMark, 5, 0, 5, 999) || !OverlayCandidate(kRuleMark, 5, 0, 6, 0)) Fail("mmo2: with a mark, seq > mark only");
-    if (OverlayCandidate(kRuleSaveTime, 0, 1000, 99, 1000) || OverlayCandidate(kRuleSaveTime, 0, 1000, 99, 999) || !OverlayCandidate(kRuleSaveTime, 0, 1000, 1, 1001))
-        Fail("mmo2: with no mark, only records written after quick.save");
-    if (!OverlayCandidate(kRuleAll, 0, 0, 0, 0)) Fail("mmo2: neither known: every record");
     if (FileTimeToUnix(116444736000000000ULL) != 0 || FileTimeToUnix(116444736000000000ULL + 10000000ULL * 5) != 5 || FileTimeToUnix(1) != 0) Fail("mmo2: FILETIME to unix");
     /* the container-name check */
     if (!NameMatchesSquadFile("C:\\s\\x\\platoon\\Nameless_0.platoon", "Nameless_0") || !NameMatchesSquadFile("platoon/Nameless_0.platoon", "Nameless_0")
@@ -5294,18 +5328,25 @@ void t_mmo2_overlay_roster()
     if (!GdcScan(&buf[0], b.len, "Nameless_0.platoon", &so) || so.chars.size() != 2 || so.charsFull.size() != 2 || so.noHandle != 0) Fail("mmo2: two 0x24 records, two ids");
     else
     {
-        if (so.chars[0] != "S=11;T=1" || so.chars[1] != "S=33;T=1") Fail("mmo2: the id is the hand's serial + type, got " + so.chars[0]);
+        if (so.chars[0] != "S=11;T=1;I=111" || so.chars[1] != "S=33;T=1;I=5") Fail("mmo2: the id is the hand's serial, type and index (T-1575 F2495), got " + so.chars[0]);
         if (so.charsFull[0] != "C=7;CS=8;I=111;S=11;TYPE=1;") Fail("mmo2: the full form, got " + so.charsFull[0]);
         if (so.items.size() != 2 || so.items.count("S=77;T=3") != 1 || so.items.count("S=55;T=5") != 1) Fail("mmo2: item hands (a prefixed hand, a non-character record's own)");
     }
-    /* the identity keeps serial + type when the container fields change (a moved character) */
+    /* T-1575 F2495: the identity is serial + type + index; the container fields stay out (a moved character keeps his id) */
     std::vector<char> buf2(4096);
     PodBuf b2; PodInit(&b2, &buf2[0], buf2.size());
     PodPutGdcHeader(&b2, 8, 1);
-    Mmo2PutRecord(&b2, 0x24, true, 11, 1, 999, 42, 0, false);
+    Mmo2PutRecord(&b2, 0x24, true, 11, 1, 111, 42, 0, false);   /* the same hand and index, another container */
     GdcScanOut s2;
     if (!GdcScan(&buf2[0], b2.len, "r.rec", &s2) || s2.chars.size() != 1 || s2.chars[0] != so.chars[0] || s2.charsFull[0] == so.charsFull[0])
-        Fail("mmo2: serial + type is the identity; index/container are not");
+        Fail("mmo2: serial + type + index is the identity; the container is not");
+    std::vector<char> buf3(4096);
+    PodBuf b3; PodInit(&b3, &buf3[0], buf3.size());
+    PodPutGdcHeader(&b3, 8, 1);
+    Mmo2PutRecord(&b3, 0x24, true, 11, 1, 999, 7, 0, false);   /* the same hand and container, another index: a twin, another person */
+    GdcScanOut s3;
+    if (!GdcScan(&buf3[0], b3.len, "r.rec", &s3) || s3.chars.size() != 1 || s3.chars[0] == so.chars[0] || s3.chars[0] != "S=11;T=1;I=999")
+        Fail("mmo2: an index that differs must be another identity (twins of one serial + type)");
     for (size_t cut = 1; cut < b.len; cut += 7)
     {
         GdcScanOut x;
@@ -5335,7 +5376,98 @@ void t_mmo2_overlay_roster()
     if (RosterResolve(&r, fixed, &rc) != 0 || !r[0].apply || rc.duplicate != 0 || r[0].dupSave.size() != 1 || r[0].dupSave[0] != "b" || rc.dupSave != 1 || !r[0].addBack.empty())
         Fail("mmo2 (T-1062): a person the save already doubles keeps the record's copy and the record applies");
     r[0].apply = 1; r[0].duplicate = 0; r[0].saveChars.clear();
-    if (RosterResolve(&r, none, &rc) != 1 || r[0].apply || !r[0].empty || rc.empty != 1) Fail("mmo2: a squad whose save version has no character is refused");
+    if (RosterResolve(&r, none, &rc) != 0 || !r[0].apply || r[0].empty || rc.empty != 0) Fail("t1578 B1: a squad whose save version has no character (or is unreadable) is not laid over");
+    {   /* T-1578 B1: the save has the squad (empty or unreadable there) and its record holds 'a', whom another squad of the save holds:
+           'a' is stripped from that squad (T-802's road), then the record is laid - 'a' ends up only in the record's squad */
+        std::vector<RosterSquad> q(1);
+        q[0].key = "X"; q[0].apply = 1; q[0].recChars.push_back("a"); q[0].seq = 5;
+        std::vector<RosterFixedSquad> fq(1); fq[0].key = "Y"; fq[0].chars.push_back("a"); fq[0].chars.push_back("b");
+        std::vector<RosterMove> mv;
+        RosterFindMoves(q, fq, &mv);
+        if (mv.size() != 1 || mv[0].who != "a" || mv[0].from != 0 || mv[0].cand != 0) Fail("t1578 B1: the record's person in another save squad is not stripped from it");
+        RosterSquad y; y.key = "Y"; y.apply = 1; y.stripped = 1; y.saveChars = fq[0].chars; y.recChars.push_back("b");   /* Y's load copy without 'a' */
+        q.push_back(y);
+        RosterCounts qc;
+        if (RosterResolve(&q, std::vector<std::string>(), &qc) != 0 || !q[0].apply || !q[1].apply || qc.duplicate != 0 || qc.conflict != 0 || qc.empty != 0)
+            Fail("t1578 B1: after the strip the record is not laid");
+        int holdsA = 0;
+        for (size_t i = 0; i < q.size(); ++i) holdsA += (int)std::count(q[i].recChars.begin(), q[i].recChars.end(), std::string("a"));
+        if (holdsA != 1 || std::count(q[0].recChars.begin(), q[0].recChars.end(), std::string("a")) != 1) Fail("t1578 B1: 'a' is not only in the record's squad");
+        /* T-1578 B1, a person in no squad: Y's save copy was stripped of 'a' for a record that, in the end, does not hold him - no
+           record places 'a', so he stays where the save has him: the strip does not stand, Y loads the save's own file (refused) */
+        {
+            std::vector<RosterSquad> w(2);
+            w[0].key = "X"; w[0].apply = 1; w[0].saveChars.push_back("x"); w[0].recChars.push_back("x"); w[0].seq = 7;
+            w[1].key = "Y"; w[1].apply = 1; w[1].stripped = 1; w[1].saveChars.push_back("a"); w[1].saveChars.push_back("b"); w[1].recChars.push_back("b");
+            RosterCounts wc;
+            if (RosterResolve(&w, std::vector<std::string>(), &wc) != 1 || w[1].apply || !w[1].addBack.empty() || !w[0].apply
+                || std::count(w[1].saveChars.begin(), w[1].saveChars.end(), std::string("a")) != 1)
+                Fail("t1578 B1: a person no record places did not stay where the save has him (the stripped copy stood)");
+        }
+        /* T-1578 re-check 2: a mover who died after the move stays dead. D's save copy was stripped of r for X's record; r died after
+           X's record (X's copy was stripped of him by the death step) - his left note leaves him out of D, D's stripped copy stands */
+        {
+            std::vector<RosterSquad> w(2);
+            w[0].key = "X"; w[0].apply = 1; w[0].saveChars.push_back("x"); w[0].recChars.push_back("x"); w[0].seq = 7;
+            w[1].key = "D"; w[1].apply = 1; w[1].stripped = 1; w[1].saveChars.push_back("r"); w[1].saveChars.push_back("q"); w[1].recChars.push_back("q");
+            w[1].movedIn.push_back("r");
+            std::map<std::string, int> died; died["r"] = 1;
+            RosterCounts wc;
+            if (RosterResolve(&w, std::vector<std::string>(), &wc, &died) != 0 || !w[1].apply || w[1].leftOut.size() != 1 || w[1].leftOut[0] != "r"
+                || !w[1].addBack.empty() || std::count(w[1].recChars.begin(), w[1].recChars.end(), std::string("r")) != 0)
+                Fail("t1578 re-check 2: a mover who died after the move came back alive in his old squad");
+            died.clear();   /* no note: the stripped copy does not stand - D loads the save's file, r where the save has him */
+            w[1].apply = 1; w[1].leftOut.clear(); w[1].leftWhy.clear();
+            if (RosterResolve(&w, std::vector<std::string>(), &wc, &died) != 1 || w[1].apply || !w[1].addBack.empty())
+                Fail("t1578 re-check 2: an unsettled mover was copied back into a stripped copy");
+        }
+        /* T-1578 fold H1: the keeper refused after a drop -> the person stays in the older squad. B (seq 9) would keep p over A (seq 3),
+           but B is refused (z of its save version cannot be settled: noAdd); the next pass rebuilds A from its own list - p stays in A */
+        {
+            std::vector<RosterSquad> w(2);
+            w[0].key = "A"; w[0].apply = 1; w[0].saveChars.push_back("a"); w[0].saveChars.push_back("p"); w[0].recChars = w[0].saveChars; w[0].seq = 3;
+            w[1].key = "B"; w[1].apply = 1; w[1].saveChars.push_back("b"); w[1].saveChars.push_back("z"); w[1].recChars.push_back("b"); w[1].recChars.push_back("p");
+            w[1].noAdd.push_back("z"); w[1].seq = 9;
+            RosterCounts wc;
+            if (RosterResolve(&w, std::vector<std::string>(), &wc) != 1 || w[1].apply || !w[1].conflict || !w[0].apply || !w[0].dropRec.empty()
+                || std::count(w[0].recChars.begin(), w[0].recChars.end(), std::string("p")) != 1 || !w[0].addBack.empty())
+                Fail("t1578 fold H1: a person dropped for a keeper that was refused does not stay in the older squad");
+        }
+        /* T-1578 fold M1: a late refusal re-runs the check with that record refused from the start (the older record's strip failed):
+           A loads its save version {a, p}; B's record would double p beyond the save - B is refused too; p loads once */
+        {
+            std::vector<RosterSquad> w(2);
+            w[0].key = "A"; w[0].apply = 0; w[0].saveChars.push_back("a"); w[0].saveChars.push_back("p"); w[0].recChars = w[0].saveChars; w[0].seq = 3;
+            w[1].key = "B"; w[1].apply = 1; w[1].saveChars.push_back("b"); w[1].recChars.push_back("b"); w[1].recChars.push_back("p"); w[1].seq = 9;
+            RosterCounts wc;
+            RosterResolve(&w, std::vector<std::string>(), &wc);
+            int p = 0;
+            for (size_t i = 0; i < w.size(); ++i)
+            {
+                const std::vector<std::string>& v = w[i].apply ? w[i].recChars : w[i].saveChars;
+                p += (int)std::count(v.begin(), v.end(), std::string("p"));
+                if (w[i].apply) p += (int)std::count(w[i].addBack.begin(), w[i].addBack.end(), std::string("p"));
+            }
+            if (p != 1) Fail("t1578 fold M1: after a late refusal and the re-run a person loads twice or in no squad");
+        }
+        /* T-1578 B1, a person two records hold (squads the save has): the later write (higher seq) keeps him, the older copy loses him */
+        {
+            std::vector<RosterSquad> w(2);
+            w[0].key = "A"; w[0].apply = 1; w[0].saveChars.push_back("a"); w[0].saveChars.push_back("p"); w[0].recChars = w[0].saveChars; w[0].seq = 3;
+            w[1].key = "B"; w[1].apply = 1; w[1].saveChars.push_back("b"); w[1].recChars.push_back("b"); w[1].recChars.push_back("p"); w[1].seq = 9;
+            RosterCounts wc;
+            if (RosterResolve(&w, std::vector<std::string>(), &wc) != 0 || !w[0].apply || !w[1].apply || w[0].dropRec.size() != 1 || w[0].dropRec[0] != "p"
+                || std::count(w[0].recChars.begin(), w[0].recChars.end(), std::string("p")) != 0 || std::count(w[1].recChars.begin(), w[1].recChars.end(), std::string("p")) != 1
+                || !w[0].addBack.empty() || wc.duplicate != 0)
+                Fail("t1578 B1: of two records holding one person, the later write does not keep him alone");
+            std::swap(w[0].seq, w[1].seq); w[0].recChars = w[0].saveChars; w[0].dropRec.clear(); w[1].recChars.clear(); w[1].recChars.push_back("b"); w[1].recChars.push_back("p"); w[1].dropRec.clear();
+            if (RosterResolve(&w, std::vector<std::string>(), &wc) != 0 || w[1].dropRec.size() != 1 || w[0].dropRec.size() != 0) Fail("t1578 B1: the order is not the seq's");
+        }
+        /* a squad with no record keeps the save's version: nobody is stripped from it for a person no record holds */
+        fq.resize(2); fq[1].key = "Z"; fq[1].chars.push_back("c");
+        RosterFindMoves(q, fq, &mv);
+        for (size_t k = 0; k < mv.size(); ++k) if (mv[k].from == 1) Fail("t1578 B1: a squad with no record lost a person no record holds");
+    }
     r.assign(2, RosterSquad());
     r[0].key = "X"; r[0].apply = 1; r[0].saveChars.push_back("a"); r[0].saveChars.push_back("b"); r[0].recChars.push_back("a");
     r[1].key = "Y"; r[1].apply = 1; r[1].saveChars.push_back("c"); r[1].recChars.push_back("c"); r[1].recChars.push_back("b");
@@ -6140,7 +6272,8 @@ void t_t823_restore_roster()
         Fail("t823 roster: no restore candidate - the lost person is copied back (T-1062)");
     r.assign(1, RosterSquad());
     r[0].key = "X"; r[0].apply = 1;
-    if (RosterResolve(&r, T802V(0), &rc) != 1 || !r[0].empty) Fail("t823 roster: a squad of the save with no character is still refused (empty)");
+    r[0].recChars = T802V("q");   /* T-1578 B1 (owner 2074: the server always wins): its record is laid - the save's empty version is no reason to refuse */
+    if (RosterResolve(&r, T802V(0), &rc) != 0 || !r[0].apply || r[0].empty || rc.empty != 0) Fail("t823 roster: a squad of the save with no character is not laid from its record");
     /* a squad split off with everybody (the source left in the save, not a candidate): the person is doubled until the
        source is stripped of him - he is a move from that squad, as for any candidate */
     std::vector<RosterFixedSquad> fx(1);
@@ -7022,14 +7155,14 @@ void t_restore1a_world_guard()
     SaveStamp none;
     if (Decide(true, latest, nb) != kAllow) Fail("restore1a: the latest world save loads");
     if (Decide(true, ahead, nb) != kAllow) Fail("restore1a: a save numbered past an unanswered WORLD_SAVED (gen ahead, seq inside) loads");
-    if (Decide(true, older, nb) != kRefuseOlderWorld) Fail("restore1a: an older world save is refused");
-    if (Decide(true, none, nb) != kRefuseUnnumbered) Fail("restore1a: a key file with no field 5 in a numbered world is refused (ruling 2)");
+    if (Decide(true, older, nb) != kAllowOlder) Fail("owner 2107: an older world save of the operator's loads, the server's records win");
+    if (Decide(true, none, nb) != kAllowOlder) Fail("owner 2107: a key file with no field 5 in a numbered world loads as an older save (ruling 2)");
     SaveStamp beyond = latest; beyond.seq = 101;
     if (Decide(true, beyond, nb) != kRefuseNotebookBehind) Fail("restore1a: nbSeq past the notebook's high-water = the notebook is older");
     SaveStamp ep = latest; ep.epoch = 1;
     if (Decide(true, ep, nb) != kRefuseNotebookBehind) Fail("restore1a: a later repair epoch = the notebook is older");
     SaveStamp both = older; both.seq = 500;
-    if (Decide(true, both, nb) != kRefuseOlderWorld) Fail("restore1a: older-world is judged first");
+    if (Decide(true, both, nb) != kRefuseNotebookBehind) Fail("restore1a: owner 2107 fold - the notebook-behind test is judged before the save's age: an older save the world server is behind is refused");
     WorldState fresh; fresh.known = true;
     if (Decide(true, none, fresh) != kAllowNoGen) Fail("restore1a: FAIL OPEN - no field 5 and no numbered profile loads (noGen)");
     WorldState freshIdx = fresh; freshIdx.seqHigh = 50;
@@ -7048,12 +7181,12 @@ void t_restore1a_world_guard()
     if (v1.gen != 5 || v2.gen != 6 || !v1.numbered || v1.seqHigh != 20) Fail("restore1a: each profile's row carries its own number and the world's seqHigh");
     if (Decide(true, p1s, v1) != kAllow) Fail("restore1a: profile 1's gen-5 save loads though profile 2 is at 6");
     SaveStamp p1old = p1s; p1old.gen = 4;
-    if (Decide(true, p1old, v1) != kRefuseOlderWorld) Fail("restore1a: profile 1's gen-4 save is older than its own 5");
-    if (Decide(true, p1s, v2) != kRefuseOlderWorld) Fail("restore1a: against profile 2's number the same save would be older - so numbers must be per profile");
+    if (Decide(true, p1old, v1) != kAllowOlder) Fail("restore1a: profile 1's gen-4 save is older than its own 5");
+    if (Decide(true, p1s, v2) != kAllowOlder) Fail("restore1a: against profile 2's number the same save would be older - so numbers must be per profile");
     if (v3.gen != 0 || v3.numbered || Decide(true, none, v3) != kAllowNoGen || DecideKeyless(true, v3) != kAllowNoGen) Fail("restore1a fold 2: 'numbered' is per profile - a profile whose own number is 0 still loads its field-less and key-less saves");
     if (NumberedCount(book) != 2 || MaxGen(book) != 6 || GenOf(book, "p.9") != 0) Fail("restore1a: the book's counts");
     /* key-less (owner ruling 2) */
-    if (DecideKeyless(true, nb) != kRefuseKeyless || DecideKeyless(true, v1) != kRefuseKeyless || Decide(true, none, v1) != kRefuseUnnumbered) Fail("restore1a: key-less and field-less saves are refused once their profile is numbered");
+    if (DecideKeyless(true, nb) != kAllowOlder || DecideKeyless(true, v1) != kAllowOlder || Decide(true, none, v1) != kAllowOlder) Fail("owner 2107: key-less and field-less saves are older once their profile is numbered - they load, the server's records win");
     if (DecideKeyless(true, fresh) != kAllowNoGen) Fail("restore1a: a key-less save loads while nothing is numbered");
     /* joiners are never refused */
     const SaveStamp saves[] = { older, latest, ahead, none, beyond, ep, both };
@@ -7064,10 +7197,10 @@ void t_restore1a_world_guard()
         for (int i = 0; i < 7; ++i)
             if (Decide(false, saves[i], nbs[j]) != kAllowJoiner || IsRefusal(Decide(false, saves[i], nbs[j]))) Fail("restore1a: a joiner is never refused by the world guard");
     }
-    if (!IsRefusal(kRefuseOlderWorld) || !IsRefusal(kRefuseNotebookBehind) || !IsRefusal(kRefuseUnnumbered) || !IsRefusal(kRefuseKeyless)
+    if (!IsRefusal(kRefuseNotebookBehind) || IsRefusal(kAllowOlder)
         || IsRefusal(kAllow) || IsRefusal(kAllowJoiner) || IsRefusal(kAllowNoGen) || IsRefusal(kAllowNoTail))
-        Fail("restore1a: IsRefusal names exactly the four refusals");
-    if (std::string(restoreguard::VerdictName(kRefuseOlderWorld)) != "refuseOlderWorld" || std::string(restoreguard::VerdictName(kRefuseKeyless)) != "refuseKeyless") Fail("restore1a: verdict names");
+        Fail("restore1a: IsRefusal names exactly the one refusal left (owner 2107)");
+    if (std::string(restoreguard::VerdictName(kAllowOlder)) != "allowOlder" || std::string(restoreguard::VerdictName(kRefuseNotebookBehind)) != "refuseNotebookBehind") Fail("restore1a: verdict names");
     /* adopt a higher number (review a) */
     unsigned int pg = 0; unsigned long long ps = 0ULL;
     if (!AdoptHigher(ahead, nb, &pg, &ps) || pg != 3 || ps != 100ULL) Fail("restore1a: a save numbered above the notebook is adopted");
@@ -7294,7 +7427,7 @@ void t_t500_ko_look_gate()
 }
 
 /* T-293: the human test is the appearance object's vtable pointer against the AppearanceHumanVt row. Numbers from T625's
-   [P020] dump (1.0.65, image base 0x7FF7750B0000) and the RTTI vtables of both exes. */
+   [LOOKDATA] dump (1.0.65, image base 0x7FF7750B0000) and the RTTI vtables of both exes. */
 static void T293Jump(unsigned char* b, unsigned long long from, unsigned long long to)
 {
     const unsigned int rel = (unsigned int)(to - (from + 5ull));
@@ -7488,41 +7621,6 @@ void t_t251_overlay_window()
    <= 30 s) delivers a FIFTY-second one at fifty groups and no counter says so. Case 5 measures the delivered period. */
 std::string UU(unsigned int v) { char b[32]; std::sprintf(b, "%u", v); return b; }
 
-/* (1) the quota takes elapsed milliseconds, not a count of ticks */
-void t_hb_cursor_quota_takes_elapsed_ms_not_ticks()
-{
-    if (coophb::CursorQuota(50, 30000, 1000, 0) != 2)
-        Fail("N=50, 30 s period, a 1000 ms tick must be 2 groups; got " + UU(coophb::CursorQuota(50, 30000, 1000, 0)));
-    if (coophb::CursorQuota(50, 30000, 2000, 0) != 4)
-        Fail("A 2000 ms TICK MUST DOUBLE THE QUOTA: want 4, got " + UU(coophb::CursorQuota(50, 30000, 2000, 0)));
-    if (coophb::CursorQuota(20, 30000, 1000, 0) != 1)
-        Fail("N=20 must round UP to 1, got " + UU(coophb::CursorQuota(20, 30000, 1000, 0)));
-    if (coophb::CursorQuota(100, 30000, 1000, 0) != 4)
-        Fail("N=100 must be ceil(3.33)=4, got " + UU(coophb::CursorQuota(100, 30000, 1000, 0)));
-    if (coophb::CursorQuota(0, 30000, 1000, 0) != 0) Fail("an empty registry must be 0");
-    if (coophb::CursorQuota(50, 30000, 0, 0) != 0)   Fail("no time passed must be 0");
-    if (coophb::CursorQuota(50, 30000, 600000, 0) != 50)
-        Fail("a 10-minute stall must clamp to N, got " + UU(coophb::CursorQuota(50, 30000, 600000, 0)));
-    if (coophb::CursorQuota(50, 30000, 600000, 8) != 8)
-        Fail("the per-tick cap must bound one tick's work, got " + UU(coophb::CursorQuota(50, 30000, 600000, 8)));
-}
-
-/* (2) the ring's own cycle is at most the period, for every registry size (a property, not a spot value) */
-void t_hb_ring_cycle_never_exceeds_the_period()
-{
-    unsigned int n;
-    for (n = 1; n <= 400; ++n)
-    {
-        const unsigned int q = coophb::CursorQuota(n, 30000, 1000, 0);
-        if (q == 0) { Fail("n=" + UU(n) + ": quota 0 - a registry that never advances"); return; }
-        const unsigned int cycleTicks = (n + q - 1) / q;
-        if (cycleTicks > 30) { Fail("n=" + UU(n) + " quota=" + UU(q) + ": ring cycle " + UU(cycleTicks) + " ticks > the 30-tick period"); return; }
-        unsigned long long sum = 0; int t;
-        for (t = 0; t < 30; ++t) sum += coophb::CursorQuota(n, 30000, 1000, 0);
-        if (sum < (unsigned long long)n) { Fail("n=" + UU(n) + ": one period gives only " + UU((unsigned int)sum) + " turns - a group is starved"); return; }
-    }
-}
-
 /* (3) the per-turn floor and the giant rule */
 void t_hb_due_on_turn_floor_and_giant_rule()
 {
@@ -7541,141 +7639,15 @@ void t_hb_due_on_turn_floor_and_giant_rule()
 /* (4) the budget defers and never drops, and bytes/s is a rate */
 void t_hb_budget_defers_and_never_drops()
 {
-    if (!coophb::BudgetAllows(0, 17000, 65536))      Fail("the first 17 KB of a second must pass");
-    if (!coophb::BudgetAllows(48000, 17000, 65536))  Fail("48 KB + 17 KB fits inside 64 KB");
-    if (coophb::BudgetAllows(50000, 17000, 65536))   Fail("50 KB + 17 KB must NOT fit");
-    if (coophb::BudgetAllows(65536, 1, 65536))       Fail("a full second must refuse everything");
-    if (!coophb::BudgetAllows(65535, 0, 65536))      Fail("an unknown size (a first publish) is allowed");
-    if (!coophb::BudgetAllows(999999, 999999, 0))    Fail("budget 0 means no budget");
-    unsigned int spent = 0, sent = 0, deferred = 0; int i;
-    for (i = 0; i < 4; ++i) { if (coophb::BudgetAllows(spent, 38000, 65536)) { spent += 38000; ++sent; } else ++deferred; }
-    if (sent != 1 || deferred != 3) Fail("38 KB records: want sent=1 deferred=3, got sent=" + UU(sent) + " deferred=" + UU(deferred));
+    /* T-1552: the bucket (hbmath.h BucketAllows / BucketSpend / BucketRefill) - a refusal defers, and the refill lets every record go */
+    long long bucket = 65536; unsigned int sent = 0, deferred = 0; int i;
+    for (i = 0; i < 4; ++i) { if (coophb::BucketAllows(bucket, 38000u, 65536u)) { bucket = coophb::BucketSpend(bucket, 38000u); ++sent; } else ++deferred; }
+    if (sent != 1 || deferred != 3) Fail("38 KB records from a full 64 KB bucket: want sent=1 deferred=3, got sent=" + UU(sent) + " deferred=" + UU(deferred));
+    for (i = 0; i < 4 && sent < 4; ++i) { bucket = coophb::BucketRefill(bucket, 1000u, 65536u, 65536u); while (sent < 4 && coophb::BucketAllows(bucket, 38000u, 65536u)) { bucket = coophb::BucketSpend(bucket, 38000u); ++sent; } }
+    if (sent != 4) Fail("a deferred record must go once the bucket refills - never dropped");
     if (coophb::BytesPerSec(65536, 1000) != 65536) Fail("64 KB in 1 s is 65536 B/s");
     if (coophb::BytesPerSec(65536, 60000) != 1092) Fail("64 KB in 60 s is 1092 B/s, got " + UU(coophb::BytesPerSec(65536, 60000)));
     if (coophb::BytesPerSec(1, 0) != 0)            Fail("a zero-length window is 0, not a divide by zero");
-}
-
-/* (4b) the budget carries its overspend: one simulated second = roll the window (BudgetCarry), then offer the groups as the
-   plugin's tick does - the owed ones first, the oldest deferral first (a tie in queue order), then the rest in queue order. A group
-   the budget refuses is passed over and marked owed, and the groups after it are still offered (HeartbeatTick moves past a refused
-   group). `item[i]` != 0 = the group was marked by an item move (coophb::BudgetAllowsGroup). Per-tick serialise limits are not
-   modelled. Returns the second each record went out in `at` (-1 = not by `seconds`). */
-void HbDebtSimItems(const std::vector<unsigned int>& sizes, const std::vector<int>& item, unsigned int budget, int seconds,
-                    std::vector<int>* at, unsigned long long* sentTotal)
-{
-    at->assign(sizes.size(), -1); *sentTotal = 0;
-    std::vector<int> owedAt(sizes.size(), -1);
-    unsigned int spent = 0, second = 0; int s;
-    for (s = 0; s < seconds; ++s)
-    {
-        if (s > 0) { spent = coophb::BudgetCarry(spent, budget, 1); second = 0; }
-        std::vector<size_t> order; size_t i; int w;
-        for (w = 0; w < s; ++w)
-            for (i = 0; i < sizes.size(); ++i) if ((*at)[i] < 0 && owedAt[i] == w) order.push_back(i);
-        for (i = 0; i < sizes.size(); ++i) if ((*at)[i] < 0 && owedAt[i] < 0) order.push_back(i);
-        for (i = 0; i < order.size(); ++i)
-        {
-            const size_t g = order[i];
-            if (coophb::BudgetAllowsGroup(item[g] != 0, spent, second, sizes[g], budget))
-            {
-                spent = coophb::BudgetSpend(spent, sizes[g]); second = coophb::BudgetSpend(second, sizes[g]);
-                (*at)[g] = s; *sentTotal += sizes[g];
-            }
-            else if (owedAt[g] < 0) owedAt[g] = s;
-        }
-    }
-}
-void HbDebtSim(const std::vector<unsigned int>& sizes, unsigned int budget, int seconds, std::vector<int>* at, unsigned long long* sentTotal)
-{
-    const std::vector<int> none(sizes.size(), 0);
-    HbDebtSimItems(sizes, none, budget, seconds, at, sentTotal);
-}
-void t_hb_budget_carries_its_overspend()
-{
-    std::vector<unsigned int> q; std::vector<int> at; unsigned long long total = 0;
-    /* a 2 MB record, then small ones: the big one goes into the empty first second, and the small ones wait out its 32 s of debt */
-    q.push_back(2097152); q.push_back(17000); q.push_back(17000); q.push_back(17000);
-    HbDebtSim(q, 65536, 60, &at, &total);
-    if (at[0] != 0) Fail("a 2 MB record must go into the empty first second, went at " + UU((unsigned int)at[0]));
-    if (at[1] != 32) Fail("2 MB = 32 seconds of a 64 KB budget: the next small record must wait until second 32, went at " + UU((unsigned int)at[1]));
-    if (at[2] != 32 || at[3] != 32) Fail("three 17 KB records fit one empty 64 KB second (second 32)");
-    /* a record just over the budget: what it owes is less than a second, so a small one fits the next second's remainder */
-    q.clear(); q.push_back(100000); q.push_back(17000); q.push_back(17000);
-    HbDebtSim(q, 65536, 10, &at, &total);
-    if (at[0] != 0 || at[1] != 1) Fail("100000 B owes 34464 B: a 17 KB record fits second 1 (34464 + 17000 <= 65536)");
-    if (at[2] != 2) Fail("a second 17 KB record does not fit what is left of second 1 (51464 + 17000 > 65536); it goes at second 2, went at " + UU((unsigned int)at[2]));
-    /* several big ones: each waits for the debt of the one before it, and the long-run rate stays within the budget */
-    q.clear(); q.push_back(1048576); q.push_back(1048576); q.push_back(1048576);
-    HbDebtSim(q, 65536, 60, &at, &total);
-    if (at[0] != 0 || at[1] != 16 || at[2] != 32) Fail("three 1 MB records must go at seconds 0, 16 and 32");
-    if (total != 3ULL * 1048576ULL) Fail("all three 1 MB records must have gone by second 60 - a deferral never drops");
-    if ((unsigned long long)3 * 1048576ULL > 65536ULL * (unsigned long long)(at[2] + 1) + 1048576ULL)
-        Fail("the bytes sent by the last big record's second must stay within the budget plus one record");
-    /* the debt is never negative and never wraps; a window within the budget owes nothing (callers under the budget unchanged) */
-    if (coophb::BudgetCarry(40000, 65536, 1) != 0)  Fail("a window under the budget must owe nothing");
-    if (coophb::BudgetCarry(65536, 65536, 1) != 0)  Fail("a window exactly at the budget must owe nothing");
-    if (coophb::BudgetCarry(100, 65536, 7) != 0)    Fail("several seconds past a small spend must owe nothing, not a negative");
-    if (coophb::BudgetCarry(70000, 65536, 0) != 70000) Fail("no whole second passed: the window's spend is unchanged");
-    if (coophb::BudgetCarry(200000, 65536, 2) != 200000 - 131072) Fail("two seconds pay two budgets");
-    if (coophb::BudgetCarry(0xFFFFFFFFu, 65536, 0xFFFFFFFFu) != 0) Fail("a huge elapsed time must pay everything without overflow");
-    if (coophb::BudgetSpend(0xFFFFFFF0u, 100) != 0xFFFFFFFFu) Fail("the spend must saturate, not wrap to a small number");
-    {   /* debt never negative, over a long random-ish run */
-        unsigned int spent = 0, i;
-        for (i = 0; i < 1000; ++i)
-        {
-            const unsigned int sz = (i * 7919u) % 3000000u;
-            if (coophb::BudgetAllows(spent, sz, 65536)) spent = coophb::BudgetSpend(spent, sz);
-            const unsigned int before = spent;
-            spent = coophb::BudgetCarry(spent, 65536, 1);
-            if (spent > before) { Fail("the carry must never grow the spend"); break; }
-            if (before >= 65536 && spent != before - 65536) { Fail("each second must pay exactly one budget while a debt remains"); break; }
-        }
-    }
-    /* a zero budget: no budget and no debt - every record goes in the first second */
-    if (coophb::BudgetCarry(5000000, 0, 1) != 0) Fail("budget 0 must carry no debt");
-    q.clear(); q.push_back(5000000); q.push_back(5000000); q.push_back(1);
-    HbDebtSim(q, 0, 3, &at, &total);
-    if (at[0] != 0 || at[1] != 0 || at[2] != 0) Fail("budget 0 must let every record go at once");
-    /* a refused group does not block the ones after it: a 17 KB record that fits goes past a 70 KB one that does not */
-    q.clear(); q.push_back(100000); q.push_back(70000); q.push_back(17000);
-    HbDebtSim(q, 65536, 10, &at, &total);
-    if (at[0] != 0 || at[2] != 1) Fail("the 17 KB record fits second 1's remainder (34464 + 17000) and goes past the refused 70 KB one");
-    if (at[1] != 2) Fail("the 70 KB record goes into the first empty second (2), went at " + UU((unsigned int)at[1]));
-}
-
-/* (4c) an item hand-over's small record is not held by a big record's debt: it is held only to its own second's sends */
-void t_hb_budget_item_move_is_not_held_by_the_debt()
-{
-    /* a group that has waited the bound behind the debt goes into an empty second like any other; before the bound it waits */
-    if (coophb::BudgetAllowsGroup(false, 3u * 65536u, 0u, 200000u, 65536u, coophb::kDebtMaxWaitMs - 1)) Fail("a group short of the wait bound went while the debt is a full budget");
-    if (!coophb::BudgetAllowsGroup(false, 3u * 65536u, 0u, 200000u, 65536u, coophb::kDebtMaxWaitMs)) Fail("a group past the wait bound was held by the debt in an empty second");
-    if (coophb::BudgetAllowsGroup(false, 3u * 65536u, 70000u, 200000u, 65536u, coophb::kDebtMaxWaitMs)) Fail("a group past the wait bound went into a second already over the budget");
-    std::vector<unsigned int> q; std::vector<int> item, at; unsigned long long total = 0;
-    /* a 5.8 MB record, then a 20 KB group an item move marked and a 20 KB group no item move marked */
-    q.push_back(5800000); item.push_back(0);
-    q.push_back(20000);   item.push_back(1);
-    q.push_back(20000);   item.push_back(0);
-    HbDebtSimItems(q, item, 65536, 120, &at, &total);
-    if (at[0] != 0) Fail("the 5.8 MB record goes into the empty first second");
-    if (at[1] != 1) Fail("the item move's 20 KB record must go in the next second, not after the debt; went at " + UU((unsigned int)at[1]));
-    if (at[2] != 89) Fail("a group no item move marked waits out the debt (5.82 MB at 64 KB/s = second 89), went at " + UU((unsigned int)at[2]));
-    /* item records still share one budget per second among themselves */
-    q.clear(); item.clear();
-    q.push_back(3000000); item.push_back(0);
-    q.push_back(30000);   item.push_back(1);
-    q.push_back(30000);   item.push_back(1);
-    q.push_back(30000);   item.push_back(1);
-    HbDebtSimItems(q, item, 65536, 10, &at, &total);
-    if (at[1] != 1 || at[2] != 1) Fail("two 30 KB item records fit one second's own 64 KB");
-    if (at[3] != 2) Fail("a third 30 KB item record does not fit that second (90000 > 65536); it goes the next, went at " + UU((unsigned int)at[3]));
-    /* the exemption is for a known size under the budget only */
-    if (coophb::BudgetAllowsGroup(true, 5000000, 0, 70000, 65536))     Fail("an item-marked record over the budget still pays the debt");
-    if (coophb::BudgetAllowsGroup(true, 5000000, 0, 65536, 65536))     Fail("an item-marked record of exactly the budget still pays the debt");
-    if (coophb::BudgetAllowsGroup(true, 5000000, 0, 0, 65536))         Fail("an item-marked record of unknown size still pays the debt");
-    if (coophb::BudgetAllowsGroup(false, 5000000, 0, 1000, 65536))     Fail("a group no item move marked pays the debt");
-    if (!coophb::BudgetAllowsGroup(true, 5000000, 0, 1000, 65536))     Fail("a small item-marked record goes into a second that has sent nothing");
-    if (coophb::BudgetAllowsGroup(true, 5000000, 60000, 10000, 65536)) Fail("a small item-marked record must still fit this second's own sends");
-    if (!coophb::BudgetAllowsGroup(false, 0, 0, 5000000, 65536))       Fail("an empty window with no debt admits any record, as before");
 }
 
 /* (4d) a wake that applied the world's record skips only its own soon visit: a giant waking waits its long wait and then publishes */
@@ -7701,33 +7673,6 @@ void t_hb_wake_loaded_skip_is_the_first_soon_visit_only()
         Fail("the woken giant's first visit, a giant wait after the load, must publish - a skip would hold its changes for a second wait");
     if (win >= giantWait) Fail("the skip window must be shorter than the giant wait");
     if (win < coophb::kDirtyGapMs) Fail("the skip window must cover the wake's own visit after the 2 s gap");
-}
-
-/* (5) THE DECISIVE ONE: run the ring at fifty groups for four simulated minutes and measure the worst gap delivered */
-void t_hb_ring_at_fifty_squads_delivers_a_thirty_second_period()
-{
-    const unsigned int N = 50;
-    std::vector<unsigned int> lastPub(N, 0u);
-    std::vector<unsigned int> pubs(N, 0u);
-    unsigned int ringAt = 0, worst = 0, t;
-    for (t = 1000; t <= 240000; t += 1000)
-    {
-        const unsigned int quota = coophb::CursorQuota(N, 30000, 1000, 8);
-        unsigned int i;
-        for (i = 0; i < quota; ++i)
-        {
-            const unsigned int idx = ringAt % N; ++ringAt;
-            const unsigned int since = t - lastPub[idx];
-            if (!coophb::DueOnTurn(false, since, 17000, 30000, 2000, 262144, 5)) continue;
-            if (t > 60000 && since > worst) worst = since;
-            if (t > 60000) ++pubs[idx];
-            lastPub[idx] = t;
-        }
-    }
-    if (worst == 0) Fail("NOTHING PUBLISHED IN 240 SIMULATED SECONDS - a zero here is an absence, not a pass");
-    if (worst > 30000) Fail("THE RING DELIVERS A " + UU(worst / 1000) + "-SECOND HEARTBEAT AT FIFTY GROUPS, NOT 30 (F724)");
-    unsigned int k;
-    for (k = 0; k < N; ++k) if (pubs[k] == 0) { Fail("group " + UU(k) + " never published in three measured minutes"); return; }
 }
 
 /* inv7c: confirm -> escrow -> placed / re-sent placed / session-end return / put-back failure kept. */
@@ -7884,79 +7829,433 @@ void t_inv7c_escrow()
 
 
 
-/* (6) review-s2hb fold: a record larger than the whole budget is admitted into an EMPTY second, and only into one */
-void t_hb_fold_oversized_record_admitted_into_an_empty_second()
+/* ================================ T-1552 (F2419 / F2420 design C step 2): THE WRITE QUEUE AND ITS CLOCK ======================
+   Every decision is hbmath.h's, called for real: QueueSlotOf (the deadline and whether the entry may go), QueueOrder (earliest
+   deadline first), QueueRunStep (THE SEND STEP's own loop, which store.cpp HbSendTick runs - here with a simulated road), whose per-entry
+   decision is QueueStepDecide (waiting, asleep, the 4 ms stop, the trade class, the bucket, the 30 s forced send), RealSizeGoes (the
+   re-check on the built size), BucketRefill / BucketAllows / BucketSpend (the clock-refilled budget), FirstMarkAt / FirstMarkAgeMs, LateNote,
+   QueueLoad and Overloaded (the counts). HbQStep runs one step the way HbSendTick does; the caller refills the bucket by elapsed time. */
+struct HbQSquad
 {
-    if (!coophb::BudgetAllows(0, 288056, 65536)) Fail("a 288 KB record must be admitted when nothing was spent this second - else the cursor stalls behind it");
-    if (coophb::BudgetAllows(1, 288056, 65536))  Fail("a 288 KB record must NOT be admitted into a second that already spent bytes");
-    if (!coophb::BudgetAllows(0, 17000, 65536))  Fail("an ordinary first record of a second still passes");
+    unsigned int bytes, realBytes, lastWrite, markAt; int dirty, trade, awake, waiting, dropped, writes, forcedWrites; unsigned int worstGap;
+    HbQSquad() : bytes(0), realBytes(0), lastWrite(0), markAt(0), dirty(0), trade(0), awake(1), waiting(0), dropped(0), writes(0), forcedWrites(0), worstGap(0) {}
+};
+static coophb::QueueSlot HbQSlot(const HbQSquad& s, unsigned int now)
+{
+    coophb::QueueIn in;
+    in.dirty = s.dirty; in.dirtyRecord = s.dirty; in.dirtyWriter = 0; in.slow = 0;
+    in.markAgeMs = s.dirty != 0 ? now - s.markAt : 0u; in.writeAgeMs = now - s.lastWrite; in.lastBytes = s.bytes;
+    coophb::QueueSlot q = coophb::QueueSlotOf(in, 5u, coophb::kQueueLeadMs);
+    if (s.dropped != 0) q.eligible = 0;   /* out of the queue (store.cpp erases its entry) */
+    return q;
+}
+/* the game's side of the step (store.cpp HbStepRoad): the squad's real size is `realBytes` when set (else its known size) */
+struct HbQRoad
+{
+    std::vector<HbQSquad>* sq; unsigned int now; long long* bucket; unsigned int ser; std::vector<unsigned int>* sentOrder;
+    int Entry(unsigned int i, long long slackMs, coophb::StepEntry* e)
+    {
+        const HbQSquad& s = (*sq)[i];
+        e->slackMs = slackMs; e->knownBytes = s.bytes; e->trade = s.trade; e->awake = s.awake; e->waiting = s.waiting;
+        return 1;
+    }
+    long long ElapsedUs() { return 0; }
+    long long Bucket() { return *bucket; }
+    unsigned int Serialises() { return ser; }
+    int Publish(unsigned int i, int ahead)
+    {
+        HbQSquad& s = (*sq)[i];
+        ++ser;
+        const unsigned int real = s.realBytes != 0 ? s.realBytes : s.bytes;
+        s.realBytes = 0; s.bytes = real;
+        if (!coophb::RealSizeGoes(*bucket, real, ahead, coophb::kBucketBytes)) return coophb::kRoadRealSize;
+        *bucket = coophb::BucketSpend(*bucket, real);
+        if (s.writes > 0 && now - s.lastWrite > s.worstGap) s.worstGap = now - s.lastWrite;
+        s.lastWrite = now; s.dirty = 0; s.markAt = 0; s.trade = 0; ++s.writes;
+        if (ahead == coophb::kAheadOverdue) ++s.forcedWrites;
+        if (sentOrder) sentOrder->push_back(i);
+        return coophb::kRoadSent;
+    }
+    void Owe(unsigned int) {}
+    void Deferred(unsigned int) {}
+    void Drop(unsigned int i) { (*sq)[i].dropped = 1; }
+};
+/* one send step at `now`; returns how many records went. `sentOrder` gets their indexes in order; `tally` the step's counts. */
+static int HbQStepT(std::vector<HbQSquad>& sq, unsigned int now, long long* bucket, long long* late, unsigned int* worstLate, std::vector<unsigned int>* sentOrder,
+                    int forcedRoom, coophb::StepTally* tally)
+{
+    const unsigned int n = (unsigned int)sq.size();
+    std::vector<coophb::QueueSlot> slots(n > 0 ? n : 1); std::vector<unsigned int> order(n > 0 ? n : 1);
+    for (unsigned int i = 0; i < n; ++i) slots[i] = HbQSlot(sq[i], now);
+    const unsigned int m = n == 0 ? 0 : coophb::QueueOrder(&slots[0], n, &order[0]);
+    HbQRoad road; road.sq = &sq; road.now = now; road.bucket = bucket; road.ser = 0; road.sentOrder = sentOrder;
+    coophb::StepTally t;
+    coophb::QueueRunStep(&slots[0], &order[0], m, road, forcedRoom, coophb::kQueueTickLimitUs, coophb::kBucketBytes, late, worstLate, &t);
+    if (tally) *tally = t;
+    return (int)t.sent;
+}
+static int HbQStep(std::vector<HbQSquad>& sq, unsigned int now, long long* bucket, long long* late, unsigned int* worstLate, std::vector<unsigned int>* sentOrder)
+{
+    return HbQStepT(sq, now, bucket, late, worstLate, sentOrder, 1, 0);
 }
 
-/* (7) A GIANT DOES NOT BLOCK THE RING, THE CURSOR IS NEVER STARVED, AND A RUN OF CHANGES DOES NOT HOLD AN OWED GIANT FOR EVER.
-   The plugin's rules, modelled: 3 serialises a tick; the first pass (changed groups oldest change first and owed ones oldest
-   deferral first, taking turns, with the debt's share putting an owed group that waited kDebtMaxWaitMs first once every
-   kDebtShareMs - coophb::PassOrder) takes at most 2 of them, so the cursor always gets one; a budget deferral moves
-   past the group and marks it owed. Fifty groups: one 288 KB giant, five in a running fight (changed every second - a demand of
-   2.5 serialises a tick, so without the share the giant would never meet an empty second). */
-void t_hb_fold_giant_does_not_block_the_ring()
+/* (q1) DEADLINE ORDER: the earliest deadline goes first, a change ahead of a floor turn that is due later, equals in the order they came;
+   no alternation of kinds and no fixed count of places */
+void t_hb_queue_sends_in_deadline_order()
 {
-    const unsigned int N = 50, G = 1, CAP = 3;
-    std::vector<unsigned int> lastPub(N, 0u), size(N, 17000u), pubs(N, 0u), owedAt(N, 0u);
-    std::vector<int> owed(N, 0), dirty(N, 0);
-    std::vector<unsigned int> markAt(N, 0u);
-    size[G] = 288056;
-    unsigned int ringAt = 0, worstQuiet = 0, giantWait = 0, worstFight = 0, shareAt = 0, t, k;
-    for (t = 1000; t <= 300000; t += 1000)
+    const unsigned int now = 100000u;
+    std::vector<HbQSquad> sq(5);
+    for (size_t i = 0; i < sq.size(); ++i) { sq[i].bytes = 1000u; sq[i].lastWrite = now - 10000u; sq[i].markAt = 0; sq[i].dirty = 0; sq[i].writes = 1; sq[i].worstGap = 0; }
+    sq[0].dirty = 1; sq[0].markAt = now - 500u;     /* a change 0.5 s old: deadline in 1.5 s */
+    sq[1].dirty = 1; sq[1].markAt = now - 1900u;    /* a change 1.9 s old: deadline in 0.1 s - first */
+    sq[2].lastWrite = now - 30000u;                 /* its floor is due now: deadline 0 - ahead of both changes */
+    sq[3].lastWrite = now - 31000u;                 /* its floor is 1 s late: the very first */
+    sq[4].lastWrite = now - 5000u;                  /* not due, not changed: not in the queue */
+    std::vector<coophb::QueueSlot> slots(5); unsigned int order[5];
+    for (unsigned int i = 0; i < 5; ++i) slots[i] = HbQSlot(sq[i], now);
+    const unsigned int m = coophb::QueueOrder(&slots[0], 5u, order);
+    std::string got; for (unsigned int k = 0; k < m; ++k) got += UU(order[k]);
+    if (got != "3210") Fail("t1552 queue: want deadline order 3210 (late floor, due floor, older change, newer change), got " + got);
+    /* equals keep the order they came in */
+    coophb::QueueSlot e[3]; for (int i = 0; i < 3; ++i) { e[i].eligible = 1; e[i].changed = 1; e[i].slackMs = 500; }
+    unsigned int o2[3]; coophb::QueueOrder(e, 3u, o2);
+    if (o2[0] != 0u || o2[1] != 1u || o2[2] != 2u) Fail("t1552 queue: equal deadlines must keep their order");
+    /* five changed squads, room for all: all five go in one step (the old queue sent at most 3, and only one changed squad) */
+    std::vector<HbQSquad> five(5);
+    for (size_t i = 0; i < five.size(); ++i) { five[i].bytes = 8000u; five[i].lastWrite = now - 10000u; five[i].dirty = 1; five[i].markAt = now - 100u * (unsigned int)i; five[i].writes = 1; five[i].worstGap = 0; }
+    long long bucket = coophb::kBucketBytes, late = 0; unsigned int worst = 0; std::vector<unsigned int> so;
+    if (HbQStep(five, now, &bucket, &late, &worst, &so) != 5) Fail("t1552 queue: five small changes that fit the bucket must all go in one step");
+    if (so.size() == 5 && (so[0] != 4u || so[4] != 0u)) Fail("t1552 queue: the oldest change goes first");
+    /* a changed squad written moments ago waits for the 2 s gap (less the step's lead), then goes */
+    HbQSquad g; g.bytes = 1000u; g.lastWrite = now - 500u; g.dirty = 1; g.markAt = now - 400u; g.writes = 1; g.worstGap = 0;
+    if (HbQSlot(g, now).eligible != 0) Fail("t1552 queue: a squad written 0.5 s ago must not be written again yet");
+    if (HbQSlot(g, now + 2000u - 500u - coophb::kQueueLeadMs).eligible == 0) Fail("t1552 queue: a changed squad may go one step before its 2 s gap ends");
+    /* a wake alone on a giant waits its giant floor, a wake alone on a normal squad uses the gap (DueForVisit's rules kept) */
+    coophb::QueueIn w; w.dirty = 1; w.dirtyRecord = 0; w.dirtyWriter = 0; w.slow = 0; w.markAgeMs = 100u; w.writeAgeMs = 40000u; w.lastBytes = coophb::kGiantBytes;
+    if (coophb::QueueSlotOf(w, 5u, coophb::kQueueLeadMs).changed != 0 || coophb::QueueSlotOf(w, 5u, coophb::kQueueLeadMs).eligible != 0)
+        Fail("t1552 queue: a wake alone on a giant must wait its giant floor");
+    w.lastBytes = 1000u;
+    if (coophb::QueueSlotOf(w, 5u, coophb::kQueueLeadMs).changed == 0) Fail("t1552 queue: a wake alone on a normal squad uses the 2 s gap");
+}
+
+/* (q2) A REPEAT MARK KEEPS THE FIRST CHANGE TIME, so a squad hit again and again is not pushed back */
+void t_hb_queue_repeat_mark_keeps_first_time()
+{
+    if (coophb::FirstMarkAt(0, 0u, 5000u) != 5000u) Fail("t1552 queue: a first mark takes now");
+    if (coophb::FirstMarkAt(1, 5000u, 6500u) != 5000u) Fail("t1552 queue: a repeat mark must keep the first time");
+    if (coophb::FirstMarkAt(0, 5000u, 6500u) != 6500u) Fail("t1552 queue: a mark after the write (not marked) takes now");
+    if (coophb::FirstMarkAt(0, 0u, 0u) == 0u) Fail("t1552 queue: a mark at tick 0 must not read as none");
+    /* hit every 300 ms from t=0: its deadline stays first hit + 2 s and it is written by then */
+    std::vector<HbQSquad> sq(1);
+    sq[0].bytes = 8000u; sq[0].lastWrite = 9900u; sq[0].markAt = 0u; sq[0].dirty = 0; sq[0].writes = 1; sq[0].worstGap = 0;
+    long long bucket = coophb::kBucketBytes, late = 0; unsigned int worst = 0;
+    unsigned int firstMark = 0; int marked = 0; unsigned int wroteAt = 0;
+    for (unsigned int t = 10000u; t < 14000u && wroteAt == 0; t += coophb::kQueueStepMs)
     {
-        unsigned int spent = 0, ser = 0;
-        for (k = 0; k < N; ++k) if (k % 10 == 5) { if (!dirty[k]) markAt[k] = t; dirty[k] = 1; }
-        std::vector<unsigned int> first;
-        std::vector<coophb::PassKey> keys;
-        for (k = 0; k < N; ++k)
+        if ((t - 10000u) % 300u == 0)
         {
-            if (!owed[k] && !dirty[k]) continue;
-            coophb::PassKey c;
-            c.dirty = dirty[k]; c.markAgeMs = dirty[k] ? t - markAt[k] : 0u; c.owedAgeMs = owed[k] ? t - owedAt[k] : 0u;
-            const unsigned int at = coophb::PassInsertAt(keys.empty() ? 0 : &keys[0], (unsigned int)keys.size(), c);
-            keys.insert(keys.begin() + at, c); first.insert(first.begin() + at, k);
+            sq[0].markAt = coophb::FirstMarkAt(sq[0].dirty, sq[0].markAt, t); sq[0].dirty = 1;
+            if (!marked) { firstMark = t; marked = 1; }
         }
-        std::vector<unsigned int> order(keys.size());
-        const unsigned int share = keys.empty() ? 0u : coophb::PassOrder(&keys[0], (unsigned int)keys.size(), t - shareAt, &order[0]);
-        const unsigned int shareK = share < keys.size() ? first[share] : N;
-        { std::vector<unsigned int> sending(keys.size()); for (size_t j = 0; j < order.size(); ++j) sending[j] = first[order[j]]; first.swap(sending); }
-        size_t f;
-        for (f = 0; f < first.size(); ++f)
+        bucket = coophb::BucketRefill(bucket, coophb::kQueueStepMs, coophb::kBudgetBytesPerSec, coophb::kBucketBytes);
+        if (sq[0].markAt != firstMark) Fail("t1552 queue: the repeat marks moved the first-change time");
+        if (HbQStep(sq, t, &bucket, &late, &worst, 0) > 0) wroteAt = t;
+    }
+    if (wroteAt == 0 || wroteAt > firstMark + coophb::kDirtyGapMs) Fail("t1552 queue: a squad hit again and again must be written within 2 s of its first hit, wrote at +" + UU(wroteAt - firstMark));
+    if (late != 0) Fail("t1552 queue: an on-time write was counted late");
+}
+
+/* (q3) A RECORD BIGGER THAN THE BUCKET IS SENT ONCE THE BUCKET ALLOWS (a full bucket; the rest is borrowed and paid back) - the
+   empty-window rule is gone - and the small records behind it do not go round it and starve it */
+void t_hb_queue_big_record_goes_when_the_bucket_allows()
+{
+    const unsigned int C = coophb::kBucketBytes;
+    if (!coophb::BucketAllows((long long)C, 106000u, C)) Fail("t1552 bucket: a 106 KB record must go from a full bucket");
+    if (coophb::BucketAllows((long long)C - 1, 106000u, C)) Fail("t1552 bucket: a 106 KB record waits for a full bucket");
+    if (!coophb::BucketAllows(17000, 17000u, C) || coophb::BucketAllows(16999, 17000u, C)) Fail("t1552 bucket: a small record needs its own size");
+    if (!coophb::BucketAllows(0, 0u, C) || coophb::BucketAllows(-1, 0u, C)) Fail("t1552 bucket: an unknown size needs a bucket not in debt");
+    if (!coophb::BucketAllows(-999999, 999999u, 0u)) Fail("t1552 bucket: capacity 0 means no budget");
+    if (coophb::BucketSpend((long long)C, 106000u) != (long long)C - 106000) Fail("t1552 bucket: the borrowed bytes are a debt");
+    if (coophb::BucketSpend(coophb::kBucketFloor, 0xFFFFFFFFu) != coophb::kBucketFloor) Fail("t1552 bucket: the debt is held at its floor, never wrapped");
+    /* refill by elapsed time, not by step: 250 ms add a quarter of the budget, the bucket never passes its size */
+    if (coophb::BucketRefill(0, 250u, 65536u, C) != 16384) Fail("t1552 bucket: 250 ms must add 16384 bytes");
+    if (coophb::BucketRefill(-40000, 1000u, 65536u, C) != 25536) Fail("t1552 bucket: a second pays one budget of debt");
+    if (coophb::BucketRefill(60000, 1000u, 65536u, C) != (long long)C) Fail("t1552 bucket: the bucket stops at its size");
+    if (coophb::BucketRefill(0, 0xFFFFFFFFu, 65536u, C) != (long long)C) Fail("t1552 bucket: a huge elapsed time must not overflow");
+    if (coophb::BucketRefill(-5, 1u, 0u, C) != (long long)C) Fail("t1552 bucket: no budget is always full");
+    /* the simulation: a 106 KB squad due first, and a stream of small changed squads behind it - the big one goes within about a
+       second, the small ones after it, and the long-run rate stays the budget */
+    std::vector<HbQSquad> sq(6);
+    for (size_t i = 0; i < sq.size(); ++i) { sq[i].bytes = 6000u; sq[i].lastWrite = 0u; sq[i].markAt = 0u; sq[i].dirty = 0; sq[i].writes = 1; sq[i].worstGap = 0; }
+    sq[0].bytes = 106000u; sq[0].dirty = 1; sq[0].markAt = 9000u;   /* the oldest change */
+    long long bucket = 20000, late = 0; unsigned int worst = 0; unsigned long long sentBytes = 0; unsigned int bigAt = 0;
+    for (unsigned int t = 10000u; t < 20000u; t += coophb::kQueueStepMs)
+    {
+        for (size_t i = 1; i < sq.size(); ++i) if (sq[i].dirty == 0 && t - sq[i].lastWrite >= 2000u) { sq[i].dirty = 1; sq[i].markAt = t; }   /* a running fight */
+        bucket = coophb::BucketRefill(bucket, coophb::kQueueStepMs, coophb::kBudgetBytesPerSec, C);
+        std::vector<unsigned int> so;
+        HbQStep(sq, t, &bucket, &late, &worst, &so);
+        for (size_t k = 0; k < so.size(); ++k) { sentBytes += sq[so[k]].bytes; if (so[k] == 0u && bigAt == 0) bigAt = t; }
+    }
+    if (bigAt == 0) Fail("t1552 bucket: the 106 KB record was never sent - starved by the small ones");
+    else if (bigAt > 10000u + 1000u) Fail("t1552 bucket: the 106 KB record waited past a full bucket's refill: sent at +" + UU(bigAt - 10000u) + " ms");
+    if (sentBytes > 20000ULL + (unsigned long long)C + 10ULL * 65536ULL) Fail("t1552 bucket: more than the budget went over ten seconds");
+}
+
+/* (q4) THE FLOOR: an unchanged squad is written by its last write + 30 s (a giant's 5x, a slow squad's 5x), and fifty squads with
+   room in the budget all keep it - the old ring's 30 s period, now a deadline per squad */
+void t_hb_queue_floor_every_squad_within_its_period()
+{
+    if (coophb::FloorPeriodMs(0, 17000u, 5u) != coophb::kPeriodMs) Fail("t1552 floor: an ordinary squad's floor is 30 s");
+    if (coophb::FloorPeriodMs(0, coophb::kGiantBytes, 5u) != coophb::kPeriodMs * coophb::kGiantMultiplier) Fail("t1552 floor: a giant's floor is 5x");
+    if (coophb::FloorPeriodMs(1, 17000u, 5u) != coophb::kPeriodMs * 5u) Fail("t1552 floor: a slow squad's floor is its multiple");
+    coophb::QueueIn f; f.dirty = 0; f.dirtyRecord = 0; f.dirtyWriter = 0; f.slow = 0; f.markAgeMs = 0; f.lastBytes = 17000u;
+    f.writeAgeMs = coophb::kPeriodMs - coophb::kQueueLeadMs - 1u;
+    if (coophb::QueueSlotOf(f, 5u, coophb::kQueueLeadMs).eligible != 0) Fail("t1552 floor: not in the queue before its lead");
+    f.writeAgeMs = coophb::kPeriodMs - coophb::kQueueLeadMs;
+    if (coophb::QueueSlotOf(f, 5u, coophb::kQueueLeadMs).eligible == 0 || coophb::QueueSlotOf(f, 5u, coophb::kQueueLeadMs).slackMs != (long long)coophb::kQueueLeadMs)
+        Fail("t1552 floor: in the queue one step before its deadline");
+    /* fifty 17 KB squads, registered together (the worst start), four minutes: each written every <= 30 s once the start's burst is
+       spread, none late after it, and the bucket's rate is the only limit (50 x 17 KB / 30 s = 28 KB/s, under 64 KB/s) */
+    const unsigned int N = 50;
+    std::vector<HbQSquad> sq(N);
+    for (unsigned int i = 0; i < N; ++i) { sq[i].bytes = 17000u; sq[i].lastWrite = 1000u; sq[i].markAt = 0; sq[i].dirty = 0; sq[i].writes = 0; sq[i].worstGap = 0; }
+    long long bucket = coophb::kBucketBytes, late = 0; unsigned int worst = 0;
+    for (unsigned int t = 1000u; t < 1000u + 240000u; t += coophb::kQueueStepMs)
+    {
+        bucket = coophb::BucketRefill(bucket, coophb::kQueueStepMs, coophb::kBudgetBytesPerSec, coophb::kBucketBytes);
+        if (t == 1000u + 60000u) { late = 0; worst = 0; for (unsigned int i = 0; i < N; ++i) sq[i].worstGap = 0; }   /* measure after the start's burst */
+        HbQStep(sq, t, &bucket, &late, &worst, 0);
+    }
+    for (unsigned int i = 0; i < N; ++i)
+    {
+        if (sq[i].writes < 7) { Fail("t1552 floor: squad " + UU(i) + " written only " + UU((unsigned int)sq[i].writes) + " times in four minutes"); return; }
+        if (sq[i].worstGap > coophb::kPeriodMs) { Fail("t1552 floor: squad " + UU(i) + " waited " + UU(sq[i].worstGap) + " ms between writes, over 30 s"); return; }
+    }
+    if (late != 0) Fail("t1552 floor: " + UU((unsigned int)late) + " floor writes late once the start was spread (worst " + UU(worst) + " ms)");
+}
+
+/* (q5) OVERLOAD AND LATENESS ARE COUNTED: more waiting bytes than the bucket can send before the oldest deadline is an overload; a
+   record written after its deadline is late, and the worst lateness is kept */
+void t_hb_queue_overload_and_lateness_counted()
+{
+    const unsigned int C = coophb::kBucketBytes;
+    if (coophb::Overloaded(60000ULL, 60000u, 65536, 0, 65536u, C)) Fail("t1552 overload: what the bucket holds now is no overload");
+    if (!coophb::Overloaded(200000ULL, 70000u, 65536, 1000, 65536u, C)) Fail("t1552 overload: 200 KB against 64 KB + 1 s of refill is an overload");
+    if (coophb::Overloaded(120000ULL, 60000u, 65536, 1000, 65536u, C)) Fail("t1552 overload: 120 KB fits 64 KB + 1 s of refill");
+    if (!coophb::Overloaded(1ULL, 1u, -5000, 0, 65536u, C)) Fail("t1552 overload: a bucket in debt with a late head is an overload");
+    /* review fold F3 (the old pin was wrong): a 70 KB record with a FULL bucket goes from it (the borrow rule) - not an overload */
+    if (coophb::Overloaded(70000ULL, 70000u, 65536, -300, 65536u, C)) Fail("t1552 overload: one 70 KB record from a full bucket is no overload (the borrow rule)");
+    if (!coophb::Overloaded(140000ULL, 70000u, 65536, -300, 65536u, C)) Fail("t1552 overload: a late head counts no refill ahead");
+    if (coophb::Overloaded(999999999ULL, 999999999u, 0, 0, 0u, C)) Fail("t1552 overload: no budget is never an overload");
+    if (coophb::Overloaded(0ULL, 0u, -5000, 0, 65536u, C)) Fail("t1552 overload: nothing waiting is never an overload");
+    long long late = 0; unsigned int worst = 0;
+    coophb::LateNote(0, &late, &worst); coophb::LateNote(150, &late, &worst);
+    if (late != 0 || worst != 0) Fail("t1552 late: a write by its deadline is not late");
+    coophb::LateNote(-700, &late, &worst); coophb::LateNote(-200, &late, &worst);
+    if (late != 2 || worst != 700u) Fail("t1552 late: two late writes, the worst 700 ms; got " + UU((unsigned int)late) + " / " + UU(worst));
+    /* a fight beyond the budget: eight 90 KB squads changed every 2 s want 360 KB/s against 64 KB/s - every one is still written,
+       oldest first, and the delay is counted, not hidden */
+    std::vector<HbQSquad> sq(8);
+    for (size_t i = 0; i < sq.size(); ++i) { sq[i].bytes = 90000u; sq[i].lastWrite = 0u; sq[i].markAt = 0; sq[i].dirty = 0; sq[i].writes = 1; sq[i].worstGap = 0; }
+    long long bucket = coophb::kBucketBytes; late = 0; worst = 0; long long overloads = 0;
+    for (unsigned int t = 10000u; t < 70000u; t += coophb::kQueueStepMs)
+    {
+        for (size_t i = 0; i < sq.size(); ++i) { sq[i].markAt = coophb::FirstMarkAt(sq[i].dirty, sq[i].markAt, t); sq[i].dirty = 1; }
+        bucket = coophb::BucketRefill(bucket, coophb::kQueueStepMs, coophb::kBudgetBytesPerSec, coophb::kBucketBytes);
+        std::vector<coophb::QueueSlot> slots(sq.size()); std::vector<unsigned int> order(sq.size());
+        for (size_t i = 0; i < sq.size(); ++i) slots[i] = HbQSlot(sq[i], t);
+        const unsigned int m = coophb::QueueOrder(&slots[0], (unsigned int)sq.size(), &order[0]);
+        std::vector<unsigned int> known(sq.size()); for (size_t i = 0; i < sq.size(); ++i) known[i] = sq[i].bytes;
+        unsigned long long queued = 0; unsigned int largest = 0; long long head = 0;
+        if (m > 0 && coophb::QueueLoad(&slots[0], &order[0], m, &known[0], 0, &queued, &largest, &head) != 0
+            && coophb::Overloaded(queued, largest, bucket, head, coophb::kBudgetBytesPerSec, coophb::kBucketBytes)) ++overloads;
+        HbQStep(sq, t, &bucket, &late, &worst, 0);
+    }
+    if (overloads == 0) Fail("t1552 overload: a fight beyond the budget was never counted as an overload");
+    if (late == 0 || worst == 0) Fail("t1552 late: a fight beyond the budget wrote nothing late - the delay was not counted");
+    for (size_t i = 0; i < sq.size(); ++i) if (sq[i].writes < 3) { Fail("t1552 overload: squad " + UU((unsigned int)i) + " starved under the overload (oldest first must reach it)"); return; }
+}
+
+/* (q6) THE TIME LIMIT: a step stops after its 4 ms (counted by the caller), but its first serialise always runs; the budget is checked
+   after the time */
+void t_hb_queue_time_limit_stops_the_step()
+{
+    const long long L = coophb::kQueueTickLimitUs;
+    if (coophb::QueueDecide(0u, L * 10, L, coophb::kBucketBytes, 1000u, coophb::kBucketBytes) != coophb::kQueueSend) Fail("t1552 time: a step's first serialise must run whatever the time");
+    if (coophb::QueueDecide(1u, L - 1, L, coophb::kBucketBytes, 1000u, coophb::kBucketBytes) != coophb::kQueueSend) Fail("t1552 time: under 4 ms the step goes on");
+    if (coophb::QueueDecide(1u, L, L, coophb::kBucketBytes, 1000u, coophb::kBucketBytes) != coophb::kQueueStopTime) Fail("t1552 time: at 4 ms the step stops");
+    if (coophb::QueueDecide(3u, L + 1, L, -1, 1000u, coophb::kBucketBytes) != coophb::kQueueStopTime) Fail("t1552 time: the time is judged before the budget");
+    if (coophb::QueueDecide(1u, 0, L, 500, 1000u, coophb::kBucketBytes) != coophb::kQueueStopBudget) Fail("t1552 time: a record the bucket cannot take stops the step");
+    if (coophb::QueueDecide(9u, 0, L, coophb::kBucketBytes, 1000u, coophb::kBucketBytes) != coophb::kQueueSend) Fail("t1552 time: no fixed count of records stops a step");
+    if (!coophb::StepDue(1, 0u, coophb::kQueueStepMs) || coophb::StepDue(0, coophb::kQueueStepMs - 1u, coophb::kQueueStepMs) || !coophb::StepDue(0, coophb::kQueueStepMs, coophb::kQueueStepMs))
+        Fail("t1552 time: the step is due by the wall clock every kQueueStepMs");
+    /* the wiring: StoreTick runs the send step every frame above its 118-frame gate; HbSendTick stops on the time and counts it */
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    const size_t d = st.find("    DeadEventDrainTick();   /* T-1442 step 3"), s = st.find("    HbSendTick();   /* T-1552"), g = st.find("if (++g_tick % 118 != 0) return;");
+    if (d == std::string::npos || s == std::string::npos || g == std::string::npos || !(d < s && s < g)) Fail("t1552 wiring: the send step runs every frame, after the death drain, above the 118-frame gate");
+    if (st.find("if (t.timeStopped != 0) ++g_hbTickBudgetStops;") == std::string::npos) Fail("t1552 wiring: the send step's time stop is not counted");
+    if (st.find("const unsigned int kHbSerPerTick") != std::string::npos || st.find("coophb::PassOrder(") != std::string::npos) Fail("t1552 wiring: the 3-record cap or the alternation is still in store.cpp");
+    if (st.find("\" hbQueue[late,worstLateMs,overloadSteps,overloadLines,bucketAfterStep,debtMax,steps,forced,trade,asleepDropped,debtClamped]=\"") == std::string::npos) Fail("t1552 wiring: the REPORT line lacks hbQueue[]");
+}
+
+/* (q7) REVIEW FOLD F1: THE STALL IS BOUNDED. Another road's record is charged to the bucket and its debt holds the queue; the debt is held
+   at minus one 2 MB record; and an entry overdue by 30 s goes whatever the bucket - forced, counted late - one forced send a step */
+void t_hb_queue_debt_bounded()
+{
+    const unsigned int C = coophb::kBucketBytes, S = coophb::kQueueStepMs;
+    if (coophb::kDebtFloorBytes != coophb::kBigRecordBytes || coophb::kBucketFloor != -(long long)coophb::kDebtFloorBytes) Fail("t1552 debt: the floor is minus one 2 MB record");
+    if (coophb::kDebtMaxWaitMs != 30000u) Fail("t1552 debt: the overdue bound is the old 30 s");
+    /* another road's charge: a 300 KB sleep-road record from a full bucket leaves a debt that holds an ordinary 8 KB change until paid */
+    long long bucket = coophb::BucketSpend((long long)C, 300000u);
+    if (bucket != (long long)C - 300000) Fail("t1552 debt: another road's record is charged to the bucket");
+    std::vector<HbQSquad> one(1); one[0].bytes = 8000u; one[0].lastWrite = 0u; one[0].dirty = 1; one[0].markAt = 10000u; one[0].writes = 1;
+    long long late = 0; unsigned int worst = 0; unsigned int at = 0;
+    for (unsigned int t = 10000u; t < 20000u && at == 0; t += S)
+    {
+        if (t > 10000u) bucket = coophb::BucketRefill(bucket, S, coophb::kBudgetBytesPerSec, C);
+        if (HbQStep(one, t, &bucket, &late, &worst, 0) > 0) at = t;
+    }
+    if (at == 0 || at < 13000u || at > 14000u) Fail("t1552 debt: another road's 300 KB debt holds an 8 KB change until the refill pays it (~3.7 s), wrote at +" + UU(at - 10000u));
+    if (late != 1) Fail("t1552 debt: the change held past its 2 s deadline by the debt is counted late");
+    /* the clamp: a 5.8 MB record leaves the bucket at minus one 2 MB record, not minus 5.8 MB (89 s of every squad's writes) */
+    if (coophb::BucketSpend((long long)C, 5800000u) != coophb::kBucketFloor) Fail("t1552 debt: a 5.8 MB record's debt is held at the floor");
+    if (coophb::BucketSpend(coophb::kBucketFloor + 100, 2000000u) != coophb::kBucketFloor) Fail("t1552 debt: a debt never goes below the floor");
+    /* the forced send: another road keeps the debt at its floor (100 KB a second, more than the refill); an ordinary 8 KB change is written
+       30 s after its deadline - forced, counted late - where without the bound it would never be written */
+    bucket = coophb::BucketSpend((long long)C, 5800000u);
+    one[0] = HbQSquad(); one[0].bytes = 8000u; one[0].lastWrite = 0u; one[0].dirty = 1; one[0].markAt = 100000u; one[0].writes = 1;
+    late = 0; worst = 0; at = 0;
+    for (unsigned int t = 100000u; t < 160000u && at == 0; t += S)
+    {
+        if (t > 100000u) bucket = coophb::BucketRefill(bucket, S, coophb::kBudgetBytesPerSec, C);
+        if ((t - 100000u) % 1000u == 0) bucket = coophb::BucketSpend(bucket, 100000u);   /* the sleep road */
+        coophb::StepTally tl;
+        if (HbQStepT(one, t, &bucket, &late, &worst, 0, 1, &tl) > 0) { at = t; if (tl.forced != 1) Fail("t1552 debt: the overdue write is counted forced"); }
+    }
+    if (at == 0) Fail("t1552 debt: a change behind a lasting multi-MB debt was never written - the 30 s bound is missing");
+    else if (at > 100000u + coophb::kDirtyGapMs + coophb::kDebtMaxWaitMs + S) Fail("t1552 debt: the forced send came late: +" + UU(at - 100000u));
+    if (one[0].forcedWrites != 1 || late != 1 || worst < coophb::kDebtMaxWaitMs) Fail("t1552 debt: the forced write is counted late by 30 s or more");
+    if (bucket >= 0) Fail("t1552 debt: the forced write is still charged");
+    /* the edge, and one forced send a step: two overdue squads at the floor - one goes, then none while forcedRoom is spent */
+    coophb::StepEntry e; e.slackMs = -29999; e.knownBytes = 8000u; e.trade = 0; e.awake = 1; e.waiting = 0;
+    if (coophb::QueueStepDecide(0u, 0, 1, 0, coophb::kQueueTickLimitUs, coophb::kBucketFloor, e, C).act != coophb::kQueueStopBudget) Fail("t1552 debt: 29.999 s overdue is not yet forced");
+    e.slackMs = -30000;
+    const coophb::StepVerdict fv = coophb::QueueStepDecide(0u, 0, 1, 0, coophb::kQueueTickLimitUs, coophb::kBucketFloor, e, C);
+    if (fv.act != coophb::kQueueSend || fv.ahead != coophb::kAheadOverdue) Fail("t1552 debt: 30 s overdue goes, forced");
+    if (coophb::QueueStepDecide(0u, 0, 0, 0, coophb::kQueueTickLimitUs, coophb::kBucketFloor, e, C).act != coophb::kQueueStopBudget) Fail("t1552 debt: no forced send without room");
+    if (coophb::QueueStepDecide(0u, 0, 1, 0, coophb::kQueueTickLimitUs, (long long)C, e, C).ahead != coophb::kAheadNone) Fail("t1552 debt: an overdue entry the bucket allows is not counted forced");
+    std::vector<HbQSquad> two(2);
+    for (int i = 0; i < 2; ++i) { two[i].bytes = 8000u; two[i].lastWrite = 0u; two[i].dirty = 1; two[i].markAt = 200000u; two[i].writes = 1; }
+    bucket = coophb::kBucketFloor; late = 0; worst = 0;
+    if (HbQStepT(two, 240000u, &bucket, &late, &worst, 0, 1, 0) != 1) Fail("t1552 debt: one forced send a step");
+    if (HbQStepT(two, 240100u, &bucket, &late, &worst, 0, 0, 0) != 0) Fail("t1552 debt: no forced send while the forced gap runs");
+}
+
+/* (q8) REVIEW FOLD F2 (T-679, run T1236): THE TRADE CLASS GOES AHEAD OF THE BUCKET - a keeper's sale is written at the next step even
+   while another road's debt is paid; it is charged, never refused; a trade record of a bucket or more waits as any other */
+void t_hb_queue_trade_goes_ahead_under_debt()
+{
+    const unsigned int C = coophb::kBucketBytes;
+    if (coophb::TradeAhead(1, 6000u, C) != 1 || coophb::TradeAhead(1, 0u, C) != 1 || coophb::TradeAhead(1, C, C) != 0 || coophb::TradeAhead(0, 6000u, C) != 0)
+        Fail("t1552 trade: a trade mark under one bucket (or a size not known yet) goes ahead; a bucket or more, or no trade mark, does not");
+    std::vector<HbQSquad> sq(3);
+    sq[0].bytes = 6000u; sq[0].lastWrite = 0u; sq[0].dirty = 1; sq[0].markAt = 9000u; sq[0].writes = 1;                   /* ordinary, the older change: first in order */
+    sq[1].bytes = 6000u; sq[1].lastWrite = 0u; sq[1].dirty = 1; sq[1].markAt = 9500u; sq[1].writes = 1; sq[1].trade = 1;  /* the keeper: sold an item */
+    sq[2].bytes = 70000u; sq[2].lastWrite = 0u; sq[2].dirty = 1; sq[2].markAt = 9600u; sq[2].writes = 1; sq[2].trade = 1; /* a trade record over a bucket */
+    long long bucket = coophb::BucketSpend((long long)C, 1000000u + C), late = 0; unsigned int worst = 0;   /* a 1 MB debt from another road */
+    coophb::StepTally t; std::vector<unsigned int> so;
+    if (HbQStepT(sq, 10000u, &bucket, &late, &worst, &so, 1, &t) != 1 || so.size() != 1 || so[0] != 1u) Fail("t1552 trade: only the keeper's record goes under the debt");
+    if (t.trade != 1 || t.budgetStops != 1) Fail("t1552 trade: counted as trade, and the ordinary squad before it owed");
+    if (bucket != -1000000LL - 6000LL) Fail("t1552 trade: the keeper's record is charged to the bucket");
+    if (sq[0].writes != 1 || sq[2].writes != 1) Fail("t1552 trade: the ordinary squad and the over-size trade record wait for the bucket");
+    /* the real size holds the class: a trade record grown to a bucket or more is refused on it */
+    if (!coophb::RealSizeGoes(-1000000, 6000u, coophb::kAheadTrade, C) || coophb::RealSizeGoes(-1000000, C, coophb::kAheadTrade, C))
+        Fail("t1552 trade: on its real size a trade record goes while under one bucket");
+    if (!coophb::RealSizeGoes(-1000000, 5000000u, coophb::kAheadOverdue, C) || coophb::RealSizeGoes(-1, 1u, coophb::kAheadNone, C))
+        Fail("t1552 trade: a forced send goes on any size; an ordinary one needs the bucket");
+}
+
+/* (q9) THE REAL-SIZE REFUSAL INSIDE THE STEP: a squad known small but built big is refused on its real size, keeps its place and its
+   real size, the ordinary entries behind it wait, a trade entry behind it still goes; it is sent once the bucket is full, before them */
+void t_hb_queue_real_size_refusal_in_the_step()
+{
+    const unsigned int C = coophb::kBucketBytes, S = coophb::kQueueStepMs;
+    std::vector<HbQSquad> sq(3);
+    sq[0].bytes = 2000u; sq[0].realBytes = 100000u; sq[0].lastWrite = 0u; sq[0].dirty = 1; sq[0].markAt = 9000u; sq[0].writes = 1;
+    sq[1].bytes = 3000u; sq[1].lastWrite = 0u; sq[1].dirty = 1; sq[1].markAt = 9500u; sq[1].writes = 1;
+    sq[2].bytes = 4000u; sq[2].lastWrite = 0u; sq[2].dirty = 1; sq[2].markAt = 9800u; sq[2].writes = 1; sq[2].trade = 1;
+    long long bucket = 30000, late = 0; unsigned int worst = 0; coophb::StepTally t; std::vector<unsigned int> so;
+    HbQStepT(sq, 10000u, &bucket, &late, &worst, &so, 1, &t);
+    if (t.realSizeStops != 1 || sq[0].writes != 1 || sq[0].bytes != 100000u) Fail("t1552 real size: the grown record is refused on its real size and keeps it");
+    if (sq[1].writes != 1) Fail("t1552 real size: an ordinary entry behind the refusal waits");
+    if (sq[2].writes != 2 || bucket != 26000) Fail("t1552 real size: a trade entry behind the refusal still goes, charged");
+    unsigned int at0 = 0, at1 = 0;
+    for (unsigned int tm = 10000u + S; tm < 30000u && (at0 == 0 || at1 == 0); tm += S)
+    {
+        bucket = coophb::BucketRefill(bucket, S, coophb::kBudgetBytesPerSec, C);
+        const long long before = bucket; so.clear();
+        HbQStep(sq, tm, &bucket, &late, &worst, &so);
+        for (size_t k = 0; k < so.size(); ++k)
         {
-            if (ser >= CAP - 1) break;   /* one serialise a tick is the cursor's */
-            k = first[f];
-            if (!coophb::DueOnTurn(true, t - lastPub[k], size[k], 30000, 2000, 262144, 5)) continue;
-            if (!coophb::BudgetAllows(spent, size[k], 65536)) { if (!owed[k]) { owed[k] = 1; owedAt[k] = t; } continue; }
-            if (owed[k] && k == G && t - owedAt[k] > giantWait) giantWait = t - owedAt[k];
-            if (t > 60000 && k % 10 != 5 && k != G && t - lastPub[k] > worstQuiet) worstQuiet = t - lastPub[k];
-            if (t > 60000 && k % 10 == 5 && t - markAt[k] > worstFight) worstFight = t - markAt[k];
-            if (k == shareK) shareAt = t;
-            owed[k] = 0; dirty[k] = 0; ++ser; spent += size[k]; lastPub[k] = t; if (t > 60000) ++pubs[k];
-        }
-        const unsigned int quota = coophb::CursorQuota(N, 30000, 1000, 0);
-        unsigned int i;
-        for (i = 0; i < quota; ++i)
-        {
-            if (ser >= CAP) break;   /* the cursor keeps its place */
-            const unsigned int idx = ringAt % N; ++ringAt;
-            const unsigned int since = t - lastPub[idx];
-            if (!coophb::DueOnTurn(false, since, size[idx], 30000, 2000, 262144, 5)) continue;
-            if (!coophb::BudgetAllows(spent, size[idx], 65536)) { if (!owed[idx]) { owed[idx] = 1; owedAt[idx] = t; } continue; }
-            if (t > 60000 && idx % 10 != 5 && idx != G && since > worstQuiet) worstQuiet = since;
-            owed[idx] = 0; dirty[idx] = 0; ++ser; spent += size[idx]; lastPub[idx] = t; if (t > 60000) ++pubs[idx];
+            if (so[k] == 0u && at0 == 0) { at0 = tm; if (before != (long long)C) Fail("t1552 real size: the 100 KB record goes from a full bucket"); }
+            if (so[k] == 1u && at1 == 0) at1 = tm;
         }
     }
-    if (worstQuiet == 0) Fail("nothing published - an absence, not a pass");
-    if (worstQuiet > 60000) Fail("the dirty pass starved the cursor: a quiet group waited " + UU(worstQuiet) + " ms (the first pass must leave the cursor one serialise a tick)");
-    if (giantWait > coophb::kDebtMaxWaitMs + coophb::kDebtShareMs + 1000)
-        Fail("a deferred giant waited " + UU(giantWait) + " ms under a run of changes - the debt's share must send it within kDebtMaxWaitMs + kDebtShareMs");
-    if (giantWait == 0) Fail("the giant was never deferred and sent after a wait - the share was not exercised");
-    if (worstFight > 10000) Fail("a changed group waited " + UU(worstFight) + " ms from its change to its send - seconds, not its 30 s floor");
-    for (k = 0; k < N; ++k) if (pubs[k] == 0) { Fail("group " + UU(k) + (k == G ? " (the giant)" : "") + " never published in four measured minutes"); return; }
+    if (at0 == 0 || at1 == 0 || at1 < at0) Fail("t1552 real size: the refused record keeps its place - sent first, once the bucket is full");
+    if (at0 < 10700u) Fail("t1552 real size: the refused record went before the bucket could take it (26000 + 7 x 6553 >= 65536), at +" + UU(at0 - 10000u));
+}
+
+/* (q10) REVIEW FOLDS F3, F4, F5: the overload count uses the borrow rule and leaves out squads waiting for their people; a deadline
+   counts from the EARLIER pending mark; an entry whose squad is no longer awake is dropped by the step, not visited */
+void t_hb_queue_overload_first_mark_and_asleep()
+{
+    const unsigned int C = coophb::kBucketBytes;
+    /* F3: one 90 KB squad at its floor with a full bucket - sent in that step, and not an overload; two of them are */
+    if (coophb::Overloaded(90000ULL, 90000u, (long long)C, 0, coophb::kBudgetBytesPerSec, C)) Fail("t1552 F3: one 90 KB floor send from a full bucket is no overload");
+    if (!coophb::Overloaded(180000ULL, 90000u, (long long)C, 0, coophb::kBudgetBytesPerSec, C)) Fail("t1552 F3: two 90 KB records due now are an overload");
+    std::vector<HbQSquad> sq(2);
+    sq[0].bytes = 90000u; sq[0].lastWrite = 70000u; sq[0].writes = 1;                       /* its floor is due now */
+    sq[1].bytes = 90000u; sq[1].lastWrite = 69000u; sq[1].writes = 1; sq[1].waiting = 1;    /* waiting for its people */
+    std::vector<coophb::QueueSlot> slots(2); unsigned int order[2]; unsigned int known[2] = { 90000u, 90000u }; int waiting[2] = { 0, 1 };
+    for (unsigned int i = 0; i < 2; ++i) slots[i] = HbQSlot(sq[i], 100000u);
+    const unsigned int m = coophb::QueueOrder(&slots[0], 2u, order);
+    unsigned long long queued = 0; unsigned int largest = 0; long long head = 0;
+    if (coophb::QueueLoad(&slots[0], order, m, known, waiting, &queued, &largest, &head) != 1 || queued != 90000ULL || head != 0)
+        Fail("t1552 F3: the squad waiting for its people is left out of the load");
+    if (coophb::Overloaded(queued, largest, (long long)C, head, coophb::kBudgetBytesPerSec, C)) Fail("t1552 F3: the load without the waiting squad is no overload");
+    long long bucket = C, late = 0; unsigned int worst = 0; coophb::StepTally t;
+    if (HbQStepT(sq, 100000u, &bucket, &late, &worst, 0, 1, &t) != 1 || sq[0].writes != 2 || t.waiting != 1 || sq[1].writes != 1)
+        Fail("t1552 F3: the floor squad is sent from the full bucket; the waiting one is skipped");
+    /* F4: a wake mark at 1000 and a change at 2500 - at 3000 the first pending mark is 2 s old (deadline now), not 0.5 s */
+    if (coophb::FirstMarkAgeMs(3000u, 2500u, 1000u) != 2000u || coophb::FirstMarkAgeMs(3000u, 1000u, 2500u) != 2000u) Fail("t1552 F4: the earlier pending mark sets the age");
+    if (coophb::FirstMarkAgeMs(3000u, 0u, 2900u) != 100u || coophb::FirstMarkAgeMs(3000u, 0u, 0u) != 0u) Fail("t1552 F4: a single mark, or none");
+    if (coophb::FirstMarkAgeMs(5u, 0xFFFFFFF0u, 0u) != 21u) Fail("t1552 F4: the tick count's wrap");
+    coophb::QueueIn in; in.dirty = 1; in.dirtyRecord = 1; in.dirtyWriter = 0; in.slow = 0; in.writeAgeMs = 10000u; in.lastBytes = 6000u;
+    in.markAgeMs = coophb::FirstMarkAgeMs(3000u, 2500u, 1000u);
+    if (coophb::QueueSlotOf(in, 5u, coophb::kQueueLeadMs).slackMs != 0) Fail("t1552 F4: the deadline is the wake mark + 2 s");
+    /* F5: an entry whose squad left is dropped, never published; the one behind it goes */
+    coophb::StepEntry e; e.slackMs = 0; e.knownBytes = 1000u; e.trade = 1; e.awake = 0; e.waiting = 0;
+    if (coophb::QueueStepDecide(0u, 0, 1, 0, coophb::kQueueTickLimitUs, (long long)C, e, C).act != coophb::kQueueDropAsleep) Fail("t1552 F5: a squad no longer awake is dropped");
+    e.waiting = 1;
+    if (coophb::QueueStepDecide(0u, 0, 1, 0, coophb::kQueueTickLimitUs, (long long)C, e, C).act != coophb::kQueueSkipWaiting) Fail("t1552 F5: a squad waiting for its people is kept, not dropped");
+    std::vector<HbQSquad> two(2);
+    for (int i = 0; i < 2; ++i) { two[i].bytes = 1000u; two[i].lastWrite = 0u; two[i].dirty = 1; two[i].markAt = 9000u + 100u * (unsigned int)i; two[i].writes = 1; }
+    two[0].awake = 0; bucket = C;
+    if (HbQStepT(two, 10000u, &bucket, &late, &worst, 0, 1, &t) != 1 || t.dropped != 1 || two[0].dropped != 1 || two[0].writes != 1 || two[1].writes != 2)
+        Fail("t1552 F5: the asleep squad is dropped without a visit, the next one sent");
+    /* the wiring: HbSendTick runs this loop with the game's road; the marks, the load, the REPORT's level and the trade mark */
+    const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+    const char* const want[] = {
+        "coophb::QueueRunStep(&slots[0], &order[0], m, road, forcedRoom, coophb::kQueueTickLimitUs, coophb::kBucketBytes, &g_hbLate, &g_hbWorstLateMs, &t);",
+        "in.markAgeMs = coophb::FirstMarkAgeMs((unsigned int)now, e.dirtyItem != 0 ? (unsigned int)e.dirtyAt : 0u, (unsigned int)e.markAt);",
+        "coophb::QueueLoad(&slots[0], &order[0], m, &known[0], &waiting[0], &queued, &largest, &headSlack);",
+        "g_hbBucketAfterStep = g_hbBucket;",
+        "if (cause == kHbCauseItem || cause == kHbCauseMoney) it->second.dirtyTrade = 1;",
+        "e->awake = (ReadPod(it->first, &q) && Plaus(q.active) && q.activeChars > 0) ? 1 : 0;",
+        "const int rc = HbPublishOne(p, now, it->second.dirty != 0, ahead);" };
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); ++i)
+        if (st.find(want[i]) == std::string::npos) Fail(std::string("t1552 review folds wiring: store.cpp lacks: ") + want[i]);
 }
 
 /* ================================ T-1084 step 4: A SQUAD EVENT MARKS ITS WORLD RECORD DUE ON THE EARLY ROAD ==========
@@ -8000,10 +8299,13 @@ void t_sqev_event_marks_the_record_due()
     SqevMark(&w, 1, 0);
     SqevDirtyPass(&w, 3000);
     if (w.publishes != 1) Fail("t1084: an event after the wake makes the giant's mark a change to its record - published at the gap");
-    if (!coophb::BudgetAllowsGroup(marked, 200000u, 0u, 20000u, coophb::kBudgetBytesPerSec))
-        Fail("t1084: a marked squad's small record is held only to this second's own sends, not to an older record's debt");
-    if (coophb::BudgetAllowsGroup(marked, 200000u, 60000u, 20000u, coophb::kBudgetBytesPerSec))
-        Fail("t1084: a marked squad still keeps a second within the 64 KB/s budget");
+    {   /* T-1552: in the write queue (hbmath.h QueueSlotOf) a marked squad's deadline is its first mark + 2 s, whatever its size - it goes
+           ahead of a floor turn due later; the old exception that let an item-marked record past an older record's debt is gone (the
+           bucket holds every record alike, oldest deadline first) */
+        coophb::QueueIn in; in.dirty = 1; in.dirtyRecord = marked ? 1 : 0; in.dirtyWriter = 0; in.slow = 0; in.markAgeMs = 100u; in.writeAgeMs = 2000u; in.lastBytes = 300000u;
+        const coophb::QueueSlot q = coophb::QueueSlotOf(in, 5u, coophb::kQueueLeadMs);
+        if (q.changed != 1 || q.eligible != 1 || q.slackMs != 1900) Fail("t1084: a marked giant's deadline is its mark + 2 s, and it may go at the gap");
+    }
 }
 
 void t_sqev_burst_of_events_is_one_send_per_window()
@@ -8066,71 +8368,6 @@ void t_sqev_money_and_home_rules()
     after[27] = 1;
     if (sqevent::HomeChanged(before, after) != 1) Fail("t1084: any of the 28 bytes of the home hand changed is an event");
 }
-/* T-1084: the heartbeat's dirty pass (store.cpp HeartbeatTick, hbmath.h PassAhead / PassInsertAt): every marked group, owed or not,
-   goes ahead of every group only owed, so a death's record does not wait behind the routine debt an authority never empties. Marked
-   groups go oldest mark first, owed-only ones oldest deferral first, equals in the order they came. Built the way the store builds it. */
-void t_sqev_marked_groups_go_ahead_of_owed_ones()
-{
-    /* the candidates in registry order: { dirty, markAgeMs, owedAgeMs } */
-    const coophb::PassKey c[6] = {
-        { 0,    0u, 30000u },   /* 0: owed only, the oldest deferral */
-        { 1,  500u,     0u },   /* 1: marked, not owed */
-        { 1, 1200u,   900u },   /* 2: marked, then deferred by the budget (owed) - still a marked group */
-        { 0,    0u,  5000u },   /* 3: owed only */
-        { 1, 1200u,     0u },   /* 4: marked as long ago as 2 - after it, the order they came in */
-        { 0,    0u, 30000u } }; /* 5: owed only, as old as 0 - after it */
-    /* (a group marked by a wake or a writer lift alone and not owed is { 0, 0, 0 }: after every owed one - checked below) */
-    std::vector<coophb::PassKey> keys; std::vector<int> order;
-    for (int i = 0; i < 6; ++i)
-    {
-        const unsigned int at = coophb::PassInsertAt(keys.empty() ? 0 : &keys[0], (unsigned int)keys.size(), c[i]);
-        keys.insert(keys.begin() + at, c[i]); order.insert(order.begin() + at, i);
-    }
-    const int want[6] = { 2, 4, 1, 0, 5, 3 };
-    std::string got;
-    bool same = order.size() == 6;
-    for (size_t i = 0; i < order.size(); ++i) { got += std::string(i != 0 ? "," : "") + UU((unsigned int)order[i]); if (same && order[i] != want[i]) same = false; }
-    if (!same) Fail("t1084: the dirty pass's order must be marked groups oldest mark first, then owed-only oldest deferral first (want 2,4,1,0,5,3); got " + got);
-    const coophb::PassKey markedOwed = { 1, 100u, 100u }, oldOwed = { 0, 0u, 60000u }, markedNew = { 1, 10u, 0u }, markedOld = { 1, 9000u, 0u };
-    if (coophb::PassAhead(markedOwed, oldOwed) != 1 || coophb::PassAhead(oldOwed, markedOwed) != 0)
-        Fail("t1084: a marked group the budget deferred goes ahead of an older owed-only group");
-    if (coophb::PassAhead(markedOld, markedNew) != 1 || coophb::PassAhead(markedNew, markedOld) != 0) Fail("t1084: the oldest mark goes first");
-    if (coophb::PassAhead(markedOld, markedOld) != 0 || coophb::PassAhead(oldOwed, oldOwed) != 0) Fail("t1084: equals keep the order they came in");
-    if (coophb::PassInsertAt(0, 0u, oldOwed) != 0u) Fail("t1084: the first candidate goes at the front of an empty pass");
-    const coophb::PassKey wakeOnly = { 0, 0u, 0u }, youngOwed = { 0, 0u, 100u };
-    if (coophb::PassAhead(youngOwed, wakeOnly) != 1 || coophb::PassAhead(wakeOnly, youngOwed) != 0)
-        Fail("t1084: a group only woken (or lifted) and not owed goes after every owed group");
-    /* the debt's share: the first unchanged group in pass order goes first once every kDebtShareMs, if it waited kDebtMaxWaitMs */
-    const coophb::PassKey overdue = { 0, 0u, coophb::kDebtMaxWaitMs }, notYet = { 0, 0u, coophb::kDebtMaxWaitMs - 1u };
-    const coophb::PassKey p1[3] = { markedOld, markedNew, overdue };
-    if (coophb::DebtShareAt(p1, 3u, coophb::kDebtShareMs) != 2u) Fail("t1084: an owed group that waited kDebtMaxWaitMs takes the share");
-    if (coophb::DebtShareAt(p1, 3u, coophb::kDebtShareMs - 1u) != 3u) Fail("t1084: the share opens only once every kDebtShareMs");
-    const coophb::PassKey p2[3] = { markedOld, notYet, overdue };
-    if (coophb::DebtShareAt(p2, 3u, coophb::kDebtShareMs) != 3u) Fail("t1084: the share looks only at the oldest owed group (pass order), which has not waited long enough");
-    const coophb::PassKey p3[2] = { markedOld, markedNew };
-    if (coophb::DebtShareAt(p3, 2u, 0xFFFFFFFFu) != 2u || coophb::DebtShareAt(0, 0u, 0xFFFFFFFFu) != 0u) Fail("t1084: no owed group, no share");
-    /* the sending order: changed and the rest take turns, a changed one first; the share ahead of all */
-    {
-        const coophb::PassKey p[5] = { { 1, 900u, 0u }, { 1, 500u, 0u }, { 1, 100u, 0u }, { 0, 0u, 9000u }, { 0, 0u, 0u } };
-        unsigned int o[5];
-        std::string g;
-        if (coophb::PassOrder(p, 5u, 0u, o) != 5u) Fail("t1084: no share while none is due");
-        for (int i = 0; i < 5; ++i) g += UU(o[i]);
-        if (g != "03142") Fail("t1084: the changed groups and the rest take turns, a changed one first (want 03142); got " + g);
-        const coophb::PassKey q[4] = { { 1, 900u, 0u }, { 0, 0u, coophb::kDebtMaxWaitMs + 5u }, { 0, 0u, 9000u }, { 0, 0u, 0u } };
-        unsigned int o2[4];
-        g.clear();
-        if (coophb::PassOrder(q, 4u, coophb::kDebtShareMs, o2) != 1u) Fail("t1084: the overdue owed group is the share");
-        for (int i = 0; i < 4; ++i) g += UU(o2[i]);
-        if (g != "1023") Fail("t1084: the share goes ahead of all, then the turns without it (want 1023); got " + g);
-        const coophb::PassKey r[2] = { { 0, 0u, 100u }, { 0, 0u, 0u } };
-        unsigned int o3[2];
-        g.clear();
-        coophb::PassOrder(r, 2u, 0u, o3);
-        for (int i = 0; i < 2; ++i) g += UU(o3[i]);
-        if (g != "01") Fail("t1084: with no changed group the rest keep their order (want 01); got " + g);
-    }
-}
 /* T-1084: a restock note (store.cpp SqEventMatch, squadevent.h RestockNames) names the tracked squad at its address, or the tracked
    squad whose active part is at its address - address compares only; a squad another game writes is never named */
 void t_sqev_restock_names_the_squad_or_its_active_part()
@@ -8176,6 +8413,294 @@ void t_sqev_wake_window_and_note_verdict()
     if (sqevent::NoteVerdict(sqevent::kKindPotHome, 1, sqevent::WindowHolds(&w, 41)) == sqevent::kVerdictMark) sqevent::MarkEntry(1, 0, 0, &dirty, &dirtyRecord);
     if (dirty != 1 || dirtyRecord != 0) Fail("t1084: a home read inside the wake leaves the wake's mark a wake alone");
     if (sqevent::DueForVisit(true, 0, dirty, dirtyRecord, 0, 0, 2000, 300000u)) Fail("t1084: so a giant woken and read in still waits as a wake alone");
+}
+
+/* T-1429 (F2378 step 3): THE POSITION MARK (store.cpp HbNoteMoveAndArrival): a squad this game writes is marked when it lies the sleeping
+   squad's step (store.cpp kTravelStepUnits, 50) or more from its reference - at the step and above it, not below - and never for a squad
+   another game writes, nor with no reference or no position read */
+void t_sqev_position_mark_at_the_sleeping_step()
+{
+    const float step = 50.0f;   /* store.cpp kTravelStepUnits, the sleeping squad's rule (squadwriter.h SleepPosPublish) */
+    if (sqevent::MovedMarks(0, 1, 1, 49.9f, 0.0f, step) != 0) Fail("t1429: a squad below the step from its record is not marked");
+    if (sqevent::MovedMarks(0, 1, 1, 30.0f, 39.9f, step) != 0) Fail("t1429: the step is a distance on the ground (both axes), not per axis - 49.9 is below it");
+    if (sqevent::MovedMarks(0, 1, 1, 50.0f, 0.0f, step) != 1) Fail("t1429: a squad exactly the step from its record is marked, as the sleeping rule sends it");
+    if (sqevent::MovedMarks(0, 1, 1, 30.0f, 40.0f, step) != 1) Fail("t1429: 30,40 is 50 on the ground - marked");
+    if (sqevent::MovedMarks(0, 1, 1, -120.0f, 75.0f, step) != 1) Fail("t1429: a squad well past the step is marked, whichever way it went");
+    if (sqevent::MovedMarks(1, 1, 1, 500.0f, 0.0f, step) != 0) Fail("t1429: a squad another game writes is never marked here, however far it went");
+    if (sqevent::MovedMarks(0, 0, 1, 500.0f, 0.0f, step) != 0) Fail("t1429: no reference (no record known here) - no position mark (the early mark's case)");
+    if (sqevent::MovedMarks(0, 1, 0, 500.0f, 0.0f, step) != 0) Fail("t1429: no member's position read - no position mark");
+    /* the walk moves the reference to where the mark was taken: standing still after it marks nothing more; another step does */
+    float refX = 0.0f, x = 60.0f; int marks = 0;
+    for (int s = 0; s < 3; ++s) if (sqevent::MovedMarks(0, 1, 1, x - refX, 0.0f, step) != 0) { refX = x; ++marks; }
+    if (marks != 1) Fail("t1429: a squad that stands still after its position mark is not marked again");
+    x = 109.0f; if (sqevent::MovedMarks(0, 1, 1, x - refX, 0.0f, step) != 0) Fail("t1429: 49 more units from the last mark is below the step");
+    x = 110.0f; if (sqevent::MovedMarks(0, 1, 1, x - refX, 0.0f, step) != 1) Fail("t1429: a full step from the last mark is marked again");
+    /* review fold 1: a step sends a POSITION-ONLY record - no dirty mark, so no whole record of a giant and no claim on the byte budget */
+    SqevEntry e = SqevFresh(300000u);
+    int notes = 0;
+    if (sqevent::MovedMarks(e.foreign, 1, 1, 80.0f, 0.0f, step) != 0) ++notes;   /* store.cpp HbSendMovePos, not HbMarkDirty */
+    SqevDirtyPass(&e, 2000);
+    if (notes != 1 || e.dirty != 0 || e.publishes != 0) Fail("t1429 fold 1: a step is one position-only note and no whole-record write");
+}
+
+/* T-1429 review fold 1: THE POSITION NOTE'S STAMP - newer than the record's last position stamp, so the world server (which drops a
+   position-only record not newer than the stored position, unlogged) takes it even right after a whole record stamped now + 1 */
+void t_sqev_move_note_stamp_is_newer_than_the_record()
+{
+    if (sqevent::MovePosStamp(1000, 990) != 1000) Fail("t1429 fold 1: the clock when it is ahead of the record's position stamp");
+    if (sqevent::MovePosStamp(1000, 1000) != 1001) Fail("t1429 fold 1: one past a position stamped this same second");
+    if (sqevent::MovePosStamp(1000, 1001) != 1002) Fail("t1429 fold 1: one past a whole record bumped to now + 1 (HbPublishOne's max(now, last + 1))");
+    if (sqevent::MovePosStamp(1000, 0) != 1000) Fail("t1429 fold 1: a record with no position stamp - the clock");
+    /* a run of steps in one second stays strictly rising, so none is dropped as not newer */
+    /* T-1552 fold A: the position-only road only under this game's writer grant; otherwise a whole record as before */
+    if (sqevent::MoveRoad(1) != sqevent::kMoveSendPosition) Fail("t1552 fold A: under this game's writer grant a step sends a position-only record");
+    if (sqevent::MoveRoad(0) != sqevent::kMoveMarkWhole) Fail("t1552 fold A: without the grant a step marks a whole record (a position note could be refused and stop its whole records)");
+    SqevEntry g = SqevFresh(0); g.lastVisit = 1000;
+    if (sqevent::MoveRoad(0) == sqevent::kMoveMarkWhole) SqevMark(&g, 1, 0);
+    SqevDirtyPass(&g, 3000);
+    if (g.publishes != 1) Fail("t1552 fold A: the whole-record road publishes within the 2 s gap, as the base's move mark");
+    long long last = 1000;
+    for (int i = 0; i < 5; ++i) { const long long st = sqevent::MovePosStamp(1000, last); if (st <= last) Fail("t1429 fold 1: each note newer than the last"); last = st; }
+    /* T-1552 (after T3238): every position-only note (link-up re-push, sleeping step) - a squad id's only under the writer grant */
+    /* T-1552 fold: decided by the world server's own rule (sqwreg::Judge) on this game's view; me = slot 0, another game = slot 1 */
+    if (sqevent::PositionNoteRoad(1) != sqevent::kMoveSendPosition || sqevent::PositionNoteRoad(0) != sqevent::kMoveMarkWhole) Fail("t1552 fold: an accepted note is sent, a refused one is not");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewUnregistered, -1, 1, -1) != 1) Fail("t1552 fold: no holder, unregistered - sent");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewUnregistered, -1, 1, 0) != 1) Fail("t1552 fold: this game holds the area, unregistered - sent");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewRegistered, 0, 1, 1) != 1) Fail("t1552 fold: granted (this game the registered writer) - sent even where another game holds the area");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewUnregistered, -1, 1, 1) != 0) Fail("t1552 fold: another game holds the area, unregistered - not sent");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewRegistered, 1, 1, 0) != 0) Fail("t1552 fold: another game the registered writer (not known away) - not sent");
+    if (sqwreg::GameNoteAccepted(0, 1, sqwreg::kViewRegUnknown, -1, 1, -1) != 1) Fail("t1552 fold: no holder and this game the off-screen authority - sent whatever the registration");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewRegUnknown, -1, 1, 0) != 0) Fail("t1552 fold: registration unknown - the careful answer, not sent");
+    if (sqwreg::GameNoteAccepted(0, 0, sqwreg::kViewUnregistered, -1, 0, -1) != 0) Fail("t1552 fold: no fresh area map (holder unknown) - the careful answer, not sent");
+    if (sqwreg::GameNoteAccepted(-1, 1, sqwreg::kViewUnregistered, -1, 1, -1) != 0) Fail("t1552 fold: no slot yet - not sent");
+    /* T-1552 re-check fold: a squad this game released as writer still counts as its writer until another game touches it */
+    {
+        const int held = sqwreg::ReleasedMineHolds(1, 0, 0, 1);
+        if (held != 1 || sqwreg::GameNoteAccepted(0, 0, held ? sqwreg::kViewRegistered : sqwreg::kViewRegUnknown, 0, 1, 1) != 1) Fail("t1552 re-check: released by this game - sent (the world server still names it the writer)");
+        const int afterOther = sqwreg::ReleasedMineHolds(1, 0, 0, 0);   /* another game's note: the record's owner is no longer this game's */
+        if (afterOther != 0 || sqwreg::GameNoteAccepted(0, 0, afterOther ? sqwreg::kViewRegistered : sqwreg::kViewRegUnknown, 0, 1, 0) != 0) Fail("t1552 re-check: after another game's note - not sent");
+        if (sqwreg::ReleasedMineHolds(1, 1, 0, 1) != 0 || sqwreg::ReleasedMineHolds(1, 0, 1, 1) != 0 || sqwreg::ReleasedMineHolds(0, 0, 0, 1) != 0) Fail("t1552 re-check: another game running it or a refusal clears the mark; no release, no mark");
+    }
+    /* T-1552 (after T3238: one 1,063,136-byte area record was the whole 1,065,579 peak): the heartbeat budget and its peak are the squad records' */
+    {
+        unsigned int hbSecond = 0, hbPeak = 0; long long areaBytes = 0;
+        const unsigned int sends[3] = { 4000u, 1063136u, 2500u }; const int isArea[3] = { 0, 1, 0 };
+        for (int i = 0; i < 3; ++i)
+        {
+            if (coophb::RecordPaysHeartbeatBudget(isArea[i]) != 0) { hbSecond = coophb::BudgetSpend(hbSecond, sends[i]); if (hbSecond > hbPeak) hbPeak = hbSecond; }
+            else areaBytes += (long long)sends[i];
+        }
+        if (hbPeak != 6500u) Fail("t1552: the heartbeat's peak second counts only the squad records (4000 + 2500), not the area record");
+        if (areaBytes != 1063136LL) Fail("t1552: the area record is on its own counter");
+        if (hbSecond >= coophb::kBudgetBytesPerSec) Fail("t1552: an area record does not fill the heartbeat budget");
+    }
+    /* T-1552 (T3238 'SQUAD-WRITER [Shek]: 4 more'): the squad-writer line limit keys on the whole id - the word after 'worldId=' was
+       only an id's first word, so every squad of one faction shared one limit */
+    {
+        const std::string a = "Shek Kingdom 101", b = "Shek Kingdom 202";
+        char na[64], nb[64]; na[0] = 0; nb[0] = 0;
+        const unsigned long long ka = swlogbudget::KeyAfter(("worldId=" + a + " TAKE: TAKEN").c_str(), "worldId=", na, sizeof(na));
+        const unsigned long long kb = swlogbudget::KeyAfter(("worldId=" + b + " TAKE: TAKEN").c_str(), "worldId=", nb, sizeof(nb));
+        if (ka != kb) Fail("t1552: (the old key) two squads of one faction shared one key - the case T3238 showed");
+        if (swlogbudget::KeyOf(a.c_str()) == swlogbudget::KeyOf(b.c_str())) Fail("t1552: the whole id keys two squads of one faction apart");
+        if (swlogbudget::KeyOf(a.c_str()) == 0) Fail("t1552: a squad id is a key (not the one count for the site)");
+    }
+    /* T-1552 (F2400, T3253 peak 164394): the built record is judged again on its REAL size (hbmath.h BucketAllows / DeferOnRealSize) */
+    {
+        coophb::VisitMarks fresh; fresh.lastVisitMs = 1000u; fresh.dirtyAt = 0u; fresh.owedAt = 0u; fresh.loadedMs = 0u; fresh.lastBytes = 0u;
+        fresh.dirty = 0; fresh.dirtyItem = 0; fresh.dirtyWriter = 0; fresh.owed = 0; fresh.loadedAt = 0; fresh.dirtyTrade = 0;
+        const unsigned int B = coophb::kBudgetBytesPerSec;
+        /* a never-sent squad: the queue's test lets it through on size 0; the re-check refuses a first record over what the bucket holds */
+        if (coophb::QueueDecide(0u, 0, coophb::kQueueTickLimitUs, 5536, fresh.lastBytes, B) != coophb::kQueueSend) Fail("t1552 real size: a never-sent squad passes the queue's test on size 0");
+        if (coophb::BucketAllows(5536, 10000u, B)) Fail("t1552 real size: a first record over what the bucket holds must be deferred");
+        if (!coophb::BucketAllows(5536, 5000u, B)) Fail("t1552 real size: a first record within what the bucket holds goes");
+        /* a record bigger than the whole bucket goes from a full bucket (no more empty-second rule) */
+        if (!coophb::BucketAllows((long long)B, 164394u, B)) Fail("t1552 real size: an over-size record goes from a full bucket");
+        if (coophb::BucketAllows((long long)B - 1, 164394u, B)) Fail("t1552 real size: an over-size record waits for a full bucket");
+        /* a known squad that grew: its last size passes, its real size does not */
+        coophb::VisitMarks grown = fresh; grown.lastBytes = 2000u;
+        if (!coophb::BucketAllows(15536, grown.lastBytes, B) || coophb::BucketAllows(15536, 20000u, B))
+            Fail("t1552 real size: a known squad whose record grew is judged on the grown size");
+        /* a refusal: the marks the visit cleared come back, the squad is owed, its real size is kept */
+        coophb::VisitMarks marked = fresh; marked.dirty = 1; marked.dirtyItem = 1; marked.dirtyAt = 900u; marked.dirtyWriter = 1; marked.loadedAt = 77; marked.loadedMs = 950u;
+        const coophb::VisitMarks d = coophb::DeferOnRealSize(marked, 164394u, 5000u);
+        if (d.lastBytes != 164394u) Fail("t1552 real size: a refused squad keeps its real size as lastBytes");
+        if (d.owed != 1 || d.owedAt != 5000u) Fail("t1552 real size: a refused squad is owed from now");
+        if (d.dirty != 1 || d.dirtyItem != 1 || d.dirtyAt != 900u || d.dirtyWriter != 1 || d.loadedAt != 77 || d.loadedMs != 950u || d.lastVisitMs != 1000u)
+            Fail("t1552 real size: a refused squad keeps the marks and the last-visit time the visit cleared");
+        coophb::VisitMarks wasOwed = fresh; wasOwed.owed = 1; wasOwed.owedAt = 3000u;
+        if (coophb::DeferOnRealSize(wasOwed, 9000u, 5000u).owedAt != 3000u) Fail("t1552 real size: an already-owed squad keeps the time of its first deferral");
+        /* no serialise every step: with the real size known the queue's own test stops at it until the bucket is full, then lets it go */
+        if (coophb::QueueDecide(0u, 0, coophb::kQueueTickLimitUs, (long long)B - 1000, d.lastBytes, B) != coophb::kQueueStopBudget) Fail("t1552 real size: the queue stops at the known over-size record (no rebuild)");
+        if (coophb::QueueDecide(0u, 0, coophb::kQueueTickLimitUs, (long long)B, d.lastBytes, B) != coophb::kQueueSend) Fail("t1552 real size: the queue lets the known over-size record go from a full bucket");
+        /* the wiring: in HbPublishOne the marks are taken before the visit's stamp, and the re-check sits before the local save and the send */
+        const std::string st = T313ReadFile("../coop-plugin/store.cpp");
+        const size_t f0 = st.find("int HbPublishOne(void* platoon, DWORD now, bool wasDirty, int ahead)");
+        const size_t f1 = f0 == std::string::npos ? f0 : st.find("void HbStopForSaveFault(const std::string& why)", f0);   /* T-1573 renamed the next function (HbFault) */
+        if (f0 == std::string::npos || f1 == std::string::npos) Fail("t1552 real size wiring: HbPublishOne not found in store.cpp");
+        else
+        {
+            const std::string body = st.substr(f0, f1 - f0);
+            const size_t mk = body.find("HbMarksOf(e)"), stamp = body.find("e.lastVisitMs = now; e.dirty = 0;"), built = body.find("HbBuildBytes(");
+            const size_t rc = body.find("coophb::RealSizeGoes(g_hbBucket, (unsigned int)bytes.size()"), back = body.find("HbMarksSet(e, coophb::DeferOnRealSize(marksBefore");
+            const size_t save = body.find("HbCommitRecord(r, bytes)"), send = body.find("SendRecordAny(r.worldId");
+            if (mk == std::string::npos || stamp == std::string::npos || mk > stamp) Fail("t1552 real size wiring: the marks are taken before the visit's stamp");
+            if (built == std::string::npos || rc == std::string::npos || rc < built) Fail("t1552 real size wiring: the re-check follows the record's build");
+            if (save == std::string::npos || send == std::string::npos || rc > save || rc > send) Fail("t1552 real size wiring: the re-check sits before the local save and the send");
+            if (back == std::string::npos || back < rc || back > save) Fail("t1552 real size wiring: a refusal puts the marks back before the local save");
+        }
+    }
+}
+
+/* T-1429 (F2378 step 4): THE EARLY MARK - a squad first seen awake with no record on the world server is marked; one with a record keeps
+   today's behaviour; it waits while another game writes it, while this link's record list has not ended, and while a save-made squad
+   is being decided */
+void t_sqev_early_mark_only_without_a_record()
+{
+    if (sqevent::EarlyMark(0, 1, 0, 0) != sqevent::kEarlyMark) Fail("t1429: a squad this game writes, seen awake with no record on the world server, is marked early");
+    if (sqevent::EarlyMark(0, 1, 0, 1) != sqevent::kEarlyHasRecord) Fail("t1429: a squad with a record keeps today's behaviour (no early mark)");
+    if (sqevent::EarlyMark(1, 1, 0, 0) != sqevent::kEarlyWait) Fail("t1429: a squad another game writes is never marked early");
+    if (sqevent::EarlyMark(0, 0, 0, 0) != sqevent::kEarlyWait) Fail("t1429: before the record list ends a missing record is not known to be missing - no mark yet");
+    if (sqevent::EarlyMark(0, 1, 1, 0) != sqevent::kEarlyWait) Fail("t1429: a save-made squad still being decided is not marked yet");
+    /* through the mark: the fresh entry (registration stamps its last visit) publishes within the 2 s gap, not at its 30 s turn */
+    SqevEntry e = SqevFresh(0); e.lastVisit = 1000;
+    if (sqevent::EarlyMark(e.foreign, 1, 0, 0) == sqevent::kEarlyMark) SqevMark(&e, 1, 0);
+    SqevDirtyPass(&e, 2500);
+    if (e.publishes != 0) Fail("t1429: the early mark still keeps the 2 s gap after registration");
+    SqevDirtyPass(&e, 3000);
+    if (e.publishes != 1) Fail("t1429: the early mark publishes at the 2 s gap, not the 30 s turn");
+    SqevEntry h = SqevFresh(0); h.lastVisit = 1000;
+    if (sqevent::EarlyMark(h.foreign, 1, 0, 1) == sqevent::kEarlyMark) SqevMark(&h, 1, 0);
+    SqevDirtyPass(&h, 3000);
+    if (h.publishes != 0 || h.dirty != 0) Fail("t1429: a squad with a record is not marked - it waits for its floor turn as today");
+    SqevEntry f = SqevFresh(0); f.foreign = 1; f.lastVisit = 1000;
+    SqevMark(&f, 1, 0);
+    if (f.dirty != 0) Fail("t1429: a mark on a squad another game writes is refused by the mark's own gate");
+}
+
+/* T-1429 (F2378 step 2): THE BAND MARK (store.cpp HbNoteBands) - a limb's flesh (+0x40) over its maximum (+0x54) in 10-point bands; the
+   living members' bands mixed into a fingerprint; a squad this game writes is marked when it differs from the one at its last written
+   record and from its last band mark - the same band is no mark, a crossing marks, a stand-still after a write or after a mark is not */
+static unsigned long long SqevBandPrint(const float* frac, int members, int parts)
+{
+    unsigned long long p = sqevent::kBandPrintStart;
+    for (int m = 0; m < members; ++m) for (int k = 0; k < parts; ++k) p = sqevent::BandPrintAdd(p, m, k, sqevent::LimbBand(frac[m * parts + k]));
+    return p;
+}
+void t_sqev_limb_band_fingerprint_marks_a_crossing()
+{
+    if (sqevent::kLimbBandPoints != 10) Fail("t1429: a band is 10 points of a limb's health");
+    if (sqevent::LimbBand(1.0f) != 10) Fail("t1429: a whole limb (1.0) is band 10");
+    if (sqevent::LimbBand(0.95f) != 9 || sqevent::LimbBand(0.91f) != 9) Fail("t1429: 95 and 91 percent are the same band (9)");
+    if (sqevent::LimbBand(0.85f) != 8) Fail("t1429: 85 percent is band 8");
+    if (sqevent::LimbBand(0.05f) != 0) Fail("t1429: 5 percent is band 0");
+    if (sqevent::LimbBand(-0.05f) != -1 || sqevent::LimbBand(-0.35f) != -4) Fail("t1429: below 0 the band is the floor (-5 -> -1, -35 -> -4)");
+    if (sqevent::LimbBand(5.0f) != sqevent::kLimbBandLimit || sqevent::LimbBand(-9.0f) != -sqevent::kLimbBandLimit) Fail("t1429: past +-200 percent a limb is one band");
+    volatile float zero = 0.0f; const float nan = zero / zero;
+    if (sqevent::LimbBand(nan) != sqevent::kLimbBandUnread) Fail("t1429: a value that does not read is its own band");
+    /* review fold 2: the share read is flesh over the part's maximum */
+    if (sqevent::LimbBand(sqevent::LimbShare(100.0f, 100.0f)) != 10) Fail("t1429 fold 2: flesh at its maximum is whole (band 10)");
+    if (sqevent::LimbBand(sqevent::LimbShare(95.0f, 100.0f)) != 9) Fail("t1429 fold 2: a slightly hurt limb (95 of 100) is band 9, not below 0");
+    if (sqevent::LimbBand(sqevent::LimbShare(112.5f, 125.0f)) != 9) Fail("t1429 fold 2: the share follows the part's own maximum (112.5 of 125 = 90 percent)");
+    if (sqevent::LimbBand(sqevent::LimbShare(-20.0f, 100.0f)) != -2) Fail("t1429 fold 2: flesh below 0 is a band below 0");
+    if (sqevent::LimbBand(sqevent::LimbShare(50.0f, 0.0f)) != sqevent::kLimbBandUnread || sqevent::LimbBand(sqevent::LimbShare(50.0f, -5.0f)) != sqevent::kLimbBandUnread
+        || sqevent::LimbBand(sqevent::LimbShare(nan, 100.0f)) != sqevent::kLimbBandUnread || sqevent::LimbBand(sqevent::LimbShare(50.0f, nan)) != sqevent::kLimbBandUnread)
+        Fail("t1429 fold 2: a maximum not above 0, or a value that does not read, is an unread band");
+    /* two members, three limbs each */
+    const float a[6] = { 1.0f, 0.94f, 0.5f,   1.0f, 1.0f, 0.72f };
+    const unsigned long long p0 = SqevBandPrint(a, 2, 3);
+    const float b[6] = { 1.0f, 0.91f, 0.53f,  1.0f, 1.0f, 0.79f };   /* every limb that moved stayed inside its band */
+    const unsigned long long p1 = SqevBandPrint(b, 2, 3);
+    if (p1 != p0) Fail("t1429: health that moved inside its bands leaves the fingerprint as it was");
+    if (sqevent::BandMarks(0, 1, 1, p1, p0, 0, 0) != 0) Fail("t1429: the same bands as the last record - no mark");
+    const float c[6] = { 1.0f, 0.89f, 0.53f,  1.0f, 1.0f, 0.79f };   /* one limb bled from 91 to 89: band 9 -> 8 */
+    const unsigned long long p2 = SqevBandPrint(c, 2, 3);
+    if (p2 == p0) Fail("t1429: a limb crossing a band changes the fingerprint");
+    if (sqevent::BandMarks(0, 1, 1, p2, p0, 0, 0) != 1) Fail("t1429: a crossing marks a squad this game writes");
+    const float d[6] = { 1.0f, 0.94f, 0.5f,   1.0f, 1.0f, 0.62f };   /* the other member's limb crossed instead */
+    if (SqevBandPrint(d, 2, 3) == p0 || SqevBandPrint(d, 2, 3) == p2) Fail("t1429: which member's limb crossed is in the fingerprint");
+    if (sqevent::BandMarks(1, 1, 1, p2, p0, 0, 0) != 0) Fail("t1429: a squad another game writes is never marked, whatever its bands");
+    if (sqevent::BandMarks(0, 0, 1, p2, p0, 0, 0) != 0) Fail("t1429: no reference yet - the first read takes the print, no mark");
+    if (sqevent::BandMarks(0, 1, 0, p2, p0, 0, 0) != 0) Fail("t1429: no member read - no mark");
+    /* the walk: a mark, then standing still before the write, then the write, then standing still after it */
+    unsigned long long ref = p0, marked = 0; int markedHas = 0, marks = 0;
+    for (int s = 0; s < 3; ++s) if (sqevent::BandMarks(0, 1, 1, p2, ref, markedHas, marked) != 0) { markedHas = 1; marked = p2; ++marks; }
+    if (marks != 1) Fail("t1429: standing still after a band mark not yet written marks nothing more");
+    ref = p2; markedHas = 0;   /* HbPublishOne: the record holds these bands */
+    if (sqevent::BandMarks(0, 1, 1, p2, ref, markedHas, marked) != 0) Fail("t1429: a stand-still after a write - no mark");
+    if (sqevent::BandMarks(0, 1, 1, p0, ref, markedHas, marked) != 1) Fail("t1429: healing back across the band after the write marks again");
+    /* the mark is the events' own: published within the 2 s gap */
+    SqevEntry e = SqevFresh(300000u);
+    if (sqevent::BandMarks(e.foreign, 1, 1, p2, p0, 0, 0) != 0) SqevMark(&e, 1, 0);
+    SqevDirtyPass(&e, 2000);
+    if (e.publishes != 1) Fail("t1429: a band mark publishes within the 2 s gap, as the other events");
+}
+
+/* T-1429 (F2378 step 2): THE HOOKED WRITERS' NOTES (store.cpp StoreNoteHurt / HurtMatch) - each why names its record cause and its log
+   word; the hooks' own tests (a blow that did something, first aid done, a whole level); the ring's tag carries the why; and each cause
+   marks only a squad this game writes */
+void t_sqev_hurt_causes_mark_only_a_squad_this_game_writes()
+{
+    const char* names[sqevent::kHurtWhyCount] = { "hit", "ranged", "limb", "knockout", "level", "band", "dropped" };
+    const int groups[sqevent::kHurtWhyCount] = { sqevent::kHurtGroupHurt, sqevent::kHurtGroupHurt, sqevent::kHurtGroupLimb, sqevent::kHurtGroupHurt,
+                                                 sqevent::kHurtGroupStats, sqevent::kHurtGroupHurt, sqevent::kHurtGroupHurt };
+    for (int w = 0; w < sqevent::kHurtWhyCount; ++w)
+    {
+        if (std::strcmp(sqevent::HurtWhyName(w), names[w]) != 0) Fail("t1429: each why has its log word (hit|ranged|limb|knockout|level|band|dropped) - no first-aid why (review fold 3)");
+        if (sqevent::HurtGroup(w) != groups[w]) Fail("t1429: a lost limb is a limb, a level a stat, the rest health");
+        /* the ring carries the character and the why */
+        void* const ch = (void*)(size_t)0x00007FF612345670ULL;
+        void* const t = sqevent::HurtTag(ch, w);
+        int got = -1;
+        if (t == 0 || sqevent::HurtUntag(t, &got) != ch || got != w) Fail("t1429: a hurt note's tag gives back its character and why");
+        /* each cause: a squad this game writes is marked and published within the gap; one another game writes, or none tracked, is not */
+        SqevEntry ours = SqevFresh(0); ours.lastVisit = 1000;
+        if (sqevent::MarkAccepted(1, ours.foreign) != 0) SqevMark(&ours, 1, 0);
+        SqevDirtyPass(&ours, 3000);
+        if (ours.publishes != 1) Fail("t1429: a hurt note on a member of a squad this game writes publishes it within the 2 s gap");
+        SqevEntry theirs = SqevFresh(0); theirs.foreign = 1; theirs.lastVisit = 1000;
+        if (sqevent::MarkAccepted(1, theirs.foreign) != 0) Fail("t1429: a hurt note on a squad another game writes is not accepted");
+        SqevMark(&theirs, 1, 0);
+        if (theirs.dirty != 0) Fail("t1429: ...and the mark's own gate refuses it");
+        if (sqevent::MarkAccepted(0, 0) != 0) Fail("t1429: a character in no tracked squad (the player's own) marks nothing");
+    }
+    if (sqevent::HurtTag((void*)(size_t)0x1001, 0) != 0) Fail("t1429: an unaligned address is not tagged");
+    if (sqevent::HurtTag((void*)(size_t)0x1000, sqevent::kHurtWhyCount) != 0) Fail("t1429: no such why - not tagged");
+    if (sqevent::MeleeHitNotes(2) != 1 || sqevent::MeleeHitNotes(5) != 1) Fail("t1429: a landed or a blocked blow notes its victim");
+    if (sqevent::MeleeHitNotes(0) != 0) Fail("t1429: no hit (or a suppressed blow) notes nothing");
+    if (sqevent::LevelChanged(14.9f, 15.02f) != 1) Fail("t1429: 14.9 -> 15.02 is a new whole level");
+    if (sqevent::LevelChanged(14.2f, 14.8f) != 0) Fail("t1429: xp inside a level is no change");
+    if (sqevent::LevelChanged(15.0f, 15.0f) != 0) Fail("t1429: no xp, no change");
+    volatile float zero = 0.0f; const float nan = zero / zero;
+    if (sqevent::LevelChanged(nan, 15.0f) != 0 || sqevent::LevelChanged(14.0f, 5000.0f) != 0) Fail("t1429: a value that did not read is no change");
+}
+
+/* T-1429 review fold 4: A PLAYER CHARACTER IS NEVER QUEUED (only the mod's answer "a player character" skips: an NPC can carry a
+   network id too); A NOTE THE FULL RING CANNOT TAKE keeps its character's drop bit, which the drain finds again from the member index */
+void t_sqev_hurt_skips_players_and_keeps_dropped_notes()
+{
+    if (sqevent::HurtNotes(1) != 0) Fail("t1429 fold 4: a player character (or a copy of one) is not noted");
+    if (sqevent::HurtNotes(0) != 1) Fail("t1429 fold 4: an NPC with a network id (run by another game) is noted");
+    if (sqevent::HurtNotes(-1) != 1) Fail("t1429 fold 4: a character with no network id is noted");
+    /* the ring full: the bit is set from the address and found again from the same address, and only a little of the table is used */
+    unsigned long long bits[sqevent::kHurtDropWords];
+    std::memset(bits, 0, sizeof(bits));
+    void* const dropped = (void*)(size_t)0x00007FF612345670ULL;
+    int w = -1; unsigned long long m = 0;
+    sqevent::HurtDropBit(dropped, &w, &m);
+    if (w < 0 || w >= sqevent::kHurtDropWords || m == 0 || (m & (m - 1)) != 0) Fail("t1429 fold 4: a drop is one bit of the table");
+    bits[w] |= m;
+    if (sqevent::HurtDropHas(bits, dropped) != 1) Fail("t1429 fold 4: the dropped note's character is found again at the drain");
+    int same = 0;
+    for (int i = 1; i <= 64; ++i) same += sqevent::HurtDropHas(bits, (void*)(size_t)(0x00007FF612345670ULL + (unsigned long long)i * 0x1A0ULL));
+    if (same > 4) Fail("t1429 fold 4: other characters rarely share the dropped one's bit (a shared bit is an extra record, never a lost one)");
+    /* a flagged squad this game writes is marked by the next walk and published within the 2 s gap */
+    SqevEntry e = SqevFresh(0); e.lastVisit = 1000;
+    if (sqevent::HurtDropHas(bits, dropped) != 0 && sqevent::MarkAccepted(1, e.foreign) != 0) SqevMark(&e, 1, 0);
+    SqevDirtyPass(&e, 3000);
+    if (e.publishes != 1) Fail("t1429 fold 4: a dropped note's squad is still written within the 2 s gap");
+    if (sqevent::HurtGroup(sqevent::kHurtDropped) != sqevent::kHurtGroupHurt) Fail("t1429 fold 4: a dropped note counts as health");
+    if (sqevent::HurtTag(dropped, sqevent::kHurtDropped) == 0) Fail("t1429 fold 4: the dropped why fits the tag's 3 bits");
 }
 
 void t_sqev_window_closes_on_people_and_ends_after_drain()
@@ -8686,7 +9211,7 @@ void t_t616_node_writer_mine_op()
 /* T-1429 (F2309 / F2310 design B): the holder's shared-ground compare - what goes in the difference, the shared-list match and its
    address-reuse guard, the rows' leaving, the base retry, the compare's mark - the receiving game's near match, and the name row a
    GONE forgets (grounddiff.h, the header items.cpp compiles) */
-struct T1429GdKey { char k[coopground::kGroundKeyCap]; coopground::GroundKeyParts p; };
+struct T1429GdKey { char k[coopground::kGroundKeyBodyCap]; coopground::GroundKeyParts p; };   /* T-1533 D1: a key's own room (a name with its id needs kGroundKeyCap) */
 static T1429GdKey T1429GdMakeSid(const char* sid, float x, float y, float z)
 {
     T1429GdKey g;
@@ -8868,5 +9393,275 @@ void t_t1429_ground_diff()
     if (GoneRowAt(*t, 0, otherName.k) != -1 || GoneRowAt(*t, &oMine, mine04.k) != -1) Fail("a GONE with no address, or an address with no row, found a row");
     delete t;
 }
+
+/* review 2026-12-04 of T-1533 D1, the folds' pure parts: a drop with no block published under its key and given its id by the holder
+   later (its own row), the catch-up leaving out own drops not published, the record writer's ids kept apart from the name table, one
+   carried id per old row on every holder, gone notes by key part + id, the seat floors from the backup and the records; the wiring */
+coopgname::NameTable g_t1533rTab;   /* 1.2 MB: never on the stack */
+static std::string T1533rKey(const char* sid, float x)   /* as test_main.cpp T1533gKey */
+{
+    char k[coopground::kGroundKeyCap];
+    if (coopground::GroundKeyCompose(k, (int)sizeof k, sid, 10, 12, x, 5.0f, 20.0f, 0) == 0) return std::string();
+    return std::string(k);
+}
+static int T1533rParts(const std::string& k, coopground::GroundKeyParts* p)
+{
+    std::memset(p, 0, sizeof *p);
+    if (coopground::GroundKeyParse(k.c_str(), p) == 1) return 1;
+    Fail("t1533r: a test key did not parse");
+    return 0;
+}
+static void T1533rNoBlockDrop()
+{
+    using namespace coopgname;
+    NameTable& t = g_t1533rTab;
+    NameClear(&t);
+    const std::string k = T1533rKey("2292-gamedata.base", 100.0f);
+    coopground::GroundKeyParts p;
+    if (T1533rParts(k, &p) == 0) return;
+    int o = 0;
+    const int i = NameBind(&t, &o, k.c_str(), p, 1);   /* the drop with no block: published now under its key, frozen */
+    if (i < 0 || coopgid::NameId(t.row[i].name) != 0) { Fail("t1533r: a drop with no block was not named by its key alone"); return; }
+    if (coopgdiff::DiffDecide(NameAt(t, &o, p) >= 0 ? 1 : 0, 0, 0, 0) != coopgdiff::kDiffSkipNamed) Fail("t1533r: a published drop with no id would be sent again by the compare (item 4)");
+    const std::string withId = coopgid::NameWithId(k, coopgid::GroundIdMake(2, 7));   /* the holder names it at its next publish / record write */
+    if (NameForCheck(t, &o, p, withId.c_str(), 0, 0, 0, 0) != kNfOk) Fail("t1533r: NAME FOR 'K^id' refused for an item frozen as 'K' (item 5)");
+    const int j = NameBind(&t, &o, withId.c_str(), p, 1);
+    if (j != i || std::string(t.row[i].name) != withId || t.n != 1) Fail("t1533r: the holder's id did not land in the drop's own row");
+}
+static void T1533rCatchUp()
+{
+    int a = 0, b = 0, c = 0, d = 0;
+    std::vector<const void*> listed; listed.push_back(&a); listed.push_back(&b); listed.push_back(&c); listed.push_back(0);
+    std::vector<const void*> own; own.push_back(&c); own.push_back(&d); own.push_back(&a);
+    std::vector<unsigned char> leave(listed.size(), 0); leave[0] = 1;   /* a: already left out (an unconfirmed drop) */
+    if (coopgsync::GsLeaveOutOwn(listed, own, &leave) != 1 || leave[0] != 1 || leave[1] != 0 || leave[2] != 1 || leave[3] != 0)
+        Fail("t1533r catch-up: an own drop not published was offered to the holder, or a published item was left out");
+    std::vector<const void*> none;
+    std::vector<unsigned char> l2(listed.size(), 0);
+    if (coopgsync::GsLeaveOutOwn(listed, none, &l2) != 0 || l2[0] != 0 || l2[2] != 0) Fail("t1533r catch-up: items left out with no own drop pending");
+}
+static void T1533rRecordIds()
+{
+    coopground::GroundKeyParts p, pn, pf;
+    if (T1533rParts(T1533rKey("2292-gamedata.base", 100.0f), &p) == 0 || T1533rParts(T1533rKey("2292-gamedata.base", 103.0f), &pn) == 0
+        || T1533rParts(T1533rKey("2292-gamedata.base", 108.0f), &pf) == 0) return;
+    coopgname::NameTable& t = g_t1533rTab;
+    coopgname::NameClear(&t);
+    coopgid::RecIdMap m;
+    int o = 0, o2 = 0;
+    const unsigned long long id = coopgid::GroundIdMake(3, 41);
+    coopgid::RecIdPut(&m, &o, p, id, 5);   /* the record write gave world loot its id */
+    if (coopgid::RecIdOf(m, &o, p) != id || coopgid::RecIdOf(m, &o, pn) != id) Fail("t1533r record ids: the id kept for an item is not the same at the next write");
+    if (coopgid::RecIdOf(m, &o, pf) != 0 || coopgid::RecIdOf(m, &o2, p) != 0) Fail("t1533r record ids: a reused address 8 units away, or another address, took the id");
+    if (coopgname::NameAtAddr(t, &o) >= 0 || t.n != 0) Fail("t1533r record ids: a record write named the item");
+    if (coopgdiff::DiffDecide(coopgname::NameAt(t, &o, p) >= 0 ? 1 : 0, 0, 0, 0) != coopgdiff::kDiffSend) Fail("t1533r record ids: an item only a record write gave an id is not sent as an ADD (item 2)");
+    coopgid::RecIdPut(&m, &o2, p, coopgid::GroundIdMake(3, 42), 6);
+    std::vector<const void*> seen;   /* area 5's next whole write saw neither */
+    if (coopgid::RecIdKeepSeen(&m, 5, seen) != 1 || coopgid::RecIdOf(m, &o, p) != 0 || coopgid::RecIdOf(m, &o2, p) == 0) Fail("t1533r record ids: an area's unseen row stayed, or another area's went");
+    if (coopgid::RecIdForget(&m, &o2) != 1 || !m.empty()) Fail("t1533r record ids: a forgotten address kept its id");
+}
+static void T1533rCarryTwoHolders()
+{
+    const std::string x = T1533rKey("2292-gamedata.base", 100.0f), z = T1533rKey("88-gamedata.base", 300.0f);
+    const std::string zId = coopgid::NameWithId(z, coopgid::GroundIdMake(0, 3));
+    std::vector<std::string> rec; rec.push_back(x); rec.push_back(x); rec.push_back(zId);   /* a format-3 record, generation 9: two packs of one old name */
+    std::vector<std::string> onA(rec), onC(rec);
+    int left = -1;
+    /* holder A carries it (and announces the ids), loses the area before its format-4 write; holder C applies the same record */
+    if (coopgid::GidCarryOver(&onA, 18, 31, 9u, &left) != 2 || left != 0) Fail("t1533r carry: holder A did not give both old rows an id");
+    if (coopgid::GidCarryOver(&onC, 18, 31, 9u, &left) != 2 || onC != onA) Fail("t1533r carry: two holders gave one old row two ids");
+    if (onA[2] != zId || coopgid::NameId(onA[0]) == coopgid::NameId(onA[1]) || coopgid::NameBase(onA[0]) != x) Fail("t1533r carry: a carried id doubled, or a row's id / key part changed");
+    std::vector<std::string> nextGen(rec), otherArea(rec);
+    coopgid::GidCarryOver(&nextGen, 18, 31, 10u, &left);
+    coopgid::GidCarryOver(&otherArea, 18, 32, 9u, &left);
+    if (nextGen[0] == onA[0] || otherArea[0] == onA[0]) Fail("t1533r carry: another generation or area gave the same id");
+    const unsigned long long c = coopgid::NameId(onA[0]);
+    if (coopgid::GroundIdIsCarried(c) != 1 || coopgid::GroundIdIsCarried(coopgid::GroundIdMake(1023, 0xFFFFFFFFu)) != 0 || coopgid::GroundIdSeat(c) <= coopgid::kGroundIdSeatMax)
+        Fail("t1533r carry: a carried id can meet a minted one");
+    if (coopgid::GroundIdCarried(64, 0, 1u, 0) != 0 || coopgid::GroundIdCarried(0, 0, 1u, (size_t)1 << 19) != 0 || coopgid::GroundIdCarried(0, 0, 0u, 0) == 0)
+        Fail("t1533r carry: the carried id space's bounds");
+}
+static void T1533rGoneNotes()
+{   /* re-check 2026-12-05 (LOW 5): a key 'K' and an id name 'K^x' are one name only when K was bound to x here */
+    const std::string k = T1533rKey("2292-gamedata.base", 100.0f);
+    const std::string kx = coopgid::NameWithId(k, coopgid::GroundIdMake(2, 5)), ky = coopgid::NameWithId(k, coopgid::GroundIdMake(2, 6));
+    coopgsync::GsBinds bx; bx.key.push_back(k); bx.id.push_back(coopgid::GroundIdMake(2, 5));   /* K was bound to x */
+    std::vector<coopgrec::GroundGone> list;
+    unsigned int capDropped = 0;
+    if (coopgsync::GsGoneNoteAdd(&list, k, 1u, 10u, 0, 0, 0, &capDropped, &bx) != coopgsync::kGsNoteAdded) Fail("t1533r gone: an old name was not noted");
+    if (coopgsync::GsGoneNoteAdd(&list, kx, 1u, 11u, 0, 0, 0, &capDropped, &bx) != coopgsync::kGsNoteDup) Fail("t1533r gone: 'K^x' noted again beside 'K' bound to x");
+    if (coopgsync::GsGoneNoteAdd(&list, ky, 1u, 11u, 0, 0, 0, &capDropped, &bx) != coopgsync::kGsNoteAdded || list.size() != 2)
+        Fail("t1533r gone: 'K^y' (another item in the same tenth) was dropped as a duplicate of 'K' bound to x (re-check LOW 5)");
+    if (coopgsync::GsGoneEnd(&list, ky, &bx) != 1 || list.size() != 1 || list[0].name != k) Fail("t1533r gone: an ADD of 'K^y' ended the wrong note");
+    if (coopgsync::GsGoneEnd(&list, kx, &bx) != 1 || !list.empty()) Fail("t1533r gone: an ADD of 'K^x' did not end the note of 'K' bound to x");
+    coopgsync::GsGoneNoteAdd(&list, kx, 1u, 12u, 0, 0, 0, &capDropped, &bx);
+    if (coopgsync::GsGoneNoteAdd(&list, ky, 1u, 13u, 0, 0, 0, &capDropped, &bx) != coopgsync::kGsNoteAdded || coopgsync::GsGoneEnd(&list, ky, &bx) != 1 || list.size() != 1)
+        Fail("t1533r gone: two ids of one key part were taken as one name");
+    std::vector<coopgrec::GroundRow> rows(1); rows[0].name = k; rows[0].made = 1;   /* T-1587 review fold 2: only a made row is the item back */
+    if (coopgsync::GsGoneEndListed(&list, rows, &bx) != 1 || !list.empty()) Fail("t1533r gone: a row 'K' (bound to x) did not end the note 'K^x'");
+    coopgsync::GsGoneNoteAdd(&list, k, 1u, 14u, 0, 0, 0, &capDropped);   /* no binding known */
+    std::vector<coopgrec::GroundRow> rowsY(1); rowsY[0].name = ky; rowsY[0].made = 1;
+    if (coopgsync::GsGoneEndListed(&list, rowsY, 0) != 0 || list.size() != 1) Fail("t1533r gone: a listed 'K^y' ended the note of an unbound 'K' (re-check LOW 5)");
+    if (coopgsync::GsGoneEnd(&list, kx, 0) != 0 || coopgsync::GsGoneEnd(&list, k, 0) != 1) Fail("t1533r gone: a key with no binding matched an id, or did not match itself");
+    if (coopgsync::GsSameNameB(kx, kx, 0) != 1 || coopgsync::GsSameNameB(kx, ky, &bx) != 0 || coopgsync::GsSameNameB(kx, k, &bx) != 1 || coopgsync::GsSameNameB(ky, k, &bx) != 0
+        || coopgsync::GsSameNameB(k, k, 0) != 1 || coopgsync::GsSameNameB(k, T1533rKey("2292-gamedata.base", 103.0f), &bx) != 0)
+        Fail("t1533r gone: GsSameNameB");
+}
+/* re-check 2026-12-05 (MED 1 / LOW 2): one item, one id across holders - an item published under its key K (no block) is named K^a by
+   holder A; A announces it again under K^a and holder C, carrying K, binds K^a (the carry-over, noted as K -> a); a C that never heard
+   it keeps the item as row K^a at its apply and adopts K^a; unnamed world loot kept as row K^r keeps K^r; C's next write carries A's id */
+static void T1533rHolderChange()
+{
+    using namespace coopgname;
+    NameTable& t = g_t1533rTab;
+    const std::string k = T1533rKey("2292-gamedata.base", 100.0f), w = T1533rKey("88-gamedata.base", 104.0f);
+    coopground::GroundKeyParts p, pw;
+    if (T1533rParts(k, &p) == 0 || T1533rParts(w, &pw) == 0) return;
+    const std::string ka = coopgid::NameWithId(k, coopgid::GroundIdMake(1, 9)), wr = coopgid::NameWithId(w, coopgid::GroundIdMake(1, 10));
+    /* C heard the drop's ADD under K (frozen) and later A's ADD under K^a */
+    NameClear(&t);
+    int oc = 0;
+    NameBind(&t, &oc, k.c_str(), p, 1);
+    const int i = NameBind(&t, &oc, ka.c_str(), p, 1);
+    if (i < 0 || std::string(t.row[i].name) != ka || t.idBound != 1) Fail("t1533r holder: C carrying K did not take the id A announced");
+    if (t.bindNoted != 1 || std::string(t.bindKey[0]) != k || t.bindId[0] != coopgid::GroundIdMake(1, 9)) Fail("t1533r holder: the binding K -> a was not noted");
+    NameBind(&t, &oc, ka.c_str(), p, 1);
+    if (t.bindNoted != 1) Fail("t1533r holder: one binding noted twice");
+    const std::string kb = coopgid::NameWithId(k, coopgid::GroundIdMake(1, 77));
+    NameBind(&t, &oc, kb.c_str(), p, 1);
+    if (std::string(t.row[i].name) != ka) Fail("t1533r holder: a second id renamed an item that has one (two ids never meet)");
+    /* C never heard it: its apply of A's record (row K^a) keeps its item K, and unnamed loot of key W as row W^r */
+    std::vector<coopgsync::GsRow> rows(2); rows[0].name = ka; rows[0].key = k; rows[1].name = wr; rows[1].key = w;
+    std::vector<coopgsync::GsLocal> locals(2); locals[0].name = k; locals[0].key = k; locals[1].key = w;
+    coopgsync::GsPlan plan;
+    coopgsync::GsApplyPlan(rows, locals, 1, 0u, 0, &plan);
+    if (plan.act[0] != coopgsync::kGsKeep || plan.local[0] != 0 || plan.act[1] != coopgsync::kGsKeep || plan.local[1] != 1 || !plan.remove.empty() || plan.built != 0)
+        Fail("t1533r holder: C's apply did not keep its items as the record's rows (no second copy, nothing removed)");
+    NameClear(&t);
+    NameBind(&t, &oc, k.c_str(), p, 1);
+    const int j = NameBind(&t, &oc, rows[0].name.c_str(), p, 1);   /* items.cpp GrcApply: a kept item named K takes K^r */
+    if (j < 0 || coopgid::NameId(t.row[j].name) != coopgid::NameId(ka)) Fail("t1533r holder: a kept item named K did not adopt the record's id - its next write would mint a second");
+    coopgid::RecIdMap m; int ow = 0;
+    coopgid::RecIdPut(&m, &ow, pw, coopgid::NameId(rows[1].name), pw.sx * 64 + pw.sy);   /* GrcApply: unnamed loot keeps W^r apart (GrRecIdName reads it) */
+    if (coopgid::RecIdOf(m, &ow, pw) != coopgid::GroundIdMake(1, 10) || NameAtAddr(t, &ow) >= 0) Fail("t1533r holder: world loot's id is not the same at the next holder");
+    NameClear(&t);
+    if (t.bindNoted != 0 || t.bindKey[0][0] != 0) Fail("t1533r holder: NameClear kept a binding");
+}
+/* re-check 2026-12-05 (LOW 6b / 6c / 6d): the book at the start - every seat one block above the highest of main, backup and records */
+static void T1533rSeatStart()
+{
+    const unsigned int B = coopgid::kGroundIdBlockSize;
+    coopgid::GidBook mainB, bakB, g;
+    mainB.high[2] = 5000u; bakB.high[2] = 6000u; bakB.high[4] = 100u;
+    int unreadable = -1, keep = -1;
+    coopgid::GidBookLoad(1, mainB, 1, bakB, &g, &unreadable, &keep);   /* 6c: a backup higher than the book */
+    coopgid::GidBookStartPad(&g);
+    if (coopgid::GidBookHigh(g, 2) != 6000u + B || coopgid::GidBookHigh(g, 4) != 100u + B || unreadable != 0 || keep != 0) Fail("t1533r seat start: a higher backup was taken without its block");
+    if (coopgid::GidBookHigh(g, 7) != B) Fail("t1533r seat start: a seat in neither book was not raised by a block (6b: its first grant may be lost)");
+    unsigned int lo = 0, hi = 0;
+    if (coopgid::GidBookGrant(&g, 7u, B, &lo, &hi) != 1 || lo != B + 1u || hi != 2u * B || g.high[7] != 2u * B) Fail("t1533r seat start: the first grant after the start repeats a lost block");
+    if (coopgid::GidBookFormat(g).find("g1\t7\t2048\n") == std::string::npos || coopgid::GidBookFormat(g).find("\t0\t") != std::string::npos) Fail("t1533r seat start: the book file's rows");
+    coopgid::GidBook g2;
+    coopgid::GidBookLoad(2, mainB, 1, bakB, &g2, &unreadable, &keep);   /* 6d: an unreadable book, a good backup */
+    if (unreadable != 0 || keep != 1 || coopgid::GidBookHigh(g2, 2) != 6000u) Fail("t1533r seat start: an unreadable book read from its backup must keep that backup");
+    coopgid::GidBookLoad(2, mainB, 0, bakB, &g2, &unreadable, &keep);
+    if (unreadable != 1 || !g2.high.empty()) Fail("t1533r seat start: an unreadable book with no backup still grants");
+    coopgid::GidBookLoad(0, mainB, 0, bakB, &g2, &unreadable, &keep);
+    std::vector<std::string> names; names.push_back(coopgid::NameWithId(T1533rKey("2292-gamedata.base", 100.0f), coopgid::GroundIdMake(3, 9000u)));
+    coopgid::GidBookRaiseFromNames(&g2, names);
+    coopgid::GidBookStartPad(&g2);
+    if (unreadable != 0 || keep != 0 || coopgid::GidBookHigh(g2, 3) != 9000u + B || coopgid::GidBookHigh(g2, 0) != B) Fail("t1533r seat start: the floor from the records is not padded by a block");
+}
+/* T-1533 D1 fix (T3320): the carry-over puts a kept unnamed item's carried id apart from the name table (as the keep path), and binds
+   a named or taken-over item's - the plan's own match decides which (groundsync.h GsCarryHow); the dump and the REPORT show it */
+static void T1533rCarryRecId()
+{
+    const std::string kU = T1533rKey("2292-gamedata.base", 100.0f), kN = T1533rKey("2292-gamedata.base", 200.0f);
+    const std::string kOld = T1533rKey("2292-gamedata.base", 50.0f), kT = T1533rKey("2292-gamedata.base", 60.0f), kB = T1533rKey("88-gamedata.base", 300.0f);
+    std::vector<coopgsync::GsRow> rows(4);
+    rows[0].name = kU; rows[0].key = kU;     /* a format-3 row of world loot nobody announced: the item here carries no name, its key is the row's name */
+    rows[1].name = kN; rows[1].key = kN;     /* a row whose item here carries that name (published before ids) */
+    rows[2].name = kOld; rows[2].key = kT;   /* a row whose item moved: an unnamed item at the row's key is taken over */
+    rows[3].name = kB; rows[3].key = kB;     /* no item here: built */
+    std::vector<coopgsync::GsLocal> locals(3);
+    locals[0].key = kU;
+    locals[1].key = kN; locals[1].name = kN;
+    locals[2].key = kT;
+    coopgsync::GsPlan plan;
+    coopgsync::GsApplyPlan(rows, locals, 1, 0u, 0, &plan, 0);
+    int how[4];
+    for (int r = 0; r < 4; ++r) how[r] = coopgsync::GsCarryHow(plan.act[(size_t)r], plan.local[(size_t)r], plan.local[(size_t)r] >= 0 ? locals[(size_t)plan.local[(size_t)r]].name : std::string());
+    if (plan.act[0] != coopgsync::kGsKeep || how[0] != coopgsync::kGsCarryRecId) Fail("t1533r carry rec id: a kept item that carries no name was bound into the name table (T3320)");
+    if (plan.act[1] != coopgsync::kGsKeep || how[1] != coopgsync::kGsCarryBind) Fail("t1533r carry rec id: a kept item that carries a name does not take its id");
+    if (plan.act[2] != coopgsync::kGsTakeOver || how[2] != coopgsync::kGsCarryBind) Fail("t1533r carry rec id: a taken-over item does not take the row's name");
+    if (plan.act[3] != coopgsync::kGsBuild || how[3] != coopgsync::kGsCarryNone) Fail("t1533r carry rec id: a built row put an id on a live item");
+    if (coopgsync::GsCarryHow(coopgsync::kGsKeep, -1, std::string()) != coopgsync::kGsCarryNone || coopgsync::GsCarryHow(coopgsync::kGsSkipGone, 0, kU) != coopgsync::kGsCarryNone)
+        Fail("t1533r carry rec id: a row with no live item, or a skipped row, put an id");
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("t1533r carry rec id: items.cpp could not be read"); return; }
+    if (it.find("const int how = coopgsync::GsCarryHow(plan.act[r], li, li >= 0 ? locals[(size_t)li].name : std::string());") == std::string::npos
+        || it.find("coopgid::RecIdPut(&g_grRecId, lr.item, lr.parts, coopgid::NameId(cn[r]), lr.parts.sx * 64 + lr.parts.sy);") == std::string::npos
+        || it.find("(r >= carryRec.size() || carryRec[r] == 0)") == std::string::npos)
+        Fail("t1533r carry rec id: the carry-over does not keep an unnamed item's id apart, or the keep path puts it again");
+    if (it.find("DumpField(\"recId\", rid != 0") == std::string::npos || it.find(" groundId[carryBound,carryRecId,keepAdopt,keepRecId,recIdHeld]=") == std::string::npos)
+        Fail("t1533r carry rec id: the dump or the REPORT does not show the ids kept apart");
+}
+static void T1533rRecheckWiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp"), sm = T313ReadFile("../coop-store/store_main.cpp");
+    if (it.empty() || sm.empty()) { Fail("t1533r re-check wiring: a source file could not be read"); return; }
+    if (it.find("g_grcRenamed.push_back(rn);") == std::string::npos || it.find("GrSendAdd(rn[i].item, rn[i].name, rn[i].qty); ++g_grIdRenameSent;") == std::string::npos)
+        Fail("t1533r re-check wiring: the holder's naming K -> K^a is not announced (MED 1)");
+    if (it.find("GrAddAdoptId(named, m.boxKey);") == std::string::npos || it.find("GrAddAdoptId(recentItem, m.boxKey);") == std::string::npos)
+        Fail("t1533r re-check wiring: an ADD of K^a kept on an item carrying K does not bind the id (MED 1)");
+    if (it.find("{ GrNameBind(lr.item, a.srvRows[r].name, 1); ++g_grIdKeepAdopt; }") == std::string::npos
+        || it.find("coopgid::RecIdPut(&g_grRecId, lr.item, lr.parts, coopgid::NameId(a.srvRows[r].name), lr.parts.sx * 64 + lr.parts.sy); ++g_grIdKeepRecId;") == std::string::npos)
+        Fail("t1533r re-check wiring: a kept item does not adopt the record's id (MED 1 / LOW 2)");
+    if (it.find("coopgsync::GsApplyPlan(rows, locals, whole, a.srvH.cut, &goneAll, &plan, &binds);") == std::string::npos
+        || it.find("coopgsync::GsGoneEndListed(&a.gone, rows, &binds)") == std::string::npos || it.find("g_grcGoneMadeHint, srvMade, &dropped, &binds, spot != 0 ? coopgrec::kGrGoneSpot : 0u);") == std::string::npos
+        || it.find("coopgsync::GsGoneEnd(&it->second.gone, name, &binds)") == std::string::npos || it.find("coopgsync::GsSameNameB(v[i].name, name, binds)") == std::string::npos)
+        Fail("t1533r re-check wiring: a gone list match does not read the key bindings (LOW 5)");
+    if (sm.find("coopgid::GidBookLoad(m, mainBook, b, bakBook, &g_gb, &unreadable, &keepBackup);") == std::string::npos
+        || sm.find("const int padded = coopgid::GidBookStartPad(&g_gb);") == std::string::npos
+        || sm.find("if (g_gbKeepBackup) Log(") == std::string::npos || sm.find("g_gbKeepBackup = false;   /* re-check 2026-12-05 (LOW 6d)") == std::string::npos)
+        Fail("t1533r re-check wiring: ground_seats.txt's start floors or its kept backup (LOW 6)");
+    if (sm.find("GidBookFromBackup(&g_gb)") != std::string::npos) Fail("t1533r re-check wiring: the start still raises only the backup's seats");
+}
+static void T1533rSeatFloors()
+{
+    const std::string k = T1533rKey("2292-gamedata.base", 100.0f);
+    coopgid::GidBook b; b.high[2] = 1024u; b.high[5] = 4096u;
+    std::vector<std::string> names;
+    names.push_back(coopgid::NameWithId(k, coopgid::GroundIdMake(2, 3000u)));   /* above the book: seat 2 raised */
+    names.push_back(coopgid::NameWithId(k, coopgid::GroundIdMake(5, 10u)));     /* below it: no change */
+    names.push_back(coopgid::NameWithId(k, coopgid::GroundIdMake(7, 1u)));      /* a seat the book lost: raised from 0 */
+    names.push_back(coopgid::NameWithId(k, coopgid::GroundIdCarried(1, 1, 3u, 0)));   /* a carried id is no seat's */
+    names.push_back(k);
+    if (coopgid::GidBookRaiseFromNames(&b, names) != 2 || coopgid::GidBookHigh(b, 2) != 3000u || coopgid::GidBookHigh(b, 5) != 4096u || coopgid::GidBookHigh(b, 7) != 1u || b.high.size() != 3)
+        Fail("t1533r seats: the floors from the stored records");
+    coopgid::GidBook bak; bak.high[2] = 2048u; bak.high[9] = 0xFFFFFF00u;
+    coopgid::GidBookFromBackup(&bak);
+    if (coopgid::GidBookHigh(bak, 2) != 2048u + coopgid::kGroundIdBlockSize || coopgid::GidBookHigh(bak, 9) != coopgid::kGroundIdCounterMax) Fail("t1533r seats: the backup is not one block higher");
+    if (coopgid::GidBookTakeHigher(&b, bak) != 2 || coopgid::GidBookHigh(b, 2) != 3072u || coopgid::GidBookHigh(b, 7) != 1u) Fail("t1533r seats: the higher of two books");
+    unsigned int lo = 0, hi = 0;
+    if (coopgid::GidBookGrant(&b, 7u, coopgid::kGroundIdBlockSize, &lo, &hi) != 1 || lo != 2u) Fail("t1533r seats: a grant after the floor did not continue above it");
+}
+static void T1533rWiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp"), st = T313ReadFile("../coop-plugin/store.cpp"), sm = T313ReadFile("../coop-store/store_main.cpp");
+    if (it.empty() || st.empty() || sm.empty()) { Fail("t1533r wiring: a source file could not be read"); return; }
+    if (it.find("g_grIdWait") != std::string::npos || it.find("GrIdWaitRelease") != std::string::npos || st.find("GrIdBlockArrived") != std::string::npos)
+        Fail("t1533r wiring: a drop is still held for its id");
+    if (it.find("published NOW under its key;") == std::string::npos) Fail("t1533r wiring: GrOnDropFound does not publish a drop with no block under its key");
+    if (it.find("GrOwnUnpublished(&own);") == std::string::npos || it.find("coopgsync::GsLeaveOutOwn(listed, own, &unconf)") == std::string::npos)
+        Fail("t1533r wiring: the ground catch-up does not leave out own drops not published");
+    if (it.find("else if (g.name.empty()) g.name = GrRecIdName(r);") == std::string::npos || it.find("GrNamePublish(r.item, g.name.empty() ? r.key : g.name)") != std::string::npos)
+        Fail("t1533r wiring: the record writer still binds names to items never published");
+    if (it.find("coopgid::GidCarryOver(&cn, s / 64, s % 64, a.srvH.generation, &left)") == std::string::npos) Fail("t1533r wiring: the carry-over does not take its ids from the record");
+    if (sm.find("BackupBeforeRewrite(path, true);   /* review 2026-12-04 (item 6)") == std::string::npos || sm.find("const int raised = GroundIdsFloorFromRecords(&files);") == std::string::npos)
+        Fail("t1533r wiring: ground_seats.txt has no backup, or no floor from the stored records");
+}
+void t_t1533g_review_folds() { T1533rNoBlockDrop(); T1533rCatchUp(); T1533rRecordIds(); T1533rCarryTwoHolders(); T1533rGoneNotes(); T1533rSeatFloors(); T1533rWiring();
+                              T1533rHolderChange(); T1533rSeatStart(); T1533rRecheckWiring(); T1533rCarryRecId(); }   /* re-check 2026-12-05 */
 
 }   /* namespace suite */

@@ -60,7 +60,7 @@
 
 namespace cooppre {
 
-const unsigned int kPreProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries kinds 5-8 (checked against coopfeed::kFeedProtocol) */
+const unsigned int kPreProtocol = 227;   /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries kinds 5-8 (checked against coopfeed::kFeedProtocol) */
 
 
 
@@ -82,7 +82,8 @@ const unsigned int kPreAoiVersion = 1u;            /* INDEX_ASK's area field */
 const unsigned int kPreAoiVersionTown = 2u;        /* T-1365: the area field followed by a NEW GAME's start town (its record id) */
 const int kPreNoArea = -1;                         /* an index row's x and y when its record has no area */
 const unsigned int kPreRowOwn = 1u;                /* T-985 C2b fold 3: index row flag - a group record carrying a name of the asking game's player faction (PreAskerFactionNames, PreRowOfAskersFaction) */
-const unsigned int kPreRowFlagsKnown = 1u;         /* every row flag this build knows; a row with another is refused */
+const unsigned int kPreRowSeq = 0x80u;             /* T-1587 (protocol 208): index row flag - the row carries the world server's version of the record (8 bytes after the flag byte); a row without it (an older world server's) reads as version 0, not known */
+const unsigned int kPreRowFlagsKnown = kPreRowOwn | kPreRowSeq;   /* every row flag this build knows; a row with another is refused */
 
 struct IndexEntry
 {
@@ -90,10 +91,11 @@ struct IndexEntry
     unsigned long long fileStamp, posAt;
     int ax, ay;              /* the record's area (kPreNoArea, kPreNoArea = none) */
     unsigned int bytes;      /* its payload's size on the world server (0 = none or not known) */
-    unsigned int flags;      /* kPreRowOwn (T-985 C2b fold 1) */
-    IndexEntry() : fileStamp(0ULL), posAt(0ULL), ax(kPreNoArea), ay(kPreNoArea), bytes(0u), flags(0u) {}
-    IndexEntry(const std::string& k, unsigned long long f, unsigned long long p) : key(k), fileStamp(f), posAt(p), ax(kPreNoArea), ay(kPreNoArea), bytes(0u), flags(0u) {}
-    IndexEntry(const std::string& k, unsigned long long f, unsigned long long p, int x, int y, unsigned int b) : key(k), fileStamp(f), posAt(p), ax(x), ay(y), bytes(b), flags(0u) {}
+    unsigned int flags;      /* kPreRowOwn (T-985 C2b fold 1); kPreRowSeq is the wire's alone - never kept here */
+    unsigned long long seq;  /* T-1587: the world server's version of the record (its seq); 0 = not known (an older world server's row) */
+    IndexEntry() : fileStamp(0ULL), posAt(0ULL), ax(kPreNoArea), ay(kPreNoArea), bytes(0u), flags(0u), seq(0ULL) {}
+    IndexEntry(const std::string& k, unsigned long long f, unsigned long long p) : key(k), fileStamp(f), posAt(p), ax(kPreNoArea), ay(kPreNoArea), bytes(0u), flags(0u), seq(0ULL) {}
+    IndexEntry(const std::string& k, unsigned long long f, unsigned long long p, int x, int y, unsigned int b) : key(k), fileStamp(f), posAt(p), ax(x), ay(y), bytes(b), flags(0u), seq(0ULL) {}
 };
 struct PreMsg
 {
@@ -155,7 +157,9 @@ inline bool PreEncodeIndexPage(std::vector<char>* b, unsigned int token, bool la
         const bool on = PreAreaOnGrid(es[i].ax, es[i].ay);   /* an area off the grid goes as none */
         b->push_back(on ? (char)es[i].ax : (char)0xFF); b->push_back(on ? (char)es[i].ay : (char)0xFF);
         coopfeed::FeedPut32(b, es[i].bytes);
-        b->push_back((char)(es[i].flags & kPreRowFlagsKnown));
+        const unsigned int fl = (es[i].flags & kPreRowOwn) | (es[i].seq != 0ULL ? kPreRowSeq : 0u);   /* T-1587: the version goes only when known */
+        b->push_back((char)fl);
+        if (es[i].seq != 0ULL) coopfeed::FeedPut64(b, es[i].seq);
     }
     const unsigned int t = (unsigned int)(townAreas.size() / 2);   /* T-1365 */
     b->push_back((char)(t & 0xFFu)); b->push_back((char)((t >> 8) & 0xFFu));
@@ -178,6 +182,59 @@ inline bool PreEncodeFetch(std::vector<char>* b, unsigned int token, bool resume
 inline void PreEncodeFetchEnd(std::vector<char>* b, unsigned int token, unsigned int answered, unsigned int sent)
 {
     coopfeed::FeedHead(b, kPreFetchEnd); coopfeed::FeedPut32(b, token); coopfeed::FeedPut32(b, answered); coopfeed::FeedPut32(b, sent);
+}
+/* ---- T-1557 F2450 (b) review fold: THE GAME'S MID-GAME FETCH ROAD (header-only and far-owner asks), its batches matched by token ----
+   The world server echoes each FETCH's token in its FETCH_END (store_main.cpp OnPreload: PreEncodeFetchEnd(&b, m.token, ...)), so each
+   batch carries its own token in kHoTokenBase's range (a held load's tokens count up from 1 and never reach it). A FETCH_END is matched to
+   its batch by token, never by order: one with no batch of its token (extra, or from an old link) matches nothing and shifts nothing; the
+   batches sent before the matched one got no FETCH_END (answers come in order on one reliable channel) and are handed back as lost, so
+   their keys are asked again. No wire change. */
+const unsigned int kHoTokenBase = 0x14210000u, kHoTokenMask = 0xFFFF0000u;
+inline bool HoTokenOurs(unsigned int token) { return (token & kHoTokenMask) == kHoTokenBase; }
+inline unsigned int HoTokenNext(unsigned int* seq)   /* never resets at a new link: an old link's FETCH_END matches no new batch */
+{
+    *seq = (*seq + 1u) & 0xFFFFu;
+    if (*seq == 0u) *seq = 1u;
+    return kHoTokenBase | *seq;
+}
+struct HoBatch { unsigned int token; std::vector<std::string> keys; HoBatch() : token(0) {} };
+/* 1 = *out the batch `token` answers (removed, with every batch sent before it moved to *lost); 0 = no batch has this token (nothing changed) */
+inline int HoBatchMatch(std::vector<HoBatch>* inFlight, unsigned int token, HoBatch* out, std::vector<HoBatch>* lost)
+{
+    for (size_t j = 0; j < inFlight->size(); ++j)
+    {
+        if ((*inFlight)[j].token != token) continue;
+        lost->insert(lost->end(), inFlight->begin(), inFlight->begin() + j);
+        *out = (*inFlight)[j];
+        inFlight->erase(inFlight->begin(), inFlight->begin() + j + 1);
+        return 1;
+    }
+    return 0;
+}
+/* the keys of a matched batch judged at its FETCH_END, which the game applies after the records that came before it (one queue).
+   answered = FETCH_END's answered (the keys covered, from the first), sent = its sent (the records it put on the wire); seen = the keys
+   whose RECORD arrived on this game since the batch was sent. A covered key with a record seen is answered; a key past `answered` was
+   cut at the answer's byte cap (asked again). A covered key with no record seen is one the world server does not hold - trusted only
+   when the unseen covered keys are exactly answered - sent (PreFetchWalk: every held covered key is sent); otherwise it counts as
+   answered (the copy here stays, the hold line says the answer brought no record). */
+enum { kHoKeyAnswered = 0, kHoKeyNotHeld = 1, kHoKeyCut = 2, kHoKeyNoRecord = 3 };
+inline void HoJudgeKeys(const std::vector<std::string>& keys, unsigned int answered, unsigned int sent, const std::set<std::string>& seen, std::vector<int>* out)
+{
+    out->assign(keys.size(), kHoKeyAnswered);
+    size_t unseen = 0;
+    for (size_t i = 0; i < keys.size() && i < (size_t)answered; ++i) if (seen.find(keys[i]) == seen.end()) ++unseen;
+    const bool trust = answered >= sent && unseen == (size_t)(answered - sent);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        if (i >= (size_t)answered) (*out)[i] = kHoKeyCut;
+        else if (seen.find(keys[i]) != seen.end()) (*out)[i] = kHoKeyAnswered;
+        else (*out)[i] = trust ? kHoKeyNotHeld : kHoKeyNoRecord;
+    }
+}
+/* the keys a FETCH can carry (PreEncodeFetch refuses a key over coopfeed::kFeedKeyMax): *ok asked now, *bad never askable */
+inline void HoSplitAskable(const std::vector<std::string>& keys, std::vector<std::string>* ok, std::vector<std::string>* bad)
+{
+    for (size_t i = 0; i < keys.size(); ++i) (keys[i].size() > coopfeed::kFeedKeyMax ? bad : ok)->push_back(keys[i]);
 }
 inline bool PreGetKey(const char* p, size_t n, size_t* at, std::string* out)
 {
@@ -224,6 +281,13 @@ inline bool PreDecode(const char* p, size_t n, PreMsg* out)
             const int x = (int)(unsigned char)p[at + 16], y = (int)(unsigned char)p[at + 17];
             e.bytes = coopfeed::FeedGet32(p + at + 18); e.flags = (unsigned int)(unsigned char)p[at + 22]; at += 23;
             if ((e.flags & ~kPreRowFlagsKnown) != 0u) return false;   /* a row flag this build does not know */
+            if ((e.flags & kPreRowSeq) != 0u)
+            {   /* T-1587: the world server's version of the record */
+                if (n - at < 8) return false;
+                e.seq = coopfeed::FeedGet64(p + at); at += 8;
+                if (e.seq == 0ULL) return false;   /* the flag says known: a 0 is a damaged row */
+                e.flags &= ~kPreRowSeq;
+            }
             if (x == 0xFF && y == 0xFF) { e.ax = kPreNoArea; e.ay = kPreNoArea; }
             else if (PreAreaOnGrid(x, y)) { e.ax = x; e.ay = y; }
             else return false;   /* half an area, or one off the grid */
@@ -272,7 +336,7 @@ inline bool PreIndexWalk(const std::map<std::string, V>& m, const std::string& a
         if (!out->empty() && (out->size() >= maxEntries || bytes >= maxBytes)) break;
         if (it->first.size() > coopfeed::kFeedKeyMax) continue;   /* not encodable - never in the index (the feed answers it the same way) */
         IndexEntry e; e.key = it->first; stamp(it->second, &e.fileStamp, &e.posAt);
-        bytes += 4 + e.key.size() + 23;
+        bytes += 4 + e.key.size() + 31;   /* the row, with room for its version (T-1587) */
         out->push_back(e); last = it->first;
     }
     *lastKey = last;
@@ -298,20 +362,87 @@ inline unsigned int PreFetchWalk(const std::map<std::string, V>& m, const std::v
     return (unsigned int)i;
 }
 
-/* WHICH RECORDS TO FETCH (game): one index row against this game's own table entry. The same "newer" the apply uses
-   (store.cpp ApplyRemoteRecord: a full record wins only with a LATER file time, a position only with a later position time), so a
-   fetched record is never one the apply would refuse as not newer. Not fetched: a group this game holds deleted (the apply
-   refuses it), an area record while this game's area records are off, and - for an area - a position time alone (area records
-   carry no position). */
-inline int PreWant(int haveLocal, long long localFile, long long localPos, unsigned long long srvFile, unsigned long long srvPos,
-                   int deletedHere, int isZone, int zoneOn)
+/* T-1587 (32a; owner 2091 / 2078: the world server always wins): THE WORLD SERVER'S VERSION ORDERS TWO COPIES OF A RECORD, not the
+   PC clocks. srvSeq: the version (seq) the world server stamped on its copy (the index row's, or the one a RECORD arrived with; 0 = the
+   copy carries none); heldSeq: Record.seq here - the highest version of the record this game has seen (a copy, a position update or the
+   echo of its own write; 0 = none: a record made here and never echoed, a row of an older kept table). kSeqNewer / kSeqOlder: the world's
+   copy is newer / older by version, whatever the clocks say. kSeqClocks: the versions do not order the two and the clocks decide - the
+   copy carries no version, or both name the SAME version (the same stored write: the clocks then differ only where the copy held here
+   is not that write's file - a position that came alone with that version's seq (T-346), or this game's own save made from it). A
+   record held with no version loses to a copy that has one. */
+enum { kSeqClocks = -1, kSeqOlder = 0, kSeqNewer = 1 };
+inline int SeqOrder(unsigned long long srvSeq, unsigned long long heldSeq)
 {
+    if (srvSeq == 0ULL || srvSeq == heldSeq) return kSeqClocks;
+    return srvSeq > heldSeq ? kSeqNewer : kSeqOlder;
+}
+/* a copy from the world server (stamp srvAt) against the record held here (heldAt: its file time for a full record, its position time
+   for a position): newer by version (SeqOrder), else by the clocks (a later stamp). *bySeq = 1 when the version decided; *seqOverClock
+   = 1 when the version decided against the clocks' answer. 1 = newer. */
+inline int CopyNewer(unsigned long long srvSeq, unsigned long long heldSeq, long long srvAt, long long heldAt, int* bySeq, int* seqOverClock)
+{
+    const int clock = srvAt > heldAt ? 1 : 0;
+    const int s = SeqOrder(srvSeq, heldSeq);
+    if (bySeq != 0) *bySeq = s != kSeqClocks ? 1 : 0;
+    if (seqOverClock != 0) *seqOverClock = (s != kSeqClocks && s != clock) ? 1 : 0;
+    return s != kSeqClocks ? s : clock;
+}
+/* a FULL record arriving from the world server (the feed, a forward, a fetched answer) against the record held here (store.cpp
+   RecvTakesOverHeld: ApplyRemoteRecord and the parked area write's retry; PreloadMirrorApply). ownPending: this game holds its own
+   unconfirmed save of the record (an area - areafresh::RecvBeatsOwn decides against it at the caller and at the commit; here the
+   clocks, as before). toWriter: the world server's stored set of this game's own write sent back - it is this game's own write, so its
+   version says nothing against a later own save: taken at the very stamp held or a later one (squadwriter.h RecvStampTakes), never by
+   version (T-1587 fold 5: should its echo not have raised the held version first, a later own save is not lost to it). Else CopyNewer.
+   1 = taken. */
+inline int RecvCopyTakes(int ownPending, int toWriter, unsigned long long arrSeq, unsigned long long heldSeq, long long arrAt, long long heldAt, int* bySeq, int* seqOverClock)
+{
+    if (bySeq != 0) *bySeq = 0;
+    if (seqOverClock != 0) *seqOverClock = 0;
+    if (toWriter != 0) return arrAt >= heldAt ? 1 : 0;
+    if (ownPending != 0) return arrAt > heldAt ? 1 : 0;
+    return CopyNewer(arrSeq, heldSeq, arrAt, heldAt, bySeq, seqOverClock);
+}
+/* the retry of a parked area copy its arrival already took (store.cpp ZoneParkedWriteTick): the arrival noted the copy's version as the
+   one held (StoreNoteRecordSeq), so the same version held means nothing newer landed while it waited - taken; a higher one held -
+   dropped. A copy with no version, or over this game's own unconfirmed save: RecvCopyTakes, as at its arrival. 1 = taken. */
+inline int ParkedRetryTakes(int ownPending, unsigned long long arrSeq, unsigned long long heldSeq, long long arrAt, long long heldAt, int* bySeq)
+{
+    if (ownPending == 0 && arrSeq != 0ULL && heldSeq == arrSeq) { if (bySeq != 0) *bySeq = 1; return 1; }
+    return RecvCopyTakes(ownPending, 0, arrSeq, heldSeq, arrAt, heldAt, bySeq, 0);
+}
+/* T-1587 folds 1 / 2: THE VERSION OF THE FILE HELD for a key. Record.seq can run ahead of the file: a copy's seq is noted even where its
+   file is not laid (decision 52 - the number names what the world server holds, for a queued write's conflict): a squad set held for
+   people missing here (store.cpp SetLay), a position that came alone for a newer file (T-346). Such a copy notes (noted, notedAt,
+   notedSeq) the file stamp and Record.seq held BEFORE its seq was noted; while the file held is still that one (heldAt == notedAt) its
+   version is notedSeq, else (a file laid since, or nothing noted) Record.seq (heldSeq). */
+inline unsigned long long FileSeqOf(int noted, long long notedAt, unsigned long long notedSeq, long long heldAt, unsigned long long heldSeq)
+{
+    return (noted != 0 && notedAt == heldAt) ? notedSeq : heldSeq;
+}
+/* T-1587 fold A: the world server's version `seq` of the file at stamp `at` became known (the echo of this game's own write, a world copy
+   laid at that stamp): 1 = a note on that very file (notedAt == at) takes it; a note on another file, or no version (0), is left. */
+inline int FileVerMove(long long notedAt, long long at, unsigned long long seq)
+{
+    return (notedAt == at && seq != 0ULL) ? 1 : 0;
+}
+/* WHICH RECORDS TO FETCH (game): one index row against this game's own table entry. The same "newer" the apply uses (RecvCopyTakes),
+   so a fetched record is never one the apply would refuse as not newer: with a file held here and in the row, the row's version
+   against the one held (srvSeq, heldSeq - SeqOrder) decides; where the versions do not order them, a full record wins with a LATER
+   file time, a position with a later position time. No file held here: a row with one is fetched. Not fetched: a group this game
+   holds deleted (the apply refuses it), an area record while this game's area records are off, and - for an area - a position time
+   alone (area records carry no position). *seqOverClock = 1 when the version decided against the clocks' answer. */
+inline int PreWant(int haveLocal, long long localFile, long long localPos, unsigned long long srvFile, unsigned long long srvPos,
+                   int deletedHere, int isZone, int zoneOn, unsigned long long srvSeq = 0ULL, unsigned long long heldSeq = 0ULL, int* seqOverClock = 0)
+{
+    if (seqOverClock != 0) *seqOverClock = 0;
     if (deletedHere) return 0;
     if (isZone && !zoneOn) return 0;
     if (!haveLocal) return (srvFile > 0ULL || (!isZone && srvPos > 0ULL)) ? 1 : 0;
-    if (srvFile > 0ULL && (long long)srvFile > localFile) return 1;
-    if (!isZone && srvPos > 0ULL && (long long)srvPos > localPos) return 1;
-    return 0;
+    const int clock = ((srvFile > 0ULL && (long long)srvFile > localFile) || (!isZone && srvPos > 0ULL && (long long)srvPos > localPos)) ? 1 : 0;
+    const int s = (srvFile > 0ULL && localFile > 0) ? SeqOrder(srvSeq, heldSeq) : (int)kSeqClocks;
+    if (s == kSeqClocks) return clock;
+    if (seqOverClock != 0) *seqOverClock = s != clock ? 1 : 0;
+    return s;
 }
 
 /* WHICH ROWS THE LOAD'S FETCH COVERS (game): a row whose area lies within `ring` area-squares (Chebyshev, no wrap - the distance
@@ -484,6 +615,7 @@ struct PreState
     std::set<std::string> failed;      /* fetched but not written (stays stale) */
     std::set<std::string> settled;     /* answered: written, not newer after all, or not on the world server any more */
     std::map<std::string, unsigned long long> wantFile;   /* a wanted key's file time in the index (only when it named one) */
+    std::map<std::string, unsigned long long> wantSeq;    /* T-1587 fold 2: that row's version (only when it named a file and a version) */
     std::set<std::string> posOnly;     /* answered with its position only although the index named a newer file (unreadable there) */
     std::set<std::string> reasked;     /* asked once more for that reason - never twice */
     int resume;                        /* the FETCH out is the rest of a batch an answer cut short */
@@ -494,7 +626,7 @@ inline void PreBegin(PreState* s, unsigned int token, long linkGen)
 {
     s->phase = kPhIndex; s->token = token; s->linkGen = linkGen; s->afterKey.clear(); s->want.clear();
     s->batchBegin = 0; s->batchEnd = 0; s->failed.clear(); s->settled.clear(); s->pages = 0ULL; s->rows = 0ULL;
-    s->wantFile.clear(); s->posOnly.clear(); s->reasked.clear(); s->resume = 0; s->cuts = 0ULL;
+    s->wantFile.clear(); s->wantSeq.clear(); s->posOnly.clear(); s->reasked.clear(); s->resume = 0; s->cuts = 0ULL;
 }
 /* the next FETCH's keys; false (and phase Done) when every wanted key has been asked and answered */
 inline bool PreNextBatch(PreState* s, std::vector<std::string>* keys)
@@ -520,7 +652,12 @@ inline int PreOnIndexPage(PreState* s, const PreMsg& m, Want& want, std::vector<
         ++s->rows;
         if (!s->afterKey.empty() && m.entries[i].key <= s->afterKey) continue;   /* never twice, never backwards */
         s->afterKey = m.entries[i].key;
-        if (want(m.entries[i])) { s->want.push_back(m.entries[i].key); if (m.entries[i].fileStamp > 0ULL) s->wantFile[m.entries[i].key] = m.entries[i].fileStamp; }
+        if (want(m.entries[i]))
+        {
+            s->want.push_back(m.entries[i].key);
+            if (m.entries[i].fileStamp > 0ULL) s->wantFile[m.entries[i].key] = m.entries[i].fileStamp;
+            if (m.entries[i].fileStamp > 0ULL && m.entries[i].seq > 0ULL) s->wantSeq[m.entries[i].key] = m.entries[i].seq;   /* T-1587 fold 2 */
+        }
     }
     if (m.last == 0 && !m.entries.empty()) return kActAskIndex;
     if (m.last == 0) { s->phase = kPhDone; return kActDone; }   /* "more" with no rows would ask forever - the index ends here */
@@ -552,11 +689,16 @@ inline int PreOnFetchEnd(PreState* s, const PreMsg& m, std::vector<std::string>*
     return PreNextBatch(s, keys) ? kActFetch : kActDone;
 }
 /* a RECORD with no payload (its position only) for a key whose index row named a file NEWER than this game's own: the world
-   server could not read that file (locked / unreadable - SendRecordTo then sends the position alone), so the key is NOT current */
-inline bool PrePositionOnlyShort(const PreState& s, const std::string& key, long long localFile)
+   server could not read that file (locked / unreadable - SendRecordTo then sends the position alone), so the key is NOT current.
+   T-1587 fold 2: newer is the row's file stamp later than the file held (localFile), or the row's version newer than the version of the
+   file held (localSeq; SeqOrder) for a file of another stamp - a row fetched by version with an earlier stamp is short too. */
+inline bool PrePositionOnlyShort(const PreState& s, const std::string& key, long long localFile, unsigned long long localSeq = 0ULL)
 {
     std::map<std::string, unsigned long long>::const_iterator it = s.wantFile.find(key);
-    return it != s.wantFile.end() && (long long)it->second > localFile;
+    if (it == s.wantFile.end()) return false;
+    if ((long long)it->second > localFile) return true;
+    std::map<std::string, unsigned long long>::const_iterator sq = s.wantSeq.find(key);
+    return sq != s.wantSeq.end() && (long long)it->second != localFile && SeqOrder(sq->second, localSeq) == kSeqNewer;
 }
 /* the keys this load would build from a copy that is NOT current: wanted and not settled */
 inline void PreStaleKeys(const PreState& s, std::set<std::string>* out)

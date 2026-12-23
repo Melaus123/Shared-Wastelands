@@ -41,13 +41,13 @@
               f32 rot w, f32 rot x, f32 rot y, f32 rot z, i32 floor, str host key, f32 progress, u32 complete, u32 destroyed, u32 broken,
               OWN, u32 mats 0..64, mats x [i32 index, f32 count], u32 doors 0..32, doors x [i32 index, i32 state 0..3, u32 locked, u32
               wants lock, i32 lock level, i32 gate code, i32 owner slot (-1 = not a player's), f32 hardness (-1 = none kept), u32 lock
-              broken], u32 items 0..512, items x ITEM
+              broken], u32 items 0..65535, items x ITEM
      OWN      the piece's own state: u32 has (zonekeep kHas* bits), str name, str interior layout name, str exterior layout name, u32
               pause, u32 gets battery, u32 power on, f32 battery, f32 production, i32 lock level, f32 lock hardness, u32 lock locked,
               f32 plant growth, f32 plant death, f32 plant start, i32 plants harvested, u32 inputs 0..16, inputs x [i32 index 0..15,
               f32 stock]
      ITEM     str template, str material, str company, str color, str section, str uniform, str crafter, u32 owner ticket kept
-              (0 / 1), 5 x i32 the ticket's words (raw, as the record held them), f32 quality, f32 charges, i32 quantity, i32 level, i32 function, i32 unique, i32 slot x, i32 slot y, u32 inner 0..256, inner x ITEM (a pack's own
+              (0 / 1), 5 x i32 the ticket's words (raw, as the record held them), f32 quality, f32 charges, i32 quantity, i32 level, i32 function, i32 unique, i32 slot x, i32 slot y, u32 inner 0..65535, inner x ITEM (a pack's own
               items, each with its own in turn; an ITEM at depth zonekeep::kMaxPackDepth - a box item is depth 0 - has 0)
      A claim field is the holder's slot + 1 (0 = nobody); a laid part's is its layer's slot + 1 (0 = not known; ClaimFieldOf). str = u32 length, the bytes (no control characters): a key at most 47 bytes,
      any other text at most 128; the key and the templates are never empty.
@@ -60,7 +60,7 @@
 namespace keptwire {
 
 const unsigned kMsgKept = 69;
-const unsigned kProtocol = 187;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries KEPT */
+const unsigned kProtocol = 227;   /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries KEPT */
 
 
 
@@ -91,10 +91,12 @@ const unsigned kFlagsKnown = 0xFF;
 const size_t kMaxRows = 64;           /* rows in one ROWS */
 const size_t kRowsBytes = 48 * 1024;  /* a ROWS stops growing past this many bytes (one row larger than it still goes alone) */
 const size_t kStrMax = 128;
+const size_t kTextMax = 255;          /* a KEPT row's names (templates, materials, sections, uniforms, crafters, a piece's names): zonekeep::kMaxText */
+typedef char KwTextMaxAgrees[(kTextMax == (size_t)zonekeep::kMaxText) ? 1 : -1];
 const size_t kKeyMax = (size_t)(poskey::kKeyCap - 1);
 const size_t kMaxMats = 64;
-const size_t kMaxItems = 512;
-const size_t kMaxInner = 256;         /* a backpack's own items in one ITEM (the mod's pack cap, bagwire.h kBagMaxRows) */
+const size_t kMaxItems = 65535;       /* box items in one ROW: zonekeep::kMaxBoxItems */
+const size_t kMaxInner = 65535;       /* a backpack's own items in one ITEM: zonekeep::kMaxPackItems */
 typedef char KeptCapsAgree[(kMaxInner == (size_t)zonekeep::kMaxPackItems && kMaxItems == (size_t)zonekeep::kMaxBoxItems) ? 1 : -1];   /* zonekeep.h FitPiece fits rows to these */
 const size_t kMaxDoors = (size_t)zonekeep::kMaxDoors;
 const size_t kMaxInputs = (size_t)zonekeep::kMaxInputs;
@@ -382,8 +384,8 @@ inline bool FloatOk(float v) { return v > -1.0e7f && v < 1.0e7f; }   /* NaN fail
 inline bool FlagOk(int v) { return v == 0 || v == 1; }
 inline bool ItemFieldsOk(const zonekeep::KeptItem& it)
 {
-    return TextOk(it.tmpl, kStrMax, false) && TextOk(it.material, kStrMax, true) && TextOk(it.company, kStrMax, true) && TextOk(it.color, kStrMax, true)
-        && TextOk(it.section, kStrMax, true) && TextOk(it.uniform, kStrMax, true) && TextOk(it.crafter, kStrMax, true) && FlagOk(it.hasOwner) && FloatOk(it.quality) && FloatOk(it.charges);
+    return TextOk(it.tmpl, kTextMax, false) && TextOk(it.material, kTextMax, true) && TextOk(it.company, kTextMax, true) && TextOk(it.color, kTextMax, true)
+        && TextOk(it.section, kTextMax, true) && TextOk(it.uniform, kTextMax, true) && TextOk(it.crafter, kTextMax, true) && FlagOk(it.hasOwner) && FloatOk(it.quality) && FloatOk(it.charges);
 }
 /* an item and its own items at every depth: at most kMaxInner each, none at depth zonekeep::kMaxPackDepth holding items (a box item is
    depth 0) */
@@ -402,7 +404,7 @@ inline bool DoorOk(const zonekeep::KeptDoor& d)
 /* the piece's own state: known has bits, carried texts, flags 0 / 1, finite values, at most kMaxInputs stocks of an index below it */
 inline bool OwnOk(const zonekeep::KeptPiece& p)
 {
-    if ((p.has & ~zonekeep::kHasKnown) != 0 || !TextOk(p.name, kStrMax, true) || !TextOk(p.interiorName, kStrMax, true) || !TextOk(p.exteriorName, kStrMax, true)) return false;
+    if ((p.has & ~zonekeep::kHasKnown) != 0 || !TextOk(p.name, kTextMax, true) || !TextOk(p.interiorName, kTextMax, true) || !TextOk(p.exteriorName, kTextMax, true)) return false;
     if (!FlagOk(p.pause) || !FlagOk(p.getsBattery) || !FlagOk(p.powerOn) || !FlagOk(p.lockLocked)) return false;
     if (!FloatOk(p.battery) || !FloatOk(p.production) || !FloatOk(p.lockHardness) || !FloatOk(p.growth) || !FloatOk(p.death) || !FloatOk(p.start)) return false;
     if (p.inputs.size() > kMaxInputs) return false;
@@ -427,7 +429,7 @@ inline bool RowOk(const Row& r)
     const zonekeep::KeptPiece& p = r.p;
     if ((r.flags & ~kFlagsKnown) != 0 || r.claimPiece > kClaimMax || r.claimItems > kClaimMax) return false;
     if (p.ownerSlot < 0 || p.ownerSlot > coopslot::kSlotMax) return false;
-    if (!TextOk(p.key, kKeyMax, false) || !TextOk(p.tmpl, kStrMax, false) || !TextOk(p.hostKey, kKeyMax, true)) return false;
+    if (!TextOk(p.key, kKeyMax, false) || !TextOk(p.tmpl, kTextMax, false) || !TextOk(p.hostKey, kKeyMax, true)) return false;
     for (int j = 0; j < 3; ++j) if (!FloatOk(p.pos[j])) return false;
     for (int j = 0; j < 4; ++j) if (!FloatOk(p.rot[j])) return false;
     if (!FloatOk(p.progress) || !FlagOk(p.complete) || !FlagOk(p.destroyed) || !FlagOk(p.broken)) return false;
@@ -503,9 +505,9 @@ const size_t kItemWireMin = 88;   /* the fewest bytes an ITEM takes (a one-byte 
 /* one ITEM; depth 0 = a box item, an ITEM at depth zonekeep::kMaxPackDepth must hold none of its own. false = malformed (rd.bad set) */
 inline bool GetItem(Reader& rd, zonekeep::KeptItem* it, int depth)
 {
-    it->tmpl = rd.Str(kStrMax, false); it->material = rd.Str(kStrMax, true); it->company = rd.Str(kStrMax, true);
-    it->color = rd.Str(kStrMax, true); it->section = rd.Str(kStrMax, true);
-    it->uniform = rd.Str(kStrMax, true); it->crafter = rd.Str(kStrMax, true);
+    it->tmpl = rd.Str(kTextMax, false); it->material = rd.Str(kTextMax, true); it->company = rd.Str(kTextMax, true);
+    it->color = rd.Str(kTextMax, true); it->section = rd.Str(kTextMax, true);
+    it->uniform = rd.Str(kTextMax, true); it->crafter = rd.Str(kTextMax, true);
     it->hasOwner = (int)rd.U32();
     for (int i = 0; i < 5; ++i) it->owner[i] = rd.I32();
     if (!FlagOk(it->hasOwner)) rd.bad = true;
@@ -527,12 +529,12 @@ inline bool GetRow(Reader& rd, Row* r)
     r->row = rd.U32(); r->flags = rd.U32(); r->claimPiece = rd.U32(); r->claimItems = rd.U32();
     const unsigned owner = rd.U32();
     p.ownerSlot = owner > (unsigned)coopslot::kSlotMax ? -1 : (int)owner;
-    p.key = rd.Str(kKeyMax, false); p.tmpl = rd.Str(kStrMax, false);
+    p.key = rd.Str(kKeyMax, false); p.tmpl = rd.Str(kTextMax, false);
     for (int j = 0; j < 3; ++j) p.pos[j] = rd.F32();
     for (int j = 0; j < 4; ++j) p.rot[j] = rd.F32();
     p.floor = rd.I32(); p.hostKey = rd.Str(kKeyMax, true); p.progress = rd.F32();
     p.complete = (int)rd.U32(); p.destroyed = (int)rd.U32(); p.broken = (int)rd.U32();
-    p.has = (int)rd.U32(); p.name = rd.Str(kStrMax, true); p.interiorName = rd.Str(kStrMax, true); p.exteriorName = rd.Str(kStrMax, true);
+    p.has = (int)rd.U32(); p.name = rd.Str(kTextMax, true); p.interiorName = rd.Str(kTextMax, true); p.exteriorName = rd.Str(kTextMax, true);
     p.pause = (int)rd.U32(); p.getsBattery = (int)rd.U32(); p.powerOn = (int)rd.U32(); p.battery = rd.F32(); p.production = rd.F32();
     p.lockLevel = rd.I32(); p.lockHardness = rd.F32(); p.lockLocked = (int)rd.U32();
     p.growth = rd.F32(); p.death = rd.F32(); p.start = rd.F32(); p.harvested = rd.I32();
@@ -676,6 +678,47 @@ inline int PartStep(unsigned flags, unsigned part, unsigned claim, int mySlot, i
 /* the restore road's outcome (build.cpp BdPending::rsOutcome: 1 present, 2 recreated, 3 refused - another owner's piece stands at
    the key, anything else failed) as the how its LAID reports. Nothing is made over a piece that stands there, so 3 is 'present'. */
 inline unsigned HowOfRestore(int rsOutcome) { return rsOutcome == 2 ? kHowMade : ((rsOutcome == 1 || rsOutcome == 3) ? kHowPresent : kHowRefused); }
+/* T-1533 F2458: THE LAY'S RECEIPT IN THE BOX'S OWN RECORD. The box's writer that lays a row's kept items records this id for the box
+   (items.cpp BoxKeptReceiptAdd, under its own slot) once they are in it, and a write of the box carries it only when that write's
+   contents were read after the lay (coopbrec::BoxRcpInto) - so a stored record that holds the receipt holds the items too. A lay that
+   leaves any item out of the box records one receipt per item placed whole instead; a waiting item placed in the box later (or made
+   again after a reload) records its own. A later lay of the same row, or a remake of the same item, reads the STORED record only
+   (BoxKeptReceiptStored, exact) and lays nothing it holds - the world server's record decides, not this game's laid-here file (written
+   only after a finished save), and never this game's receipts not stored yet. The ids are opaque to the ledger (no format
+   change): bit 62 set as a RETURN's id (coopret::LedgerId), so it never meets an id a game mints from its clock (below 2^62) and
+   never moves a slot's floor (BoxLedgerAdd); bits 32-61 hold 0x3FFFFFFF (a row) or 0x3FFFFFFE (an item), which a RETURN's id never
+   holds (its asker slot there is 0..65535 - every caller guards slot >= 0, boxrec.h kBrMaxSlot); being above every RETURN id and every
+   clock id they are the last a full slot lets go. A record written by an older build holds no receipt: the lay goes on as before. */
+const unsigned long long kKeptReceiptRow = 0x3FFFFFFFULL, kKeptReceiptItem = 0x3FFFFFFEULL;
+inline unsigned long long KeptLedgerId(unsigned row) { return (1ULL << 62) | (kKeptReceiptRow << 32) | (unsigned long long)row; }
+/* FNV-1a 32 over the row's four bytes and the item's path (ItemPathChild form) */
+inline unsigned KeptReceiptHash(unsigned row, const std::string& path)
+{
+    unsigned h = 2166136261u;
+    for (int i = 0; i < 4; ++i) { h ^= (row >> (8 * i)) & 0xFFu; h *= 16777619u; }
+    for (size_t i = 0; i < path.size(); ++i) { h ^= (unsigned char)path[i]; h *= 16777619u; }
+    return h;
+}
+inline unsigned long long KeptItemLedgerId(unsigned row, const std::string& path) { return (1ULL << 62) | (kKeptReceiptItem << 32) | (unsigned long long)KeptReceiptHash(row, path); }
+/* 1 = the id is a kept receipt (a row's or an item's), whatever its doubt bit */
+inline int KeptIsReceipt(unsigned long long id)
+{
+    const unsigned long long f = (id >> 32) & 0x3FFFFFFFULL;
+    return ((id & (1ULL << 62)) != 0 && (f == kKeptReceiptRow || f == kKeptReceiptItem)) ? 1 : 0;
+}
+/* at the point of a lay (the writer check passed): the stored record holds the receipt -> skip (already in the box); the receipt cannot
+   be recorded now -> wait (nothing made); else lay, then record it */
+const int kKeptRcWait = 0, kKeptRcLay = 1, kKeptRcSkip = 2;
+inline int KeptReceiptStep(int held, int servable) { return held != 0 ? kKeptRcSkip : (servable != 0 ? kKeptRcLay : kKeptRcWait); }
+/* the 'claim sent AGAIN' lay (this game laid the row and its laid-here record does not list it): skipped when the box's stored record
+   carries this lay's receipt - nothing is claimed or laid, the lay is reported laid */
+inline int KeptAgainSkip(int again, int held) { return (again != 0 && held != 0) ? 1 : 0; }
+/* T-1533 F2458 review fold (M2): an item placed whole - made, and it went into the box (or its pack, in the box) with every item it carries
+   (in: the tally's box count; off: its items waiting, on the ground, faulted or not made) */
+inline int KeptPlacedWhole(int made, int inBefore, int inAfter, int offBefore, int offAfter) { return (made != 0 && inAfter > inBefore && offAfter == offBefore) ? 1 : 0; }
+/* the row's receipt only when every item of the row is in the box - placed whole by this lay, or held by the stored record already;
+   otherwise one receipt per item placed whole (the AGAIN lay makes only the items no stored receipt holds). 1 = the row's receipt */
+inline int KeptRowReceipt(size_t items, size_t whole, size_t held) { return (items != 0 && whole + held == items) ? 1 : 0; }
 /* quaternions are (w, x, y, z). conj(a) * b: b's rotation seen from inside a's frame */
 inline void QuatConjMul(const float* a, const float* b, float* out)
 {
@@ -887,7 +930,7 @@ inline bool UNumOf(const std::string& s, unsigned* v)
     return true;
 }
 /* A KEPT ITEM'S PATH in a row's items: "3" = the box's fourth item, "3.0" = the first item that pack held; 1 .. kMaxPackDepth + 1
-   numbers, each below kMaxItems. false = not a path (*out empty) */
+   numbers, each below kMaxItems, written as UNum writes them (no leading zero). false = not a path (*out empty) */
 inline bool ItemPathSplit(const std::string& path, std::vector<unsigned>* out)
 {
     out->clear();
@@ -897,7 +940,7 @@ inline bool ItemPathSplit(const std::string& path, std::vector<unsigned>* out)
         const size_t e = path.find('.', at);
         const std::string part = path.substr(at, e == std::string::npos ? std::string::npos : e - at);
         unsigned v = 0;
-        if (part.size() > 3 || !UNumOf(part, &v) || v >= (unsigned)kMaxItems || out->size() > (size_t)zonekeep::kMaxPackDepth) { out->clear(); return false; }
+        if (part.size() > 5 || (part.size() > 1 && part[0] == '0') || !UNumOf(part, &v) || v >= (unsigned)kMaxItems || out->size() > (size_t)zonekeep::kMaxPackDepth) { out->clear(); return false; }
         out->push_back(v);
         if (e == std::string::npos) return true;
         at = e + 1;

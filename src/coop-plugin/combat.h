@@ -90,7 +90,7 @@ void InstallKnockSafePoint();
 // T-211 / H054: one exclusive lock around GameWorld::getObjectsWithinBox 0x7857A0 (the AI worker's combat
 // attack-zone scan reads PhysX shapes) and PhysicsActual::_destroy 0x7DB0E0 (the physics thread releases a
 // knocked-down character's old hull actor), so a query never reads a shape whose actor is being released.
-// Installed by InstallCombatHook, on by default; ReportPhysicsGuard prints the [H054] REPORT line.
+// Installed by InstallCombatHook, on by default; ReportPhysicsGuard prints the [PROBEREPORT] REPORT line.
 void InstallPhysicsGuard();
 void ReportPhysicsGuard();
 // T-1046 fix 1 (installed by InstallPhysicsGuard): a physics piece already queued for delete gets no first-ready setup, so
@@ -156,13 +156,13 @@ void ApplyRemoteBlockPick(unsigned int defenderUid, unsigned int attackerUid, co
 // MSG_SHOT_FIRED: session.cpp OnShotFired hands every one here (MAIN THREAD): refusal 0 = the shooter is not ours and the sender
 // runs it - our copy of the shooter fires one real bolt at targetUid, aimed at aim3 moved with the target from targetAt3 (its
 // position on the owner's game), at the next K2 safe point (shotgate.h; combat.cpp ShotFireDrain); 1 = the shooter is ours,
-// 2 = the sender does not run it, 3 = it did not decode (uids 0, aim3 / targetAt3 0). Counted on the [P104] REPORT line.
+// 2 = the sender does not run it, 3 = it did not decode (uids 0, aim3 / targetAt3 0). Counted on the [SHOT] REPORT line.
 void ApplyRemoteShotFired(unsigned int shooterUid, unsigned int targetUid, const float* aim3, const float* targetAt3, int refusal);
 
 // MSG_HAND: session.cpp OnHand hands every one here (MAIN THREAD): refusal 0 = the character is not ours and the sender runs it -
 // its word (an item by section, slot and base sid, or bare hands) is kept for our copy and applied at the K2 safe point through
 // the engine's own draw / put-away (combat.cpp HandApplyDrain); 1 = the character is ours, 2 = the sender does not run it, 3 = it
-// did not decode. Counted on the [P104] REPORT line (hand[...]). The word is kept while the copy is not present, so a copy built
+// did not decode. Counted on the [SHOT] REPORT line (hand[...]). The word is kept while the copy is not present, so a copy built
 // or rebuilt later is drawn.
 void ApplyRemoteHand(const handwire::Hand& h, int refusal);
 // MAIN THREAD (session.cpp OnDespawn): copy uid was withdrawn by the game running it - its kept hand word goes (counted forgotten).

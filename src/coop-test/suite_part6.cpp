@@ -5,6 +5,7 @@
  * than one file uses is in suite.h. New tests go in test_main.cpp.
  */
 #include "suite.h"
+#include "ownrecwire.h"   /* T-1592: the reset strips each player's standings record */
 
 namespace suite {
 
@@ -123,7 +124,7 @@ void t_t563_forward_roads()
 }
 
 /* T-918 fix attempt 1 + fold 1: src/common/goalrefill.h - a character this game takes over is queued at the take and gets its default
-   goal set back (setupAI) at the K2 safe point, only when it is still this game's own, live, and 'Self preservation' (32) is missing;
+   goal set back (setupAI) at the safe point, only when it is still this game's own, live, and 'Self preservation' (32) is missing;
    a faulted try is retried, bounded; a fill that ran is never run twice. */
 void t_t918_goal_refill_queue()
 {
@@ -210,11 +211,11 @@ void t_t918_goal_refill_wiring()
     if (body.find("GoalRefillQueue(uid);") == std::string::npos) Fail("t918 wiring: the take does not queue the refill");
     if (body.find("GoalSetupAIPod") != std::string::npos || body.find("WaitForNoAiPassOn") != std::string::npos)
         Fail("t918 wiring (fold 1): the take itself must not run setupAI or wait - the K2 safe point does the fill");
-    /* the fill runs only at the K2 safe point, inside the engine's threadSafeRagdollUpdates detour (the AI worker paused) */
+    /* the fill runs only at the safe point, inside the engine's threadSafeRagdollUpdates detour (the AI worker paused) */
     const size_t ts = cb.find("void detour_tsRagdollUpdates(void* gameWorld)");
     const size_t tsEnd = (ts == std::string::npos) ? ts : cb.find("\n}", ts);
     if (ts == std::string::npos || tsEnd == std::string::npos || cb.substr(ts, tsEnd - ts).find("coop::GoalRefillSafePointDrain();") == std::string::npos)
-        Fail("t918 wiring (fold 1): the refill drain is not called at the K2 safe point");
+        Fail("t918 wiring (fold 1): the refill drain is not called at the safe point");
     size_t calls = 0;
     for (size_t p = rp.find("GoalSetupAIPod(c)"); p != std::string::npos; p = rp.find("GoalSetupAIPod(c)", p + 1)) ++calls;
     if (calls != 1) Fail("t918 wiring (fold 1): setupAI is called from exactly one place (the safe-point drain)");
@@ -1741,7 +1742,7 @@ void t_t595_ko_pose_left_to_engine()
     }
 }
 
-/* T-540 (T3024, log only): the [M4] KO pose line's kind for each road, once per kind per knockdown; the ragBit text; the
+/* T-540 (T3024, log only): the [WOUND] KO pose line's kind for each road, once per kind per knockdown; the ragBit text; the
    koPoseRoadWrite[bit1,bitUnreadable] slot. */
 void t_t540_ko_pose_log()
 {
@@ -1808,16 +1809,16 @@ void t_t601_held_ko_timer()
     }
 }
 
-/* T-619: a town's table survives the wire exactly; a cut, a trailing byte, another tag, an empty or bad row is refused whole */
+/* a town's table survives the wire exactly; a cut, a trailing byte, another tag, an empty or bad row is refused whole */
 void t_t619_town_table_wire()
 {
-    townprice::Table t; t.gen = 7; t.town = "1082-gamedata.base";
+    townprice::Table t; t.town = "1082-gamedata.base";
     t.rows.push_back(std::make_pair(std::string("1230-gamedata.base"), 0.9912f));
     t.rows.push_back(std::make_pair(std::string("579-gamedata.base"), 1.0475f));
     std::vector<char> b;
     if (townprice::Encode(&b, t) != 1) { Fail("a two-row town table encodes"); return; }
     townprice::Table d;
-    if (townprice::Decode(&b[0], b.size(), &d) != 1 || d.gen != 7 || d.town != t.town || d.rows.size() != 2
+    if (townprice::Decode(&b[0], b.size(), &d) != 1 || d.town != t.town || d.rows.size() != 2
         || d.rows[0].first != "1230-gamedata.base" || d.rows[0].second != 0.9912f || d.rows[1].second != 1.0475f) Fail("a town table round-trips exactly");
     { std::vector<char> c(b); c.push_back(0); if (townprice::Decode(&c[0], c.size(), &d) != 0) Fail("a trailing byte is refused"); }
     { std::vector<char> c(b.begin(), b.end() - 1); if (townprice::Decode(&c[0], c.size(), &d) != 0) Fail("a cut table is refused"); }
@@ -1826,181 +1827,6 @@ void t_t619_town_table_wire()
     { townprice::Table e(t); e.rows[1].second = 0.0f; std::vector<char> c; if (townprice::Encode(&c, e) != 0 || !c.empty()) Fail("a zero multiplier is not encoded"); }
     { townprice::Table e(t); e.town = ""; std::vector<char> c; if (townprice::Encode(&c, e) != 0) Fail("a table with no town is not encoded"); }
     { std::vector<char> c(b); const size_t at = c.size() - 4; const float z = 0.0f; std::memcpy(&c[at], &z, 4); if (townprice::Decode(&c[0], c.size(), &d) != 0) Fail("a zero multiplier on the wire is refused"); }
-}
-/* T-619: a game that is not the source answers with the source's number only when the source's table for that town names the item; a
-   new world of the sender, or another sender, replaces the whole book (two sources' tables never merge); Clear empties it */
-void t_t619_town_table_choice()
-{
-    if (townprice::Choose(1, 1) != townprice::kUseSource) Fail("town and item in the source's table: the source's number");
-    if (townprice::Choose(1, 0) != townprice::kUseEngine) Fail("the item missing from the source's town table: the engine's own");
-    if (townprice::Choose(0, 0) != townprice::kUseEngine) Fail("no source table for the town: the engine's own");
-    townprice::Book k;
-    townprice::Table a; a.gen = 3; a.town = "A"; a.rows.push_back(std::make_pair(std::string("i1"), 1.25f));
-    townprice::Table b; b.gen = 3; b.town = "B"; b.rows.push_back(std::make_pair(std::string("i2"), 0.8f));
-    if (k.Apply(5, a) != 1 || k.Apply(5, b) != 0 || k.Towns() != 2 || k.Sender() != 5) Fail("two towns of one sender's world share one book");
-    int ht = 0; float v = 0.0f;
-    if (k.Lookup("A", "i1", &ht, &v) != 1 || ht != 1 || v != 1.25f) Fail("a listed item answers with the source's number");
-    if (k.Lookup("A", "i2", &ht, &v) != 0 || ht != 1) Fail("an item the town's table lacks: the town is known, the item is not");
-    if (k.Lookup("C", "i1", &ht, &v) != 0 || ht != 0) Fail("a town the source did not send is unknown");
-    townprice::Table a2(a); a2.gen = 4; a2.rows[0].second = 0.75f;
-    const unsigned long v0 = k.Version();
-    if (k.Apply(5, a2) != 1 || k.Towns() != 1 || k.Gen() != 4 || k.Version() == v0) Fail("a new world of the sender replaces the whole book");
-    if (k.Lookup("B", "i2", &ht, &v) != 0 || ht != 0) Fail("a town of the sender's older world is gone");
-    if (k.Lookup("A", "i1", &ht, &v) != 1 || v != 0.75f) Fail("the sender's new world's number answers");
-    townprice::Table c; c.gen = 4; c.town = "C"; c.rows.push_back(std::make_pair(std::string("i1"), 2.0f));
-    if (k.Apply(7, c) != 1 || k.Towns() != 1 || k.Sender() != 7) Fail("another sender's table of the same world number replaces the book");
-    if (k.Lookup("A", "i1", &ht, &v) != 0 || ht != 0) Fail("two senders' tables never merge");
-    k.Clear();
-    if (k.Have() != 0 || k.Towns() != 0 || k.Lookup("C", "i1", &ht, &v) != 0 || ht != 0) Fail("a cleared book answers nothing");
-}
-/* T-619: one price source per world by one rule every game shares - the lowest IN_WORLD roster slot whenever a roster is read, the
-   session host only with no roster - and which received table is taken (only the source's; the source takes none) */
-void t_t619_price_source()
-{
-    /* session play only (no roster): the host is the source; the joiner takes the host's tables from the link */
-    if (townprice::PriceSource(0, -1, -1, 1, 1) != 1 || townprice::PriceSource(0, -1, -1, 1, 0) != 0) Fail("session only: the host is the source, the joiner is not");
-    if (townprice::PriceSource(0, -1, -1, 0, 1) != 0) Fail("no roster and no link: no source");
-    const long sj = townprice::SourceKey(0, -1, 1, 0, 9);
-    if (sj != townprice::SessionKey(9) || townprice::SourceKey(0, -1, 1, 1, 9) != townprice::kSrcThisGame || townprice::SourceKey(0, -1, 0, 0, 9) != townprice::kSrcNone)
-        Fail("session only: the source keys");
-    if (townprice::TakeFrom(0, sj, townprice::SenderKey(0, 0, -1, -1, 9), 0, 1, -1) != townprice::kTake) Fail("session only: the joiner takes the host's link table");
-    /* re-check 2: no roster, link up, this game the joiner and its partner's slot known - the host's link table has the session key */
-    if (townprice::SenderKey(0, 0, -1, 3, 9) != sj || townprice::TakeFrom(0, sj, townprice::SenderKey(0, 0, -1, 3, 9), 0, 1, 3) != townprice::kTake)
-        Fail("session only: with the partner's slot known the joiner still takes the host's link table");
-    if (townprice::SenderKey(1, 0, -1, 3, 9) != 3 || townprice::SenderKey(1, 0, -1, -1, 9) != townprice::SessionKey(9) || townprice::SenderKey(0, 1, 2, 3, 9) != 2)
-        Fail("with a roster a link table has the partner's slot; a relayed one its origin slot either way");
-    if (townprice::TakeFrom(0, sj, townprice::SenderKey(0, 0, -1, -1, 8), 0, 1, -1) != townprice::kTakeNotSource) Fail("a table of an earlier session link is not the source's");
-    if (townprice::TakeFrom(1, townprice::kSrcThisGame, townprice::SenderKey(0, 0, -1, -1, 9), 0, 1, -1) != townprice::kTakeOnSource) Fail("session only: the host takes none");
-    /* world door only (a roster, no session link): the lowest IN_WORLD slot */
-    if (townprice::PriceSource(1, 0, 0, 0, 0) != 1 || townprice::PriceSource(1, 0, 2, 0, 0) != 0) Fail("world door only: the lowest IN_WORLD slot is the source");
-    if (townprice::PriceSource(1, -1, 0, 0, 0) != 0 || townprice::PriceSource(1, 0, -1, 0, 0) != 0) Fail("no IN_WORLD row, or no slot of this game's own: not the source");
-    if (townprice::SourceKey(1, 0, 0, 0, 9) != 0 || townprice::SourceKey(1, -1, 0, 0, 9) != townprice::kSrcNone) Fail("world door only: the source key is the slot");
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 1, 0, -1, 9), 1, 0, -1) != townprice::kTake) Fail("world door only: a relayed table from the lowest slot is taken");
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 1, 2, -1, 9), 1, 0, -1) != townprice::kTakeNotSource) Fail("world door only: a relayed table from another slot is refused");
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 1, -1, -1, 9), 1, 0, -1) != townprice::kTakeNotSource) Fail("a relayed table with no origin slot is refused");
-    if (townprice::TakeFrom(1, 0, townprice::SenderKey(1, 1, 2, -1, 9), 1, 0, -1) != townprice::kTakeOnSource) Fail("world door only: the source takes none");
-    /* mixed: C (slot 0) through the world door only, A (slot 1) the session host, B (slot 2) its session joiner - C is THE source for all three */
-    if (townprice::PriceSource(1, 0, 0, 0, 0) != 1) Fail("mixed: C, the lowest slot, is the source");
-    if (townprice::PriceSource(1, 0, 1, 1, 1) != 0) Fail("mixed: the session host is not the source when a lower world-door slot is in the world");
-    if (townprice::PriceSource(1, 0, 2, 1, 0) != 0) Fail("mixed: the session joiner is not the source");
-    const long ka = townprice::SourceKey(1, 0, 1, 1, 9), kb = townprice::SourceKey(1, 0, 1, 0, 9);
-    if (ka != 0 || kb != 0) Fail("mixed: A and B both name slot 0");
-    if (townprice::TakeFrom(0, ka, townprice::SenderKey(1, 1, 0, 2, 9), 1, 1, 2) != townprice::kTake) Fail("mixed: A takes C's relayed table");
-    if (townprice::TakeFrom(0, kb, townprice::SenderKey(1, 1, 0, 1, 9), 1, 1, 1) != townprice::kTake) Fail("mixed: B takes C's relayed table");
-    if (townprice::TakeFrom(0, kb, townprice::SenderKey(1, 0, -1, 1, 9), 0, 1, 1) != townprice::kTakeNotSource) Fail("mixed: B refuses the session host's link table");
-    if (townprice::TakeFrom(0, kb, townprice::SenderKey(1, 0, -1, -1, 9), 0, 1, -1) != townprice::kTakeNotSource) Fail("mixed: B refuses a link table from an unslotted peer");
-    /* the source is a session member: A (slot 0) hosts B (slot 1), C (slot 2) comes by the world door. B takes A's table from the
-       link (a relayed copy from A is the other road); C takes A's relayed table */
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 0, -1, 0, 9), 0, 1, 0) != townprice::kTake) Fail("B takes the source's link table");
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 1, 0, 0, 9), 1, 1, 0) != townprice::kTakeOtherRoad) Fail("B counts a relayed copy from its session peer as the other road");
-    if (townprice::TakeFrom(0, 0, townprice::SenderKey(1, 1, 0, -1, 9), 1, 0, -1) != townprice::kTake) Fail("C takes the source's relayed table");
-    /* the same table twice replaces, never adds */
-    townprice::Book k;
-    townprice::Table a; a.gen = 2; a.town = "A"; a.rows.push_back(std::make_pair(std::string("i1"), 1.5f));
-    if (k.Apply(1, a) != 1 || k.Apply(1, a) != 0 || k.Towns() != 1) Fail("the same table twice is one town");
-    int ht = 0; float v = 0.0f;
-    if (k.Lookup("A", "i1", &ht, &v) != 1 || v != 1.5f) Fail("the same table twice answers its one number");
-}
-/* T-619 re-check 3/4: each road of the source's send is due once per (epoch, world); a failed road is re-attempted only on its own
-   next ready edge (never after frames), at most kRoadTries times, and a new (epoch, world) or Clear starts it afresh */
-void t_t619_road()
-{
-    townprice::Road r;
-    if (r.Due(0, 1, 2, 7) != 0) Fail("road: a road that cannot carry the send is not due");
-    if (r.Due(1, 1, 2, 7) != 1 || r.Retrying() != 0) Fail("road: a ready road is due");
-    if (r.Result(0, 7) != townprice::kRoadSent || r.Due(1, 1, 2, 8) != 0) Fail("road: every table went - not due again for that (epoch, world), even on a new edge");
-    if (r.Due(1, 2, 2, 8) != 1) Fail("road: a new epoch makes the road due again");
-    if (r.Result(3, 8) != townprice::kRoadWait) Fail("road: a failed send waits");
-    for (int f = 0; f < 50; ++f) if (r.Due(1, 2, 2, 8) != 0) { Fail("road: no re-attempt before the road's next ready edge, however many frames pass"); return; }
-    long long e = 9;
-    int waits = 0;
-    for (;;)
-    {
-        if (r.Due(1, 2, 2, e) != 1 || r.Retrying() != 1) { Fail("road: each new ready edge re-arms the failed road"); return; }
-        const int res = r.Result(1, e);
-        ++e;
-        if (res == townprice::kRoadGaveUp) break;
-        if (res != townprice::kRoadWait || ++waits > townprice::kRoadTries) { Fail("road: the re-attempts are bounded"); return; }
-    }
-    if (waits != townprice::kRoadTries - 1 || r.Due(1, 2, 2, e + 5) != 0) Fail("road: kRoadTries re-attempts, then it gives up for that (epoch, world)");
-    if (r.Due(1, 3, 2, e) != 1 || r.Tries() != 0) Fail("road: a new (epoch, world) starts afresh");
-    r.Result(1, e);
-    r.Clear();
-    if (r.Due(1, 3, 2, e) != 1 || r.Retrying() != 0) Fail("road: Clear makes the road due again");
-    townprice::Road sr, lr;
-    sr.Due(1, 1, 1, 0); lr.Due(1, 1, 1, 0);
-    sr.Result(2, 0); lr.Result(0, 0);
-    if (sr.Due(1, 1, 1, 0) != 0 || lr.Due(1, 1, 1, 0) != 0 || sr.Due(1, 1, 1, 1) != 1 || lr.Due(1, 1, 1, 1) != 0)
-        Fail("road: only the failed road is re-attempted, on its own edge");
-}
-/* T-619: a table refused while this game names another source (or none) is kept - the last one per (sender, town), the sender's newest
-   world only, at most kKeptCap - and handed back once the source answer names its sender, for the book */
-void t_t619_kept()
-{
-    if (townprice::KeepRefused(townprice::kTakeNotSource, 0) != 1) Fail("kept: a table refused as not the source's is kept");
-    if (townprice::KeepRefused(townprice::kTake, 0) != 0 || townprice::KeepRefused(townprice::kTakeOtherRoad, 0) != 0) Fail("kept: a taken or other-road table is not kept");
-    if (townprice::KeepRefused(townprice::kTakeOnSource, 0) != 1 || townprice::KeepRefused(townprice::kTakeOnSource, townprice::kSrcNone) != 0)
-        Fail("kept: a table that reached the source is kept when its sender has a key");
-    {   /* re-check 1: slot 1's tables reach this game (slot 0) one frame before the source answer moves to slot 1 (slot 0 left the
-           world): refused as having reached the source, kept, and filed when the source becomes their sender */
-        const long s1 = townprice::SenderKey(1, 1, 1, -1, 9);
-        const int tk = townprice::TakeFrom(1, townprice::SourceKey(1, 0, 0, 0, 9), s1, 1, 0, -1);
-        townprice::Kept ko;
-        townprice::Table x; x.gen = 3; x.town = "X"; x.rows.push_back(std::make_pair(std::string("i1"), 1.25f));
-        std::vector<townprice::Table> got;
-        if (tk != townprice::kTakeOnSource || townprice::KeepRefused(tk, s1) != 1 || ko.Keep(s1, x) != 1) Fail("kept: a lower slot's table on the source is kept");
-        if (ko.TakeFor(townprice::SourceKey(1, 1, 0, 0, 9), &got) != 1 || got[0].town != "X") Fail("kept: filed when the source changes to its sender");
-    }
-    if (townprice::KeepRefused(townprice::kTakeNotSource, townprice::kSrcNone) != 0) Fail("kept: a table with no sender key is not kept");
-    /* C's source answer is still unknown when the lowest slot's tables arrive relayed: refused and kept; then it names slot 0 and
-       the kept tables are filed in its book */
-    const long s0 = townprice::SenderKey(1, 1, 0, -1, 9);
-    const int take = townprice::TakeFrom(0, townprice::kSrcNone, s0, 1, 0, -1);
-    if (take != townprice::kTakeNotSource) Fail("kept: with no source named the table is refused");
-    townprice::Kept kp;
-    townprice::Table a; a.gen = 4; a.town = "A"; a.rows.push_back(std::make_pair(std::string("i1"), 1.5f));
-    townprice::Table b; b.gen = 4; b.town = "B"; b.rows.push_back(std::make_pair(std::string("i2"), 2.0f));
-    townprice::Table a2 = a; a2.rows[0].second = 1.75f;
-    if (townprice::KeepRefused(take, s0) != 1 || kp.Keep(s0, a) != 1 || kp.Keep(s0, b) != 1 || kp.Keep(s0, a2) != 1) Fail("kept: three tables kept");
-    if (kp.Size() != 2) Fail("kept: one table per (sender, town) - the later replaces the earlier");
-    townprice::Table c; c.gen = 1; c.town = "A"; c.rows.push_back(std::make_pair(std::string("i1"), 3.0f));
-    if (kp.Keep(2, c) != 1 || kp.Size() != 3) Fail("kept: another sender's table of the same town is kept beside it");
-    std::vector<townprice::Table> out;
-    if (kp.TakeFor(townprice::kSrcNone, &out) != 0 || kp.TakeFor(townprice::kSrcThisGame, &out) != 0 || kp.TakeFor(1, &out) != 0)
-        Fail("kept: no source, this game, or a sender with nothing kept hands back nothing");
-    if (kp.TakeFor(townprice::SourceKey(1, 0, 0, 0, 9), &out) != 2 || kp.Size() != 1) Fail("kept: the named source's two tables are handed back and forgotten");
-    townprice::Book bk;
-    for (size_t i = 0; i < out.size(); ++i) bk.Apply(s0, out[i]);
-    int ht = 0; float v = 0.0f;
-    if (bk.Lookup("A", "i1", &ht, &v) != 1 || v != 1.75f) Fail("kept: the filed book answers town A's last table");
-    if (bk.Lookup("B", "i2", &ht, &v) != 1 || v != 2.0f) Fail("kept: the filed book answers town B");
-    if (kp.TakeFor(s0, &out) != 0) Fail("kept: filed once - nothing left for the same sender");
-    /* a table of the sender's newer world drops its older kept tables */
-    townprice::Table a5 = a; a5.gen = 5;
-    kp.Keep(s0, a); kp.Keep(s0, b);
-    if (kp.Keep(s0, a5) != 1 || kp.TakeFor(s0, &out) != 1 || out[0].gen != 5) Fail("kept: a table of the sender's newer world drops its older ones");
-    kp.Clear();
-    if (kp.Size() != 0 || kp.TakeFor(2, &out) != 0) Fail("kept: Clear forgets every table");
-    /* bounded: at most kKeptCap tables; a replacement still goes in at the cap */
-    townprice::Table t; t.gen = 1;
-    for (size_t i = 0; i < townprice::kKeptCap; ++i)
-    {
-        char nb[32]; std::sprintf(nb, "T%u", (unsigned)i); t.town = nb;
-        if (kp.Keep(7, t) != 1) { Fail("kept: under the cap a table is kept"); return; }
-    }
-    t.town = "beyond";
-    if (kp.Keep(7, t) != 0 || kp.Size() != townprice::kKeptCap) Fail("kept: a new (sender, town) beyond the cap is refused");
-    t.town = "T0";
-    if (kp.Keep(7, t) != 1 || kp.Size() != townprice::kKeptCap) Fail("kept: at the cap a table replaces its own town's");
-}
-/* T-619: the hook asks the book only on a game that is not the source, with its world running and a book held - the source ignores
-   its own book */
-void t_t619_hook_uses_book()
-{
-    if (townprice::HookUsesBook(0, 0, 1) != 1) Fail("a running game that is not the source asks its book");
-    if (townprice::HookUsesBook(1, 0, 1) != 0) Fail("the source ignores its own book");
-    if (townprice::HookUsesBook(0, 1, 1) != 0) Fail("with the world loading or tearing down the engine's own number answers");
-    if (townprice::HookUsesBook(0, 0, 0) != 0) Fail("no book: the engine's own number");
 }
 /* T-619: the holder's price-leg test - equal legs agree, a culture of x5 against x1 disagrees with the price it gives, a rounding-sized
    difference agrees, an unread leg is unread */
@@ -2846,7 +2672,7 @@ void t_steamfriends_list_line()
     const int lays[] = { coopui::kLayJoin, coopui::kLayJoinHint };
     for (int k = 0; k < 2; ++k)
     {
-        if (coopui::PanelLayoutHalves(lays[k]) > coopui::kPanelMaxHalves) Fail("JOIN GAME is taller than the panel's rows, layout " + I(lays[k]));
+        if (!coopui::PanelLayoutFits(lays[k], 1280, 720)) Fail("JOIN GAME is taller than the panel allows at 1280x720, layout " + I(lays[k]));
         const coopui::PanelBand nb = coopui::PanelSlotBand(lays[k], coopui::kSlotNameRow, 24);
         const coopui::PanelBand lb = coopui::PanelSlotBand(lays[k], coopui::kSlotList, 24);
         const coopui::PanelBand kb = coopui::PanelSlotBand(lays[k], coopui::kSlotListBtns, 24);
@@ -2854,7 +2680,10 @@ void t_steamfriends_list_line()
         const coopui::PanelBand rb = coopui::PanelSlotBand(lays[k], coopui::kSlotAddrRow, 24);
         const coopui::PanelBand pb = coopui::PanelSlotBand(lays[k], coopui::kSlotPortRow, 24);   /* T-793 */
         if (lb.h <= 0 || kb.h <= 0 || ab.h <= 0 || rb.h <= 0 || pb.h <= 0) Fail("a JOIN GAME row is missing, layout " + I(lays[k]));
-        if (!(nb.top < lb.top && lb.top + lb.h == kb.top && kb.top + kb.h == ab.top && ab.top + ab.h == rb.top && rb.top + rb.h == pb.top))
+        /* T-1631: the list and REFRESH one group (the small gap), a large gap (half a row) before JOIN BY ADDRESS, ADDRESS and PORT
+           one group */
+        const int gs = coopui::PanelGapOf(24);
+        if (!(nb.top < lb.top && lb.top + lb.h + gs == kb.top && kb.top + kb.h + 12 == ab.top && ab.top + ab.h == rb.top && rb.top + rb.h + gs == pb.top))
             Fail("JOIN GAME's rows are not name, list, REFRESH, JOIN BY ADDRESS, ADDRESS, PORT in order, layout " + I(lays[k]));
     }
     /* T-793 review note c: at 1280x720 (and 1920x1080) the status area starts at or under the PORT box's bottom edge - never over
@@ -2872,7 +2701,7 @@ void t_steamfriends_list_line()
                     const coopui::PanelBand pb = coopui::PanelSlotBand(lays[k], coopui::kSlotPortRow, g.rowH, live);
                     const coopui::PanelBand sb = coopui::PanelSlotBand(lays[k], coopui::kSlotStatus, g.rowH, live);
                     const coopui::PanelBand bb = coopui::PanelSlotBand(lays[k], coopui::kSlotButtons, g.rowH, live);
-                    const coopui::PanelPairRect jp = coopui::PanelLabelBoxIn(g.innerW, coopui::PanelGapOf(g.rowH), pb, coopui::PanelPortBoxW(g.innerW), 0);
+                    const coopui::PanelPairRect jp = coopui::PanelLabelBoxAt(g.innerW, coopui::PanelLabelColOf(11 * g.lineH * 2 / 3, g.rowH, g.innerW), pb, coopui::PanelPortBoxW(g.innerW), 0);
                     if (jp.top + jp.h > sb.top || sb.top + sb.h > bb.top)
                         Fail("T-793: JOIN GAME's status area overlaps PORT or BACK / JOIN at " + I(sw[r]) + "x" + I(sh[r]) + ", layout "
                              + I(lays[k]) + ", " + I(live) + " half-rows");
@@ -2926,9 +2755,9 @@ void t_t290s4b_invite()
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) if (steamfriends::LeverConnect(bad[i], &got)) Fail(std::string("steamjoin taken: ") + bad[i]);
     /* INVITE FRIENDS is screen 9 with its own title; HOSTING's rows in the approved order - STEAM (two rows, INVITE FRIENDS on it
        at the right), PLAYERS, LOCAL ADDRESS (the VPN row under it while one was found), INTERNET ADDRESS, the status area, BACK -
-       with no JOIN BY ADDRESS heading and no router help; 22 half-rows at the ceilings, the status ceiling 6 (4 with the VPN row) */
+       with no JOIN BY ADDRESS heading and no router help; 25 half-rows at the ceilings (T-1631: three large gaps), the status ceiling 6 (4 with the VPN row) */
     if (coopui::PanelLayoutOf(9, 0) != coopui::kLayInvite || coopui::PanelScreenTitle(9, 0, 1, "", "") != "INVITE FRIENDS") Fail("INVITE FRIENDS' layout / title");
-    if (coopui::PanelLayoutHalves(coopui::kLayInvite) > coopui::kPanelMaxHalves) Fail("INVITE FRIENDS is taller than the panel's rows");
+    if (!coopui::PanelLayoutFits(coopui::kLayInvite, 1280, 720)) Fail("INVITE FRIENDS is taller than the panel allows at 1280x720");
     const int lays[] = { coopui::kLayHosting, coopui::kLayHostingVpn };
     for (int k = 0; k < 2; ++k)
     {
@@ -2940,13 +2769,16 @@ void t_t290s4b_invite()
         const coopui::PanelBand tb = coopui::PanelSlotBand(lays[k], coopui::kSlotStatus, 24);
         const coopui::PanelBand bb = coopui::PanelSlotBand(lays[k], coopui::kSlotButtons, 24);
         const coopui::PanelBand ab = k == 1 ? vb : hb;   /* the row INTERNET ADDRESS sits under */
-        if (sb.top != 0 || sb.h != 48 || pb.top != sb.top + sb.h || hb.top != pb.top + pb.h || (k == 1 && vb.top != hb.top + hb.h)
-            || nb.top != ab.top + ab.h || tb.top != nb.top + nb.h || bb.top != tb.top + tb.h)
+        /* T-1631: STEAM, PLAYERS, the address block and BACK are groups (the large gap, 12 px at rowH 24); the address rows one
+           group (the small gap); the status area straight under INTERNET ADDRESS */
+        const int gs = coopui::PanelGapOf(24);
+        if (sb.top != 0 || sb.h != 48 || pb.top != sb.top + sb.h + 12 || hb.top != pb.top + pb.h + 12 || (k == 1 && vb.top != hb.top + hb.h + gs)
+            || nb.top != ab.top + ab.h + gs || tb.top != nb.top + nb.h || bb.top != tb.top + tb.h + 12)
             Fail("HOSTING's rows are not STEAM, PLAYERS, LOCAL ADDRESS, INTERNET ADDRESS, the status area, BACK in order, layout " + I(lays[k]));
         if (coopui::PanelSlotBand(lays[k], coopui::kSlotJoinByAddr, 24).h != 0)
             Fail("HOSTING has a JOIN BY ADDRESS row, layout " + I(lays[k]));
-        if (coopui::PanelLayoutHalves(lays[k]) != 22 || tb.h != (k == 0 ? 72 : 48))
-            Fail("HOSTING is not 22 half-rows with its status ceiling, layout " + I(lays[k]));
+        if (coopui::PanelLayoutHalves(lays[k]) != 25 || tb.h != (k == 0 ? 72 : 48))   /* T-1631: 22 rows' half-rows and three large gaps */
+            Fail("HOSTING is not 25 half-rows with its status ceiling, layout " + I(lays[k]));
     }
     /* the STEAM row at 1280x720 and 1920x1080: INVITE FRIENDS at the right, at least its caption wide; the line between the label
        column and it, two rows tall less PanelSteamLineDy, which puts its first line inside the button's row */
@@ -2958,7 +2790,7 @@ void t_t290s4b_invite()
             const int invW = coopui::PanelInviteBtnW(g.innerW);
             const int gap = coopui::PanelGapOf(g.rowH);
             const int dy = coopui::PanelSteamLineDy(g.rowH);
-            const coopui::PanelPairRect sr = coopui::PanelLabelBoxIn(g.innerW, gap, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotSteamRow, g.rowH),
+            const coopui::PanelPairRect sr = coopui::PanelLabelBoxAt(g.innerW, coopui::PanelLabelColOf(11 * g.lineH * 2 / 3, g.rowH, g.innerW), coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotSteamRow, g.rowH),
                                                                      0, invW + gap);
             if (invW < 14 * coopui::kPanelTextCharW || sr.boxX + sr.boxW != g.innerW - invW - gap || sr.boxW <= 0
                 || sr.h != 2 * g.rowH || dy <= 0 || dy >= g.rowH / 2)
@@ -2976,7 +2808,7 @@ void t_t290s4b_invite()
         const coopui::PanelBand so = coopui::PanelSlotBand(lays[k], coopui::kSlotSteamRow, 24, on);
         const coopui::PanelBand po = coopui::PanelSlotBand(lays[k], coopui::kSlotPlayers, 24, on);
         const coopui::PanelBand sf = coopui::PanelSlotBand(lays[k], coopui::kSlotSteamRow, 24, off);
-        if (so.top != 0 || so.h != 24 || po.top != 24 || sf.h != 48
+        if (so.top != 0 || so.h != 24 || po.top != 24 + 12 || sf.h != 48   /* T-1631: PLAYERS a large gap under it */
             || coopui::PanelLayoutHalves(lays[k], on) != coopui::PanelLayoutHalves(lays[k]) - 2
             || coopui::PanelLayoutHalves(lays[k], off) != coopui::PanelLayoutHalves(lays[k]))
             Fail("the STEAM row's height does not follow Steam, layout " + I(lays[k]));
@@ -3877,7 +3709,9 @@ void t_t36_reset_world()
                                "deleted.Holy_Nation.bits", "deleted.204-gamedata.base.bits", "12345-gamedata.base_7.platoon", "12345-gamedata.base_7.meta",
                                "12345-gamedata.base_7.platoon.prev", "12345-gamedata.base_7.meta.prev", "12345-gamedata.base_7.platoon.refused",
                                "12345-gamedata.base_7.platoon.tmp", "x.meta.tmp", "zone.platoon",
-                               "piece.3.41.#0a1b2c3d.1003.-205.100.platoon", "piece.3.41.#0a1b2c3d.1003.-205.100.meta", "piece.3.41.#0a1b2c3d.1003.-205.100.platoon.prev" };
+                               "piece.3.41.#0a1b2c3d.1003.-205.100.platoon", "piece.3.41.#0a1b2c3d.1003.-205.100.meta", "piece.3.41.#0a1b2c3d.1003.-205.100.platoon.prev",
+                               "townpop.23.38.66517-Dialogue.mod.platoon", "raidroll.0.204-gamedata.base.platoon", "townprice.23.38.66517-Dialogue.mod.platoon",
+                               "townprice.23.38.66517-Dialogue.mod.platoon.prev" };   /* the town and raid records start over in a reset world */
         for (size_t i = 0; i < sizeof(move) / sizeof(move[0]); ++i)
             if (ResetClassify(move[i], 0) != kResetMove) Fail(std::string("reset: '") + move[i] + "' is not moved (" + ResetKindName(ResetClassify(move[i], 0)) + ")");
         const char* area[] = { "zone.12.-3.platoon", "zone.12.-3.meta", "zone.12.-3.platoon.prev", "zone.12.-3.meta.prev", "zone.12.-3.platoon.refused",
@@ -6620,7 +6454,7 @@ void t_t290s3a_refusal_words()
     if ((int)coopstore::kRefusePasswordNeeded != 8 || (int)coopstore::kRefuseWrongPassword != 9 || (int)coopstore::kRefuseNotAllowed != 10 || (int)coopstore::kRefuseTooManyWrong != 11) Fail("the reason numbers");
     for (unsigned int r = 0; r < 20; ++r)
         if (coopstore::StoreRefuseStopsJoin(r) != (r >= 8 && r <= 16)) Fail("which refusals stop the join's re-dial");
-    if (coopstore::StoreRefuseReasonText(17u, 92u, 91u) != coopstore::StoreRefuseReasonText(coopstore::kRefuseProtocol, 92u, 91u)) Fail("an unknown reason is not read as the protocol refusal");
+    if (coopstore::StoreRefuseReasonText(18u, 92u, 91u) != coopstore::StoreRefuseReasonText(coopstore::kRefuseProtocol, 92u, 91u)) Fail("an unknown reason is not read as the protocol refusal");   /* T-1578: 17 is kRefuseModVersion now */
     if (coopstore::StoreHandshakeDecide(95u, 94u) != coopstore::kHandshakeRefuse || coopstore::StoreHandshakeDecide(95u, 95u) != coopstore::kHandshakeAccept) Fail("a game of protocol 94 is not refused by a world server of 95");
 }
 
@@ -6643,7 +6477,7 @@ void t_t290s3b_password_screen()
             if (s != kWords[i].text || s == version)
                 Fail("T-290: refusal " + I(kWords[i].r) + (host != 0 ? " under CAN'T HOST" : " under CAN'T JOIN") + " -> '" + s + "'");
         }
-    if (coopui::PanelRefusalText(17, "") != version) Fail("T-290: a reason this build does not know is not the version sentence");
+    if (coopui::PanelRefusalText(18, "") != version) Fail("T-290: a reason this build does not know is not the version sentence");   /* T-1578: 17 is kRefuseModVersion now */
     if ((int)coopstore::kRefusePasswordNeeded != 8 || (int)coopstore::kRefuseWrongPassword != 9 || (int)coopstore::kRefuseNotAllowed != 10
         || (int)coopstore::kRefuseTooManyWrong != 11 || (int)coopstore::kRefuseAuthFileBad != 12 || (int)coopstore::kRefuseNotOnList != 13
         || (int)coopstore::kRefuseAccessUnreadable != 14)
@@ -6685,15 +6519,19 @@ void t_t290s3b_password_screen()
             const coopui::PanelBand pb = coopui::PanelSlotBand(la[m], coopui::kSlotPwRow, g.rowH);
             const coopui::PanelBand ob = coopui::PanelSlotBand(la[m], coopui::kSlotPortRow, g.rowH);
             const std::string where = "layout " + I(la[m]) + " at " + I(kAt[k][0]) + "x" + I(kAt[k][1]);
-            if (pb.h <= 0 || pb.top != kb.top + kb.h || ob.top != pb.top + pb.h)
+            /* T-1631: a large gap (half a row) after the list's buttons, the small gap between PASSWORD and PORT (one group) */
+            const int lg = pb.top - (kb.top + kb.h);   /* the large gap: half a row, the odd pixel either side (half-row rounding) */
+            if (pb.h <= 0 || lg < g.rowH / 2 || lg > (g.rowH + 1) / 2 || ob.top != pb.top + pb.h + gap)
                 Fail("T-290: the PASSWORD row is not between the list's buttons and PORT on " + where);
             if (pb.h != ob.h) Fail("T-290: the PASSWORD row is not PORT's height on " + where);
-            const coopui::PanelPairRect p = coopui::PanelLabelBoxIn(g.innerW, gap, pb, 0, coopui::PanelSideBtnW(g.innerW) + gap);
+            const coopui::PanelPairRect p = coopui::PanelLabelBoxAt(g.innerW, coopui::PanelLabelColOf(11 * g.lineH * 2 / 3, g.rowH, g.innerW), pb, 0, coopui::PanelSideBtnW(g.innerW) + gap);
             if (2 * p.top + p.h != 2 * pb.top + pb.h || p.boxW < coopui::kPanelMinFieldW) Fail("T-290: PASSWORD's label / box on " + where);
         }
     }
-    if (coopui::PanelLayoutHalves(coopui::kLayHost) != coopui::kPanelMaxHalves || coopui::PanelLayoutHalves(coopui::kLayHostHint) != coopui::kPanelMaxHalves)
-        Fail("T-290: HOST GAME is not the window's thirteen rows at its ceilings (the keep-running tick box and note took the gaps; no line under PASSWORD)");
+    /* T-1631: at its ceilings HOST GAME fits the tallest window at 1280x720 and 1920x1080 (its list gives up rows at 1280x720) */
+    if (!coopui::PanelLayoutFits(coopui::kLayHost, 1280, 720) || !coopui::PanelLayoutFits(coopui::kLayHostHint, 1280, 720)
+        || !coopui::PanelLayoutFits(coopui::kLayHost, 1920, 1080) || !coopui::PanelLayoutFits(coopui::kLayHostHint, 1920, 1080))
+        Fail("T-290: HOST GAME does not fit the panel at its ceilings");
     {
         /* the driver's names: SHOW / HIDE, PASSWORD REQUIRED's JOIN and CANCEL, and the two boxes, whose typed text is never logged */
         const coopui::UiDriveName* s = coopui::UiDriveFind("hostpwshow", coopui::kDriveButton);
@@ -7365,8 +7203,12 @@ void t_t36gaps_fold4()
     if (HereRowEmpty(HereRow()) != 1) Fail("fold4: an empty row");
     HereRow wo; wo.waits.push_back("0");
     if (HereRowEmpty(wo) != 0 || HereRowSame(wo, HereRow()) != 0) Fail("fold4: a row with only waiting items is empty");
-    /* item paths */
-    if (!ItemPathOk("0") || !ItemPathOk("511.3.0.2.1") || ItemPathOk("") || ItemPathOk("1..2") || ItemPathOk("512") || ItemPathOk("1.2.3.4.5.6") || ItemPathOk("a")
+    /* item paths: 1 .. kMaxPackDepth + 1 numbers, each below kMaxItems */
+    std::string pathAtBound = "1";
+    for (int d = 0; d < zonekeep::kMaxPackDepth; ++d) pathAtBound += ".1";
+    const std::string pathPastBound = pathAtBound + ".1";
+    if (!ItemPathOk("0") || !ItemPathOk("1023.3.0.2.1") || !ItemPathOk("65534.3.0.2.1") || !ItemPathOk(pathAtBound) || ItemPathOk("") || ItemPathOk("1..2")
+        || ItemPathOk("65535") || ItemPathOk("100000") || ItemPathOk(pathPastBound) || ItemPathOk("a")
         || ItemPathOk("1.") || ItemPathOk(".1") || ItemPathOk("0001")) Fail("fold4: ItemPathOk");
     if (!HereTokenOk("x2.1") || HereTokenOk("x") || HereTokenOk("xx1") || HereTokenOk("")) Fail("fold4: HereTokenOk");
     if (ItemPathChild("", 7) != "7" || ItemPathChild("3.1", 0) != "3.1.0") Fail("fold4: ItemPathChild");
@@ -7479,11 +7321,11 @@ void t_t36gaps_fold3()
     p.doors.push_back(d);
     zonekeep::KeptItem pack, one;
     pack.tmpl = "pack.mod"; one.tmpl = "x.mod";
-    pack.inner.assign(300, one);
+    pack.inner.assign((size_t)zonekeep::kMaxPackItems + 44, one);
     p.items.push_back(pack);
     zonekeep::KeepStats fs;
     zonekeep::FitPiece(&p, &fs);
-    if (p.doors[0].state != 0 || fs.fieldsFixed != 1 || p.items.size() != 45 || p.items[0].inner.size() != 256 || fs.packSplit != 44 || fs.itemsOverCap != 0)
+    if (p.doors[0].state != 0 || fs.fieldsFixed != 1 || p.items.size() != 45 || p.items[0].inner.size() != (size_t)zonekeep::kMaxPackItems || fs.packSplit != 44 || fs.itemsOverCap != 0)
         Fail("fold3: FitPiece did not clamp the door state and move the pack's excess to the box (" + I(fs.fieldsFixed) + " fixed, " + I(fs.packSplit) + " split, "
              + I((int)p.items.size()) + " box items)");
     keptwire::Row w;
@@ -7491,10 +7333,10 @@ void t_t36gaps_fold3()
     if (!keptwire::RowOk(w)) Fail("fold3: a fitted row is not valid");
     zonekeep::KeptPiece big;
     big.ownerSlot = 0; big.key = "k@1@1,1,1"; big.tmpl = "t.mod";
-    big.items.assign(600, one);
+    big.items.assign((size_t)zonekeep::kMaxBoxItems + 76, one);   /* the row's cap is zonekeep::kMaxBoxItems */
     zonekeep::KeepStats fb;
     zonekeep::FitPiece(&big, &fb);
-    if (big.items.size() != 512 || fb.itemsOverCap != 88) Fail("fold3: box items past the row's cap are not counted");
+    if (big.items.size() != (size_t)zonekeep::kMaxBoxItems || fb.itemsOverCap != 76) Fail("fold3: box items past the row's cap are not counted");
 }
 void t_t36b2_state_file()
 {
@@ -7890,7 +7732,7 @@ void t_t36o_outposts()
     if (DecodeTownsFile("kept-towns\t1\nK\tk1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a K line before any T line reads");
     if (DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tx\nK\tk1\nK\tk1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a key twice in one outpost reads");
     if (!DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tx\nK\tk1\n", kKeptTownsHeader, true, &fr, &why) || fr.size() != 1 || fr[0].keys.size() != 1) Fail("outposts: a written-by-hand kept-towns.txt does not read: " + why);
-    if (DecodeTownsFile("kept-towns\t6\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a list of an unknown format reads");   /* T-940: format 5 is the anchor format */
+    if (DecodeTownsFile("kept-towns\t8\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a list of an unknown format reads");   /* T-940: format 5 is the anchor format; T-1580: 6 the open-to-public format; T-1440: 7 the radius format */
     if (DecodeTownsFile("kept-towns\t1\nT\t1\t0\t0\t0\t0\t0\tzz\t0\t0\tx\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: a bad float reads");
     if (DecodeTownsFile("", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: an empty file reads");
     if (DecodeTownsFile("kept-towns\t1\nX\t1\n", kKeptTownsHeader, true, &fr, &why)) Fail("outposts: an unknown line reads");
@@ -8250,7 +8092,7 @@ void t_t36o_outposts_keys()
     const std::vector<TownRow> frs(1, fr1);
     const std::string pt = EncodeTownsFile(kPlayerTownsHeader, frs, true);
     std::vector<TownRow> fb; std::string why;
-    if (pt.compare(0, 15, "player-towns\t5\n") != 0 || !DecodeTownsFile(pt, kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1 || fb[0].keys != fr1.keys || fb[0].cut != 1
+    if (pt.compare(0, 15, "player-towns\t7\n") != 0 || !DecodeTownsFile(pt, kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1 || fb[0].keys != fr1.keys || fb[0].cut != 1
         || fb[0].level != 2 || fb[0].id != 7u || fb[0].name != fr1.name)
         Fail("outposts keys: player-towns.txt with keys does not round-trip: " + why);
     if (!DecodeTownsFile("player-towns\t1\nT\t3\t0\t0\t0\t0\t0\t00000000\t00000000\t00000000\tOld\n", kPlayerTownsHeader, true, &fb, &why) || fb.size() != 1
@@ -8596,14 +8438,16 @@ zonekeep::Container T36g3Area()
     for (size_t i = 0; i < c.recs.size(); ++i)
         if (c.recs[i].sid == "n1") { c.recs[i].strs["uniform"] = "1088-gamedata.base"; c.recs[i].strs["crafter"] = "Beep"; c.recs[i].insts.push_back(T36gInst("d3inv"));
                                     c.recs[i].ints["ownedbyTYPE"] = 1; c.recs[i].ints["ownedbyC"] = 7; c.recs[i].ints["ownedbyCS"] = 3; c.recs[i].ints["ownedbyI"] = 42; c.recs[i].ints["ownedbyS"] = -9; }
-    /* n1 (depth 2) holds d3, d3 holds d4 (depth 4, the bound), d4 holds d5 (kept beside d4, in d3's list) */
-    const char* chainSid[3] = { "d3", "d4", "d5" };
-    for (int k = 0; k < 3; ++k)
+    /* n1 (depth 2) holds d3, each d<n> holds d<n+1> down to d<bound> (zonekeep::kMaxPackDepth), which holds d<bound+1> (kept beside it, in
+       its holder's list) */
+    std::vector<std::string> chainSid;
+    for (int dpt = 3; dpt <= zonekeep::kMaxPackDepth + 1; ++dpt) chainSid.push_back("d" + I(dpt));
+    for (size_t k = 0; k < chainSid.size(); ++k)
     {
-        zonekeep::Rec inv = T36gRec(zonekeep::kTypeInventory, std::string(chainSid[k]) + "inv"); inv.insts.push_back(T36gInst(chainSid[k]));
+        zonekeep::Rec inv = T36gRec(zonekeep::kTypeInventory, chainSid[k] + "inv"); inv.insts.push_back(T36gInst(chainSid[k]));
         c.recs.push_back(inv);
-        zonekeep::Rec it = T36gItemRec(chainSid[k], std::string(chainSid[k]) + "-deep.mod", 1);
-        if (k < 2) it.insts.push_back(T36gInst(std::string(chainSid[k + 1]) + "inv"));
+        zonekeep::Rec it = T36gItemRec(chainSid[k].c_str(), chainSid[k] + "-deep.mod", 1);
+        if (k + 1 < chainSid.size()) it.insts.push_back(T36gInst(chainSid[k + 1] + "inv"));
         c.recs.push_back(it);
     }
     return c;
@@ -8626,11 +8470,20 @@ void t_t36g3_own_state()
     if (n1.uniform != "1088-gamedata.base" || n1.crafter != "Beep" || !p.items[0].uniform.empty() || !p.items[0].crafter.empty()) Fail("own: an item's uniform / crafter is not kept");
     if (n1.hasOwner != 1 || n1.owner[0] != 1 || n1.owner[1] != 7 || n1.owner[2] != 3 || n1.owner[3] != 42 || n1.owner[4] != -9 || p.items[0].hasOwner != 0)
         Fail("own: the owner ticket is not kept raw (TYPE, C, CS, I, S) or one is kept where the record holds none");
-    if (n1.inner.size() != 1 || n1.inner[0].tmpl != "d3-deep.mod" || n1.inner[0].inner.size() != 2 || n1.inner[0].inner[0].tmpl != "d4-deep.mod" || !n1.inner[0].inner[0].inner.empty()
-        || n1.inner[0].inner[1].tmpl != "d5-deep.mod" || !n1.inner[0].inner[1].inner.empty())
+    bool chainOk = true;
+    const zonekeep::KeptItem* at = &n1;
+    for (int dpt = 3; dpt < zonekeep::kMaxPackDepth && chainOk; ++dpt)
+    {
+        if (at->inner.size() != 1 || at->inner[0].tmpl != "d" + I(dpt) + "-deep.mod") chainOk = false;
+        else at = &at->inner[0];
+    }
+    const int bound = zonekeep::kMaxPackDepth;
+    if (!chainOk || at->inner.size() != 2 || at->inner[0].tmpl != "d" + I(bound) + "-deep.mod" || !at->inner[0].inner.empty()
+        || at->inner[1].tmpl != "d" + I(bound + 1) + "-deep.mod" || !at->inner[1].inner.empty())
         Fail("own: the pack chain is not kept down to the depth bound, with the item below it kept beside the bound's item");
-    if (st.bagItems != 4 || st.innerItems != 5 || st.nestedBags != 1 || st.flattened != 1 || st.leftOut != 0)
-        Fail("own: counted " + I(st.bagItems) + " pack(s), " + I(st.innerItems) + " inner, " + I(st.nestedBags) + " past the bound, " + I(st.leftOut) + " left out (expected 4, 5, 1, 0)");
+    if (st.bagItems != zonekeep::kMaxPackDepth || st.innerItems != zonekeep::kMaxPackDepth + 1 || st.nestedBags != 1 || st.flattened != 1 || st.leftOut != 0)
+        Fail("own: counted " + I(st.bagItems) + " pack(s), " + I(st.innerItems) + " inner, " + I(st.nestedBags) + " past the bound, " + I(st.leftOut) + " left out (expected "
+             + I(zonekeep::kMaxPackDepth) + ", " + I(zonekeep::kMaxPackDepth + 1) + ", 1, 0)");
     /* a name the row cannot carry is left out, the rest kept */
     zonekeep::Container c2 = T36g3Area(); c2.recs[1].strs["name"] = std::string("bad\x01name");
     std::vector<zonekeep::KeptPiece> p2; zonekeep::KeepStats s2;
@@ -8694,7 +8547,14 @@ void t_t36g3_own_state()
     if (zonekeep::DecodeKept(shortJ, &back, &why) || !back.empty()) Fail("own: a J line one owner word short is read");
     bad = w; bad.p.doors[1].broken = 2;
     if (keptwire::RowOk(bad)) Fail("own: a door lock broken of 2 is valid");
-    bad = w; bad.p.items[1].inner[1].inner[0].inner[0].inner[0].inner.push_back(w.p.items[0]);
+    bad = w;
+    {   /* a chain from the depth-4 item down to the depth bound is valid; one more level is not */
+        zonekeep::KeptItem leaf = w.p.items[0]; leaf.inner.clear();
+        zonekeep::KeptItem* chainAt = &bad.p.items[1].inner[1].inner[0].inner[0].inner[0];
+        for (int d = 5; d <= zonekeep::kMaxPackDepth; ++d) { chainAt->inner.push_back(leaf); chainAt = &chainAt->inner.back(); }
+        if (!keptwire::RowOk(bad)) Fail("own: an item at the depth bound is not valid");
+        chainAt->inner.push_back(leaf);
+    }
     if (keptwire::RowOk(bad)) Fail("own: an item past the depth bound is valid");
     /* the farm ages: the harvested hidden at -10, the lowest of the others the growth, none above it by more than the spread */
     float ages[8];
@@ -8706,6 +8566,16 @@ void t_t36g3_own_state()
     if (ages[0] != -10.0f || ages[2] != -10.0f) Fail("ages: more harvested than plants is not every plant hidden");
     keptwire::KeptFarmAges(0.75f, -1, 1, ages);
     if (ages[0] != 0.75f) Fail("ages: one plant is not at the growth");
+    /* the plants laid again from a caught-up growth (farm.cpp FarmDrain, after the held catch-up's replay): the lowest growing plant
+       is that growth, so the farm's next update reads it back; the harvested stay hidden at -10 */
+    keptwire::KeptFarmAges(0.8375f, 3, 8, ages);
+    {
+        float low = 99.0f;
+        for (int k = 3; k < 8; ++k) if (ages[k] < low) low = ages[k];
+        if (low != 0.8375f) Fail("ages: the lowest plant laid from a caught-up growth is not that growth");
+        if (ages[0] != keptwire::kFarmHarvestedAge || ages[1] != keptwire::kFarmHarvestedAge || ages[2] != keptwire::kFarmHarvestedAge)
+            Fail("ages: a harvested plant laid from a caught-up growth is not at -10");
+    }
     /* the parts a row wants laid */
     if (keptwire::ExtrasWanted(p) != 511u) Fail("wanted: a piece with every part does not want all nine (" + I((int)keptwire::ExtrasWanted(p)) + ")");
     zonekeep::KeptPiece ruin = p; ruin.destroyed = 1;
@@ -8804,4 +8674,161 @@ void t_t36p_owner_kept_match()
         Fail("owner kept: the owner step does not decide by OwnKeptMatch or does not repair through BdRepairWhole");
 }
 
+
+/* T-1592 (decision 2081): RESET WORLD's relations box mirrors the import's - unticked, every player's own pp.faction copy loses its
+   standings (rows, flags, ranks) and keeps its name, platoonIDs, factions met and global trust; its new receipt makes a game's take lay
+   it over the game's own old copy; ticked, nothing is stripped. */
+void t_t1592_reset_strip_standings()
+{
+    using namespace ownrecw;
+    coopown::FactionRec f;
+    f.name = "Nameless"; f.platoonIds = 42; f.hasPlayer = true; f.globalTrust = 3.5f; f.known.push_back("hub"); f.known.push_back("ninjas"); f.hasRank = true;
+    coopown::FacRow a; a.sid = "hub"; a.rel = 40; a.trust = 5; a.relBack = 41; a.flags = 1; a.flagsBack = 1; a.rank = 2;
+    coopown::FacRow b; b.sid = "ninjas"; b.rel = -80; b.relBack = -81; b.flags = 2; b.flagsBack = 2; b.rank = 0;
+    f.rows.push_back(a); f.rows.push_back(b);
+    std::vector<char> in, out;
+    coopown::EncodeFaction(f, &in);
+    if (ResetStripStandings(in, &out) != kStripDone) Fail("t1592: a standings record with rows is not stripped");
+    coopown::FactionRec g;
+    if (!coopown::DecodeFaction(out, &g)) Fail("t1592: the stripped record does not read");
+    if (!g.rows.empty()) Fail("t1592: the stripped record still holds standings rows (and with them the ranks)");
+    if (g.name != "Nameless" || g.platoonIds != 42) Fail("t1592: the stripped record lost the faction's name or platoonIDs");
+    if (!g.hasPlayer || g.globalTrust != 3.5f || g.known.size() != 2 || g.known[0] != "hub" || g.known[1] != "ninjas") Fail("t1592: the stripped record lost the factions met or the global trust");
+    if (!ownrecw::ContentReadable("pp.faction", &out[0], out.size())) Fail("t1592: the world server's own content check refuses the stripped record");
+    std::vector<char> again;
+    if (ResetStripStandings(out, &again) != kStripNothing || again != out) Fail("t1592: a record with no rows is not left as it is");
+    std::vector<char> junk(5, 'x'), untouched(1, 'u');
+    if (ResetStripStandings(junk, &untouched) != kStripUnreadable || untouched.size() != 1) Fail("t1592: an unreadable record is not refused");
+    if (ResetStripReceipt(10, 7) != 11 || ResetStripReceipt(3, 20) != 21 || ResetStripReceipt(0, 0) != 1) Fail("t1592: the receipt is not above every one issued");
+    Held old; old.have = true; old.w = 5; old.r = 9; old.len = (unsigned int)in.size(); old.crc = coopstore::Crc32(&in[0], in.size()); old.people = 0; old.at = 1700000000ULL;
+    const Held nw = ResetStrippedHeld(old, out, ResetStripReceipt(9, 12));
+    if (nw.w != 5 || nw.at != 1700000000ULL || nw.r != 13 || nw.len != (unsigned int)out.size() || nw.crc != coopstore::Crc32(&out[0], out.size()))
+        Fail("t1592: the stripped copy's index entry (same W and time, new length, CRC and receipt)");
+    /* the road that keeps the old standings from coming back (decision 2091): a game's own old copy, confirmed (W 5, receipt 9) */
+    LocalVer lv; lv.have = true; lv.w = 5; lv.crc = old.crc; lv.file = 1;
+    SentRow sr; sr.w = 5; sr.r = 9; sr.crc = old.crc;
+    if (TakeDecide(lv, nw, false, &sr) != kTakeGet) Fail("t1592: a game's confirmed old copy is not replaced by the stripped one");
+    lv.w = 6; lv.crc = 77u;   /* a newer unconfirmed local write of the old standings */
+    if (TakeDecide(lv, nw, false, &sr) != kTakeGet || TakeRecRoad(false, lv, nw, false) != kRecSetAside) Fail("t1592: a game's newer unconfirmed old copy is not set aside for the stripped one");
+    Held none;
+    if (TakeDecide(lv, none, false, &sr) != kTakeLocalOnly) Fail("t1592: (why the record is stripped, not dropped) with no copy on the world server the game's own copy goes up");
+    /* ticked / unticked: the reset strips only when the box is unticked; the own\ folder is copied whole either way */
+    if (worldreset::ResetClassify("own", 1) != worldreset::kResetKeep || worldreset::ResetWorldGets("own", worldreset::kResetKeep, 0) != worldreset::kResetGetCopy)
+        Fail("t1592: the players' own folder is not copied whole into the reset world");
+    const std::string sm = T313ReadFile("../coop-store/store_main.cpp");
+    const size_t kr = sm.find("    if (!keepRelations)");   /* the line ends are not compared: only the order and nearness */
+    const size_t st = kr == std::string::npos ? std::string::npos : sm.find("if (!ResetStripOwnStandings(stage, &strippedFac, &noRowsFac, &why))", kr);
+    if (kr == std::string::npos || st == std::string::npos || st - kr > 400 || sm.find("ResetStripOwnStandings(stage") != st + 5)
+        Fail("t1592: KeepResetWorld does not strip the players' standings when (and only when) the relations box is unticked");
+}
+/* T-1592 fold (review): the reset's file work, decided without disk - which own.index is read (a copy that cannot be opened refuses,
+   a damaged or missing one gives way to own.index.prev), the copy the index names (.rec, else .rec.prev, else refused), the index line
+   rewritten, the empty record for a live profile with none, and teams.txt's standings emptied. */
+void t_t1592_reset_strip_files()
+{
+    using namespace ownrecw;
+    coopown::FactionRec f; f.name = "Nameless"; f.platoonIds = 7;
+    coopown::FacRow a; a.sid = "hub"; a.rel = 40; a.relBack = 40; a.flags = 1; a.flagsBack = 1; f.rows.push_back(a);
+    std::vector<char> rec0; coopown::EncodeFaction(f, &rec0);
+    std::map<std::string, Held> m;
+    Held h; h.have = true; h.w = 5; h.r = 9; h.len = (unsigned int)rec0.size(); h.crc = coopstore::Crc32(&rec0[0], rec0.size());
+    m["pp.faction"] = h;
+    Held mo; mo.have = true; mo.w = 3; mo.r = 4; mo.len = 4; mo.crc = coopstore::Crc32("abcd", 4); m["pp.money"] = mo;
+    const std::string itext = ServerIndexText(m);
+    std::map<std::string, Held> got;
+    if (ResetIndexPick(coopstore::kFileUnreadable, "", coopstore::kFileReadable, itext, &got) != kIdxPickRefuse) Fail("t1592 fold: an index that cannot be opened is read past");
+    if (ResetIndexPick(coopstore::kFileReadable, itext, coopstore::kFileAbsent, "", &got) != kIdxPickLive || got.size() != 2) Fail("t1592 fold: the live index is not read");
+    if (ResetIndexPick(coopstore::kFileReadable, "zz\tdamaged\n", coopstore::kFileReadable, itext, &got) != kIdxPickPrev || got.size() != 2) Fail("t1592 fold: a damaged index does not give way to its .prev");
+    if (ResetIndexPick(coopstore::kFileAbsent, "", coopstore::kFileReadable, itext, &got) != kIdxPickPrev) Fail("t1592 fold: a missing index does not give way to its .prev");
+    if (ResetIndexPick(coopstore::kFileReadable, "zz\tdamaged\n", coopstore::kFileAbsent, "", &got) != kIdxPickRefuse) Fail("t1592 fold: a damaged index with no .prev is not refused");
+    if (ResetIndexPick(coopstore::kFileAbsent, "", coopstore::kFileAbsent, "", &got) != kIdxPickNone || !got.empty()) Fail("t1592 fold: a folder with nothing landed");
+    std::vector<char> out, other(rec0.size(), 'x'), none; std::string index, why;
+    /* the live copy is the indexed one: stripped, the index rewritten */
+    if (ResetStripPlan(kIdxPickLive, m, true, true, rec0, false, none, 20, &out, &index, &why) != kPlanStrip) Fail("t1592 fold: the indexed live copy is not stripped");
+    coopown::FactionRec g;
+    if (!coopown::DecodeFaction(out, &g) || !g.rows.empty() || g.name != "Nameless" || g.platoonIds != 7) Fail("t1592 fold: the stripped copy");
+    std::map<std::string, Held> ni;
+    if (!ParseServerIndex(index, &ni) || ni.size() != 2 || ni["pp.faction"].r != 20 || ni["pp.faction"].w != 5 || ni["pp.faction"].len != (unsigned int)out.size()
+        || ni["pp.faction"].crc != coopstore::Crc32(&out[0], out.size()) || ni["pp.money"].r != 4 || ni["pp.money"].crc != mo.crc)
+        Fail("t1592 fold: the rewritten index (pp.faction's new length, CRC and receipt; the other lines as they were)");
+    /* the backup: the live file is not the indexed copy, .rec.prev is */
+    out.clear(); index.clear();
+    if (ResetStripPlan(kIdxPickLive, m, true, true, other, true, rec0, 21, &out, &index, &why) != kPlanStrip || !coopown::DecodeFaction(out, &g) || !g.rows.empty())
+        Fail("t1592 fold: the indexed copy in .rec.prev is not the one stripped");
+    /* neither file is the indexed copy: refused */
+    why.clear();
+    if (ResetStripPlan(kIdxPickLive, m, true, true, other, true, other, 22, &out, &index, &why) != kPlanRefuse || why.empty()) Fail("t1592 fold: a copy that is not the indexed one is not refused");
+    if (ResetStripPlan(kIdxPickRefuse, m, true, true, rec0, false, none, 22, &out, &index, &why) != kPlanRefuse) Fail("t1592 fold: an unreadable index is not refused");
+    /* a live profile with no standings record on the world server: the empty one; a deleted profile's folder: nothing */
+    std::map<std::string, Held> noFac; noFac["pp.money"] = mo;
+    out.clear(); index.clear();
+    if (ResetStripPlan(kIdxPickLive, noFac, true, false, none, false, none, 30, &out, &index, &why) != kPlanEmpty) Fail("t1592 fold: a live profile with no standings record is not given an empty one");
+    if (!coopown::DecodeFaction(out, &g) || !g.rows.empty() || g.hasPlayer || !ContentReadable("pp.faction", &out[0], out.size())) Fail("t1592 fold: the empty record");
+    ni.clear();
+    if (!ParseServerIndex(index, &ni) || ni.size() != 2 || ni["pp.faction"].w != 1 || ni["pp.faction"].r != 30 || ni["pp.faction"].crc != coopstore::Crc32(&out[0], out.size()))
+        Fail("t1592 fold: the empty record's index line");
+    std::map<std::string, Held> nothing;
+    if (ResetStripPlan(kIdxPickNone, nothing, true, false, none, false, none, 31, &out, &index, &why) != kPlanEmpty) Fail("t1592 fold: a live profile with no folder is not given an empty record");
+    if (ResetStripPlan(kIdxPickLive, noFac, false, false, none, false, none, 32, &out, &index, &why) != kPlanSkip) Fail("t1592 fold: a deleted profile's folder is written");
+    /* the game holding its own old copy (W 50, never sent) loses to the empty record */
+    LocalVer lv; lv.have = true; lv.w = 50; lv.crc = 5u; lv.file = 1;
+    Held eh; eh.have = true; eh.w = 1; eh.r = 30; eh.len = (unsigned int)out.size(); eh.crc = coopstore::Crc32(&out[0], out.size());
+    if (TakeDecide(lv, eh, false, 0) != kTakeGet || TakeRecRoad(false, lv, eh, false) != kRecSetAside) Fail("t1592 fold: the game's own old copy is not set aside for the empty record");
+    /* teams.txt */
+    swteam::Book bk; bk.nextTeam = 2; bk.nextOwed = 2;
+    swteam::PreJoin pj; pj.npc = f; swteam::PlayerSide ps; ps.slot = 3; ps.rel = 50; ps.flags = 1; pj.players.push_back(ps);
+    std::vector<char> snap; swteam::EncodePreJoin(pj, &snap);
+    swteam::Team t; t.no = 1; t.founder = "alice.1"; t.name = "The Team";
+    swteam::Member mb; mb.id = "bob.1"; mb.joinedAt = 100; mb.snapRows = 1; mb.snap = snap; t.members.push_back(mb);
+    t.founderSnapRows = 1; t.founderSnap = snap;
+    t.rec.seeded = 1; t.rec.gen = 4; swteam::RecRow rr; rr.sid = "hub"; rr.rel = 30; rr.have = 3; t.rec.rows.push_back(rr);
+    swteam::RecStance st; st.slot = 3; st.rel = 20; t.rec.stances.push_back(st);
+    swteam::SideSnap sd; sd.owner = "bob.1"; sd.other = "alice.1"; sd.ownerSlot = 2; sd.otherSlot = 1; sd.rel = 10; t.sides.push_back(sd);
+    t.research.push_back("tech_a");
+    bk.teams.push_back(t);
+    swteam::Owed ow; ow.no = 1; ow.id = "carol.1"; ow.why = swteam::kWhyLeft; ow.teamName = "The Team"; ow.snapRows = 1; ow.snap = snap; ow.madeAt = 200; ow.sides.push_back(st);
+    bk.owed.push_back(ow);
+    const std::string ttext = swteam::BookFile(bk);
+    std::string tout, twhy; long long nt = 0, ns = 0;
+    if (!swteam::ResetStripTeams(ttext, &tout, &nt, &ns, &twhy) || nt != 1 || ns != 3) Fail("t1592 fold: teams.txt is not stripped (" + twhy + ")");
+    swteam::Book rb;
+    {
+        std::string::size_type from = 0;
+        while (from < tout.size()) { std::string::size_type nl = tout.find('\n', from); if (nl == std::string::npos) nl = tout.size(); const std::string ln = tout.substr(from, nl - from); from = nl + 1; if (!ln.empty() && !swteam::BookParseLine(ln, &rb)) Fail("t1592 fold: a stripped teams.txt line does not read: " + ln); }
+    }
+    if (rb.teams.size() != 1 || rb.teams[0].founder != "alice.1" || rb.teams[0].name != "The Team" || rb.teams[0].members.size() != 1 || rb.teams[0].members[0].id != "bob.1"
+        || rb.teams[0].research.size() != 1 || rb.owed.size() != 1 || rb.owed[0].id != "carol.1")
+        Fail("t1592 fold: the stripped teams.txt lost membership, names, research or a restore row");
+    if (rb.teams[0].rec.seeded != 0 || !rb.teams[0].rec.rows.empty() || !rb.teams[0].rec.stances.empty() || !rb.teams[0].sides.empty() || !rb.owed[0].sides.empty())
+        Fail("t1592 fold: the team's standing record, its seeded mark or the sides from before the pin are still there");
+    const std::vector<char>* snaps[3] = { &rb.teams[0].members[0].snap, &rb.teams[0].founderSnap, &rb.owed[0].snap };
+    for (int i = 0; i < 3; ++i)
+    {
+        swteam::PreJoin q;
+        if (snaps[i]->empty() || swteam::DecodePreJoin(*snaps[i], &q) != swteam::kPjOk || !q.npc.rows.empty() || !q.players.empty() || q.npc.name != "Nameless")
+            Fail("t1592 fold: a pre-join standing is not emptied in its own form");
+    }
+    std::vector<char> unk; swteam::PutU32(&unk, swteam::kPreJoinMagic); swteam::PutU32(&unk, 9);
+    bk.teams[0].members[0].snap = unk;
+    if (swteam::ResetStripTeams(swteam::BookFile(bk), &tout, &nt, &ns, &twhy)) Fail("t1592 fold: a pre-join standing of an unknown version is carried");
+}
+/* T-1592 fold A / B: a game that stays open through the reset drops the team record it holds from the old world once it is welcomed into
+   the reset world (an ordinary reconnect to the same world, or no welcomed link, keeps it); every reset try starts from an empty stage. */
+void t_t1592_fold_record_world_and_stage()
+{
+    if (!swteam::TeamRecDrop(true, "w-old", "w-new")) Fail("t1592 fold A: a record from another world is kept once the game is in the reset world");
+    if (swteam::TeamRecDrop(true, "w-old", "w-old")) Fail("t1592 fold A: a record is dropped on a reconnect to the same world");
+    if (swteam::TeamRecDrop(true, "w-old", "")) Fail("t1592 fold A: a record is dropped while no link is welcomed (a link loss alone)");
+    if (swteam::TeamRecDrop(false, "w-old", "w-new")) Fail("t1592 fold A: nothing held is dropped");
+    if (!swteam::TeamRecDrop(true, "", "w-new")) Fail("t1592 fold A: a record with no world noted is kept in a welcomed world");
+    if (worldreset::ResetStageRoad(false, false) != worldreset::kStageMake || worldreset::ResetStageRoad(true, true) != worldreset::kStageAside
+        || worldreset::ResetStageRoad(true, false) != worldreset::kStageRefuse)
+        Fail("t1592 fold B: a stage folder left by any earlier try is not moved aside for a fresh one");
+    const std::string tc = T313ReadFile("../coop-plugin/team.cpp"), sm = T313ReadFile("../coop-store/store_main.cpp");
+    const size_t rt = tc.find("void RecordTick()"), dr = tc.find("swteam::TeamRecDrop(g_recTeam != 0, g_recWorld, lw)"), rd = tc.find("const bool held = g_recTeam == teamNo && g_rec.seeded;");
+    if (rt == std::string::npos || dr == std::string::npos || rd == std::string::npos || !(rt < dr && dr < rd) || tc.find("g_recWorld = StoreLinkWorldId();") == std::string::npos)
+        Fail("t1592 fold A: RecordTick does not drop another world's record before it reads it, or the record's world is not noted when it arrives");
+    if (sm.find("worldreset::ResetStageRoad(KeepExists(stage), KeepIsDir(stage))") == std::string::npos || sm.find("the reset world is made in it again") != std::string::npos)
+        Fail("t1592 fold B: the reset still makes the reset world in a leftover stage");
+}
 }   /* namespace suite */

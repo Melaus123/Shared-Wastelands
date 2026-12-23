@@ -89,6 +89,10 @@ std::string PolicyTeamAccessProbe(int ownerSlot, const std::string& cls);
 // engine's reads (swaccess::BoxHoverCursor). Nothing is called that writes; no counter moves. false = not read (*text says why).
 // MAIN THREAD.
 bool PolicyBoxHoverRead(void* building, std::string* text);
+// T-1619 TEST-ONLY: `cursortest open <key> select` - the window call a left click on a world node makes (detour_BuildingOnSelect's
+// NodeWindowPod, ForgottenGUI's building window, under its fault guard); nothing else is called. 1 called (*win = what it
+// returned), 0 the call faulted, -1 not called (an address row missing, an implausible building, or not the main thread). MAIN THREAD.
+int PolicyNodeWindowOpen(void* b, void** win);
 // T-546 step 4b: MAIN THREAD - this game's teammates' factions (at most 16; 0 / n = 0 = none) for the box stub, which lets a
 // teammate's box clicked as this player's own take the loot road in PlayerInterface::buildingSelected's inline owner test. Each cell
 // is written only when it changes.
@@ -164,6 +168,12 @@ void PolicyKitTick();
 // T-942: the class of `faction` in the kit table (swaccess::Who: own by its PlayerInterface, else the table's row, else not a
 // player). ANY THREAD.
 int PolicyKitClassOf(void* faction);
+/* T-1623 [STEAL] take (src/common/reportlog.h): the steal-flag hook's answers given on the MAIN THREAD - how many so far
+   (PolicyStealSeenCount, -1 off the main thread; the item hooks compare it across the engine's move), and the last one: *answer the
+   answer the move used (1 stealing / 0 not), *engine the engine's own, *cls the pair's thing-access class (swaccess::Who, -1 not
+   judged), *slot the player slot of the side that class names (-1 none). 1 = an answer was seen. MAIN THREAD. */
+long long PolicyStealSeenCount();
+int PolicyStealSeen(long long* n, int* answer, int* engine, int* cls, int* slot);
 // T-1222 (owner 1444): 1 when the live building is a world resource node (an ore rock: coopown::WorldNodeOf on its own reads, no
 // build record), else 0. Defined in build.cpp (BdWorldNodeLive). Guarded reads only - ANY THREAD.
 int WorldNodeLiveAnyThread(void* b);

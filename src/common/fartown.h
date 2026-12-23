@@ -85,7 +85,7 @@ inline std::string Quoted(const std::string& s)
 inline std::string Line(const Fields& f)
 {
     char a[200]; a[sizeof(a) - 1] = 0;
-    _snprintf(a, sizeof(a) - 1, "[FARTOWN] T-1469 area %d,%d loaded %lld frames / %.2f s ago: town ", f.areaX, f.areaY, f.frames, f.secs);
+    _snprintf(a, sizeof(a) - 1, "[FARTOWN] area %d,%d loaded %lld frames / %.2f s ago: town ", f.areaX, f.areaY, f.frames, f.secs);
     char b[400]; b[sizeof(b) - 1] = 0;
     _snprintf(b, sizeof(b) - 1,
               " townArea=%d,%d farModel=%s mesh=%d townAreaLoaded=%d cameraSquare=%d,%d playerArea=%d,%d stuck=%d line %lld/%d dropped=%lld",

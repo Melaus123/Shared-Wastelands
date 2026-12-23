@@ -194,22 +194,22 @@ inline const char* EndedByText(int eb)
 {
     switch (eb)
     {
-    case kEbRemoved:    return "T-1266 ending: this game's leftover of the take was removed - the item is now only on the game that writes"
+    case kEbRemoved:    return "ending: this game's leftover of the take was removed - the item is now only on the game that writes"
                                " the other side (its copy here is short of it until that game's next record)";
-    case kEbNotHere:    return "T-1266 ending: remove this game's leftover - but no object of the move was found on this game's side, so"
+    case kEbNotHere:    return "ending: remove this game's leftover - but no object of the move was found on this game's side, so"
                                " nothing was removed";
-    case kEbStuck:      return "T-1266 ending: remove this game's leftover - the object is here but could not be removed, so the item is"
+    case kEbStuck:      return "ending: remove this game's leftover - the object is here but could not be removed, so the item is"
                                " still on both games";
-    case kEbNone:       return "T-1266 ending: none - nothing of this take is known to stand on this game's side, so nothing was removed";
-    case kEbGive:       return "T-1266 ending: none for a give - nothing of the other game's is on this game, and removing would destroy"
+    case kEbNone:       return "ending: none - nothing of this take is known to stand on this game's side, so nothing was removed";
+    case kEbGive:       return "ending: none for a give - nothing of the other game's is on this game, and removing would destroy"
                                " this game's own item";
-    case kEbCaller:     return "T-1266 ending: left to the caller - its road ends the move itself (a take-one's consume, a right-click"
+    case kEbCaller:     return "ending: left to the caller - its road ends the move itself (a take-one's consume, a right-click"
                                " piece's move back, units the caller already made again)";
-    case kEbKeptUnheld: return "T-1266 ending: kept - no live fact shows the game that writes the other side still has the item (a box"
+    case kEbKeptUnheld: return "ending: kept - no live fact shows the game that writes the other side still has the item (a box"
                                " no game holds, or a character no other game runs), so this game's copy may be the only one";
-    case kEbKeptPaid:   return "T-1266 ending: kept - a trade window is open and the far box could not be resolved, so whether a"
+    case kEbKeptPaid:   return "ending: kept - a trade window is open and the far box could not be resolved, so whether a"
                                " charge stands is not known and the buyer keeps the item";
-    default:            return "T-1266 ending: unknown";
+    default:            return "ending: unknown";
     }
 }
 
@@ -237,6 +237,17 @@ inline int UndoCellFree(int rule, int inGrid, int inShape, int engineFits, int v
     if (inGrid == 0 || visibleOther != 0) return 0;
     if (rule == kCellJustLeft) return (inShape != 0) ? 1 : 0;
     return (engineFits != 0) ? 1 : 0;
+}
+
+/* T-1611 (2): ItRevertSplit's arm when the split's stack is gone (the last units were taken) and the moved object goes back into that
+   stack's cell. movedQty: the moved object's live count; units: the units the take moved (0 = not recorded). The engine's merge can
+   have grown the moved object with our own units (the clone is the accumulator, decomp_75d6e0), so only `units` go back:
+     kGoneWhole - it holds no more than the units, or no count was recorded: it goes back whole, as before;
+     kGoneSplit - it holds more: exactly `units` are split off it (Inventory::takeItemOut's partial arm) and go back; ours stay. */
+const int kGoneWhole = 0, kGoneSplit = 1;
+inline int RevertGoneArm(int movedQty, int units)
+{
+    return (units > 0 && movedQty > units) ? kGoneSplit : kGoneWhole;
 }
 
 }   /* namespace undoarm */

@@ -88,7 +88,8 @@ void ForgetDerivedRadius();
 // T087: the host had 103 tracked rows and the client had ZERO while holding 62 raw character
 // pointers, so on the client no pointer could ever be retired - and the client crashed
 // dereferencing one inside `ApplyRemoteHit`.
-void TrackForLiveness(unsigned int uid, ::Character* obj, bool authored);   // authored (recorded, read by nothing since F495) = adopted from our own world (the sweep / a twin), not created on the peer's instruction
+void TrackForLiveness(unsigned int uid, ::Character* obj, bool authored);   // authored (read since T-1586 re-check F2 by LivenessAuthoredBody) = adopted from our own world (the sweep / a twin), not created on the peer's instruction
+bool LivenessAuthoredBody(unsigned int uid, const void* obj);   // T-1586 re-check F2: uid's current liveness row for obj is authored (worldsync.cpp)
 
 // F322 - the engine's GameWorld, as an opaque pointer, or 0 when there is no world (this is
 // reachable from the title screen). Opaque deliberately: worldgen.cpp declares its own minimal

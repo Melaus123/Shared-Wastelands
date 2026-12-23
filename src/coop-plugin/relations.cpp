@@ -14,6 +14,7 @@
 #include "tags.h"   /* TagsCaptionsDirty: a standing between this game and another player colours that player's name tags */
 #include "../common/nametag.h"   /* the name tag's relation levels */
 #include "../common/playerstab.h"   /* T-545: the other game's lines when another player's stance crosses the engine's lines */
+#include "playerstab.h"   /* T-1580 piece 2: PlayersTabMakeKnown - the engine's own encounterFaction for the known set */
 #include "team.h"                   /* T-546 step 4: TeamSameAnyThread - a teammate's side is held at ally */
 #include "peace.h"                  /* T-546 (owner 512): PeaceTeamPairAnyThread - the team pair */
 #include "../common/teameffect.h"   /* T-546 step 4: the pin's value and the stance a teammate may be given */
@@ -322,10 +323,10 @@ int RevertPair(::Faction* owner, ::Faction* other, bool noticed)
         P081Pair& pp = g_p081[pair];
         ++pp.n; pp.sum += d;
         if (d < 0.01f && d > -0.01f) ++pp.small;
-        else if (QuietLogPass(&s_rlRelationsL310, "[REL] P081 reverted", LogKeyOf(pair), LogKeyText(pair)) && g_p081.size() <= 20)
+        else if (QuietLogPass(&s_rlRelationsL310, "[REL] reverted", LogKeyOf(pair), LogKeyText(pair)) && g_p081.size() <= 20)
         {
             ++pp.lines;
-            DebugLog("[REL] P081 reverted " + pair + " engine=" + S(engine.relation) + " owner=" + S(it->second.relation)
+            DebugLog("[REL] reverted " + pair + " engine=" + S(engine.relation) + " owner=" + S(it->second.relation)
                      + " (this game's engine moved a pair the other game owns; the owner's value was put back)");
         }
     }
@@ -506,10 +507,10 @@ void P083Log(void* self, ::Faction* f, int ev, float mult, int rdB, const Entry&
 {
     if (rdB == 1 && rdA == 1 && a.relation != b.relation) ++g_p083Moved;
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP083Lines, "[REL] P083 ev", 0, 0)) == kLogGateDrop) return;
+    if ((sw_qd = QuietLogDecide(&s_rlP083Lines, "[REL] ev", 0, 0)) == kLogGateDrop) return;
     ++g_p083Lines;
     ::Faction* owner = OwnerOf(self);
-    RateLogOut(sw_qd, "[REL] P083 ev=" + S(ev) + " mult=" + S(mult) + " pair=" + SidOf(owner) + "->" + SidOf(f)
+    RateLogOut(sw_qd, "[REL] ev=" + S(ev) + " mult=" + S(mult) + " pair=" + SidOf(owner) + "->" + SidOf(f)
              + " before=" + P083Val(rdB, b) + " after=" + P083Val(rdA, a) + " applying=" + S(g_applying ? 1 : 0));
 }
 // PROBE-END: P083
@@ -764,7 +765,7 @@ int WorldRelApplyRow(const std::string& key, const coopwrel::Row& r, bool bulk) 
     {
         ++g_wrAppliedLines;
         DebugLog("[WREL] applied " + a + "->" + b + " relation " + (rd == 1 ? S(cur.relation) : std::string("n/a")) + " -> " + S(r.relation)
-                 + " flags=" + S(r.flags) + " (the notebook's row, written at the K2 safe point)");
+                 + " flags=" + S(r.flags) + " (the notebook's row, written at the safe point)");
     }
     return 1;
 }
@@ -826,7 +827,7 @@ void WorldRelSeedWalk()
     const std::map<std::string, coopwrel::Row>* sv = 0; long long svPairs = 0;
     const int svUse = coop::StoreCreatorSaveRelations(&sv, &svPairs);
     saverel::WalkSave ws; std::set<std::string> svMet; std::string svMoves;
-    if (!ReadFactionArrayPod(&arr, &n) || !Plaus(arr) || n > 4096) { ++g_wrWalkFaults; g_wrSeedState = 1; DebugLog("[WREL] seed walk: no faction list - nothing offered (the walk's end still goes up, S2-62)"); return; }
+    if (!ReadFactionArrayPod(&arr, &n) || !Plaus(arr) || n > 4096) { ++g_wrWalkFaults; g_wrSeedState = 1; DebugLog("[WREL] seed walk: no faction list - nothing offered (the walk's end still goes up)"); return; }
     std::set<void*> known;
     for (unsigned i = 0; i < n; ++i) if (Plaus(arr[i])) known.insert(arr[i]);
     const int kCap = 4096;
@@ -988,7 +989,7 @@ void RelationsTick()
             ++g_relationsSnapshotDeferredFrames;
             if (g_relationsSnapshotDeferredFrames == 1)
                 DebugLog("[REL] snapshot DEFERRED: the link is up but there is no local player faction to take a"
-                         " snapshot of yet - normal when the link came up at the title screen (E38). It will be"
+                         " snapshot of yet - normal when the link came up at the title screen. It will be"
                          " re-attempted every tick until it goes; relationsSnapshotDeferredFrames in the report"
                          " counts PUMP FRAMES, not seconds and not attempts at a rate anyone chose.");
         }
@@ -1091,7 +1092,7 @@ void ApplyRemoteRelation(const std::string& ownerSid, const std::string& otherSi
                   owning = coopslot::PairOwnerSlot(coopslot::StandInIdAsSlotWire(ownerSid, me), coopslot::StandInIdAsSlotWire(otherSid, me));
         if (sender >= 0 && owning >= 0 && owning != sender)
         {
-            if (const int sw_qd = (++g_refusedNotSender, QuietLogDecide(&s_rlRefusedNotSender, "[REL] REFUSED", 0, 0))) RateLogOut(sw_qd, "[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' from slot " + S(sender) + ": that standing is slot " + S(owning) + "'s (M5b)");
+            if (const int sw_qd = (++g_refusedNotSender, QuietLogDecide(&s_rlRefusedNotSender, "[REL] REFUSED", 0, 0))) RateLogOut(sw_qd, "[REL] REFUSED '" + ownerSid + "' -> '" + otherSid + "' from slot " + S(sender) + ": that standing is slot " + S(owning) + "'s");
             return;
         }
     }
@@ -1242,7 +1243,7 @@ std::string RelationProbe(const std::string& sid)
     ::Faction* peer = coop::PeerFaction();   /* stand1: ONE-OTHER-PLAYER, kept - a diagnostic of the game on the session link */
     DebugLog("[REL] relation " + sid + ":" + RelationPairText(f, me, "it->me") + RelationPairText(me, f, "me->it")
              + RelationPairText(f, peer, "it->peer") + RelationPairText(peer, f, "peer->it")
-             + RelationPairText(me, peer, "me->peer") + RelationPairText(peer, me, "peer->me") + " (P079 read-only probe)");   /* rel3: the player pair */
+             + RelationPairText(me, peer, "me->peer") + RelationPairText(peer, me, "peer->me") + " (read-only probe)");   /* rel3: the player pair */
     return "ok relation";
 }
 /* THE ALLY SWITCH IS ONLY THE PART OF TEAM MEMBERSHIP THAT TOUCHES STANDINGS: to players a member is IN the team's faction
@@ -1476,7 +1477,7 @@ std::string RelationPairProbe(const std::string& sa, const std::string& sb)
              + " a->b.engineEnemy=" + (r1 == 1 ? S(EngineEnemy(e1) ? 1 : 0) : std::string("n/a"))
              + RelationPairText(fb, fa, "b->a") + " b->a.engineAlly=" + (r2 == 1 ? S(EngineAlly(e2) ? 1 : 0) : std::string("n/a"))
              + " b->a.engineEnemy=" + (r2 == 1 ? S(EngineEnemy(e2) ? 1 : 0) : std::string("n/a"))
-             + " (ally1 pair readout; engineEnemy mirrors FactionRelations::_isEnemy 0x6B2280: relation <= -30; a missing row is created at the default - no non-inserting read exists, F636)");
+             + " (ally1 pair readout; engineEnemy mirrors FactionRelations::_isEnemy 0x6B2280: relation <= -30; a missing row is created at the default - no non-inserting read exists)");
     return "ok relation";
 }
 
@@ -1563,13 +1564,14 @@ std::string RelationOfProbe(const std::string& faction)
 
 void ReportRelations()
 {
+    ReportFactionKnown();   /* T-1580 piece 2 */
     for (std::map<std::string, P081Pair>::const_iterator p = g_p081.begin(); p != g_p081.end(); ++p)   // P081 (rel4)
-        DebugLog("[REL] P081 pair " + p->first + " reverts=" + S(p->second.n) + " small=" + S(p->second.small) + " sumMoved=" + S(p->second.sum));
+        DebugLog("[REL] pair " + p->first + " reverts=" + S(p->second.n) + " small=" + S(p->second.small) + " sumMoved=" + S(p->second.sum));
     // PROBE-START: P083
     {
         std::string h;
         for (int i = 0; i < 17; ++i) h += (i ? "," : "") + S((long long)g_p083Ev[i]);
-        DebugLog("[REL] P083 ev[0..15,other]=" + h + " moved=" + S(g_p083Moved) + " offThread=" + S((long long)g_p083OffThread)
+        DebugLog("[REL] ev[0..15,other]=" + h + " moved=" + S(g_p083Moved) + " offThread=" + S((long long)g_p083OffThread)
                  + " logged=" + S(g_p083Lines));
     }
     // PROBE-END: P083
@@ -1620,6 +1622,191 @@ int OwnTrustWritePod(void* rel, ::Faction* other, float trust, float trustNeg, i
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+/* ---- T-1580 piece 2 (F2518): THE PLAYER FACTION'S OWN BLOCK - 'global trust' and 'known', which the engine keeps only in the
+   player's save (PlayerFactionRelations, written by 0x6B3C80, read back by 0x6B5190 on 1.0.68). 'global trust' is one float at
+   +0x14; 'known' is a hash set at +0x68 of the factions met: its size at +0x88, its bucket count at +0x80, its buckets at +0xA0;
+   the save writer walks the node list from buckets[bucket count], a node being next, hash, Faction*. Read only when this game's
+   PlayerInterface names its player faction back (PlayersTabMakeKnown(0)) - the object encounterFaction itself writes through.
+   Lay-back: each recorded faction the live set lacks goes through the engine's own encounterFaction (PlayerInterfaceMakeKnown):
+   it is exactly the set insert 0x6B82B0 on that set - no message, no relation change (Read, the 1.0.68 decompile) - so the
+   Factions panel reads the set as the game's own meeting leaves it. The live set is never shrunk (coopown::KnownToAdd). The
+   float is stored as the game's loader stores it (a plain store). MAIN THREAD. ---- */
+namespace {
+const int kPfrTrustOff = 0x14, kPfrKnownBucketCountOff = 0x80, kPfrKnownSizeOff = 0x88, kPfrKnownBucketsOff = 0xA0;
+const int kKnownCap = 4096, kKnownMetLogCap = 40;
+std::set< ::Faction*> g_knownSeen;   /* the live set as last looked at (RelationsKnownTick); reseeded at a load and after a lay-back */
+bool g_knownSeeded = false;
+long long g_knownMet = 0, g_knownMetLogged = 0, g_knownLaidAdded = 0, g_knownLaidOf = 0, g_knownLaidMissing = 0, g_knownLaidFaults = 0;
+long long g_knownLaids = 0, g_trustLaid = 0, g_knownReadFaults = 0, g_knownNoBlock = 0;
+long long g_knownBlockLeftOut = 0, g_knownBlockLeftOutLogged = 0, g_trustRefused = 0;   /* review fold: records written without the block; trust values refused */
+/* T-1580 (F2548 a): this player's rank in each faction - FactionRelations +0x10 of THAT faction (read by dialogue condition 10,
+   0x675EC0:360-368; raised by dialogue action 35, 0x680560:1271-1277) - rides the pp.faction record (om3i) and is laid back exactly */
+const int kFrRankOff = 0x10;
+long long g_rankRowsWritten = 0, g_rankUnread = 0, g_rankLays = 0, g_rankLaidSet = 0, g_rankLaidFaults = 0, g_rankLayLines = 0;
+volatile LONG64 g_rankMoved = 0, g_rankMovedLines = 0;   /* ANY THREAD (the dialogue line's event) */
+int RankPod(void* rf, int op, int* v)
+{
+    __try { int* p = (int*)((char*)rf + kFrRankOff); if (op == 1) *p = *v; else *v = *p; return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+unsigned long long g_knownWalkedSize = 0;   /* review fold (LOW): the set's size at the last walk - a skipped entry never walks it again each second */
+int KnownSizePod(void* rm, unsigned long long* n)
+{
+    __try { *n = *(unsigned long long*)((char*)rm + kPfrKnownSizeOff); return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+int KnownListPod(void* rm, ::Faction** out, int cap, int* n)
+{
+    __try
+    {
+        *n = 0;
+        const unsigned long long size = *(unsigned long long*)((char*)rm + kPfrKnownSizeOff);
+        if (size == 0) return 1;
+        if (size > (unsigned long long)cap) return 0;
+        void** buckets = *(void***)((char*)rm + kPfrKnownBucketsOff);
+        const unsigned long long bn = *(unsigned long long*)((char*)rm + kPfrKnownBucketCountOff);
+        void** node = (void**)buckets[bn];
+        while (node != 0 && *n < cap) { out[(*n)++] = (::Faction*)node[2]; node = (void**)node[0]; }
+        return (unsigned long long)*n == size ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+int GlobalTrustPod(void* rm, int op, float* v)
+{
+    __try { float* p = (float*)((char*)rm + kPfrTrustOff); if (op == 1) *p = *v; else *v = *p; return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = read; 0 = no player block here (no PlayerInterface naming the faction back, or the set is not walkable); -1 = a fault */
+int KnownRead(void* rm, std::vector< ::Faction*>* out)
+{
+    out->clear();
+    if (coop::PlayersTabMakeKnown(0) != 1) return 0;
+    std::vector< ::Faction*> buf((size_t)kKnownCap, (::Faction*)0);
+    int n = 0;
+    const int r = KnownListPod(rm, &buf[0], kKnownCap, &n);
+    if (r != 1) return r;
+    for (int i = 0; i < n; ++i) if (Plaus(buf[i])) out->push_back(buf[i]);
+    return 1;
+}
+/* a met faction the record keeps: an NPC faction with a stringID (another player's faction is made known again each session) */
+bool KnownSidOf(::Faction* mine, ::Faction* f, std::string* sid)
+{
+    char buf[160];
+    if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f) || coop::IsPeerFaction(f)) return false;
+    if (!ReadSidPod(f, buf, 160) || buf[0] == 0) return false;
+    *sid = buf; return true;
+}
+int PlayerBlockRead(::Faction* mine, void* rm, float* trust, std::vector<std::string>* known)
+{
+    std::vector< ::Faction*> live;
+    const int r = KnownRead(rm, &live);
+    if (r != 1) return r;
+    if (GlobalTrustPod(rm, 0, trust) != 1) return -1;
+    known->clear();
+    std::string sid;
+    for (size_t i = 0; i < live.size(); ++i) if (KnownSidOf(mine, live[i], &sid)) known->push_back(sid);
+    *known = coopown::KnownSorted(*known);
+    return 1;
+}
+void KnownReseed() { g_knownSeen.clear(); g_knownSeeded = false; g_knownWalkedSize = 0; }
+void PlayerBlockLay(::Faction* mine, void* rm, const coopown::FactionRec& rec, std::string* detail)
+{
+    std::vector< ::Faction*> live;
+    const int r = KnownRead(rm, &live);
+    if (r != 1) { ++g_knownLaidFaults; *detail += std::string(" known[laid]=") + (r == 0 ? "no-player-block" : "fault"); return; }
+    std::set<std::string> liveSids;
+    std::string sid;
+    for (size_t i = 0; i < live.size(); ++i) if (KnownSidOf(mine, live[i], &sid)) liveSids.insert(sid);
+    const std::vector<std::string> add = coopown::KnownToAdd(rec.known, liveSids);
+    long long added = 0, missing = 0, faults = 0;
+    for (size_t i = 0; i < add.size(); ++i)
+    {
+        ::Faction* f = coop::GameWorldPtr()->factionDirectory->findFactionById(add[i]);
+        if (!Plaus(f) || f == mine || coop::IsPlayerFaction(f) || coop::IsPeerFaction(f)) { ++missing; continue; }
+        if (coop::PlayersTabMakeKnown(f) == 1) ++added; else ++faults;
+    }
+    float cur = 0.0f, want = rec.globalTrust;
+    int trustSet = 0;
+    if (GlobalTrustPod(rm, 0, &cur) != 1) ++faults;
+    else if (!coopown::GlobalTrustUsable(want))   /* review fold (LOW): a value no game could hold is never laid */
+    {
+        ++g_trustRefused; trustSet = -1;
+        DebugLog("[FACTION] the world server's global trust " + S((double)want) + " was refused (not a usable number); the save's " + S((double)cur) + " stays");
+    }
+    else if (cur != want) { if (GlobalTrustPod(rm, 1, &want) == 1) { trustSet = 1; ++g_trustLaid; } else ++faults; }
+    ++g_knownLaids; g_knownLaidAdded += added; g_knownLaidOf += (long long)rec.known.size(); g_knownLaidMissing += missing; g_knownLaidFaults += faults;
+    DebugLog("[FACTION] known factions laid from the world server: added=" + S(added) + " of " + S((long long)rec.known.size()));
+    *detail += " known[record,live,added,missing,faults]=" + S((long long)rec.known.size()) + "," + S((long long)liveSids.size()) + "," + S(added) + "," + S(missing) + "," + S(faults)
+             + " globalTrust[live,record,set]=" + S((double)cur) + "," + S((double)want) + "," + S(trustSet);
+    KnownReseed();   /* the laid factions are not this player's meetings */
+}
+}   // namespace
+/* T-1580 TEST-ONLY (DEV build), MAIN THREAD: `globaltrust get` reads this player's faction's global trust (+0x14); `globaltrust set
+   <value>` writes it as the save loader does (GlobalTrustPod), reads it back and marks the pp.faction record due, so the world
+   server's record carries the new value within seconds. No game action is known to change it in play. */
+std::string GlobalTrustCommand(const std::string& args)
+{
+    std::istringstream is(args);
+    std::string sub, text, extra;
+    is >> sub >> text >> extra;
+    const bool isSet = sub == "set";
+    if ((!isSet && sub != "get") || (isSet && text.empty()) || (!isSet && !text.empty()) || !extra.empty())
+        return "error globaltrust usage: globaltrust set <value> | globaltrust get";
+    float want = 0.0f;
+    if (isSet && !coopown::GlobalTrustSetValue(text, &want)) { DebugLog("[FACTION] globaltrust set '" + text + "' refused: not a number the lay-back would take"); return "error globaltrust bad-value"; }
+    if (!GameplayRunning() || EngineWritesBlocked()) { DebugLog("[FACTION] globaltrust " + sub + " refused: no running world (or engine writes are blocked)"); return "error globaltrust not-in-game"; }
+    ::Faction* mine = coop::LocalPlayerFaction();
+    void* rm = Plaus(mine) ? RelationsOfPod(mine) : 0;
+    if (!Plaus(rm)) { DebugLog("[FACTION] globaltrust " + sub + ": no player faction relations here"); return "error globaltrust no-faction"; }
+    float before = 0.0f, after = 0.0f;
+    if (GlobalTrustPod(rm, 0, &before) != 1) return "error globaltrust read-fault";
+    if (!isSet) { DebugLog("[FACTION] globaltrust get (TEST): globalTrust=" + S((double)before)); return "ok globaltrust get " + S((double)before); }
+    if (GlobalTrustPod(rm, 1, &want) != 1 || GlobalTrustPod(rm, 0, &after) != 1) return "error globaltrust write-fault";
+    coop::OwnNoteFactionChange();
+    DebugLog("[FACTION] globaltrust set (TEST): globalTrust " + S((double)before) + " -> " + S((double)after) + " (asked " + S((double)want) + "); the pp.faction record is due");
+    return after == want ? "ok globaltrust set" : "error globaltrust not-kept";
+}
+/* the write-on-change: called once a second by the own-record tick (store.cpp OwnCatTick). The set's size is read first (one
+   number); only when it moved is the set walked. Returns how many NPC factions were met since the last look (> 0 = the
+   pp.faction record is due now). The first look after a load or a lay-back only takes the set as it is. */
+int RelationsKnownTick()
+{
+    ::Faction* mine = coop::LocalPlayerFaction();
+    if (!Plaus(mine)) return 0;
+    void* rm = RelationsOfPod(mine);
+    if (!Plaus(rm)) return 0;
+    unsigned long long size = 0;
+    if (KnownSizePod(rm, &size) != 1) { ++g_knownReadFaults; return 0; }
+    if (g_knownSeeded && size == g_knownWalkedSize) return 0;   /* review fold (LOW): the size last walked, not the entries kept */
+    const bool shrank = size < g_knownWalkedSize;
+    g_knownWalkedSize = size;   /* a failed walk waits for the next change too - the 30 s compare writes the set whatever this says */
+    std::vector< ::Faction*> live;
+    const int r = KnownRead(rm, &live);
+    if (r != 1) { if (r == 0) ++g_knownNoBlock; else ++g_knownReadFaults; return 0; }
+    if (!g_knownSeeded || shrank)
+    {
+        g_knownSeen = std::set< ::Faction*>(live.begin(), live.end()); g_knownSeeded = true; return 0;
+    }
+    int met = 0;
+    std::string sid;
+    for (size_t i = 0; i < live.size(); ++i)
+    {
+        if (!g_knownSeen.insert(live[i]).second || !KnownSidOf(mine, live[i], &sid)) continue;
+        ++met; ++g_knownMet;
+        if (++g_knownMetLogged > kKnownMetLogCap) continue;
+        const std::string metName = live[i]->getName();
+        const std::string metTail = g_knownMetLogged == kKnownMetLogCap ? std::string(" (the last such line; the rest are counted in the REPORT)") : std::string();
+        DebugLog("[FACTION] known faction met: " + metName + metTail);
+    }
+    return met;
+}
+void RelationsKnownForget() { KnownReseed(); }
+void ReportFactionKnown()
+{
+    DebugLog("[FACTION] REPORT met=" + S(g_knownMet) + " metLogged=" + S(g_knownMetLogged) + " seen=" + S((long long)g_knownSeen.size())
+             + " lays=" + S(g_knownLaids) + " laidAdded=" + S(g_knownLaidAdded) + " laidOf=" + S(g_knownLaidOf) + " laidMissing=" + S(g_knownLaidMissing)
+             + " laidFaults=" + S(g_knownLaidFaults) + " trustLaid=" + S(g_trustLaid) + " readFaults=" + S(g_knownReadFaults) + " noBlock=" + S(g_knownNoBlock)
+             + " writtenWithoutBlock=" + S(g_knownBlockLeftOut) + " trustRefused=" + S(g_trustRefused)
+             + " rank[rowsWritten,unread,moved,lays,laidSet,laidFaults]=" + S(g_rankRowsWritten) + "," + S(g_rankUnread) + "," + S((long long)g_rankMoved)
+             + "," + S(g_rankLays) + "," + S(g_rankLaidSet) + "," + S(g_rankLaidFaults));   /* T-1580 (F2548 a) */
+}
 bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why)
 {
     ::Faction* mine = coop::LocalPlayerFaction();
@@ -1645,9 +1832,27 @@ bool RelationsOwnRecord(coopown::FactionRec* out, std::string* why)
         coopown::FacRow r;
         r.sid = buf; r.rel = a.relation; r.trust = a.trust; r.trustNeg = a.trustNeg; r.relBack = b.relation; r.trustBack = b.trust; r.trustNegBack = b.trustNeg;
         r.flags = (int)(a.flags & 3u); r.flagsBack = (int)(b.flags & 3u);   /* mmo3 fold 7 */
+        int rk = -1;   /* T-1580 (F2548 a): this player's rank in f; unread or no value a game holds = -1 (never laid) */
+        if (RankPod(rf, 0, &rk) == 1 && coopown::RankUsable(rk)) { r.rank = rk; ++g_rankRowsWritten; } else ++g_rankUnread;
         out->rows.push_back(r);
     }
     std::sort(out->rows.begin(), out->rows.end(), coopown::FacRowLess);
+    out->hasRank = true;   /* T-1580: this game's own record carries the rank (om3i); a team record (RecordOfFaction) never does */
+    /* T-1580 piece 2: the player block rides the pp.faction write when it can be read; review fold (MED): when it cannot, the
+       record is written WITHOUT it (om3g, as before this piece) - the standings rows keep syncing and the record is never off */
+    float pbTrust = 0.0f; std::vector<std::string> pbKnown;
+    const int pb = PlayerBlockRead(mine, rm, &pbTrust, &pbKnown);
+    coopown::FactionSetPlayerBlock(out, pb, pbTrust, pbKnown);
+    if (pb != 1)
+    {
+        if (pb == 0) ++g_knownNoBlock; else ++g_knownReadFaults;
+        ++g_knownBlockLeftOut;
+        if (++g_knownBlockLeftOutLogged <= kKnownMetLogCap)
+        {
+            const std::string leftWhy = pb == 0 ? std::string("no-player-block") : std::string("fault");
+            DebugLog("[FACTION] the faction record is written without its known factions and global trust this time (" + leftWhy + "); the standings rows are written as before");
+        }
+    }
     return true;
 }
 /* mmo3 fold 5: trust / trustNeg (and fold 7's flags) are stored BEFORE setRelation, so the entry setRelation's detour
@@ -1671,6 +1876,8 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
     void* rm = RelationsOfPod(mine);
     if (!Plaus(rm)) { *why = "no-relations"; return false; }
     long long rows = 0, missing = 0, relSet = 0, trustSet = 0, faults = 0;
+    long long rankRec = 0, rankSet = 0, rankFaults = 0;   /* T-1580 (F2548 a) */
+    const bool layRank = rec.hasRank && !g_teamWrite;   /* the rank is this game's own player's: never from a team record */
     for (size_t i = 0; i < rec.rows.size(); ++i)
     {
         const coopown::FacRow& r = rec.rows[i];
@@ -1679,6 +1886,13 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
         void* rf = RelationsOfPod(f);
         if (!Plaus(rf)) { ++missing; continue; }
         ++rows;
+        if (layRank && coopown::RankUsable(r.rank))
+        {   /* T-1580 (F2548 a): EXACT - the record's rank, higher or lower than the save's */
+            ++rankRec;
+            int live = -1;
+            if (RankPod(rf, 0, &live) != 1) ++rankFaults;
+            else if (coopown::RankLayStep(r.rank, live) != 0) { int v = r.rank; if (RankPod(rf, 1, &v) == 1) ++rankSet; else ++rankFaults; }
+        }
         Entry a, b;
         if (ReadEntry(rm, f, &a) != 1 || ReadEntry(rf, mine, &b) != 1) { ++faults; continue; }
         /* X -> mine (the entry this game's engine reads) and mine -> X (the other games keep it as this player's stand-in's table) */
@@ -1692,12 +1906,71 @@ bool RelationsOwnRestore(const coopown::FactionRec& rec, std::string* why, std::
         if (pidAfter != pid && OwnPlatoonIdsPod(mine, 1, &pidAfter) != 1) ++faults;
     }
     else ++faults;
+    if (layRank)
+    {   /* T-1580 (F2548 a): one line per lay-back (the first 40, then every 20th) */
+        ++g_rankLays; g_rankLaidSet += rankSet; g_rankLaidFaults += rankFaults;
+        *detail += " rank[recorded,set,faults]=" + S(rankRec) + "," + S(rankSet) + "," + S(rankFaults);
+        if (++g_rankLayLines <= 40 || g_rankLayLines % 20 == 0)
+            DebugLog("[FACTION] ranks laid from the world server: " + S(rankSet) + " changed of " + S(rankRec) + " recorded, faults=" + S(rankFaults));
+    }
+    if (rec.hasPlayer && !g_teamWrite) PlayerBlockLay(mine, rm, rec, detail);   /* T-1580 piece 2: never from a team record */
+    else if (!g_teamWrite) KnownReseed();
     const std::string liveName = mine->getName();
     *detail += " faction[rows,missing,relationSet,trustSet,faults]=" + S(rows) + "," + S(missing) + "," + S(relSet) + "," + S(trustSet) + "," + S(faults)
              + " platoonIDs[live,record,after]=" + S(pid) + "," + S(rec.platoonIds) + "," + S(pidAfter)
              + " name[record,live]='" + rec.name + "','" + liveName + "'" + (rec.name == liveName ? std::string() : std::string(" (differs - not renamed here)"));
     if (rows > 0 && faults >= rows) { *why = "fault"; return false; }
     return true;
+}
+
+/* T-1580 (F2548 a), ANY THREAD, no C++ object (SEH): the faction of the Dialogue's own character (Dialogue +0x150 'me', its vt+0x58 -
+   the call dialogue action 35 makes, 0x680560:1272, and speech.cpp TkFacOfPod) and this player's rank in it (+0x78 -> +0x10). 1 read, 0 not. */
+int RelationsRankOfDlgPod(void* dlg, void** fac, int* rank)
+{
+    typedef void* (*RkFacFn)(const void* self);
+    if (dlg == 0) return 0;
+    __try
+    {
+        const char* me = *(const char* const*)((const char*)dlg + 0x150);
+        if (me == 0) return 0;
+        const char* vt = *(const char* const*)me;
+        if (vt == 0) return 0;
+        const RkFacFn fn = *(const RkFacFn*)(vt + 0x58);
+        void* f = fn != 0 ? fn(me) : 0;
+        if (f == 0) return 0;
+        const char* rel = *(const char* const*)((const char*)f + 0x78);
+        if (rel == 0) return 0;
+        *rank = *(const int*)(rel + kFrRankOff);
+        *fac = f;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* ANY THREAD (SEH): this player's rank in faction f, read again after the line (a faction is never freed in play; the character may be) */
+int RelationsRankOfFactionPod(void* f, int* rank)
+{
+    if (f == 0) return 0;
+    __try
+    {
+        const char* rel = *(const char* const*)((const char*)f + 0x78);
+        if (rel == 0) return 0;
+        *rank = *(const int*)(rel + kFrRankOff);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* ANY THREAD: a dialogue line moved this player's rank in faction f (dialogue action 35) - the pp.faction record is due now (the 30 s
+   compare would catch it too). One line each, the first 20, then every 100th. */
+void RelationsRankMoved(void* f, int before, int after)
+{
+    ::InterlockedIncrement64(&g_rankMoved);
+    coop::OwnNoteFactionChange();
+    const LONG64 ln = ::InterlockedIncrement64(&g_rankMovedLines);
+    if (ln > 20 && ln % 100 != 0) return;
+    char sid[160]; sid[0] = 0;
+    if (!ReadSidPod((::Faction*)f, sid, 160)) sid[0] = 0;
+    DebugLog("[FACTION] this player's rank in faction '" + std::string(sid) + "' moved " + S((long long)before) + " -> " + S((long long)after)
+             + " by a dialogue line; the pp.faction record is due (line " + S((long long)ln) + ": the first 20, then every 100th)");
 }
 
 /* ---- T-546 step 5: SHARED STANDING (src/common/teamstanding.h; the record is teamwire.h TeamRec) ------------------------

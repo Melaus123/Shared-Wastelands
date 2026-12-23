@@ -28,10 +28,15 @@ void AdminTick();
 // MAIN THREAD.
 void AdminSafePointDrain();
 
+// Whether a live character is this game's own player character now: in its character index, owned here, of this player's faction - the
+// test every typed command uses. MAIN THREAD.
+bool AdminOwnsCharacter(void* character);
+
 // THIS GAME IS AN ADMIN NOW (decision 1294 a): the world server's last ADMIN_STANDING on this link says owner (its connection
 // proved the owner password, at its door or by /login) or a logged-in admin. A new link is not an admin until its first standing. Only such a
 // game sets the world's rules (settings.cpp RulesAuthority). MAIN THREAD.
 bool AdminNow();
+bool AdminLinked();   /* a request made now would be sent: the link is up and this game is welcomed on it */
 // T-1399 fold: true once the world server's standing for this game has arrived on this link (AdminNow is its word only then). MAIN THREAD.
 bool AdminStandingKnown();
 

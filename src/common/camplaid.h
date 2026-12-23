@@ -27,7 +27,9 @@
  *   ADD: a step that lays here, and a camp pieces record applied here, add the key.
  *   WRITE: every main-thread save of the area writes the note it holds (off-thread saves keep no camp piece and carry no note).
  *
- * THE STEP (CampNoteStepDecide): the key is in the note -> make nothing (the area copy loaded here carries the camp); else this game is
+ * THE STEP (CampNoteStepDecide): 'make nothing' = no camp pieces (the camp maker's count is 0) and no loose items (CampStepMakesLoose);
+ *   the engine's step still runs, for its ground meshes. The key is in the note -> make nothing (the area copy loaded here carries the
+ *   camp); else this game is
  *   the area's CAMP LAYER - single player, the world-server link down, or the world server's area-load answer named this game (areafresh.h
  *   kLayerYou; also this game's own fresh map naming it the holder when it asked nothing) -> the engine's step lays, the key goes into the
  *   note and (online) into the area's camp pieces record; else ('owed': the answer named another game, or no answer while the link is up -
@@ -66,7 +68,7 @@
 
 namespace camplaid {
 
-const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries camplaid records (T-1429; the camp note design keeps 174 - unreleased; 176: record format 3, the inside byte - F1753, unreleased) */
+const unsigned int kProtocol = 227;            /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries camplaid records (T-1429; the camp note design keeps 174 - unreleased; 176: record format 3, the inside byte - F1753, unreleased) */
 const unsigned int kClMarker = 0x31444C43u;    /* 'C','L','D','1' little-endian */
 const unsigned int kClFormat = 3u;             /* 3 (T-1429 F1753 design a): each piece carries its inside byte; 2: the camp pieces record without it (still read: inside 2); format 1, design (b)'s key -> seq mark, is refused */
 const unsigned int kClFormatNoInside = 2u;     /* the last format without the inside byte (DecodeCampLaidRec takes it: every piece reads kClInsideUnknown) */
@@ -316,11 +318,34 @@ inline const char* CampLaidDecodeWhy(int why)
          : why == kClBadFormat ? "an unknown format" : why == kClBadRecord ? "a field out of range" : why == kClTrailing ? "bytes after the last field"
          : why == kClTooBig ? "larger than the byte cap" : "malformed";
 }
-/* the entry index of `key`, -1 = not in the record */
+/* ONE CAMP, TWO KEY FORMS. A list camp's step is keyed by the camp's list key; a step that runs before this game holds the list, or that a
+   game without a list ran, by the town's position key. Notes and records hold both, so every compare of keys goes through these:
+   CampLaidKeySame - the same text, or the same record and building parts with town parts that name one camp (CampTownSame, below);
+   CampNoteHas - the note holds the key in either form. */
+inline int CampLaidKeySame(const std::string& a, const std::string& b);
+inline int CampNoteHas(const std::set<std::string>& note, const std::string& key)
+{
+    if (note.count(key) != 0) return 1;
+    for (std::set<std::string>::const_iterator i = note.begin(); i != note.end(); ++i) if (CampLaidKeySame(*i, key)) return 1;
+    return 0;
+}
+/* the entry index of `key` in either form (the same text first), -1 = not in the record */
 inline int CampLaidFind(const CampLaidRec& r, const std::string& key)
 {
     for (size_t i = 0; i < r.laid.size(); ++i) if (r.laid[i].key == key) return (int)i;
+    for (size_t i = 0; i < r.laid.size(); ++i) if (CampLaidKeySame(r.laid[i].key, key)) return (int)i;
     return -1;
+}
+/* 1 = entry i is a second entry of a camp the record already holds in the other form, and the other one stands for the camp (more pieces,
+   else the earlier): entry i is never applied, so a stored record with both forms makes one camp */
+inline int CampLaidSecond(const CampLaidRec& r, size_t i)
+{
+    for (size_t j = 0; j < r.laid.size(); ++j)
+    {
+        if (j == i || CampLaidKeySame(r.laid[j].key, r.laid[i].key) == 0) continue;
+        if (r.laid[j].pieces.size() > r.laid[i].pieces.size() || (r.laid[j].pieces.size() == r.laid[i].pieces.size() && j < i)) return 1;
+    }
+    return 0;
 }
 /* the record after adding entries `add` (key -> pieces): a key already in the record keeps its pieces (the first layer's stand); a new
    key is added while the record has room (*capped counts those left out) and its pieces cut to kClPieceMax. Returns the keys added. */
@@ -332,6 +357,9 @@ inline int CampLaidWithEntries(const CampLaidRec& before, const std::map<std::st
     for (std::map<std::string, std::vector<CampPiece> >::const_iterator a = add.begin(); a != add.end(); ++a)
     {
         if (!ClTextOk(a->first, kClKeyMax) || m.count(a->first) != 0) continue;
+        int have = 0;   /* the camp in the other form: one entry a camp */
+        for (std::map<std::string, std::vector<CampPiece> >::const_iterator h = m.begin(); h != m.end() && have == 0; ++h) have = CampLaidKeySame(h->first, a->first);
+        if (have != 0) continue;
         if (m.size() >= (size_t)kClEntryMax) { ++cut; continue; }
         std::vector<CampPiece> ps;
         for (size_t j = 0; j < a->second.size() && ps.size() < (size_t)kClPieceMax; ++j) if (CampPieceValid(a->second[j])) ps.push_back(a->second[j]);
@@ -383,7 +411,7 @@ inline std::vector<int> CampLaidApplyShare(const CampLaidRec& rec, const std::ve
 inline std::vector<int> CampLaidApplyPick(const CampLaidRec& rec, const std::set<std::string>& note)
 {
     std::vector<int> v;
-    for (size_t i = 0; i < rec.laid.size(); ++i) if (note.count(rec.laid[i].key) == 0) v.push_back((int)i);
+    for (size_t i = 0; i < rec.laid.size(); ++i) if (CampNoteHas(note, rec.laid[i].key) == 0 && CampLaidSecond(rec, i) == 0) v.push_back((int)i);
     return v;
 }
 
@@ -459,7 +487,8 @@ inline std::vector<int> CampLaidSquarePick(const CampLaidRec& rec, int qx, int q
     for (size_t i = 0; i < rec.laid.size(); ++i)
     {
         if (!own && CampLaidPiecesInSquare(rec.laid[i], sq) == 0) continue;
-        if (note.count(rec.laid[i].key) != 0) { if (skipped != 0) skipped->push_back((int)i); continue; }
+        if (CampNoteHas(note, rec.laid[i].key) != 0) { if (skipped != 0) skipped->push_back((int)i); continue; }
+        if (CampLaidSecond(rec, i) != 0) continue;
         v.push_back((int)i);
     }
     return v;
@@ -504,7 +533,7 @@ inline int CampNoteCountParse(const std::string& t)
 }
 
 /* ---- the furniture step ---- */
-enum { kStepKeepOff = 0, kStepNoteHad = 1, kStepLaid = 2, kStepOwed = 3, kStepNoKey = 4, kStepUnbuilt = 5 };
+enum { kStepKeepOff = 0, kStepNoteHad = 1, kStepLaid = 2, kStepOwed = 3, kStepNoKey = 4, kStepUnbuilt = 5, kStepRecordHad = 6 };
 enum { kLayerUnknown = 0, kLayerYou = 1, kLayerOther = 2 };   /* areafresh.h's layer byte, as this load's answer */
 /* keepOn: the camp keep is on; onMain: the main thread; keyOk: the entry's key was built; inNote: the key is in the area's note;
    single: single player; linkUp: the world-server link is up; layer: the world server's answer for this load of the area (kLayerYou also
@@ -517,20 +546,55 @@ enum { kLayerUnknown = 0, kLayerYou = 1, kLayerOther = 2 };   /* areafresh.h's l
    kStepUnbuilt - the engine lays it and its pieces are left out of the save (camp.cpp g_cpUnsaved: the 'needs saving' check answers the
    engine's own 'no'), so nothing doubles at the next load and no game is left without a camp; off the main thread kStepNoKey stays (no
    piece can be read there). */
-inline int CampNoteStepDecide(int keepOn, int onMain, int keyOk, int inNote, int single, int linkUp, int layer)
+/* inRecord: the area's stored camp pieces record, known here, names the key - the camp was laid and the other games were told of it, though
+   the area was loaded without a saved file (no note). While the link is up it is kStepRecordHad: this step makes no pieces, the record's own
+   apply makes them and notes the key. In single player or with the link down the record decides nothing. */
+inline int CampNoteStepDecide(int keepOn, int onMain, int keyOk, int inNote, int single, int linkUp, int layer, int inRecord = 0)
 {
     if (!keepOn) return kStepKeepOff;
     if (!onMain) return kStepNoKey;
     if (!keyOk) return kStepUnbuilt;
     if (inNote) return kStepNoteHad;
+    if (inRecord && !single && linkUp) return kStepRecordHad;
     if (single || !linkUp || layer == kLayerYou) return kStepLaid;
     return kStepOwed;
 }
 /* 1 = the engine's camp maker makes pieces in this step (else its count is 0) */
 inline int CampLaidStepMakes(int step) { return (step == kStepKeepOff || step == kStepLaid || step == kStepUnbuilt) ? 1 : 0; }
+/* 1 = the engine makes its loose items (eggs, bones, 'loot spawn' items) in this step: only where it makes its pieces, so one game lays
+   both. Else the area's first-load byte, by which the engine decides them, reads 0 for the call (camp.cpp CpStepNoLoose); a step off
+   the main thread leaves the byte alone (the area loader writes it on the main thread) and is counted. groundLacks: a kStepRecordHad step
+   whose area's ground record lists nothing (the camp's game ended before its loose items were recorded) - it makes them, and still no pieces. */
+inline int CampStepMakesLoose(int step, int groundLacks = 0) { return (CampLaidStepMakes(step) != 0 || (step == kStepRecordHad && groundLacks != 0)) ? 1 : 0; }
+/* A STEP KEPT FOR ITS LOOSE ITEMS ONLY: the camp's pieces come from the stored record, but its loose items may never have been recorded
+   (their game ended first), and this game may be the one to make them only later - when it is the area's holder and the area's ground
+   record is all here. CampLooseKeep, at the step: 1 = kept. haveNow: the record names the key while the link is up (record-had, or note-had
+   by the record's own apply); firstLoad: the area's first-load byte (0 = a saved area file brought the items, -1 = the step ran untouched);
+   madeHere: this load made this key's items; answer: GroundNestHere when this game is the holder (1 = the items are known), else -1. */
+inline int CampLooseKeep(int step, int inRecord, int single, int linkUp, int noLoose, int firstLoad, int madeHere, int answer)
+{
+    if (single != 0 || linkUp == 0 || inRecord == 0 || (step != kStepRecordHad && step != kStepNoteHad)) return 0;
+    return (noLoose != 0 && firstLoad > 0 && madeHere == 0 && answer <= 0) ? 1 : 0;
+}
+/* CampLooseDecide, once this game is the area's holder: place 1 = the step's town and building are the same live objects, 0 = one is not
+   found now, -1 = another object stands there (its own step decides). kLooseRun = the engine's step makes the loose items and no pieces;
+   kLooseWait = asked again; the others end it. */
+enum { kLooseRun = 0, kLooseWait = 1, kLooseHad = 2, kLooseGone = 3 };
+inline int CampLooseDecide(int madeHere, int place, int firstLoad, int answer)
+{
+    if (madeHere != 0) return kLooseHad;
+    if (place < 0) return kLooseGone;
+    if (place == 0) return kLooseWait;
+    if (firstLoad == 0 || answer > 0) return kLooseHad;
+    return (firstLoad < 0 || answer < 0) ? kLooseWait : kLooseRun;
+}
+inline const char* CampLooseName(int d)
+{
+    return d == kLooseRun ? "run" : d == kLooseWait ? "waits - its town, the area's first-load byte or the area's ground record is not all here" : d == kLooseHad ? "ended - its loose items are known here (made, saved, recorded, or told by another game)" : "ended - another town or building stands there now";
+}
 inline const char* CampLaidStepName(int step)
 {
-    return step == kStepNoteHad ? "note-had" : step == kStepLaid ? "laid" : step == kStepOwed ? "owed" : step == kStepNoKey ? "no-key" : step == kStepUnbuilt ? "unbuilt" : "keep-off";
+    return step == kStepNoteHad ? "note-had" : step == kStepRecordHad ? "record-had" : step == kStepLaid ? "laid" : step == kStepOwed ? "owed" : step == kStepNoKey ? "no-key" : step == kStepUnbuilt ? "unbuilt" : "keep-off";
 }
 /* T-1429 re-check fold F1617 item 1 (THE BLOCKER, design (b)): AN OWED STEP IS KEPT - its town, template record, point, building and key -
    and run later through the engine's own step (orig_cpDebris, the same arguments) on the event that makes this game the area's camp layer:
@@ -687,7 +751,7 @@ inline unsigned int CampLaidPipedGen(int haveSent, unsigned int hiSent, int have
 /* T-1429 F1638 SHOULD: 'after' counted from the load's mark (CampLoadMark) - STRICT when the mark is the unload fallback and the area was
    never unloaded this session (unloadedEver 0: no unload recorded, the mark is 0): no map is 'after' it, so a map from before the load
    never makes this game the layer (a stale map with another game the real holder would lay the camp twice); the HELD, or a read / start
-   of a later load, decides instead. The step counts it (campF1638[markNever]). */
+   of a later load, decides instead. The step counts it (campMarkNever[markNever]). */
 inline int CampMapAfterMark(int which, int unloadedEver, unsigned int mark, unsigned int mapSeq)
 {
     if (which == kMarkUnload && unloadedEver == 0) return 0;
@@ -745,6 +809,35 @@ inline int CampAllTownIdFits(const CampAllTownFind& f, const char* townSid)
     at = poskey::AppendHex8(hashed, (int)sizeof hashed, at, poskey::SidHash32(townSid));
     return at >= 0 && std::strcmp(f.sid, hashed) == 0 ? 1 : 0;
 }
+/* 1 = two town parts name one camp: the same text, or a list key and a position key of the same kind whose places lie within kClCampDist
+   (the reach within which a camp of this game is taken for a list camp: campgame.h kCampMatchDist). Two keys of one form are one camp only
+   as the same text. */
+const float kClCampDist = 4.0f;
+inline int CampTownSame(const std::string& a, const std::string& b)
+{
+    if (a == b) return 1;
+    const int fa = CampTownKeyForm(a), fb = CampTownKeyForm(b);
+    if (!((fa == kTownKeyList && fb == kTownKeyPosition) || (fa == kTownKeyPosition && fb == kTownKeyList))) return 0;
+    const std::string& lk = fa == kTownKeyList ? a : b;
+    const std::string& pk = fa == kTownKeyList ? b : a;
+    const size_t at = lk.rfind('@');
+    CampAllTownFind f;
+    if (CampAllTownFindStart(pk, &f) == 0 || CampAllTownIdFits(f, lk.substr(0, at).c_str()) == 0) return 0;
+    char sid[poskey::kSidRoom]; int sx = 0, sy = 0; long x10 = 0, z10 = 0, y10 = 0, x = 0, z = 0;
+    if (poskey::ParseKeySpotH(pk.c_str(), sid, (int)sizeof sid, &sx, &sy, &x10, &z10, &y10) != 1) return 0;
+    const char* const end = lk.c_str() + lk.size();
+    const char* p = poskey::ReadKeyLong(lk.c_str() + at + 1, end, &x);
+    if (p == 0 || p >= end || poskey::ReadKeyLong(p + 1, end, &z) == 0) return 0;
+    const float dx = (float)(x10 - x * 10) / 10.0f, dz = (float)(z10 - z * 10) / 10.0f;
+    return dx * dx + dz * dz <= kClCampDist * kClCampDist ? 1 : 0;
+}
+inline int CampLaidKeySame(const std::string& a, const std::string& b)
+{
+    if (a == b) return 1;
+    const size_t pa = a.find('|'), pb = b.find('|');
+    if (pa == std::string::npos || pb == std::string::npos || a.compare(pa, std::string::npos, b, pb, std::string::npos) != 0) return 0;
+    return CampTownSame(a.substr(0, pa), b.substr(0, pb));
+}
 /* one id-fitting town at row: its own position key (0 = did not build) against the key, exactly */
 inline void CampAllTownSee(CampAllTownFind* f, int row, const char* townKey, const std::string& tp)
 {
@@ -790,7 +883,7 @@ inline int CampRelinkGate(int single, int haveRecord, int loaded)
 inline std::vector<int> CampRelinkPick(const CampLaidRec& rec, const std::set<std::string>& note, const std::set<std::string>& done)
 {
     std::vector<int> r;
-    for (size_t i = 0; i < rec.laid.size(); ++i) if (note.count(rec.laid[i].key) != 0 && done.count(rec.laid[i].key) == 0) r.push_back((int)i);
+    for (size_t i = 0; i < rec.laid.size(); ++i) if ((note.count(rec.laid[i].key) != 0 || (CampNoteHas(note, rec.laid[i].key) != 0 && CampLaidSecond(rec, i) == 0)) && done.count(rec.laid[i].key) == 0) r.push_back((int)i);
     return r;
 }
 /* ONE PIECE (F1654 item 3): not found here; already linked to this game's town of K (left alone - the engine's circle fallback found it, or

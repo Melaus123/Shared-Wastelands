@@ -66,7 +66,7 @@ bool QuietLogPass(swlogbudget::Gate* gate, const char* family, unsigned long lon
    end of this launch's log as one section between a header and a footer line, no other thread's line inside it - called once per
    bug report, before the report reads the log (bugreport.cpp RunJob). CrashLogWriteHeld: the same from inside a crash handler
    (crashwatch.cpp), once per process, on the full [CRASH] road only: no allocation, no C runtime call, the log lock tried once
-   for the whole section (50 tries with Sleep(1) between: at most about 0.8 s at Windows' default timer tick). LogHeldFields: fields for the [M5] REPORT line - " logHeld=<lines a gate held> logRefilled=<full lines the refill gave
+   for the whole section (50 tries with Sleep(1) between: at most about 0.8 s at Windows' default timer tick). LogHeldFields: fields for the [DRIFT] REPORT line - " logHeld=<lines a gate held> logRefilled=<full lines the refill gave
    back> heldKept=<lines kept> heldDropped=<past 5 min>+<for the memory ceiling> heldBytes=<text kept now> heldSections=<at a
    bug report>+<at a crash>". ANY THREAD. */
 void HeldLineKeep(const std::string& text);
@@ -136,15 +136,15 @@ bool IntervalLogPass(ChangedLogSlot* slot, unsigned int gapMs, const std::string
    gate of SW_QUIETLOG: up to 5 full lines per key, one more back every 12 s, then one count line a minute). A held line of a
    recorded family (src/common/heldlines.h RecordedFamily) has its text built and kept in the recent-lines record; a held line of
    any other family has no text built. `gate`: a static swlogbudget::Gate of the call site's own (zeroed data, one per site);
-   `family`: a literal starting with the line's tag ("[K2] knock"); `key`: 0 for one count for the whole site, or a number or
+   `family`: a literal starting with the line's tag ("[KNOCK] knock"); `key`: 0 for one count for the whole site, or a number or
    swlogbudget::KeyOf(text) to give each thing its own lines (`keyText` names it in the count line, or 0; SW_UIDKEY when the key
    is a character's uid: the count line says uid=<decimal>, as the site's own lines do).
    A site with a cap for the whole run converts like this:
-       static unsigned int s_n = 0;   ...   if (++s_n <= 16) DebugLog("[K2] knock " + ...);
+       static unsigned int s_n = 0;   ...   if (++s_n <= 16) DebugLog("[KNOCK] knock " + ...);
    becomes
-       static swlogbudget::Gate s_qK2Knock;   ...   SW_RATELOG(s_qK2Knock, "[K2] knock", 0, 0, "[K2] knock " + ...);
+       static swlogbudget::Gate s_qK2Knock;   ...   SW_RATELOG(s_qK2Knock, "[KNOCK] knock", 0, 0, "[KNOCK] knock " + ...);
    A site that builds its text in several statements, or writes with ErrorLog, uses the function form:
-       const int d = QuietLogDecide(&s_qK2Knock, "[K2] knock", 0, 0);
+       const int d = QuietLogDecide(&s_qK2Knock, "[KNOCK] knock", 0, 0);
        if (d != kLogGateDrop) { std::string t = ...; if (d == kLogGateWrite) ErrorLog(t); else HeldLineKeep(t); }
    A counter the site also prints elsewhere (a REPORT field) stays and still counts every line; only the write goes through the
    gate. A site whose line is a test probe's (SW_DEVLOG) stays as it is. */
@@ -156,7 +156,7 @@ bool IntervalLogPass(ChangedLogSlot* slot, unsigned int gapMs, const std::string
    line QuietLogDecide answered `d` for - kLogGateWrite: written in full (DebugLog / ErrorLog); kLogGateRecord: kept in the
    recent-lines record (HeldLineKeep); kLogGateDrop: nothing. A site with a limit for the whole run converts the same way when its
    test and its write are apart:
-       if (++s_n <= 16) { ...; DebugLog(t); }   becomes   if (const int sw_qd = QuietLogDecide(&s_q, "[K2] knock", 0, 0)) { ...; RateLogOut(sw_qd, t); }
+       if (++s_n <= 16) { ...; DebugLog(t); }   becomes   if (const int sw_qd = QuietLogDecide(&s_q, "[KNOCK] knock", 0, 0)) { ...; RateLogOut(sw_qd, t); }
    LogKeyOf / LogKeyText: a gate key and its count-line name from a text subject (a box key, an area, a town id). LogKindKey: the
    key of a line handed over as text alone (a file's shared line writer): its words up to the first digit, quote, '=' or '('
    after its tag, so each kind of line has its own lines a minute. ANY THREAD. */

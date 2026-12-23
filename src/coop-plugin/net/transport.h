@@ -258,14 +258,7 @@ enum MsgType
     // EffectRequestRoad), the answer back on the road the ask came by.
     // RELIABLE.  kind u8 | n u8 | n x (uid u32 | verdict u8)      (src/common/lostcopy.h)
     MSG_RESEND        = 74,
-    // T-619: TOWN_PRICES (the world's ONE price source - townprice::PriceSource: the lowest IN_WORLD roster slot, or the session host
-    // with no roster - to every other game, each by one road: the session link to its session peer, the world server to the rest):
-    // one town's per-item local trade multipliers as the source's engine rolled them, once per (arrival epoch, world load) of the
-    // source (a game whose own source answer names the sender only after a copy arrived keeps that copy and files it then).
-    // Every other game answers Town::getLocalTradePriceMult from the source's tables,
-    // so every game quotes one price at one counter. RELIABLE.
-    //   'TPR1' | u32 the source's world generation | u8 len + town stringID | u16 n | n x {u8 len + item stringID, f32}   (src/common/townprices.h)
-    MSG_TOWN_PRICES   = 75,
+    // 75 (MSG_TOWN_PRICES) is RETIRED - each town's prices are a world-server record (src/common/townprices.h) - and is never reused.
     // T-799 D4 (session protocol 159): KEEPER_RESTOCK (the game holding a shop's area -> the owner of the keeper squad's formal
     // leader): the money the engine's restock set on the holder, written into the runner's pot at its safe point (handoff.cpp).
     // RELIABLE.  u32 leader | i32 money   (src/common/squadlead.h)
@@ -332,7 +325,17 @@ enum MsgType
     // with what was taken, or no; GIVEBACK / DONE (the researcher's game -> the bench owner's): put back what you took / forget it. RELIABLE.
     //   u8 op | u32 reqId | u16 askerSlot | u8 why | u8 len + tech sid | u8 n | n x (u8 len + bench key | u8 len + item sid | i32 count)
     //   (src/common/bookshare.h)
-    MSG_RESEARCH_BOOK = 88
+    MSG_RESEARCH_BOOK = 88,
+    // TAKEN (T-1586, game-to-game protocol 261; the game whose adoption sweep registered a body of its own under a uid -> the game its
+    // records name as the uid's previous runner, by slot, or every game when none is named and the uid came from a squad's record):
+    // that game's claim ends now, by the release a SPAWN of the uid makes there (owned there, no body there, never a player
+    // character, re-registered). RELIABLE.   u32 'TKN1' | u32 uid | u32 gen   (src/common/liveowner.h TakenEncode)
+    MSG_TAKEN = 89,
+    // TAKEN_REFUSED (T-1586 variant 2, F2558, game-to-game protocol 262; a TAKEN's receiver -> its sender, by slot): the TAKEN was
+    // refused as stale (a lower gen, or an equal gen with a live body there). Carries the refuser's gen, the refused TAKEN's gen and
+    // its live mark (0 no live body, 1 a live body, 2 the refuser's player character): the taker takes the uid above that gen and sends
+    // TAKEN again, the roster's two-body check settles it, or (2) the taker gives it up. Also sent unasked for a kept player character. RELIABLE.   u32 'TKR1' | u32 uid | u32 gen | u32 takenGen | u32 liveBodyHere   (src/common/liveowner.h TakenRefusedEncode)
+    MSG_TAKEN_REFUSED = 90
 };
 
 enum Channel

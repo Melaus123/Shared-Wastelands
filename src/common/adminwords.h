@@ -160,7 +160,7 @@ inline std::string ReplyLine(const admincmd::Reply& r)
     case admincmd::kRepNotYourself:   return "You can't do that to yourself.";
     case admincmd::kRepProtected:     return "Only the owner can do that to an admin.";
     case admincmd::kRepWriteFailed:
-    case admincmd::kRepUnreadable:    return "The world server couldn't save the change, so nothing changed.";
+    case admincmd::kRepUnreadable:    return "The change couldn't be saved.";
     case admincmd::kRepAlready:
         if (r.verb == admincmd::kVerbBan) return n + " is banned from this world.";   /* already banned - and removed now */
         if (r.verb == admincmd::kVerbMakeAdmin) return n + " is already an admin.";
@@ -173,7 +173,7 @@ inline std::string ReplyLine(const admincmd::Reply& r)
     case admincmd::kRepWhereNoAnswer: return n + "'s game didn't answer, so where " + n + " is isn't known.";
     case admincmd::kRepNoSuchName:    return "No player or character by that name.";
     case admincmd::kRepNotInWorld:    return n + " is not in the world right now.";
-    case admincmd::kRepLapsed:        return "No answer came in time, so this may or may not have happened. Check with /where before you try again.";
+    case admincmd::kRepLapsed:        return "No answer in time; it may or may not have worked. Check with /where before trying again.";
     case admincmd::kRepFailedOnGame:  return "That didn't work on " + n + "'s game, so nothing changed.";
     case admincmd::kRepPlayerAndChar:
         return n + " is a player and also one of " + ShownName(r.others.empty() ? std::string() : r.others[0]) + "'s characters. Type " + verb + " @"
@@ -226,10 +226,10 @@ inline std::string UsageLine(int verb)
 {
     switch (verb)
     {
-    case admincmd::kVerbKick:  return "Type it like this: /kick <player name>";
-    case admincmd::kVerbBan:   return "Type it like this: /ban <player name> (a reason may follow the name)";
-    case admincmd::kVerbUnban: return "Type it like this: /unban <player name>";
-    case admincmd::kVerbStop:  return "Type it like this: /stop";
+    case admincmd::kVerbKick:  return "Type: /kick <player name>";
+    case admincmd::kVerbBan:   return "Type: /ban <player name> (a reason may follow the name)";
+    case admincmd::kVerbUnban: return "Type: /unban <player name>";
+    case admincmd::kVerbStop:  return "Type: /stop";
     default:                   return std::string();
     }
 }
@@ -237,12 +237,12 @@ inline std::string UsageLine(int verb)
 inline std::string ParseLine(int parse, int verb)
 {
     if (parse == admincmd::kParseOk || parse == admincmd::kParseNotCommand) return std::string();
-    if (parse == admincmd::kParseUnknown) return "Unknown command. Type /help to see the commands.";
+    if (parse == admincmd::kParseUnknown) return "Unknown command. Type /help.";
     return UsageLine(verb);
 }
 /* ---- the toolbox's typed lines (mockups-t1205.md sections 2, 3 and 13) ---- */
-inline std::string WhereUsageLine() { return "Type it like this: /where <player name>, or /where for everyone"; }
-inline std::string HereUsageLine() { return "Type it like this: /here"; }
+inline std::string WhereUsageLine() { return "Type: /where <player name>, or /where for everyone"; }
+inline std::string HereUsageLine() { return "Type: /here"; }
 /* a typed name's mistake (admintool::ParseName); empty = none to say. The command's usage line follows it. */
 inline std::string NameMistakeLine(int parse)
 {
@@ -288,9 +288,9 @@ inline std::string HereLine(const std::string& who, float x, float y, float z, c
 /* ---- /medic, /heal and /restore (mockups-t1205.md section 4) ---- */
 inline std::string HealUsageLine(int verb)
 {
-    if (verb == admincmd::kVerbMedic) return "Type it like this: /medic <name>, or /medic all <player name>";
-    if (verb == admincmd::kVerbRestore) return "Type it like this: /restore <name>, or /restore all <player name>";
-    return "Type it like this: /heal <name>, or /heal all <player name>";
+    if (verb == admincmd::kVerbMedic) return "Type: /medic <name>, or /medic all <player name>";
+    if (verb == admincmd::kVerbRestore) return "Type: /restore <name>, or /restore all <player name>";
+    return "Type: /heal <name>, or /heal all <player name>";
 }
 /* the line the TARGET player's game shows for each character an admin healed (owner 1396) */
 inline std::string HealedByAdminLine(const std::string& who) { return "An admin healed " + who + "."; }
@@ -326,17 +326,17 @@ inline std::string MoveUsageLine(int verb)
 {
     switch (verb)
     {
-    case admincmd::kVerbBring:   return "Type it like this: /bring <name>";
-    case admincmd::kVerbTp:      return "Type it like this: /tp <name> <x> <z> (two numbers, as /where shows them)";
-    case admincmd::kVerbGoto:    return "Type it like this: /goto <name>";
-    case admincmd::kVerbSetHome: return "Type it like this: /sethome";
-    case admincmd::kVerbHome:    return "Type it like this: /home";
-    case admincmd::kVerbJail:    return "Type it like this: /jail <player name>, or /jail <player name> <spot>. /jail list shows the spots.";
+    case admincmd::kVerbBring:   return "Type: /bring <name>";
+    case admincmd::kVerbTp:      return "Type: /tp <name> <x> <z> (two numbers, as /where shows them)";
+    case admincmd::kVerbGoto:    return "Type: /goto <name>";
+    case admincmd::kVerbSetHome: return "Type: /sethome";
+    case admincmd::kVerbHome:    return "Type: /home";
+    case admincmd::kVerbJail:    return "Type: /jail <player name>, or /jail <player name> <spot>. /jail list shows the spots.";
     default:                     return std::string();
     }
 }
 /* /god (mockups-t1205.md section 12) */
-inline std::string GodUsageLine() { return "Type it like this: /god <name> on, or /god <name> off"; }
+inline std::string GodUsageLine() { return "Type: /god <name> on, or /god <name> off"; }
 /* the line the TARGET player's game shows when an admin turned god mode on or off for one of its characters (owner 1396) */
 inline std::string GodByAdminLine(const std::string& who, bool on) { return std::string("An admin turned god mode ") + (on ? "on" : "off") + " for " + who + "."; }
 /* "/god <name> on" or "/god <name> off" (any case): true = goes up with *target, *flags (kFlagGodOn for on; kFlagPickPlayer for
@@ -433,7 +433,7 @@ inline bool BareTyped(const std::string& typed) { return AfterWord(typed).empty(
 
 /* ---- /additem (mockups-t1205.md section 11) ---- */
 /* ---- /revive (mockups-t1205.md section 5) ---- */
-inline std::string ReviveUsageLine() { return "Type it like this: /revive <fallen character's name>"; }
+inline std::string ReviveUsageLine() { return "Type: /revive <fallen character's name>"; }
 /* the line the TARGET player's game shows when an admin brought one of its characters back (owner 1396) */
 inline std::string RevivedByAdminLine(const std::string& who) { return "An admin brought " + who + " back, free."; }
 /* "/revive <name>" (plain, #name or #name@player - a fallen character is never a player, so no @name): true = goes up with *target
@@ -465,7 +465,7 @@ inline unsigned ReviveDoneCode(int ok, int refusal)
     return (unsigned)admintool::kDoneFailed;
 }
 
-inline std::string AddItemUsageLine() { return "Type it like this: /additem <item name> [count] (1 to 99, to your own lead character)"; }
+inline std::string AddItemUsageLine() { return "Type: /additem <item name> [count] (1-99, to your lead character)"; }
 inline std::string NoItemLine(const std::string& typed) { return "No item called \"" + typed + "\"."; }
 inline std::string ManyItemsLine(const std::string& typed, const std::vector<std::string>& names)
 {
@@ -521,7 +521,7 @@ inline bool AddItemEnds(const AddItemWait& w, int linkGen, const admincmd::Reply
 {
     return AddItemBusy(w, linkGen) && r.verb == (unsigned)admincmd::kVerbAddItem && r.req == w.req;
 }
-inline std::string HelpLine() { return "Commands: /login <password>, /logout, /kick <player name>, /ban <player name>, /unban <player name>, /stop"; }
+inline std::string HelpLine() { return "Commands: /unstuck, /login <password>, /logout, /kick <player name>, /ban <player name>, /unban <player name>, /stop"; }
 /* T-1205: /help's lines, in order (mockups-t1205.md section 1, to everyone as today): today's line first, then the admin toolbox and
    how a name is typed. The chat window wraps a long line into rows (chat.cpp Wrap); the 200-character limit is the typed line's only */
 inline std::vector<std::string> HelpLines()
@@ -529,10 +529,10 @@ inline std::vector<std::string> HelpLines()
     std::vector<std::string> v;
     v.push_back(HelpLine());
     v.push_back("Admin tools: /where [player], /here, /medic <name>, /heal <name>, /restore <name>, /revive <name>, /bring <name>, /tp <name> <x> <z>, /goto <name>, /sethome, /home, /jail <name> [spot], /additem <item> [count], /god <name> on|off");
-    v.push_back("A name can be a player's (that means their lead character) or a character's. Put a name with spaces in quotes: \"Old Tam\".");
+    v.push_back("A name is a player's (their lead character) or a character's. Quote names with spaces: \"Old Tam\".");
     return v;
 }
-inline std::string LoginNoPasswordLine() { return "Type it like this: /login <password>"; }
+inline std::string LoginNoPasswordLine() { return "Type: /login <password>"; }
 inline std::string NotLinkedLine() { return "You're not in a multiplayer world."; }
 /* /logout's answer on this game for the standing it holds now; empty = there is a login to end, so the /logout goes up */
 inline std::string LogoutLine(unsigned standing)

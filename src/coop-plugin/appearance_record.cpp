@@ -110,7 +110,7 @@ void ResolveOnce()
     g_getAppData = ResolveGetAppearanceData();
     g_setAppData = ResolveSetAppearanceData();
     g_updateApp  = ResolveUpdateAppearance();
-    SW_DEVLOG("[P020] resolved getAppearanceData=" + Hex(g_getAppData)
+    SW_DEVLOG("[LOOKDATA] resolved getAppearanceData=" + Hex(g_getAppData)
              + " setAppearanceData=" + Hex(g_setAppData)
              + " updateAppearance=" + Hex(g_updateApp));
 }
@@ -130,10 +130,10 @@ void DumpVtableOnce(void* app)
 
 #ifdef SW_DEV_BUILD   /* T-879 G: P020 is a DEV probe - the line's text and its building are the test build's only; the once-only flag stays in both */
     uintptr_t vt = *(uintptr_t*)app;
-    if (!Ptr((void*)vt)) { SW_DEVLOG("[P020] vtable UNREADABLE"); return; }
+    if (!Ptr((void*)vt)) { SW_DEVLOG("[LOOKDATA] vtable UNREADABLE"); return; }
 
     uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
-    std::string out = "[P020] appearance vtable @" + Hex(vt) + " imageBase=" + Hex(base);
+    std::string out = "[LOOKDATA] appearance vtable @" + Hex(vt) + " imageBase=" + Hex(base);
     for (int i = 0; i < 24; ++i)
     {
         if (!Ptr((void*)(vt + i * sizeof(void*)))) break;

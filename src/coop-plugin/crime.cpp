@@ -29,6 +29,9 @@
 #include "net/session.h"    /* IsUidMine, OwnedUidsSnapshot, SendCrime, UidOwnedByPeer, SessionLinkGen */
 #include "../common/crimewire.h"
 #include "../common/bountywire.h"   /* crime5 */
+#include "../common/causelines.h"   /* T-1610 a: the [CRIME] own crime line's gate key */
+#include "replicate.h"      /* T-1610 a: OwnInsideSaid - the building this game last said its character is in */
+#include "zones.h"          /* T-1610 a: SectorOf - the line's area */
 #include "coop_log.h"
 #include "hooks.h"   /* pvp1: coop::AddHook (own MinHook) */
 #include "game/Character.h"
@@ -779,6 +782,12 @@ const int kCrTimeSetRecs = coopcrime::kCrimeEvSlots;
 CrTimeSetRec g_crTsRec[kCrTimeSetRecs];
 int g_crTsN = 0;                 /* LOCK HELD */
 long long g_crTsLost = 0;        /* LOCK HELD: a record that found the list full (its note still went) */
+/* T-1610 a: the engine's caller of a recorded setCrime (its return address), one record per noted character (the latest caller),
+   taken with the note by the drain for its [CRIME] own crime line */
+struct CrSetByRec { const void* who; uintptr_t ra; };
+CrSetByRec g_crSetBy[kCrTimeSetRecs];
+int g_crSetByN = 0;              /* LOCK HELD */
+long long g_crSetByLost = 0;     /* LOCK HELD: a record that found the list full (its note still went) */
 int CrimeEvNoteAs(void* bountyManager, int by, float oldT, float newT)
 {
     if (g_crEvLockInit == 0) return coopcrime::kCrimeEvNone;
@@ -803,6 +812,25 @@ int CrimeEvNoteAs(void* bountyManager, int by, float oldT, float newT)
     return r;
 }
 void CrimeEvNote(void* bountyManager) { CrimeEvNoteAs(bountyManager, kCrNoteSetCrime, 0.0f, 0.0f); }
+/* T-1610 a: the engine's code that called setCrime when it recorded a crime, kept for the character right after its note (detour_setCrime)
+   and only while that note waits in the table (causelines::SetByKept): the drain takes the note and this record in one locked step, so a
+   refused note (a full table) leaves nothing behind. One record per character, the latest caller; a full list counts g_crSetByLost
+   (crimeEvent[..setByLost] on the REPORT line). */
+void CrSetByKeep(void* bountyManager, uintptr_t setBy)
+{
+    if (g_crEvLockInit == 0 || setBy == 0) return;
+    if (g_crApplyingThread != 0 && g_crApplyingThread == ::GetCurrentThreadId()) return;   /* the owner's state, from the wire: not noted either */
+    const void* c = 0;
+    if (!CrBmCharPod(bountyManager, &c) || c == 0) return;
+    ::EnterCriticalSection(&g_crEvLock);
+    if (!causelines::SetByKept(true, coopcrime::CrimeEvHas(&g_crEv, c))) { ::LeaveCriticalSection(&g_crEvLock); return; }
+    int i = 0;
+    while (i < g_crSetByN && g_crSetBy[i].who != c) ++i;
+    if (i < g_crSetByN) g_crSetBy[i].ra = setBy;
+    else if (g_crSetByN < kCrTimeSetRecs) { g_crSetBy[g_crSetByN].who = c; g_crSetBy[g_crSetByN].ra = setBy; ++g_crSetByN; }
+    else ++g_crSetByLost;
+    ::LeaveCriticalSection(&g_crEvLock);
+}
 /* the BountyManager's time left (+0x90, the character's +0x180) */
 int CrBmTimePod(const void* bountyManager, float* t)
 {
@@ -834,6 +862,7 @@ bool detour_setCrime(void* bountyManager, int crime, void* againstFaction, const
     if (r) CopyCapNote(bountyManager, CrRecordedCrime(bountyManager));   /* what the engine recorded (5 may become 9) */
     if (g_caughtInNotifyTid != 0 && g_caughtInNotifyTid == ::GetCurrentThreadId()) g_caughtRecorded = r ? CrRecordedCrime(bountyManager) : 0;   /* T-1131 fold 2 */
     CrimeEvNote(bountyManager);   /* T-1442 step 5: after the original, recorded or not - the drain reads what the engine left */
+    if (r) CrSetByKeep(bountyManager, (uintptr_t)_ReturnAddress());   /* T-1610 a: a recorded crime's caller, kept while its note waits */
     return r;
 }
 uintptr_t g_caughtNotifyAt = 0;   /* T-1131: absolute return address of the caught roll's notifyCrimeWitnessed call (0 = no row) */
@@ -1207,7 +1236,7 @@ void OwnerCopyWriteDrain()
             else if (d == coopcrime::kOwnerWritePlayerVictim) ++g_ownerK1PlayerVictim;
             else ++g_ownerK1Bad;
             std::sprintf(extra, "from=%u REFUSED (%s)", in.fromPeer, d == coopcrime::kOwnerWriteNotMine ? "not this game's character"
-                         : (d == coopcrime::kOwnerWritePlayerVictim ? "a crime against a player: decision 4" : "not a crime"));
+                         : (d == coopcrime::kOwnerWritePlayerVictim ? "a crime against a player" : "not a crime"));
             K1Log("copy-write <-", in.uid, s, extra);
             continue;
         }
@@ -1532,7 +1561,7 @@ void CaughtInstall()
     if (kCaughtAlertRva == 0 || kCaughtMemRva == 0 || kCaughtEv8Ret == 0 || kCaughtEv2FRet == 0 || kCaughtMemRet == 0 || kCaughtNotifyRet == 0)
     {
         g_caughtHook = -1;
-        ErrorLog("[CRIME] T-1131 caught forward NOT installed: a row is missing (StealthKoFailAlert / PlatoonMemoryNote / TheftCaught*Ret) - a caught roll's copy watcher reacts here, as before");
+        ErrorLog("[CRIME] caught forward NOT installed: a row is missing (StealthKoFailAlert / PlatoonMemoryNote / TheftCaught*Ret) - a caught roll's copy watcher reacts here, as before");
         return;
     }
     g_caughtEv8At = base + (uintptr_t)kCaughtEv8Ret; g_caughtEv2FAt = base + (uintptr_t)kCaughtEv2FRet; g_caughtMemAt = base + (uintptr_t)kCaughtMemRet;
@@ -1545,7 +1574,7 @@ void CaughtInstall()
         if (m != coop::SUCCESS) { orig_caughtMem = 0; g_caughtMemAt = 0; }   /* L1: event 8 is still sent at the crime record; the copy's memory note then runs here */
         g_caughtHook = 1;
     }
-    DebugLog(std::string("[CRIME] T-1131 caught forward hooks: event entry 0x684BD0 ") + (g_caughtHook == 1 ? "installed" : "FAILED")
+    DebugLog(std::string("[CRIME] caught forward hooks: event entry 0x684BD0 ") + (g_caughtHook == 1 ? "installed" : "FAILED")
              + ", memory note 0x672F90 " + (orig_caughtMem != 0 ? "installed" : "FAILED (the copy's memory note runs here)")
              + " (event 8 is sent at the roll's crime record, through pvp1's notifyCrimeWitnessed hook; a lost caught roll whose watcher is another game's character is raised on that game)");
 }
@@ -1757,21 +1786,84 @@ static int CrimeDecideSend(unsigned int uid, int from, coopcrime::CrimeState* se
     return kCrOutSent;
 }
 
+/* T-1610 a: [CRIME] own crime - a crime the engine recorded on one of this game's own player characters (this game runs it, its faction
+   is this game's player faction): the crime, the faction and character it is against, where the character stands (position, area and
+   the building this game last said it is in), the engine's code that called setCrime (game+offset of the return address) and the
+   time left. Read from the character's own crime record, as the sampler reads it. Held per character and crime (about 5 a minute).
+   MAIN THREAD (CrimeEventDrainTick). */
+static swlogbudget::Gate s_rlCrOwn;   /* [CRIME] own crime */
+static int CrCharXZPod(const void* c, float* x, float* z)
+{
+    __try { *x = *(const float*)((const char*)c + 0x48); *z = *(const float*)((const char*)c + 0x50); return 1; }   /* Character+0x48 position (x, y, z) */
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static bool CrFiniteXZ(float v)
+{
+    unsigned int b = 0;
+    std::memcpy(&b, &v, 4);
+    return (b & 0x7F800000u) != 0x7F800000u && v < 1.0e7f && v > -1.0e7f;
+}
+/* an address's offset in the game's own module (its size from the module's own PE header); false = outside it */
+static bool CrGameOffset(uintptr_t a, unsigned* off)
+{
+    const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
+    unsigned long long size = 0;
+    __try
+    {
+        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+        const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + (uintptr_t)dos->e_lfanew);
+        size = nt->OptionalHeader.SizeOfImage;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { size = 0; }
+    return causelines::GameOffsetIn(a, base, size, off);
+}
+static void CrOwnCrimeLine(unsigned int uid, const void* c, uintptr_t setBy)
+{
+    if (!net::IsUidMine(uid)) return;
+    ::Faction* own = 0;
+    if (!CrFactionOf((::Character*)c, &own) || own == 0 || !IsPlayerFaction(own)) return;
+    int crime = 0; void* fac = 0; unsigned int hand5[5] = { 0, 0, 0, 0, 0 }; float expiry = 0.0f;
+    if (!CrReadOwner(c, &crime, &fac, hand5, &expiry) || crime == 0) return;
+    char kt[48];
+    _snprintf_s(kt, sizeof(kt), _TRUNCATE, "uid=%u crime=%d", uid, crime);
+    const int d = QuietLogDecide(&s_rlCrOwn, "[CRIME] own crime", causelines::OwnCrimeKey(uid, crime), kt);
+    if (d == kLogGateDrop) return;
+    bool victimIsPlayer = false;
+    const unsigned int victim = VictimUidOf(hand5, &victimIsPlayer);
+    const std::string against = fac != 0 ? RelationsWireSid((::Faction*)fac) : std::string("(none)");
+    float x = 0.0f, z = 0.0f;
+    const bool posOk = CrCharXZPod(c, &x, &z) != 0 && CrFiniteXZ(x) && CrFiniteXZ(z);
+    if (!posOk) { x = 0.0f; z = 0.0f; }
+    const Sector s = posOk ? SectorOf(x, z) : Sector();
+    const std::string inside = OwnInsideSaid(uid);
+    char by[40];
+    unsigned off = 0;
+    if (CrGameOffset(setBy, &off)) _snprintf_s(by, sizeof(by), _TRUNCATE, "game+0x%X", off); else _snprintf_s(by, sizeof(by), _TRUNCATE, "outside game");
+    char b[560];
+    _snprintf_s(b, sizeof(b), _TRUNCATE, "[CRIME] own crime uid=%u crime=%d against='%.80s' victim=%u at=%.0f,%.0f area=%d,%d inside='%.80s' set by %s expiry=%.1f",
+                uid, crime, against.c_str(), victim, x, z, posOk ? s.x : -1, posOk ? s.y : -1, inside.c_str(), by, CrClampForLog(expiry));
+    RateLogOut(d, std::string(b));
+}
+
 void CrimeEventDrainTick()
 {
     if (g_crEv.n == 0 || g_crEvLockInit == 0) return;   /* the every-frame fast path: one load */
     const bool blocked = EngineWritesBlocked();
     const void* got[kCrimeMaxPerTick];
     bool tsHas[kCrimeMaxPerTick]; float tsOld[kCrimeMaxPerTick], tsNew[kCrimeMaxPerTick];
+    uintptr_t setBy[kCrimeMaxPerTick];   /* T-1610 a: the engine's caller of a recorded setCrime (0 = none kept) */
     int n = 0;
     ::EnterCriticalSection(&g_crEvLock);
-    if (blocked) { g_crEvDropped += (long long)coopcrime::CrimeEvReset(&g_crEv); g_crTsN = 0; }   /* the world is going: its characters with it */
+    if (blocked) { g_crEvDropped += (long long)coopcrime::CrimeEvReset(&g_crEv); g_crTsN = 0; g_crSetByN = 0; }   /* the world is going: its characters with it */
     else n = coopcrime::CrimeEvTake(&g_crEv, got, kCrimeMaxPerTick);   /* at most the sampler's per-pass send cap; the rest wait a frame */
     for (int j = 0; j < n; ++j)   /* fix attempt 2: a taken character's time-left record leaves the list with its note */
     {
         tsHas[j] = false; tsOld[j] = 0.0f; tsNew[j] = 0.0f;
         for (int i = 0; i < g_crTsN; ++i)
             if (g_crTsRec[i].who == got[j]) { tsHas[j] = true; tsOld[j] = g_crTsRec[i].oldT; tsNew[j] = g_crTsRec[i].newT; g_crTsRec[i] = g_crTsRec[g_crTsN - 1]; --g_crTsN; break; }
+        setBy[j] = 0;
+        for (int i = 0; i < g_crSetByN; ++i)   /* T-1610 a: and its setCrime caller's record */
+            if (g_crSetBy[i].who == got[j]) { setBy[j] = g_crSetBy[i].ra; g_crSetBy[i] = g_crSetBy[g_crSetByN - 1]; --g_crSetByN; break; }
     }
     ::LeaveCriticalSection(&g_crEvLock);
     if (n == 0) return;
@@ -1780,6 +1872,7 @@ void CrimeEventDrainTick()
     {
         const unsigned int uid = FindSpawnedUid(got[j]);
         if (uid == 0) { ++g_crEvOut[kCrOutGone]; continue; }   /* not a character this game registers (or gone since the note) */
+        if (setBy[j] != 0) CrOwnCrimeLine(uid, got[j], setBy[j]);   /* T-1610 a: a crime recorded on this game's own player character */
         if (tsHas[j])
         {   /* fix attempt 2: the first time-left set per character per crime gets a line (the event line follows when it is sent) */
             int lc = 0; float le = 0.0f;
@@ -1825,7 +1918,7 @@ void CrimeTick()
         if (g_trespassCells != 0)   /* the trespass test's cells */
             for (int k = 0; k < coopcrime::kSightCellCap; ++k) if (g_trespassCells->peer[k] != 0) g_trespassCells->peer[k] = 0;
         CopyForget();   /* kind 1: the world is going - its copies with it */
-        if (g_crEvLockInit != 0) { ::EnterCriticalSection(&g_crEvLock); g_crEvDropped += (long long)coopcrime::CrimeEvReset(&g_crEv); g_crTsN = 0; ::LeaveCriticalSection(&g_crEvLock); }   /* T-1442 step 5 */
+        if (g_crEvLockInit != 0) { ::EnterCriticalSection(&g_crEvLock); g_crEvDropped += (long long)coopcrime::CrimeEvReset(&g_crEv); g_crTsN = 0; g_crSetByN = 0; ::LeaveCriticalSection(&g_crEvLock); }   /* T-1442 step 5 */
         g_crTsLogged.clear();   /* fix attempt 2: a load re-makes every character */
         /* review-crime5 7: a load re-makes every character - both sides start over */
         if (!g_bWasBlocked) { g_bSent.clear(); g_bKnown.clear(); g_bWasBlocked = true; }
@@ -2248,14 +2341,14 @@ void InstallCrime()
     DebugLog(std::string("[CRIME] pvp1 hooks setCrime 0x851DB0: ") + (g_pvpHook == 1 ? "installed" : "FAILED")
              + ", notifyCrimeWitnessed 0x851F40: " + (g_pvpNotifyHook == 1 ? "installed" : "FAILED")
              + " (a player's crime against a player's faction is never recorded)"
-             + "; time-left setter 0x851070 (T-1442 step 5 note): " + (g_timeSetHook == 1 ? "installed" : (kCrTimeSetRva == 0 ? "NOT IN THE TABLE" : "FAILED")));
+             + "; time-left setter 0x851070: " + (g_timeSetHook == 1 ? "installed" : (kCrTimeSetRva == 0 ? "NOT IN THE TABLE" : "FAILED")));
     /* sight1: the senses' player test also passes for every other player's faction (wanted on sight; T-356: one cell each) */
     if (g_sightState == 0)
     {
         if (kCrSightRva == 0) { g_sightState = -1; g_sightWhy = "BountySightTargetTest is not in the address table"; }
         else g_sightState = SightPatch(base + (uintptr_t)kCrSightRva, kSightOrig, &g_sightCells, &g_sightWhy, false) ? 1 : -1;
         if (g_sightState == 1) DebugLog("[CRIME] sight1 patched the senses' player test 0x85635D (the other players' characters are recognised as wanted on sight)");
-        else ErrorLog(std::string("[CRIME] sight1 NOT patched: ") + g_sightWhy + " - the other players' characters are recognised only by the guards' AI search (F899)");
+        else ErrorLog(std::string("[CRIME] sight1 NOT patched: ") + g_sightWhy + " - the other players' characters are recognised only by the guards' AI search");
     }
     /* the trespass test also passes for every other player's faction (a copy of their character can be caught trespassing) */
     if (g_trespassState == 0)
@@ -2306,11 +2399,11 @@ void ReportCrime()
     std::sprintf(rp, " copyCrimeInReplaySkipped=%lld copyReplayHeld[skipped,now]=%lld,%u", (long long)g_copyCrimeInReplaySkipped,
                  g_copyReplayHeldSkipped, (unsigned int)g_copyReplayHeld.size());
     char ev[768];   /* T-1442 step 5; fix attempt 2 (F1466): notes by who (the setter's and notify's after-notes), lost time-left records, the setter's hook */
-    std::sprintf(ev, " crimeEvent[noted,sent,unchanged,gone,notMine,overflow,already,failed,failedReSet,dropped,notedSetCrime,notedNotifyAfter,notedTimeSet,timeSetLost,timeSetHook]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld"
+    std::sprintf(ev, " crimeEvent[noted,sent,unchanged,gone,notMine,overflow,already,failed,failedReSet,dropped,notedSetCrime,notedNotifyAfter,notedTimeSet,timeSetLost,timeSetHook,setByLost]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%ld,%lld"
                  " backstop[expiry,heldBack,pendingNote,lateExpiry,linkReset,fresh,missed,retryAfterFailedSend]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",
                  g_crEv.noted, g_crEvOut[kCrOutSent], g_crEvOut[kCrOutUnchanged], g_crEvOut[kCrOutGone], g_crEvOut[kCrOutNotMine], g_crEv.overflow,
                  g_crEv.already, g_crEvOut[kCrOutFailed], g_crEvOut[kCrOutFailedReSet], g_crEvDropped,
-                 g_crEvNotedBy[kCrNoteSetCrime], g_crEvNotedBy[kCrNoteNotifyAfter], g_crEvNotedBy[kCrNoteTimeSet], g_crTsLost, (long)g_timeSetHook,
+                 g_crEvNotedBy[kCrNoteSetCrime], g_crEvNotedBy[kCrNoteNotifyAfter], g_crEvNotedBy[kCrNoteTimeSet], g_crTsLost, (long)g_timeSetHook, g_crSetByLost,
                  g_backstop[coopcrime::kCrimeBackstopExpiry], g_backstop[coopcrime::kCrimeBackstopHeldBack], g_backstop[coopcrime::kCrimeBackstopPendingNote],
                  g_backstop[coopcrime::kCrimeBackstopLateExpiry], g_backstop[coopcrime::kCrimeBackstopLinkReset],
                  g_backstop[coopcrime::kCrimeBackstopFresh], g_backstop[coopcrime::kCrimeBackstopMissed],

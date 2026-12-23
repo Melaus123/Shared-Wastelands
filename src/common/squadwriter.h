@@ -454,6 +454,33 @@ inline int ContextRecreateAfterRunnerRestart(int isDup, int notedAgeMs, int have
     if (isDup != 0 || notedAgeMs < 0 || notedAgeMs > kCtxRecreateNoteMs || haveRecord == 0) return 0;
     return (notedSlot >= 0 && recordOwner == notedSlot) ? 1 : 0;
 }
+/* The re-creation's whole verdict (store.cpp CtxRecreateAfterRunnerRestart): ContextRecreateAfterRunnerRestart, then otherHeld - 1 =
+   another game holds the record's area (the T-300 test; read only when the rule above passes): that game builds the squad from its own
+   world, and a copy made here would be a second one. */
+enum { kCtxRecreateSkipRule = 0, kCtxRecreateGo = 1, kCtxRecreateSkipOtherHeld = 2 };
+inline int ContextRecreateVerdict(int isDup, int notedAgeMs, int haveRecord, int recordOwner, int notedSlot, int otherHeld)
+{
+    if (ContextRecreateAfterRunnerRestart(isDup, notedAgeMs, haveRecord, recordOwner, notedSlot) == 0) return kCtxRecreateSkipRule;
+    return otherHeld == 1 ? kCtxRecreateSkipOtherHeld : kCtxRecreateGo;
+}
+/* THE NOT-LIVE WITHDRAWAL RETIRES THE CONTEXT PLATOON IT EMPTIED, IN THE SAME CALL (net/session.cpp's roster withdrawal, spawn.cpp
+   RetireContextPlatoonAfterWithdraw). The game's own update discards an awake squad the withdrawal emptied a frame later, and that
+   discard never reads the note above - so nothing re-created the squad. Here the squad is put to sleep and destroyed by the peer-gone
+   road's own step and re-created through CtxRecreateAfterRunnerRestart with every guard it has (the note's age and slot, the record's
+   writer, another game's area, a copy that exists).
+     recorded        1 = the answering game is the copy's recorded owner.
+     notLive         1 = the answer was NOT-LIVE (a MOVED answer: 0).
+     gen             the answer's generation - above 0 is a body that game put away: never rebuilt here.
+     stillContext    1 = the context map still holds the squad's platoon; 0 = it was already retired, superseded or freed (a repeated
+                     answer for the same squad).
+     sessionMembers  PlatoonHasSessionMembers after the withdrawal: 1 = a member a game still runs (a hand-over, a copy whose answer has
+                     not come), -1 = unreadable, 0 = none.
+   1 = retire now (once: the retire takes the platoon out of the context map), 0 = not. */
+inline int ContextRetireOnWithdraw(int recorded, int notLive, unsigned int gen, int stillContext, int sessionMembers)
+{
+    if (recorded == 0 || notLive == 0 || gen != 0 || stillContext == 0) return 0;
+    return sessionMembers == 0 ? 1 : 0;
+}
 /* A save copy of a world squad waking while this game already runs an awake copy of it. worldFaction: 1 = the squad's faction is a world
    faction (not a player's, a peer's or a stand-in record's); zoneId: 1 = the id is an area record's; twinMine: the people this game owns
    in ANOTHER platoon of that faction awake here under the same world id (its notebook binding or its engine id) - 0 none, -1 unreadable.
@@ -678,10 +705,12 @@ inline int NpcRecordOtherNewer(int mySlot, int haveRecord, int owner, long long 
    arriving after it - would make NpcCopyFresh refuse this copy's heartbeat, sleep write and wipe-out mark, and nobody would write the
    squad. Only a copy NpcCopyFresh refuses is stamped. Never stamped: a copy whose stamp was forgotten (stampErased 1 - the orphan purge
    took people out of it, so its next wake must load the world's record; stamping it would write a record missing those people), and a
-   lift by the area holder's tie-break (runner unknown), which is not the runner rule. */
-inline int HbStampRunner(int nowForeign, int runner, int mySlot, int stampErased, int haveRecord, int owner, long long recordAt, int haveStamp, long long stamp)
+   lift by the area holder's tie-break (runner unknown), which is not the runner rule. T-1552 F2590 (T3564): nor a copy whose membership
+   disagrees with the stored records (membershipAgrees 0 - squadsplit.h CopyMembershipAgrees: a man of it that a newer stored record places
+   in another squad, his move not run yet): stamped, the owner's split would be written over with the copy's old membership. */
+inline int HbStampRunner(int nowForeign, int runner, int mySlot, int stampErased, int haveRecord, int owner, long long recordAt, int haveStamp, long long stamp, int membershipAgrees = 1)
 {
-    if (mySlot < 0 || runner != mySlot || nowForeign != 0 || stampErased != 0) return 0;
+    if (mySlot < 0 || runner != mySlot || nowForeign != 0 || stampErased != 0 || membershipAgrees == 0) return 0;
     return NpcCopyFresh(mySlot, haveRecord, owner, recordAt, haveStamp, stamp) == 0 ? 1 : 0;
 }
 /* "Another game's file" (store.cpp T300OtherHeld - the wake refusal, the RECV refusal, the orphan purge's and the arrival sweep's drops
@@ -742,6 +771,42 @@ inline int WakeLoadRoad(bool newer, bool gone, bool heldElsewhere, bool ctx, int
     if (ctx) return kWakeRoadSkipCtx;
     if (heldElsewhere) return kWakeRoadSkipHeld;
     return alreadyRead == 0 ? kWakeRoadSwap : kWakeRoadLoad;
+}
+/* T-1552h (T3407): WHETHER THE RECORD HELD HERE IS LOADED OVER THIS GAME'S OWN COPY of a squad (the wake road's `newer` above, the load
+   hook's swap, the own-save strip's "the store loads it"). recStamp: the held record's stamp; localStamp: the stamp of the record this
+   game last wrote or applied for the copy; keptBackStamp: the stamp of the stored set the world server sent back to this game as that
+   set's writer because it keeps listed people away (personrec.h kRecToWriter; 0 none). kRecTakeNewer: written after this copy's own;
+   kRecTakeKept: not newer, but it is the world server's stored copy of this game's own latest write, which lists people this game's own
+   file lacks - the server always wins, and its file replaces the local one whole (no person twice); kRecTakeNone: this copy's own stands.
+   T-1587 fold 4 (owner 2091): recSeq / localSeq - the world server's version of the held record and of the record this copy was last
+   loaded from or saved over (0 = not known). A held record of another stamp is ordered by the versions when both are known and differ
+   (the higher wins, whatever the clocks say - cooppre::SeqOrder's rule); the stamps decide where a version is missing or both are the
+   same, and at the very stamp (this copy's own write, or the stored set sent back) as before. */
+const int kRecTakeNone = 0, kRecTakeNewer = 1, kRecTakeKept = 2;
+inline int WakeRecordTakes(long long recStamp, long long localStamp, long long keptBackStamp, unsigned long long recSeq = 0ULL, unsigned long long localSeq = 0ULL)
+{
+    if (recStamp != localStamp && recSeq != 0ULL && localSeq != 0ULL && recSeq != localSeq) return recSeq > localSeq ? kRecTakeNewer : kRecTakeNone;
+    if (recStamp > localStamp) return kRecTakeNewer;
+    return (keptBackStamp > 0 && keptBackStamp == recStamp && recStamp == localStamp) ? kRecTakeKept : kRecTakeNone;
+}
+/* T-1552h: 1 = a full record arriving with stamp `arriving` is taken over the one held here with stamp `held` (exists 0: none held) - a
+   newer one always; one at the very stamp held only when the world server sent it back to this game as its writer (toWriter, the
+   stored set of this game's own write with the people it keeps away). */
+inline int RecvStampTakes(int exists, long long held, long long arriving, int toWriter)
+{
+    if (exists == 0 || arriving > held) return 1;
+    return (toWriter != 0 && arriving == held) ? 1 : 0;
+}
+/* T-1552h review CHECK (T3407): A CONTEXT PLATOON TAKES THE STORED SET OF ITS OWN WRITE. In T3407 A's squad (Dust Bandits_8, 12 people)
+   was a context platoon at its wake (log-A :4907 made as one, :21754 the sweep's take-back of its 3), and the load hook and the wake road
+   asked the context refusal (ContextRecordApply) before the take answer was used, so the 12 sent back would still be turned away and the
+   wake build 3. When the answer is kRecTakeKept and the record's writer is this game, the record is this game's own write as the world
+   server stored it, not another game's people arriving by SPAWN: it is applied (the server always wins). Every other answer is refused
+   in a context platoon, as before. take: WakeRecordTakes' answer; writerIsThisGame: the record's writer slot is this game's. */
+inline int ContextRecordApplyTake(int isContext, int take, int writerIsThisGame)
+{
+    if (isContext != 0 && take == kRecTakeKept && writerIsThisGame != 0) return kCtxRecApply;
+    return ContextRecordApply(isContext);
 }
 
 }   /* namespace coopsquad */

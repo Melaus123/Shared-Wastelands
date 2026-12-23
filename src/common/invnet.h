@@ -186,15 +186,17 @@ inline int BuyLowered(int before, int after, int gotClone)
    NpcBuyBoxClass names the seller: `keyed` = a box this mod can name (a keyed building, linked game); `mine` = its verdict is
    "this game writes it"; `offMainWait` = the verdict is the off-main-thread "owner not readable here" wait (ItBoxVerdict's
    UnreadRung defer); `ownerUnread` = the box's owner class was never read on the main thread. */
-/* T-608 (owner decision 971 b): `peerOwned` = another player's counter whose own game writes it (on the main thread: the owner rung
-   says held by its owner; off it: the owner class last read is another player's) - the purchase is SENT to that game, which makes
-   the sale (kBuyBoxPeerOwner). */
+/* T-608 (owner decision 971 b) and T-965 (decisions 2132 / 2174 / 2175): `peerOwned` = another player's counter that some game writes -
+   its owner's, or while that game has not got the area loaded the area's writer, this game included (off the main thread: the owner
+   class last read is another player's). The engine's own purchase never runs there (it would pay a stand-in): the purchase goes to the
+   main thread, which sends it to the counter's writer or makes the sale here for the owner (kBuyBoxPeerOwner, NpcBuyRoad). So it is
+   asked before `mine`. */
 const int kBuyBoxNone = 0, kBuyBoxMine = 1, kBuyBoxNotMine = 2, kBuyBoxUnread = 3, kBuyBoxPlayerWait = 4, kBuyBoxPeerOwner = 5;
 inline int NpcBuyBoxClass(int keyed, int mine, int offMainWait, int ownerUnread, int peerOwned = 0)
 {
     if (keyed == 0) return kBuyBoxNone;
-    if (mine != 0) return kBuyBoxMine;
     if (peerOwned != 0) return kBuyBoxPeerOwner;
+    if (mine != 0) return kBuyBoxMine;
     if (offMainWait == 0) return kBuyBoxNotMine;   /* another game writes it, or nobody does now: refused on every game */
     return (ownerUnread != 0) ? kBuyBoxUnread : kBuyBoxPlayerWait;
 }
@@ -203,7 +205,7 @@ inline int NpcBuyBoxClass(int keyed, int mine, int offMainWait, int ownerUnread,
    refused purchase rings nothing that would read it, so without the ask the box would be refused on every game for good).
    kBuyRunPlayerBox: a player-owned box off the main thread - its writer is decided by the owner rung, which reads only on the
    main thread; the purchase runs and the drain decides, as before this gate (counted apart). The mod's own applies always run. */
-/* kBuySendOwner (T-608, decision 971 b): the local purchase is refused and the purchase is sent to the counter owner's game. */
+/* kBuySendOwner (T-608, decision 971 b; T-965): the engine's purchase does not run and the purchase goes to the counter's writer. */
 const int kBuyRun = 0, kBuyRefuseCopy = 1, kBuyRefuseNotWriter = 2, kBuyRefuseLearn = 3, kBuyRunPlayerBox = 4, kBuySendOwner = 5;
 inline int NpcBuyGate(int applying, int copyBuyer, int boxClass)
 {
@@ -239,19 +241,39 @@ inline int NpcBuyAdmit(const void* const* busy, int cap, const void* buyer)
     return freeAt;
 }
 /* T-608: THE BUYING GAME'S MAIN-THREAD CHECK before the request goes. Sent only when the counter resolves here, the link is up,
-   the owner rung says the counter's OWNER's game writes it (heldByOwner) and its owner is another player (peerOwned). Anything
-   else - owner offline, area not loaded there, no owner resolved - is refused: never a local sale that pays a stand-in. */
+   the counter's writer is known (writerKnown: NpcBuyRoad is not kNbRoadNone) and its owner is another player (peerOwned). Anything
+   else - no writer, no owner resolved - is refused: never a local sale that pays a stand-in. */
+/* T-965: WHO MAKES THE SALE. peerOwned: another player's counter; writes: this game writes it (kBoxMine); held: another game does
+   (kBoxHeld); byOwner: the owner rung decided that (the owner's game has the area loaded). kNbRoadAsk: that game is asked (the owner's
+   own - decision 971 b - or, the owner away, the area's writer); kNbRoadHere: this game is the area's writer and sells for the away
+   owner (items.cpp ShopHeldTake); kNbRoadNone: nobody can be named. */
+const int kNbRoadNone = 0, kNbRoadAsk = 1, kNbRoadHere = 2;
+inline int NpcBuyRoad(int peerOwned, int writes, int held, int byOwner)
+{
+    if (peerOwned == 0) return kNbRoadNone;
+    if (held != 0) return kNbRoadAsk;
+    return (writes != 0 && byOwner == 0) ? kNbRoadHere : kNbRoadNone;
+}
+/* T-965, THE GAME ASKED TO SELL: 1 = its own counter (the owner's game: paid at once, decision 971 b), 2 = an away owner's counter it
+   writes for the area (held aside until the record is stored), 0 = neither - refused */
+const int kNbSellNo = 0, kNbSellOwn = 1, kNbSellAway = 2;
+inline int NpcBuySeller(int writes, int byOwner, int ownedByMe, int peerOwned)
+{
+    if (writes == 0) return kNbSellNo;
+    if (byOwner != 0) return ownedByMe != 0 ? kNbSellOwn : kNbSellNo;
+    return peerOwned != 0 ? kNbSellAway : kNbSellNo;
+}
 /* fold 2 (review M1): the engine's own two checks run HERE, before the owner sells, as Inventory::buyItem runs them before anything
    moves - budgetRead: the NPC's money read (it rides the request as its budget; the owner refuses a unit price above it); roomOk:
    1 the NPC's inventory takes one unit, 0 it does not ("No room"), -1 the item is no longer on this game's copy of the counter. */
 const int kNbSend = 0, kNbNoCounter = 1, kNbNoLink = 2, kNbNotOwnerGame = 3, kNbBuyerGone = 4, kNbNoBudget = 5, kNbNoRoom = 6,
           kNbNotOnCounter = 7, kNbReasons = 8;
-inline int NpcBuySendDecide(int buyerLive, int counterFound, int linked, int heldByOwner, int peerOwned, int budgetRead = 1, int roomOk = 1)
+inline int NpcBuySendDecide(int buyerLive, int counterFound, int linked, int writerKnown, int peerOwned, int budgetRead = 1, int roomOk = 1)
 {
     if (buyerLive == 0) return kNbBuyerGone;
     if (counterFound == 0) return kNbNoCounter;
     if (linked == 0) return kNbNoLink;
-    if (heldByOwner == 0 || peerOwned == 0) return kNbNotOwnerGame;
+    if (writerKnown == 0 || peerOwned == 0) return kNbNotOwnerGame;
     if (budgetRead == 0) return kNbNoBudget;
     if (roomOk < 0) return kNbNotOnCounter;
     if (roomOk == 0) return kNbNoRoom;

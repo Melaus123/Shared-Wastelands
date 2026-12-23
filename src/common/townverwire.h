@@ -18,7 +18,12 @@
  * stored) - else REFUSED carrying the stored record (revision 0 = none). The writer takes either record as the truth and applies
  * it at its next chance. So two games can never flip-flop a town, and a game that does not run the area cannot change it.
  *
- * WIRE: u8 kind, three zero bytes, str key, str ver, str fac, u32 rev, i32 slot; a string is u32 length + bytes (<= kTvStrMax), no
+ * THE RESET COUNT (resets, protocol 189): how many times the town's holder decided a NEW version for it - raised by one exactly when a
+ * written version differs from the stored one (TvResetsFor), kept otherwise; a version name can come back (the engine's chooser picks
+ * a replacement), the count never does. The world server refuses a write that does not keep it or raise it by one with a new version
+ * (TvResetsOk). A record written before it existed reads as 0. Box records carry it as their town stamp (boxrec.h).
+ *
+ * WIRE: u8 kind, three zero bytes, str key, str ver, str fac, u32 rev, i32 slot, u32 resets; a string is u32 length + bytes (<= kTvStrMax), no
  * tab / CR / LF / NUL inside (the file is tab-separated lines). Nothing may follow the last field.
  *   up   1 WRITE    the holder's decision (slot is ignored - the world server writes the sender's own slot)
  *   down 2 STORED   a record the world server holds: every one before the first index page a game asks for ahead of its load
@@ -28,7 +33,8 @@
  *   down 4 REFUSED_NOT_HOLDER  to the writer only (protocol 183): the world server does not name it the holder of the town's area;
  *                   carries the stored record (rev 0 = none stored). Unlike REFUSED at rev 0 it never stops the writer for good: the
  *                   game may hold the area later and then publish.
- * FILE (world folder town_versions.txt): "v1\t<key>\t<ver>\t<fac>\t<rev>\t<slot>" one line per placed town. */
+ * FILE (world folder town_versions.txt): "v2\t<key>\t<ver>\t<fac>\t<rev>\t<slot>\t<resets>" one line per placed town; a "v1" line
+ * (no resets field, written before it existed) reads as resets 0. */
 #ifndef COOP_COMMON_TOWNVERWIRE_H
 #define COOP_COMMON_TOWNVERWIRE_H
 
@@ -47,7 +53,7 @@
 namespace cooptv {
 
 const unsigned int kMsgTownVer = 87u;   /* 28-86 are taken on the world-server link (store_main.cpp's enum) */
-const unsigned int kTvProtocol = 187u;   /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries TOWN_VER */
+const unsigned int kTvProtocol = 227u;   /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries TOWN_VER */
 
 
 
@@ -62,7 +68,8 @@ struct TownVer
     std::string key, ver, fac;
     unsigned int rev;
     int slot;
-    TownVer() : rev(0), slot(-1) {}
+    unsigned int resets;   /* THE RESET COUNT above */
+    TownVer() : rev(0), slot(-1), resets(0) {}
 };
 struct TvMsg { unsigned int kind; TownVer rec; TvMsg() : kind(0) {} };
 
@@ -93,7 +100,7 @@ inline bool TvEncode(std::vector<char>* b, unsigned int kind, const TownVer& r)
 {
     if (kind < (unsigned int)kTvWrite || kind > (unsigned int)kTvRefusedNotHolder || r.key.empty() || !TvCleanStr(r.key) || !TvCleanStr(r.ver) || !TvCleanStr(r.fac)) return false;
     b->push_back((char)kind); b->push_back(0); b->push_back(0); b->push_back(0);
-    TvPutStr(b, r.key); TvPutStr(b, r.ver); TvPutStr(b, r.fac); TvPut32(b, r.rev); TvPut32(b, (unsigned int)r.slot);
+    TvPutStr(b, r.key); TvPutStr(b, r.ver); TvPutStr(b, r.fac); TvPut32(b, r.rev); TvPut32(b, (unsigned int)r.slot); TvPut32(b, r.resets);
     return true;
 }
 inline bool TvDecode(const char* p, size_t n, TvMsg* m)
@@ -103,8 +110,8 @@ inline bool TvDecode(const char* p, size_t n, TvMsg* m)
     if (kind < (unsigned int)kTvWrite || kind > (unsigned int)kTvRefusedNotHolder || p[1] != 0 || p[2] != 0 || p[3] != 0) return false;
     size_t at = 4; TvMsg t; t.kind = kind;
     if (!TvGetStr(p, n, &at, &t.rec.key) || !TvGetStr(p, n, &at, &t.rec.ver) || !TvGetStr(p, n, &at, &t.rec.fac)) return false;
-    if (n != at + 8) return false;
-    t.rec.rev = TvGet32(p + at); t.rec.slot = (int)TvGet32(p + at + 4);
+    if (n != at + 12) return false;
+    t.rec.rev = TvGet32(p + at); t.rec.slot = (int)TvGet32(p + at + 4); t.rec.resets = TvGet32(p + at + 8);
     if (t.rec.key.empty()) return false;
     *m = t;
     return true;
@@ -177,6 +184,21 @@ inline unsigned int TvPublishRev(int haveRec, const TownVer& rec, const std::str
     if (rec.ver == ver && rec.fac == fac) return 0u;
     return rec.rev + 1u;
 }
+/* THE RESET COUNT a write carries: the stored record's, raised by one when the written version differs from the stored one; a town
+   with no record here: noRec (1 for a version the chooser just switched, else 0). */
+inline unsigned int TvResetsFor(int haveRec, const TownVer& rec, const std::string& ver, unsigned int noRec)
+{
+    if (!haveRec) return noRec;
+    return rec.resets + (ver != rec.ver ? 1u : 0u);
+}
+/* The world server's check of a write's count (with the revision rule): the count rises by one exactly when the version changes - the
+   stored count kept with the stored version (an owner-only change), or raised by one with a new version; nothing stored: 0 or 1. */
+inline int TvResetsOk(int haveStored, const TownVer& stored, const TownVer& w)
+{
+    if (!haveStored) return w.resets <= 1u ? 1 : 0;
+    if (w.resets == stored.resets) return w.ver == stored.ver ? 1 : 0;
+    return (w.resets == stored.resets + 1u && w.ver != stored.ver) ? 1 : 0;
+}
 /* A TOWN THE WORLD SERVER HOLDS NO RECORD OF: the town's version from this game's save is published (revision 1) only once the world
    server's whole list is here and holds nothing for the town, the world server has not stopped this game for it (REFUSED at rev 0),
    and this game holds the town's area now. T-1429 F2380 design A: the town's NORMAL version is published too (`hasVersion` no longer
@@ -212,6 +234,24 @@ inline int TvNoteVerParse(const std::string& field, std::string* ver)
     *ver = field.substr(1);
     return 1;
 }
+/* "c<i>" (since protocol 189): the town's reset count the area's buildings were built with - digits; "n" = built before this game
+   knew any count of the town (kTvBuiltBeforeAny); anything else / no field = kTvNoCount (a note written before the field existed).
+   The same three meanings hold in the note book and its decisions (TvNoteBook, TvBuiltResets, TvNoteRebuild). */
+const int kTvBuiltBeforeAny = -1;
+const int kTvNoCount = -2;
+inline std::string TvNoteResetsField(int n)
+{
+    if (n >= 0) { char b[16]; int i = 15; b[i] = 0; do { b[--i] = (char)('0' + n % 10); n /= 10; } while (n > 0 && i > 0); return std::string(b + i); }
+    return n == kTvBuiltBeforeAny ? std::string("n") : std::string();
+}
+inline int TvNoteResetsParse(const std::string& text)
+{
+    if (text == "n") return kTvBuiltBeforeAny;
+    if (text.empty() || text.size() > 9) return kTvNoCount;
+    int n = 0;
+    for (size_t i = 0; i < text.size(); ++i) { if (text[i] < '0' || text[i] > '9') return kTvNoCount; n = n * 10 + (text[i] - '0'); }
+    return n;
+}
 /* the town count field: digits only, at most kTvNoteCap towns read; -1 = not a count */
 inline int TvNoteCountParse(const std::string& text)
 {
@@ -225,7 +265,7 @@ inline int TvNoteCountParse(const std::string& text)
    was put on). The engine's own base files (TvIsBaseAreaPath) count as a note of "" (the town's base version) for every town of the
    area: a never-visited area is rebuilt once from the town's version, as the game builds one itself. No note for the town (a save or
    world-server copy written before notes existed, or off the main thread) keeps the file's buildings - never a rebuild. Only the
-   version counts: an owner-only difference never rebuilds. */
+   version and its reset count count (T-1575 G4 review fold 1, below): an owner-only difference never rebuilds. */
 /* 1 = an engine base area file (data/newland/leveldata/..., any case, either slash) - not this game's save nor a world-server copy */
 inline int TvIsBaseAreaPath(const std::string& path)
 {
@@ -248,9 +288,17 @@ inline int TvNoteFor(int source, int inFile, const std::string& fileVer, std::st
     if (source == kTvNoteFile && inFile) { *ver = fileVer; return 1; }
     return 0;
 }
-inline int TvNoteRebuild(int hasNote, const std::string& noteVer, const std::string& verNow)
+/* T-1575 G4 review fold 1: THE COUNT REBUILDS TOO. With the town's reset count this game knows now (countNow, -1 = none) a note of the
+   version now still rebuilds when its count (noteResets) is below countNow, whatever the name (the town went A -> B -> A while this
+   copy was away). A note built before any count (kTvBuiltBeforeAny) is the same as count 0 (a count-0 record: the town was never
+   reset in this world), so it rebuilds once countNow is above 0. A note with no count (kTvNoCount: an older file, a base file) is
+   kept as before. */
+inline int TvNoteRebuild(int hasNote, const std::string& noteVer, const std::string& verNow, int noteResets = kTvNoCount, int countNow = -1)
 {
-    return (hasNote && noteVer != verNow) ? 1 : 0;
+    if (!hasNote) return 0;
+    if (noteVer != verNow) return 1;
+    if (countNow < 0 || noteResets == kTvNoCount) return 0;
+    return (noteResets == kTvBuiltBeforeAny ? 0 : noteResets) < countNow ? 1 : 0;
 }
 /* WHAT A TOWN'S BUILDINGS IN THE LOADED AREA ARE BUILT WITH after the chooser - the version that area's next write notes for it:
    rebuilt -> the version now; kept with a note -> the note's version (the kept file still shows it: at a save's load pass nothing is
@@ -258,6 +306,36 @@ inline int TvNoteRebuild(int hasNote, const std::string& noteVer, const std::str
 inline std::string TvAsBuilt(int rebuilt, int hasNote, const std::string& noteVer, const std::string& verNow)
 {
     return (!rebuilt && hasNote) ? noteVer : verNow;
+}
+/* THE RESET COUNT A TOWN'S BUILDINGS IN THE LOADED AREA ARE BUILT WITH after the chooser (noteResets: the note's count, kTvBuiltBeforeAny
+   or kTvNoCount; countNow: the count this game knows now, -1 = no record of the town here).
+   No count known: rebuilt, or kept with no note -> kTvBuiltBeforeAny (T-1575 G4 review fold 5: kept, so once a count is known this
+   copy's town box writes are held until it rebuilds - TvBuiltResolve, TvNoteRebuild); kept with a note -> the note's count as it is
+   (kTvNoCount = not known: the book keeps none).
+   A count known: rebuilt, or kept with no note -> countNow; kept with a note of the version now -> the note's count (never above
+   countNow; a note with no count -> countNow, taken as matching; built before any count -> 0 when countNow is 0, else still
+   kTvBuiltBeforeAny); kept with a note of ANOTHER version (a save's load pass: the next visit rebuilds) -> below countNow (the note's
+   count when below, built before any count as it is, else countNow - 1; -1 = kTvBuiltBeforeAny). */
+inline int TvBuiltResets(int rebuilt, int hasNote, const std::string& noteVer, const std::string& verNow, int noteResets, int countNow)
+{
+    if (countNow < 0) return (rebuilt || !hasNote) ? kTvBuiltBeforeAny : noteResets;
+    if (rebuilt || !hasNote) return countNow;
+    if (noteVer == verNow)
+    {
+        if (noteResets == kTvNoCount) return countNow;
+        if (noteResets == kTvBuiltBeforeAny) return countNow == 0 ? 0 : kTvBuiltBeforeAny;
+        return noteResets < countNow ? noteResets : countNow;
+    }
+    if (noteResets == kTvBuiltBeforeAny || (noteResets >= 0 && noteResets < countNow)) return noteResets;
+    return countNow - 1;
+}
+/* T-1575 G4 review fold 5: a copy built before this game knew any count of the town (builtWith kTvBuiltBeforeAny), read once a count is
+   known: built with the version a count-0 record names (builtVer == verNow, countNow 0: the town was never reset in this world) it is
+   count 0; otherwise it stays kTvBuiltBeforeAny - its town box writes are held (coopbrec::BoxTownWriteStamp) until the area's next load
+   rebuilds it (TvNoteRebuild). Any other builtWith is returned as it is. */
+inline int TvBuiltResolve(int builtWith, const std::string& builtVer, const std::string& verNow, int countNow)
+{
+    return (builtWith == kTvBuiltBeforeAny && countNow == 0 && builtVer == verNow) ? 0 : builtWith;
 }
 /* AN AREA (sector sx, sy of the 64 x 64 map) as one number; -1 = outside the map */
 inline int TvAreaIndex(int sx, int sy) { return (sx >= 0 && sx < 64 && sy >= 0 && sy < 64) ? sx * 64 + sy : -1; }
@@ -278,23 +356,28 @@ struct TvNoteBook
     typedef std::pair<int, std::string> Key;
     std::map<Key, std::string> note;    /* the note entries of the area's last file read (a save / world-server copy) */
     std::map<Key, std::string> built;   /* what the town's buildings in that area are built with */
+    std::map<Key, int> noteN;           /* the reset count of a note entry that carries one (or kTvBuiltBeforeAny) */
+    std::map<Key, int> builtN;          /* the reset count the town's buildings in that area are built with (TvBuiltResets; may be kTvBuiltBeforeAny) */
     std::set<Key> taken;                /* notes the chooser took since the area's last read */
     std::map<int, int> source;          /* area -> TvNoteSource of its last file read */
     int last;                           /* the area whose file was read last (-1 none) */
     int ended;                          /* the world ended: the notes serve its teardown's writes only; the next read starts afresh */
     TvNoteBook() : last(-1), ended(0) {}
     void WorldEnded() { ended = 1; last = -1; }
-    void Clear() { note.clear(); built.clear(); taken.clear(); source.clear(); last = -1; ended = 0; }
+    void Clear() { note.clear(); built.clear(); noteN.clear(); builtN.clear(); taken.clear(); source.clear(); last = -1; ended = 0; }
     void TeardownDone() { if (ended) Clear(); }
     void Forget(int area)
     {
         for (std::map<Key, std::string>::iterator it = note.begin(); it != note.end(); ) { if (it->first.first == area) note.erase(it++); else ++it; }
         for (std::map<Key, std::string>::iterator it = built.begin(); it != built.end(); ) { if (it->first.first == area) built.erase(it++); else ++it; }
+        for (std::map<Key, int>::iterator it = noteN.begin(); it != noteN.end(); ) { if (it->first.first == area) noteN.erase(it++); else ++it; }
+        for (std::map<Key, int>::iterator it = builtN.begin(); it != builtN.end(); ) { if (it->first.first == area) builtN.erase(it++); else ++it; }
         for (std::set<Key>::iterator it = taken.begin(); it != taken.end(); ) { if (it->first == area) taken.erase(it++); else ++it; }
         source.erase(area);
         if (last == area) last = -1;
     }
-    void Read(int area, int loaded, int src, const std::vector<std::pair<std::string, std::string> >& entries)
+    /* resets (may be 0): per entry, the note's reset count (TvNoteResetsParse: kTvNoCount = none) */
+    void Read(int area, int loaded, int src, const std::vector<std::pair<std::string, std::string> >& entries, const std::vector<int>* resets = 0)
     {
         if (ended) Clear();
         if (area < 0) { last = -1; return; }
@@ -303,23 +386,53 @@ struct TvNoteBook
             Forget(area);
             source[area] = src;
             if (src == kTvNoteFile)
-                for (size_t i = 0; i < entries.size(); ++i) { note[Key(area, entries[i].first)] = entries[i].second; built[Key(area, entries[i].first)] = entries[i].second; }
+                for (size_t i = 0; i < entries.size(); ++i)
+                {
+                    note[Key(area, entries[i].first)] = entries[i].second; built[Key(area, entries[i].first)] = entries[i].second;
+                    if (resets != 0 && i < resets->size() && (*resets)[i] >= kTvBuiltBeforeAny) { noteN[Key(area, entries[i].first)] = (*resets)[i]; builtN[Key(area, entries[i].first)] = (*resets)[i]; }
+                }
         }
         last = area;
     }
-    /* 1 = the chooser's first call for the town since the read (*has, *ver = its note); 0 = already taken, or no area read */
-    int Take(const std::string& town, int* has, std::string* ver)
+    /* 1 = the chooser's first call for the town since the read (*has, *ver = its note; *resets (may be 0) = the note's count, or
+       kTvNoCount); 0 = already taken, or no area read */
+    int Take(const std::string& town, int* has, std::string* ver, int* resets = 0)
     {
         *has = 0;
+        if (resets != 0) *resets = kTvNoCount;
         if (last < 0 || !taken.insert(Key(last, town)).second) return 0;
         std::map<int, int>::const_iterator s = source.find(last);
         std::map<Key, std::string>::const_iterator n = note.find(Key(last, town));
         *has = TvNoteFor(s != source.end() ? s->second : (int)kTvNoteNone, n != note.end() ? 1 : 0, n != note.end() ? n->second : std::string(), ver);
+        std::map<Key, int>::const_iterator nn = noteN.find(Key(last, town));
+        if (resets != 0 && *has && nn != noteN.end()) *resets = nn->second;
         return 1;
     }
-    void Built(const std::string& town, int rebuilt, int has, const std::string& noteVer, const std::string& verNow)
+    /* countNow: the town's reset count this game knows now; -1 = no record of the town here (TvBuiltResets: built then = built before
+       any count, kept with a note = the note's count; none known = the book keeps none) */
+    void Built(const std::string& town, int rebuilt, int has, const std::string& noteVer, const std::string& verNow, int countNow = -1)
     {
-        if (last >= 0) built[Key(last, town)] = TvAsBuilt(rebuilt, has, noteVer, verNow);
+        if (last < 0) return;
+        built[Key(last, town)] = TvAsBuilt(rebuilt, has, noteVer, verNow);
+        std::map<Key, int>::const_iterator nn = noteN.find(Key(last, town));
+        const int n = TvBuiltResets(rebuilt, has, noteVer, verNow, nn != noteN.end() ? nn->second : kTvNoCount, countNow);
+        if (n == kTvNoCount) builtN.erase(Key(last, town)); else builtN[Key(last, town)] = n;
+    }
+    /* 1 = the version the town's buildings in the area are built with is noted (*ver) */
+    int BuiltVer(int area, const std::string& town, std::string* ver) const
+    {
+        std::map<Key, std::string>::const_iterator it = built.find(Key(area, town));
+        if (it == built.end()) return 0;
+        *ver = it->second;
+        return 1;
+    }
+    /* 1 = the reset count the town's buildings in the area are built with is known (*n, may be kTvBuiltBeforeAny) */
+    int BuiltResets(int area, const std::string& town, int* n) const
+    {
+        std::map<Key, int>::const_iterator it = builtN.find(Key(area, town));
+        if (it == builtN.end()) return 0;
+        *n = it->second;
+        return 1;
     }
     void For(int area, std::vector<std::pair<std::string, std::string> >* out) const
     {
@@ -415,8 +528,8 @@ inline std::string TvKey(const std::string& sid, float x, float z)
 
 inline std::string TvFileLine(const TownVer& r)
 {
-    char n[48]; _snprintf(n, sizeof(n) - 1, "\t%u\t%d", r.rev, r.slot); n[sizeof(n) - 1] = 0;
-    return "v1\t" + r.key + "\t" + r.ver + "\t" + r.fac + n;
+    char n[64]; _snprintf(n, sizeof(n) - 1, "\t%u\t%d\t%u", r.rev, r.slot, r.resets); n[sizeof(n) - 1] = 0;
+    return "v2\t" + r.key + "\t" + r.ver + "\t" + r.fac + n;
 }
 inline bool TvParseLine(const std::string& lineIn, TownVer* out)
 {
@@ -424,10 +537,16 @@ inline bool TvParseLine(const std::string& lineIn, TownVer* out)
     if (!line.empty() && line[line.size() - 1] == '\r') line.erase(line.size() - 1);
     std::vector<std::string> f; size_t at = 0;
     for (;;) { const size_t t = line.find('\t', at); if (t == std::string::npos) { f.push_back(line.substr(at)); break; } f.push_back(line.substr(at, t - at)); at = t + 1; }
-    if (f.size() != 6 || f[0] != "v1" || f[1].empty() || f[4].empty()) return false;
+    if (!((f.size() == 6 && f[0] == "v1") || (f.size() == 7 && f[0] == "v2")) || f[1].empty() || f[4].empty()) return false;
     for (size_t i = 1; i < 4; ++i) if (!TvCleanStr(f[i])) return false;
     for (size_t i = 0; i < f[4].size(); ++i) if (f[4][i] < '0' || f[4][i] > '9') return false;
     TownVer r; r.key = f[1]; r.ver = f[2]; r.fac = f[3]; r.rev = (unsigned int)strtoul(f[4].c_str(), 0, 10); r.slot = atoi(f[5].c_str());
+    if (f.size() == 7)
+    {
+        if (f[6].empty()) return false;
+        for (size_t i = 0; i < f[6].size(); ++i) if (f[6][i] < '0' || f[6][i] > '9') return false;
+        r.resets = (unsigned int)strtoul(f[6].c_str(), 0, 10);
+    }
     if (r.rev == 0) return false;
     *out = r;
     return true;

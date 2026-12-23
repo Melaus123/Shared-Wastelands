@@ -202,9 +202,9 @@ Watch* WatchFor(unsigned int uid)
         if (!s_said)
         {
             s_said = true;
-            ErrorLog("[M5] transition watch table FULL (" + N((long long)kMaxWatch)
+            ErrorLog("[DRIFT] transition watch table FULL (" + N((long long)kMaxWatch)
                      + ") - uid " + N((long long)uid) + " is UNWATCHED, and so is every new uid until a row"
-                     " frees (a row goes with its uid's mirror row since the mirror1 fold). Reported once.");
+                     " frees (a row goes with its uid's mirror row). Reported once.");
         }
         return 0;
     }
@@ -277,7 +277,7 @@ void ReadSpeedProbe(Character* c, float* v)
    line naming the check that skips it, asked again after the pass in the digest's order (MirrorSlot, then SnapshotState's own
    FindSpawned and SnapshotHealth; SnapshotState = all three pass now), one line per 60 s while it stays out (at most kP141Track
    uids, kP141StillMax lines each; a uid no mirror row names is not watched), one line when it is back. Every 60 s the
-   LiveCharacter verdict counts the [M1] REPORT prints, when an unusable count moved. Reads only. */
+   LiveCharacter verdict counts the [LIFE] REPORT prints, when an unusable count moved. Reads only. */
 const int kP141Seen = 4096;   /* above the copy table's row count, so every printed copy is noted */
 const int kP141Track = 20;
 const int kP141StillMax = 10;
@@ -330,7 +330,7 @@ void P141AfterDigest()
         const bool own = net::IsUidMine(uid);
         if (own || P141Printed(uid))
         {
-            DebugLog("[P141] copy back in status uid=" + N(uid) + " after=" + N((now - g_p141Out[k].since) / 1000) + "s"
+            DebugLog("[COPYBACK] copy back in status uid=" + N(uid) + " after=" + N((now - g_p141Out[k].since) / 1000) + "s"
                      + (own ? " (now this game's own)" : ""));
             g_p141Out[k] = g_p141Out[--g_p141OutN];
             continue;
@@ -342,7 +342,7 @@ void P141AfterDigest()
             g_p141Out[k].said = now;
             ++g_p141Out[k].lines;
             const bool last = !hasRow || g_p141Out[k].lines >= kP141StillMax;
-            DebugLog("[P141] copy still dropped uid=" + N(uid) + " for=" + N((now - g_p141Out[k].since) / 1000) + "s" + f + (hasRow ? std::string() : P141ReleaseRouteText(uid, now))
+            DebugLog("[COPYBACK] copy still dropped uid=" + N(uid) + " for=" + N((now - g_p141Out[k].since) / 1000) + "s" + f + (hasRow ? std::string() : P141ReleaseRouteText(uid, now))
                      + (last ? " (last line for this uid)" : ""));
             if (last) { g_p141Out[k] = g_p141Out[--g_p141OutN]; continue; }
         }
@@ -359,7 +359,7 @@ void P141AfterDigest()
         const std::string f = P141Facts(uid, &hasRow);
         const bool watch = hasRow && g_p141OutN < kP141Track;
         const std::string route = hasRow ? std::string() : P141ReleaseRouteText(uid, now);
-        DebugLog("[P141] copy dropped from status uid=" + N(uid) + f + route + " t=" + N(now / 1000) + "s"
+        DebugLog("[COPYBACK] copy dropped from status uid=" + N(uid) + f + route + " t=" + N(now / 1000) + "s"
                  + (watch ? "" : " (not watched)"));
         if (watch)
         {
@@ -451,7 +451,7 @@ void DriftDigest()
 #endif
         ++g_driftLines;
         /* PROBE P141 BEGIN */ if (!net::IsUidMine(uid)) P141NotePrinted(uid); /* PROBE P141 END */
-        DebugLog("[M5] drift t=" + N(ElapsedMs() / 1000) + "s uid=" + N(uid)
+        DebugLog("[DRIFT] drift t=" + N(ElapsedMs() / 1000) + "s uid=" + N(uid)
                  + " mine=" + N(net::IsUidMine(uid) ? 1 : 0)
                  + " prone=" + N(prone) + " dead=" + N(dead)
                  + " blood=" + F2(blood)
@@ -475,7 +475,7 @@ void DriftDigest()
     if (!g_driftSummarySet) { g_driftSummarySet = true; g_driftSummaryAt = nowMs; }
     else if (nowMs - g_driftSummaryAt >= swlogbudget::kDriftSummaryMs)
     {
-        DebugLog("[M5] drift summary t=" + N(nowMs / 1000) + "s: " + N(g_driftChecked) + " copy checks in the last "
+        DebugLog("[DRIFT] drift summary t=" + N(nowMs / 1000) + "s: " + N(g_driftChecked) + " copy checks in the last "
                  + N((nowMs - g_driftSummaryAt) / 1000) + " s, " + N(g_driftOff) + " disagreed with their owner's word, worst distance "
                  + F2(g_driftWorst) + " (off past " + F2(PuppetCorrectDistance()) + " on " + N((int)swlogbudget::kDriftHoldChecks)
                  + " checks in a row, LOST past " + F2(PuppetLostDistance()) + "; the release build writes a drift line only for a copy"
@@ -521,7 +521,7 @@ void NoteAuthoritativeProne(unsigned int uid, int prone)
 void SetDriftPeriod(int seconds)
 {
     g_driftPeriodSec = seconds < 0 ? 0 : seconds;
-    DebugLog("[M5] drift digest " + std::string(g_driftPeriodSec ? "every " : "OFF")
+    DebugLog("[DRIFT] drift digest " + std::string(g_driftPeriodSec ? "every " : "OFF")
              + (g_driftPeriodSec ? N(g_driftPeriodSec) + "s" : std::string("")));
 }
 
@@ -566,7 +566,7 @@ void SoakTick()
             {
                 unsigned int held = ms - g_activityStamp;
                 g_freezeTotalMs += held;
-                DebugLog("[M5] WORLD RESUMED after " + N(held / 1000) + "s frozen"
+                DebugLog("[DRIFT] WORLD RESUMED after " + N(held / 1000) + "s frozen"
                          + " - every A/B comparison spanning that window is VOID");
                 g_frozen = false;
             }
@@ -578,11 +578,11 @@ void SoakTick()
             g_frozen = true;
             ++g_freezeEvents;
             g_lastFreezeNag = ms;
-            ErrorLog("[M5] WORLD FROZEN - engine activity counters have not moved for "
+            ErrorLog("[DRIFT] WORLD FROZEN - engine activity counters have not moved for "
                      + N((ms - g_activityStamp) / 1000) + "s (aiTotal+tuTotal+upTotal="
                      + N(act) + "). Frames may still be advancing and the pump may still be"
                      + " sending; THIS INSTANCE IS NOT SIMULATING. Comparisons against it are"
-                     + " meaningless until it resumes (F145)."
+                     + " meaningless until it resumes."
                      // F330 - AND SAY WHAT STOPPED. T091's host froze at ~593 s and never
                      // resumed, voiding an entire arm, and eight repetitions of the line above
                      // said nothing beyond "still frozen". The one question that splits the
@@ -597,7 +597,7 @@ void SoakTick()
             // F331 - the repeat carries the pause state too. T091's eight repetitions said nothing
             // beyond elapsed time, and a state that CHANGES during a long freeze (paused, then
             // unpaused, still frozen) is a different fault from one that does not.
-            ErrorLog("[M5] WORLD STILL FROZEN, " + N((ms - g_activityStamp) / 1000) + "s"
+            ErrorLog("[DRIFT] WORLD STILL FROZEN, " + N((ms - g_activityStamp) / 1000) + "s"
                      + PauseFields());
         }
     }
@@ -623,7 +623,7 @@ void SoakTick()
                     // resumes on the next finite sample. A disclaimer that overstates its own
                     // damage makes a reader throw away good data, which is the same defect as one
                     // that understates it.
-                    ErrorLog("[P039] frameSpeedMultiplier is NOT FINITE. These ticks are SKIPPED by"
+                    ErrorLog("[FRAMESPEED] frameSpeedMultiplier is NOT FINITE. These ticks are SKIPPED by"
                              " the pause watch and the watch resumes on the next finite sample -"
                              " `speedNaNTicks=` says how many were lost. Reported once.");
                 }
@@ -641,7 +641,7 @@ void SoakTick()
                 if (g_lastPaused >= 0)   // not the priming sample
                 {
                     ++g_pauseEdges;
-                    SW_DEVLOG("[P039] STOP STATE CHANGED t=" + N(ms / 1000) + "s stopped="
+                    SW_DEVLOG("[FRAMESPEED] STOP STATE CHANGED t=" + N(ms / 1000) + "s stopped="
                              + N(g_lastPaused) + "->" + N(stopped)
                              + " (pausedFlag=" + N(paused ? 1 : 0)
                              + " speedMul=" + F2(g_lastSpeedMul) + "->" + F2(mul) + ")"
@@ -663,7 +663,7 @@ void SoakTick()
                 // A speed change that did NOT start or end a stop. Its own counter and its own
                 // wording, because calling this a pause is what made the old counter unreadable.
                 ++g_speedEdges;
-                SW_DEVLOG("[P039] SPEED CHANGED t=" + N(ms / 1000) + "s speedMul="
+                SW_DEVLOG("[FRAMESPEED] SPEED CHANGED t=" + N(ms / 1000) + "s speedMul="
                          + F2(g_lastSpeedMul) + "->" + F2(mul) + " (stopped=" + N(stopped)
                          + " throughout - this is NOT a pause)");
             }
@@ -692,7 +692,7 @@ void SoakTick()
             w->primed = true;
             w->lastProne = prone;
             w->lastDead  = dead;
-            SW_QUIETLOG(g_qWatchBaseline, "[M5] watch baseline", 0, 0, "[M5] watch uid=" + N(uid) + " baseline prone=" + N(prone)
+            SW_QUIETLOG(g_qWatchBaseline, "[DRIFT] watch baseline", 0, 0, "[DRIFT] watch uid=" + N(uid) + " baseline prone=" + N(prone)
                      + "(" + ProneName(prone) + ") dead=" + N(dead)
                      + " mine=" + N(net::IsUidMine(uid) ? 1 : 0));
             continue;
@@ -727,7 +727,7 @@ void SoakTick()
             // P017 rides the transition line rather than a poll, because that is the ONE
             // instant the latch block's value is decisive. T042's episodes were 9-127 ms
             // long - a periodic sample would land inside one by luck, not by design.
-            DebugLog("[M5] TRANSITION t=" + N(ms) + "ms uid=" + N(uid) + " prone "
+            DebugLog("[DRIFT] TRANSITION t=" + N(ms) + "ms uid=" + N(uid) + " prone "
                      + N(w->lastProne) + "(" + ProneName(w->lastProne) + ") -> "
                      + N(prone) + "(" + ProneName(prone) + ")"
                      + " mine=" + N(net::IsUidMine(uid) ? 1 : 0)
@@ -739,7 +739,7 @@ void SoakTick()
         if (dead != w->lastDead)
         {
             ++g_transitions;
-            DebugLog("[M5] TRANSITION t=" + N(ms) + "ms uid=" + N(uid) + " dead "
+            DebugLog("[DRIFT] TRANSITION t=" + N(ms) + "ms uid=" + N(uid) + " dead "
                      + N(w->lastDead) + " -> " + N(dead)
                      + " mine=" + N(net::IsUidMine(uid) ? 1 : 0));
             w->lastDead = dead;
@@ -800,7 +800,7 @@ void SoakWorldTeardown()
 
 void ReportSoak()
 {
-    DebugLog("[M5] REPORT mirrorUsed=" + N(MirrorUsed())
+    DebugLog("[DRIFT] REPORT mirrorUsed=" + N(MirrorUsed())
              + "/" + N(MirrorCapacity())
              + " mirrorHigh=" + N(g_mirrorHigh)
              + " transitions=" + N(g_transitions)

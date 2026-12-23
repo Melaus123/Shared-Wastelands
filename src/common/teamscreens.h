@@ -165,22 +165,22 @@ inline std::string BoxText(int k, const std::string& team, const std::string& na
     case kBoxHostile: return n.empty() ? std::string() : playerstab::BoxText(name);
     case kBoxInvite:
         if (n.empty() || t.empty()) return std::string();
-        return n + " invites you to join " + t + ". Members share research and standing with every faction, and can enter each other's bases. Your characters and money stay yours.";
+        return n + " invites you to join " + t + ". Members share research and faction standings and can enter each other's bases. Your characters and money stay yours.";
     case kBoxLeave:
         if (t.empty()) return std::string();
-        return "Leave " + t + "? You keep your research. Your standing with every faction goes back to what it was before you joined.";
+        return "Leave " + t + "? You keep your research. Your faction standings go back to before you joined.";
     case kBoxRemove:
         if (n.empty() || t.empty()) return std::string();
-        return "Remove " + n + " from " + t + "? " + n + " keeps their research. Their standing with every faction goes back to what it was before joining.";
+        return "Remove " + n + " from " + t + "? " + n + " keeps their research. Their faction standings go back to before they joined.";
     case kBoxDisband:
         if (t.empty()) return std::string();
         return "Disband " + t + "? Every member leaves the faction and keeps their research.";
     case kBoxAway:
         if (t.empty()) return std::string();
-        return "You were removed from " + t + " while you were away. You kept your research; your standing with every faction is back to what it was before you joined.";
+        return "You were removed from " + t + " while away. You kept your research; your faction standings are back to before you joined.";
     case kBoxAwayDisband:
         if (t.empty()) return std::string();
-        return t + " was disbanded while you were away. You kept your research; your standing with every faction is back to what it was before you joined.";
+        return t + " was disbanded while you were away. You kept your research; your faction standings are back to before you joined.";
     default: return std::string();
     }
 }

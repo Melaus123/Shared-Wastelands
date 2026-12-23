@@ -24,7 +24,7 @@
  * goes quiet would never say how many of its lines were held; a periodic flush and one before a bug report is packed or the game
  * exits write every key's count since its last line (coop_log.h QuietLogFlush).
  *
- * DriftDisagrees: the release build's [M5] drift line is written only for a copied character whose copy disagrees with what its
+ * DriftDisagrees: the release build's [DRIFT] drift line is written only for a copied character whose copy disagrees with what its
  * owner last sent - its live distance from the owner's last streamed position is past the distance at which the drive starts
  * correcting a copy, on kDriftHoldChecks checks in a row (one check taken mid-stride does not count), or dead here and alive by
  * the owner's word (or the reverse). A drift that cannot be read (-1) is not a disagreement and ends a run of far checks.
@@ -252,7 +252,7 @@ inline bool FirstLines(unsigned int* shown, unsigned int n)
 /* T-1546 g: a per-subject change check - a subject's line goes on to its gate only when its text differs from the last text that
    subject sent on (never a whole-run "seen" set: a text that comes back after another one goes on again). *last maps subject ->
    its last text; true = changed (and remembered). */
-/* T-1546 g fold: the [M2] drift max rose step - a copy's largest drift (game distance units) in power-of-two buckets from 0.25:
+/* T-1546 g fold: the [PUPPET] drift max rose step - a copy's largest drift (game distance units) in power-of-two buckets from 0.25:
    0 under 0.25 (or unreadable), 1 for 0.25 up to 0.5, 2 for 0.5 up to 1, 3 for 1 up to 2, ... (at most 30). A line is written
    only when the copy's largest drift reaches a higher step than any line since its record was made - not on every frame's rise. */
 inline int DriftStep(float d)

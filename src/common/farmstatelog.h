@@ -74,7 +74,7 @@ inline std::string Line(const std::string& key, const Vals& v, int why, long lon
 {
     char b[420];
     std::sprintf(b, "[FARM] state #%lld (%s) key=%.90s grown=%.3f died=%.3f harvested=%d water=%.2f physical=%d writer=%s writerSlot=%d"
-                 " owner=%d me=%d rec=%s gen=%u recGrown=%.3f (log only, T-1361)",
+                 " owner=%d me=%d rec=%s gen=%u recGrown=%.3f (log only)",
                  n, WhyName(why), key.c_str(), (double)v.grown, (double)v.died, v.harvested, (double)v.water, v.physical,
                  VerdictWord(v.verdict), v.writerSlot, v.ownerSlot, v.mySlot, v.hasRec ? "yes" : "no", v.recGen, (double)v.recGrown);
     return b;

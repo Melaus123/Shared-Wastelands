@@ -8,7 +8,7 @@
    back off the carried object), never a prediction; the leftover is the units split off. Pure - shared with the offline suite. */
 namespace splitdrop
 {
-enum { kOk = 0, kNoClamp = 1, kBadNumbers = 2, kNotDone = 3, kHandedAway = 4 };
+enum { kOk = 0, kNoClamp = 1, kBadNumbers = 2, kNotDone = 3, kHandedAway = 4, kBackToSource = 5, kGiveRestAway = 6 };
 
 /* q0: the carried object's count before the engine's split (the fifth hook's read); excess: the units the engine split off (its
    howmany); q1: the carried object's count read back after the split. kOk fills *placed (q0 - excess) and *leftover (excess). */
@@ -21,6 +21,52 @@ inline int Decide(int q0, int excess, int q1, int* placed, int* leftover)
     *placed = q0 - excess; *leftover = excess;
     return kOk;
 }
+/* A CLAMP-AND-SWAP DROP (decomp_714990 :602-608): the engine put the displaced item on the cursor and handed the leftover back into the
+   cursor's source window (:607, :619 - decomp_70cc90 :21-48 puts it on its old square when it fits there, else adds it to that
+   container). handedAway: the leftover is not on the cursor; stands: it was found by its pointer in the source's own section at the drop
+   and still stands there, counted backUnits, at the road that takes the drop (BackRoad: a take into this game's own container, or a give
+   of this game's own item). kBackToSource fills *placed (q0 - excess, the units the engine kept where it was dropped) and *leftover
+   (excess, the units back in the source); a leftover not found there, or counted otherwise, is kHandedAway (today's road: the carried
+   count is sent); a leftover on the cursor is Decide's. */
+inline int DropDecide(int handedAway, int stands, int backUnits, int q0, int excess, int q1, int* placed, int* leftover)
+{
+    if (handedAway == 0) return Decide(q0, excess, q1, placed, leftover);
+    *placed = 0; *leftover = 0;
+    if (stands == 0) return kHandedAway;
+    const int d = Decide(q0, excess, q1, placed, leftover);
+    if (d != kOk) return d;
+    if (backUnits != *leftover) { *placed = 0; *leftover = 0; return kHandedAway; }
+    return kBackToSource;
+}
+/* A GIVE's drop (BackRoad's kBackRoadGive): the rest never belongs to the give - the engine hands a split rest back toward the cursor's
+   own source (decomp_70cc90 :21-48), never into the give's destination, wherever it lands there (its old square, another square or
+   section, merged onto a matching stack). So when the rest is not on the cursor and the drop's numbers check out (Decide's kOk), the give
+   is the placed units wherever the rest went: a rest standing where it was found is kBackToSource (DropDecide's answer), any other is
+   kGiveRestAway, both with *placed q0 - excess (the units the placed object holds, read back as q1) and *leftover excess. A rest on the
+   cursor, a drop that fits and numbers that do not describe a split answer as DropDecide does (the last two send the carried count). */
+inline int GiveDropDecide(int handedAway, int stands, int backUnits, int q0, int excess, int q1, int* placed, int* leftover)
+{
+    const int d = DropDecide(handedAway, stands, backUnits, q0, excess, q1, placed, leftover);
+    if (handedAway == 0 || d != kHandedAway) return d;
+    const int g = Decide(q0, excess, q1, placed, leftover);
+    return (g == kOk) ? kGiveRestAway : g;
+}
+/* Which drop road takes a clamp-and-swap's rest the engine handed back into its source (ItClampFor's backSrc), from the source's area
+   re-read at the drop (srcMine), the drop's side (dstMine), the pick's hold (hdHold, 0 = none) and whether that hold row is still open:
+     kBackRoadTake  a take into this game's own container, with no hold or its hold row open (the writer's copy keeps or puts back the rest)
+     kBackRoadGive  a give of this game's own item, with no hold, into a container another game writes: the rest stays this game's own where
+                the engine put it, and the give sends, puts back and escrows only the placed units
+     kBackRoadNone  any other drop: the rest is not taken (today's road)
+   The drain's early pass (which consumes a take's handed-back ADD) and the drop's road ask this same question. */
+enum { kBackRoadNone = 0, kBackRoadTake = 1, kBackRoadGive = 2 };
+inline int BackRoad(int srcMine, int dstMine, unsigned int hdHold, int holdOpen)
+{
+    if (srcMine == 0 && dstMine != 0 && (hdHold == 0u || holdOpen != 0)) return kBackRoadTake;
+    if (srcMine != 0 && dstMine == 0 && hdHold == 0u) return kBackRoadGive;
+    return kBackRoadNone;
+}
+/* the rest must stand on the pick's own square only for a take with no hold (its put-back merges the placed units onto it) */
+inline int BackSameSquare(int road, unsigned int hdHold) { return (road == kBackRoadTake && hdHold == 0u) ? 1 : 0; }
 /* The count a TAKE (or a put-down) of the drop sends: the placed count when a split ran, else the carried count as before. */
 inline int SendCount(int clampRan, int placed, int carried) { return (clampRan != 0 && placed > 0) ? placed : carried; }
 /* The leftover's hold: units off the source stack (never the whole item at that square - after the put-back and the placed units'
@@ -42,6 +88,8 @@ inline const char* ReasonName(int r)
     case kBadNumbers: return "the engine's numbers do not describe a split (excess outside 0 < e < carried)";
     case kNotDone: return "the carried object's count read back is not carried minus excess";
     case kHandedAway: return "the engine handed the leftover away (a swap, decomp 607 / 619) - not on the cursor";
+    case kBackToSource: return "the engine handed the leftover back into its source (a swap, decomp 607) - the placed units go, the rest stays there";
+    case kGiveRestAway: return "a give: the engine handed the leftover back into this game's own side, not where it was found (a swap, decomp 607 / 619) - the placed units go, the rest stays ours";
     default: return "?";
     }
 }

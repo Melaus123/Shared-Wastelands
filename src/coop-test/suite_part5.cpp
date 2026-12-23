@@ -121,7 +121,7 @@ void t_t985s2a_ledger_index()
     struct Want { const char* text; size_t n; };
     const Want want[] = { { "AoiSent(to, aoi::kRoadPreload, r, AoiFullStamp(r), b);", 1 }, { "if (aoiSentOk) AoiSent(to, aoi::kRoadFeed, r, coopfeed::FeedHeldHeaderStamp(", 1 },
                           { "AoiSent(to, aoi::kRoadFeed, r, AoiFullStamp(r), b);", 1 }, { "if (SbSend(p, buf, false, kChReliable, answer ? (int)livefirst::kLineAnswerBulk : -1, !answer))", 1 }, { "AoiSent(p, aoi::kRoadForward, r,", 1 }, { "AoiSent(", 5 },
-                          { "AoiIndexPut(", 6 }, { "AoiIndexErase(", 3 }, { "AoiFirstAreas(", 2 }, { "AoiGameGone(", 2 }, { "if (aoiGoneSlot >= 0) AoiGameGone(aoiGoneSlot, p);", 1 },
+                          { "AoiIndexPut(", 8 }, { "AoiIndexErase(", 3 }, { "AoiFirstAreas(", 2 }, { "AoiGameGone(", 2 }, { "if (aoiGoneSlot >= 0) AoiGameGone(aoiGoneSlot, p);", 1 },
                           { "+ AoiReportGroup());", 1 }, { "\"preload@firstAreas\"", 1 }, { "NowSec() - la->second.at <= kGraceSec) loaded = &la->second.loaded;", 1 } };
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); ++i)
     {
@@ -752,22 +752,27 @@ void t_t1279f_refuse_restart_cap()
 void t_t1279_refused_save_fault()
 {
     using namespace zonerec;
-    if (ZoneRefusedSaveIsFault(3, 3) != 1) Fail("t1279: a refused save of an area this game holds is not a fault");
-    if (ZoneRefusedSaveIsFault(-1, 3) != 1 || ZoneRefusedSaveIsFault(-1, -1) != 1) Fail("t1279: a refused save of an area nobody holds is not a fault");
-    if (ZoneRefusedSaveIsFault(0, 3) != 0) Fail("t1279: a refused save while another game holds the area is a fault");
-    if (ZoneRefusedSaveIsFault(0, -1) != 0) Fail("t1279: a refused save with this game's slot unknown and a holder named is a fault");
+    if (ZoneRefusedSaveIsFault(3, 3, 3) != 1) Fail("t1279: a refused save of an area this game holds is not a fault");
+    if (ZoneRefusedSaveIsFault(-1, 3, 3) != 1) Fail("t1322: a refused save of the last game in charge is not a fault");
+    if (ZoneRefusedSaveIsFault(-1, -1, 3) != 1 || ZoneRefusedSaveIsFault(-1, -1, -1) != 1 || ZoneRefusedSaveIsFault(-1, 0, -1) != 1) Fail("t1279: a refused save of an area nobody holds, with no other game known to be last in charge, is not a fault");
+    if (ZoneRefusedSaveIsFault(-1, 0, 3) != 0) Fail("t1322: a refused save after another game was last in charge is a fault");
+    if (ZoneRefusedSaveIsFault(0, 3, 3) != 0 || ZoneRefusedSaveIsFault(0, 0, 3) != 0) Fail("t1279: a refused save while another game holds the area is a fault");
+    if (ZoneRefusedSaveIsFault(0, 0, -1) != 0) Fail("t1279: a refused save with this game's slot unknown and a holder named is a fault");
     /* the report's case: loaded from the save file, the game's own record held -> refused (kZaNoMark) -> a fault */
-    if (ZoneKeptAdoptJudge(0, -1, 5, 3, 3, 3, 10.0, 20.0) != kZaNoMark || ZoneRefusedSaveIsFault(3, 3) != 1) Fail("t1279: the report's refused save is not a fault");
+    if (ZoneKeptAdoptJudge(0, -1, 5, 3, 3, 3, 10.0, 20.0) != kZaNoMark || ZoneRefusedSaveIsFault(3, 3, 3) != 1) Fail("t1279: the report's refused save is not a fault");
     /* T-1391 (F1577): the label from the real fact - a FAULT only with a difference in a compared kind and no other game holding */
-    if (ZoneRefusedSaveLabel(3, 3, kZcDiffers) != kZrlFault || ZoneRefusedSaveLabel(-1, 3, kZcDiffers) != kZrlFault || ZoneRefusedSaveLabel(-1, -1, kZcDiffers) != kZrlFault)
-        Fail("t1391c: a refused save that differs while no other game holds the area is not a FAULT");
+    if (ZoneRefusedSaveLabel(3, 3, 3, kZcDiffers) != kZrlFault || ZoneRefusedSaveLabel(-1, 3, 3, kZcDiffers) != kZrlFault)
+        Fail("t1391c: a refused save of this game's area, or of one it was last in charge of, that differs is not a FAULT");
+    if (ZoneRefusedSaveLabel(-1, -1, 3, kZcDiffers) != kZrlFault || ZoneRefusedSaveLabel(-1, -1, -1, kZcDiffers) != kZrlFault || ZoneRefusedSaveLabel(-1, -1, 3, kZcUnread) != kZrlUncompared)
+        Fail("t1322: own work refused with no game named on this link (after a link drop) is not reported");
+    if (ZoneRefusedSaveLabel(-1, 0, 3, kZcDiffers) != kZrlHolderRule) Fail("t1322: a refused save after another game was last in charge is not an ordinary line");
     /* T2677's case: holder nobody, B's own OLD copy refused, 'No difference in the kinds compared' -> nothing lost, not a FAULT */
-    if (ZoneRefusedSaveLabel(-1, 1, kZcSame) != kZrlNothingLost || ZoneRefusedSaveLabel(1, 1, kZcSame) != kZrlNothingLost)
+    if (ZoneRefusedSaveLabel(-1, 1, 1, kZcSame) != kZrlNothingLost || ZoneRefusedSaveLabel(1, 1, 1, kZcSame) != kZrlNothingLost)
         Fail("t1391c: a refused save with no difference is labelled other than 'lost nothing' (T2677's false FAULT)");
-    if (ZoneRefusedSaveLabel(-1, 1, kZcUnread) != kZrlUncompared || ZoneRefusedSaveLabel(1, 1, 7) != kZrlUncompared)
+    if (ZoneRefusedSaveLabel(-1, 1, 1, kZcUnread) != kZrlUncompared || ZoneRefusedSaveLabel(1, 1, 1, 7) != kZrlUncompared)
         Fail("t1391c: a refused save that could not be compared is not labelled 'not compared'");
     for (int c = 0; c < 3; ++c)
-        if (ZoneRefusedSaveLabel(0, 3, c) != kZrlHolderRule || ZoneRefusedSaveLabel(0, -1, c) != kZrlHolderRule)
+        if (ZoneRefusedSaveLabel(0, 3, 3, c) != kZrlHolderRule || ZoneRefusedSaveLabel(0, 0, -1, c) != kZrlHolderRule)
             Fail("t1391c: a refused save while another game holds the area is labelled other than the holder rule");
     if (kZrlFault == kZrlNothingLost || kZrlFault == kZrlUncompared || kZrlFault == kZrlHolderRule || kZcSame == kZcDiffers || kZcSame == kZcUnread)
         Fail("t1391c: two labels or outcomes share a value");
@@ -2671,6 +2676,24 @@ void t_a1b2f3_fold3()
     if (ContextRecreateAfterRunnerRestart(0, 5000, 1, 1, 0) != 0) Fail("runner restart: a record written by another game than the one that answered NOT-LIVE was used");
     if (ContextRecreateAfterRunnerRestart(0, 5000, 1, -1, 0) != 0) Fail("runner restart: a record with an unknown writer was used");
     if (ContextRecreateAfterRunnerRestart(0, 5000, 1, -1, -1) != 0) Fail("runner restart: an unknown answering slot matched an unknown writer");
+    /* the NOT-LIVE withdrawal retires the context platoon it emptied in the same call; the re-creation's guards then decide */
+    {
+        int still = 1, members = 3, retires = 0;   /* three copies of one squad, each answered NOT-LIVE at generation 0 in turn */
+        for (int k = 0; k < 3; ++k) { --members; if (ContextRetireOnWithdraw(1, 1, 0, still, members > 0 ? 1 : 0) == 1) { ++retires; still = 0; } }
+        if (retires != 1) Fail("withdraw retire: a squad whose copies were all answered NOT-LIVE at gen 0 was not retired exactly once");
+        if (ContextRetireOnWithdraw(1, 1, 0, still, 0) != 0) Fail("withdraw retire: a repeated answer retired the squad a second time (a second squad)");
+    }
+    if (ContextRetireOnWithdraw(1, 1, 0, 1, 1) != 0) Fail("withdraw retire: a squad still holding a person a game runs was retired");
+    if (ContextRetireOnWithdraw(1, 1, 0, 1, -1) != 0) Fail("withdraw retire: an unreadable squad was retired");
+    if (ContextRetireOnWithdraw(1, 1, 1, 1, 0) != 0) Fail("withdraw retire: a NOT-LIVE above generation 0 (a body put away there) was rebuilt");
+    if (ContextRetireOnWithdraw(1, 0, 0, 1, 0) != 0) Fail("withdraw retire: a MOVED answer retired the squad");
+    if (ContextRetireOnWithdraw(0, 1, 0, 1, 0) != 0) Fail("withdraw retire: an answer from a game that is not the copy's recorded owner retired the squad");
+    if (ContextRetireOnWithdraw(1, 1, 0, 1, 0) != 1) Fail("withdraw retire: an emptied squad of a restarted runner was kept");
+    if (ContextRecreateVerdict(0, 2000, 1, 0, 0, 0) != kCtxRecreateGo) Fail("withdraw rebuild: a fresh note with the answering game's record was not re-created");
+    if (ContextRecreateVerdict(0, 2000, 1, 0, 0, 1) != kCtxRecreateSkipOtherHeld) Fail("withdraw rebuild: a squad in an area another game holds was re-created here");
+    if (ContextRecreateVerdict(0, 2000, 1, 1, 0, 0) != kCtxRecreateSkipRule) Fail("withdraw rebuild: a record written by another game was used");
+    if (ContextRecreateVerdict(0, 2000, 0, 0, 0, 0) != kCtxRecreateSkipRule) Fail("withdraw rebuild: a squad with no record was re-created");
+    if (ContextRecreateVerdict(0, kCtxRecreateNoteMs + 1, 1, 0, 0, 0) != kCtxRecreateSkipRule) Fail("withdraw rebuild: a stale note was used");
 }
 /* ---- M7a A1 BUILD 1 (owner decision 347 a; src/common/liveowner.h; design .modding/investigations/m7a-a1-design-2026-10-02.md sec. 3) [a1b1-t0] ---- */
 void t_a1b1_world_first_route()
@@ -2985,7 +3008,7 @@ void t_t879_log_budget()
         Fail("text keys are not stable and distinct");
     {   /* a subject key read from a line's text */
         char name[16];
-        if (KeyAfter("[K1] carry carrier uid=123 body uid=9", "uid=", name, sizeof(name)) != KeyOf("123") || std::string(name) != "123")
+        if (KeyAfter("[KOCOPY] carry carrier uid=123 body uid=9", "uid=", name, sizeof(name)) != KeyOf("123") || std::string(name) != "123")
             Fail("KeyAfter: the word after the first field is not the key");
         if (KeyAfter("camp 'Hub ruins' built", "camp ", name, sizeof(name)) != KeyOf("Hub ruins") || std::string(name) != "Hub ruins")
             Fail("KeyAfter: a quoted word does not run to its closing quote");
@@ -3340,8 +3363,9 @@ void t_t461_approved_words()
     if (std::string(coopbug::kPreparingLine) != "Preparing your report...") Fail("step 1");
     if (coopbug::SendingLine(40) != "Sending your report... 40%" || coopbug::SendingLine(0) != "Sending your report... 0%"
         || coopbug::SendingLine(140) != "Sending your report... 100%") Fail("step 2: " + coopbug::SendingLine(40));
-    if (coopbug::CounterText(0) != "0 / 1000" || coopbug::CounterText(71) != "71 / 1000") Fail("counter: " + coopbug::CounterText(71));
-    if (std::string(coopbug::kSentTitle) != "REPORT SENT" || std::string(coopbug::kSentText) != "Thank you. Your report has been sent to the Shared Wastelands modder."
+    if (coopbug::CounterText(0) != "0 / 4000" || coopbug::CounterText(71) != "71 / 4000" || coopbug::CounterText(4000) != "4000 / 4000")
+        Fail("counter (owner 2149: 4000): " + coopbug::CounterText(71));
+    if (std::string(coopbug::kSentTitle) != "REPORT SENT" || std::string(coopbug::kSentText) != "Thanks. Your report was sent."
         || std::string(coopbug::kOkCaption) != "OK") Fail("REPORT SENT box");
     if (std::string(coopbug::kFailTitle) != "CAN'T SEND REPORT" || std::string(coopbug::kBackCaption) != "BACK"
         || std::string(coopbug::kTryAgainCaption) != "TRY AGAIN") Fail("CAN'T SEND REPORT box");
@@ -3358,16 +3382,21 @@ void t_t461_description_rule()
     if (coopbug::DescriptionSendable("")) Fail("an empty description is sendable");
     if (coopbug::DescriptionSendable("  \r\n\t ")) Fail("spaces and line breaks only are sendable");
     if (!coopbug::DescriptionSendable(" x ")) Fail("one letter is not sendable");
-    if (!coopbug::DescriptionSendable(std::string(1000, 'a'))) Fail("1000 characters are not sendable");
-    if (coopbug::DescriptionSendable(std::string(1001, 'a'))) Fail("1001 characters are sendable");
+    /* owner 2149: the limit is 4000 characters (371 set 1000) */
+    if (!coopbug::DescriptionSendable(std::string(4000, 'a'))) Fail("4000 characters are not sendable");
+    if (coopbug::DescriptionSendable(std::string(4001, 'a'))) Fail("4001 characters are sendable");
     std::string u;
-    for (int i = 0; i < 1000; ++i) u += "\xC3\xA9";   /* 1000 x U+00E9, 2000 bytes */
-    if (coopbug::Utf8Chars(u) != 1000 || !coopbug::DescriptionSendable(u)) Fail("1000 two-byte characters are not 1000 characters");
-    if (coopbug::DescriptionSendable(u + "\xC3\xA9")) Fail("1001 two-byte characters are sendable");
+    for (int i = 0; i < 4000; ++i) u += "\xC3\xA9";   /* 4000 x U+00E9, 8000 bytes */
+    if (coopbug::Utf8Chars(u) != 4000 || !coopbug::DescriptionSendable(u)) Fail("4000 two-byte characters are not 4000 characters");
+    if (coopbug::DescriptionSendable(u + "\xC3\xA9")) Fail("4001 two-byte characters are sendable");
+    std::string q;
+    for (int i = 0; i < 4000; ++i) q += "\xF0\x9F\x98\x80";   /* 4000 x U+1F600, 16000 bytes: the most bytes 4000 characters take */
+    if (coopbug::Utf8Chars(q) != 4000 || !coopbug::DescriptionSendable(q)) Fail("4000 four-byte characters are not 4000 characters");
+    if (coopbug::DescriptionSendable(q + "a")) Fail("4001 characters (four-byte ones) are sendable");
     if (coopbug::CaptionToPlain("a##b") != "a#b") Fail("## is not a typed #");
     if (coopbug::CaptionToPlain("#FF0000red#ffffff") != "red") Fail("a colour tag was kept: " + coopbug::CaptionToPlain("#FF0000red#ffffff"));
     if (coopbug::CaptionToPlain("#12 and #") != "#12 and #") Fail("a short # sequence was changed");
-    if (coopbug::kDescMaxChars != 1000) Fail("not 1000 characters (371)");
+    if (coopbug::kDescMaxChars != 4000) Fail("not 4000 characters (owner 2149, raised from 371's 1000)");
 }
 void t_t461_ip_scrub()
 {
@@ -4011,7 +4040,7 @@ void t_t1401b_nearby_reply()
     if (cooplive::kInnerLogReply != 208u || !cooplive::LiveInnerRoadLocal(cooplive::kInnerLogReply) || cooplive::LiveInnerAccepted(cooplive::kInnerLogReply)
         || cooplive::kInnerLogReply == cooplive::kInnerMapDots || cooplive::kInnerLogReply == cooplive::kInnerLogAsk || cooplive::kInnerLogReply == cooplive::kInnerLogPart)
         Fail("t1401b: LOG_REPLY is not inner type 208, the store layer's own");
-    if (hovrec::kGameProtocol != 254u) Fail("t1401b: the game-to-game protocol is not 254 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
+    if (hovrec::kGameProtocol != 264u) Fail("t1401b: the game-to-game protocol is not 264 (T-1401 step 2b took 232, T-1393 233, T-1408 235, T-1429 s10 merge 236)");
     /* the queue: oldest first, at most 4, a slot waiting once */
     AskQueue q;
     AskWaiting w;
@@ -4366,8 +4395,8 @@ void t_t1158_router_owner()
     {
         "The router is now open on port 27016 (UDP): players can join from the internet.",
         "The router was already open on port 27016 (UDP): players can join from the internet.",
-        "The router did not open port 27016 (UDP). Players from the internet may not get in - open that port on the router by hand.",
-        "No router answered, so port 27016 (UDP) was not opened. Players from the internet may not get in - open that port on the router by hand.",
+        "The router did not open port 27016 (UDP). Internet players may not get in - open it on the router by hand.",
+        "No router answered, so port 27016 (UDP) was not opened. Internet players may not get in - open it on the router by hand.",
         "The router's opening on port 27016 (UDP) is closed.",
         "The router's opening on port 27016 (UDP) had already closed.",
         "The router did not close port 27016 (UDP). It closes by itself within an hour, or the next time this world stops.",
@@ -4544,12 +4573,13 @@ void t_t510_internet_address()
             const coopui::PanelGeom g = coopui::PanelGeomIn(sizes[q][0], sizes[q][1]);
             const int gap = coopui::PanelGapOf(g.rowH);
             const int bw = coopui::PanelAddrBtnW(g.innerW);
-            const int vw = coopui::PanelNetAddrValueW(g.innerW, gap);
+            const int col = coopui::PanelLabelColOf(16 * g.lineH * 2 / 3, g.rowH, g.innerW);   /* T-1631: INTERNET ADDRESS at the estimate */
+            const int vw = coopui::PanelNetAddrValueW(g.innerW, col, gap);
             const std::string at = I(sizes[q][0]) + "x" + I(sizes[q][1]);
             for (int k = 0; k < 3; ++k)
                 if ((int)std::strlen(caps[k]) * coopui::kPanelTextCharW + 2 * coopui::kPanelAddrBtnPadPx > bw)
                     Fail("T-510: " + std::string(caps[k]) + " does not fit its button (" + I(bw) + " px) at " + at);
-            const int labelEnd = coopui::PanelLabelBoxIn(g.innerW, gap, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotNetAddr, g.rowH), 0, 0).boxX;
+            const int labelEnd = coopui::PanelLabelBoxAt(g.innerW, col, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotNetAddr, g.rowH), 0, 0).boxX;
             if (labelEnd + vw + 2 * (bw + gap) > g.innerW || vw < 1) Fail("T-510: the INTERNET ADDRESS row does not fit across at " + at);
             if ((int)std::string("INTERNET ADDRESS").size() * coopui::kPanelTextCharW > labelEnd - gap) Fail("T-510: the label does not fit at " + at);
             const int per = vw / coopui::kPanelTextCharW;
@@ -4838,7 +4868,7 @@ void t_t631_game_vpn_find()
         Fail("T-631: the screen -> layout map");
     if (coopui::PanelLayIsHosting(coopui::kLayHosting) == 0 || coopui::PanelLayIsHosting(coopui::kLayHostingVpn) == 0
         || coopui::PanelLayIsHosting(coopui::kLayHost) != 0) Fail("T-631: PanelLayIsHosting");
-    if (coopui::PanelLayoutHalves(coopui::kLayHostingVpn) != 22)
+    if (coopui::PanelLayoutHalves(coopui::kLayHostingVpn) != 25)   /* T-1631: HOSTING's 25 with the VPN row's two, its status two fewer */
         Fail("T-631: HOSTING with the VPN row is " + I(coopui::PanelLayoutHalves(coopui::kLayHostingVpn)) + " half-rows at its ceilings");
     const int rowHs[] = { 14, 27, 34, 36, 52, 60 };
     for (size_t r = 0; r < sizeof(rowHs) / sizeof(rowHs[0]); ++r)
@@ -4848,7 +4878,7 @@ void t_t631_game_vpn_find()
         const coopui::PanelBand vb = coopui::PanelSlotBand(coopui::kLayHostingVpn, coopui::kSlotVpnAddr, rh);
         const coopui::PanelBand nb = coopui::PanelSlotBand(coopui::kLayHostingVpn, coopui::kSlotNetAddr, rh);
         const coopui::PanelBand h0 = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotHomeAddr, rh);
-        if (vb.top != hb.top + hb.h || vb.h != hb.h || nb.top != vb.top + vb.h)
+        if (vb.top != hb.top + hb.h + coopui::PanelGapOf(rh) || vb.h != hb.h || nb.top != vb.top + vb.h + coopui::PanelGapOf(rh))   /* T-1631: the small gap */
             Fail("T-631: the VPN row is not one LOCAL ADDRESS row between it and INTERNET ADDRESS at rowH " + I(rh));
         if (h0.top != hb.top || h0.h != hb.h) Fail("T-631: LOCAL ADDRESS moved with the VPN row at rowH " + I(rh));
         if (coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotVpnAddr, rh).h != 0) Fail("T-631: HOSTING without a VPN has its row");
@@ -5557,7 +5587,7 @@ void t_t429_format_decide()
     const std::vector<unsigned int> s = FormatSteps(1, 4);
     if (s.size() != 3 || s[0] != 1 || s[1] != 2 || s[2] != 3 || FormatSteps(0, 1).size() != 1 || FormatSteps(0, 1)[0] != 0 || !FormatSteps(2, 2).empty())
         Fail("the steps run in order from the found number to the known one");
-    if (FolderFormatKnown(kKindWorld) != 3 || FolderFormatKnown(kKindJoined) != 1 || FolderFormatKnown(kKindRecords) != 1) Fail("world 3 (T-811: player-towns format 3), joined and records 1");
+    if (FolderFormatKnown(kKindWorld) != 4 || FolderFormatKnown(kKindJoined) != 1 || FolderFormatKnown(kKindRecords) != 1) Fail("world 4 (T-1584: the update backup's marker), joined and records 1");
     if (std::string(swnames::kFormatFile) != "format.txt") Fail("the file name, from names.h");
 }
 void t_t490_t429_words()
@@ -6099,21 +6129,21 @@ void t_t546h_boxes()
 {
     using namespace teamscreen;
     if (std::string(BoxTitle(kBoxInvite)) != "FACTION INVITATION" || std::string(BoxLeft(kBoxInvite)) != "DECLINE" || std::string(BoxRight(kBoxInvite)) != "ACCEPT") Fail("B7.3 frame");
-    if (BoxText(kBoxInvite, "The Rusty Blades", "Alex") != "Alex invites you to join The Rusty Blades. Members share research and standing with every faction, and can enter each other's bases. Your characters and money stay yours.") Fail("B7.3 words");
+    if (BoxText(kBoxInvite, "The Rusty Blades", "Alex") != "Alex invites you to join The Rusty Blades. Members share research and faction standings and can enter each other's bases. Your characters and money stay yours.") Fail("B7.3 words");
     if (std::string(BoxTitle(kBoxLeave)) != "LEAVE FACTION" || std::string(BoxLeft(kBoxLeave)) != "CANCEL" || std::string(BoxRight(kBoxLeave)) != "LEAVE") Fail("B7.4 frame");
-    if (BoxText(kBoxLeave, "The Rusty Blades", "") != "Leave The Rusty Blades? You keep your research. Your standing with every faction goes back to what it was before you joined.") Fail("B7.4 words");
+    if (BoxText(kBoxLeave, "The Rusty Blades", "") != "Leave The Rusty Blades? You keep your research. Your faction standings go back to before you joined.") Fail("B7.4 words");
     if (std::string(BoxTitle(kBoxRemove)) != "REMOVE FROM FACTION" || std::string(BoxLeft(kBoxRemove)) != "CANCEL" || std::string(BoxRight(kBoxRemove)) != "REMOVE") Fail("B7.5 frame");
-    if (BoxText(kBoxRemove, "The Rusty Blades", "Sam") != "Remove Sam from The Rusty Blades? Sam keeps their research. Their standing with every faction goes back to what it was before joining.") Fail("B7.5 words");
+    if (BoxText(kBoxRemove, "The Rusty Blades", "Sam") != "Remove Sam from The Rusty Blades? Sam keeps their research. Their faction standings go back to before they joined.") Fail("B7.5 words");
     if (std::string(BoxTitle(kBoxDisband)) != "DISBAND FACTION" || std::string(BoxLeft(kBoxDisband)) != "CANCEL" || std::string(BoxRight(kBoxDisband)) != "DISBAND") Fail("B7.6 frame");
     if (BoxText(kBoxDisband, "The Rusty Blades", "") != "Disband The Rusty Blades? Every member leaves the faction and keeps their research.") Fail("B7.6 words");
     if (std::string(BoxTitle(kBoxAway)) != "FACTION" || std::string(BoxLeft(kBoxAway)) != "" || std::string(BoxRight(kBoxAway)) != "OK") Fail("B7.7 frame: OK alone");
-    if (BoxText(kBoxAway, "The Rusty Blades", "") != "You were removed from The Rusty Blades while you were away. You kept your research; your standing with every faction is back to what it was before you joined.") Fail("B7.7 words");
+    if (BoxText(kBoxAway, "The Rusty Blades", "") != "You were removed from The Rusty Blades while away. You kept your research; your faction standings are back to before you joined.") Fail("B7.7 words");
     if (std::string(BoxTitle(kBoxHostile)) != "SET HOSTILE" || std::string(BoxLeft(kBoxHostile)) != "CANCEL" || std::string(BoxRight(kBoxHostile)) != "HOSTILE"
         || BoxText(kBoxHostile, "", "Iron Wolves") != playerstab::BoxText("Iron Wolves")) Fail("SET HOSTILE through the same frame");
     if (!BoxText(kBoxInvite, "The Rusty Blades", "").empty() || !BoxText(kBoxInvite, "", "Alex").empty() || !BoxText(kBoxRemove, "T", " ").empty()
         || !BoxText(kBoxLeave, "", "").empty() || !BoxText(kBoxDisband, "", "").empty() || !BoxText(kBoxAway, "", "").empty() || !BoxText(kBoxNone, "T", "N").empty())
         Fail("a box whose words need a name not known is not shown");
-    if (BoxText(kBoxRemove, "R#B", "S#m") != "Remove S##m from R##B? S##m keeps their research. Their standing with every faction goes back to what it was before joining.") Fail("names escaped in a box");
+    if (BoxText(kBoxRemove, "R#B", "S#m") != "Remove S##m from R##B? S##m keeps their research. Their faction standings go back to before they joined.") Fail("names escaped in a box");
     if (std::string(BoxTitle(99)) != "" || std::string(BoxRight(-1)) != "") Fail("no such box");
     if (!InviteBoxDue(true, false, false, true) || InviteBoxDue(false, false, false, true) || InviteBoxDue(true, true, false, true) || InviteBoxDue(true, false, true, true)
         || InviteBoxDue(true, false, false, false)) Fail("the invitation box: waiting, no box of ours up, no blocking box up, the name known");
@@ -6208,7 +6238,7 @@ void t_t546l_away_disband_box()
 {
     using namespace teamscreen;
     if (std::string(BoxTitle(kBoxAwayDisband)) != "FACTION" || std::string(BoxLeft(kBoxAwayDisband)) != "" || std::string(BoxRight(kBoxAwayDisband)) != "OK") Fail("516 d frame: FACTION, OK alone");
-    if (BoxText(kBoxAwayDisband, "The Rusty Blades", "") != "The Rusty Blades was disbanded while you were away. You kept your research; your standing with every faction is back to what it was before you joined.")
+    if (BoxText(kBoxAwayDisband, "The Rusty Blades", "") != "The Rusty Blades was disbanded while you were away. You kept your research; your faction standings are back to before you joined.")
         Fail("516 d words");
     if (!BoxText(kBoxAwayDisband, "", "").empty() || BoxText(kBoxAwayDisband, "R#B", "").find("R##B was disbanded") != 0) Fail("516 d: no name no box; escaped");
     if (AwayBoxOf(true, swteam::kWhyDisbanded, true) != kBoxAwayDisband || AwayBoxOf(true, swteam::kWhyRemoved, true) != kBoxAway) Fail("the box for each reason while away");
@@ -7018,7 +7048,7 @@ bool T556Same(const swfallen::Fallen& a, const swfallen::Fallen& b)
     return a.uid == b.uid && a.templateName == b.templateName && a.name == b.name && a.race == b.race && a.sid == b.sid && a.unique == b.unique
         && a.animal == b.animal && a.age == b.age && a.statsHave == b.statsHave && std::memcmp(a.stats, b.stats, sizeof(a.stats)) == 0
         && a.look == b.look && a.x == b.x && a.y == b.y && a.z == b.z && a.diedUnix == b.diedUnix && a.cause == b.cause
-        && a.handIndex == b.handIndex && a.handSerial == b.handSerial && a.place == b.place && a.day == b.day && a.why == b.why;
+        && a.handIndex == b.handIndex && a.handSerial == b.handSerial && a.place == b.place && a.day == b.day && a.why == b.why && a.recSeq == b.recSeq;
 }
 void t_t556_fallen_round_trip()
 {
@@ -7121,14 +7151,17 @@ void t_t556_fallen_v2_row()
     a.look.clear(); a.place.clear();
     std::vector<char> bytes;
     EncodeFallen(a, &bytes);
-    if (bytes[0] != (char)kFallenVersion || kFallenVersion != 4 || kFallenVersionNoDay != 3 || kFallenVersionNoPlace != 2) Fail("the snapshot's byte form is 4, the forms before it 3 and 2");
+    if (bytes[0] != (char)kFallenVersion || kFallenVersion != 5 || kFallenVersionNoSeq != 4 || kFallenVersionNoDay != 3 || kFallenVersionNoPlace != 2)
+        Fail("the snapshot's byte form is 5, the forms before it 4, 3 and 2");
+    /* T-1578: form 5 carries the 8-byte write number before the record's length - the forms before it are cut from the form-4 bytes */
+    { std::vector<char> v4(bytes.begin(), bytes.end() - 12); v4.insert(v4.end(), bytes.end() - 4, bytes.end()); v4[0] = (char)kFallenVersionNoSeq; bytes.swap(v4); }
     /* with no look and no place the tail is: place length (1), day (4), how (1), record length (4) */
     std::vector<char> v3(bytes.begin(), bytes.end() - 9);
     v3.insert(v3.end(), bytes.end() - 4, bytes.end());
     v3[0] = (char)kFallenVersionNoDay;
     a.day = -1; a.why = kWhyUnknown;
     if (!DecodeFallen(&v3[0], v3.size(), &b) || !T556Same(a, b)) Fail("a row kept before the day reads, with day -1 and how unknown");
-    std::vector<char> v3more(v3); v3more[0] = (char)kFallenVersion;
+    std::vector<char> v3more(v3); v3more[0] = (char)kFallenVersionNoSeq;
     if (DecodeFallen(&v3more[0], v3more.size(), &b)) Fail("a form-4 row without its day was accepted");
     /* the form before the place: no place byte either */
     std::vector<char> v2(bytes.begin(), bytes.end() - 10);
@@ -7894,16 +7927,16 @@ void t_t556_tab_price_lines()
 void t_t556_tab_box_and_lines()
 {
     using namespace swtab;
-    const std::string head = "Ruka returns with all limbs and no equipment. Their gear stays with their body where they fell.";
+    const std::string head = "Ruka returns with all limbs and no gear. The gear stays where they fell.";
     if (BoxText("Ruka", "Beep", 1000, swfee::kGrowthSteep, 2, 0) != "Bring Ruka back beside Beep for c.4,000? " + head
         + " The price is c.1,000 x 2 x 2 because 2 characters you brought back are alive. After this one, the next will cost c.9,000.") Fail("the box, steep");
     if (BoxText("Ruka", "Beep", 1000, swfee::kGrowthSteady, 2, 0) != "Bring Ruka back beside Beep for c.2,000? " + head
         + " The price is c.1,000 x 2 because 2 characters you brought back are alive. After this one, the next will cost c.3,000.") Fail("the box, steady");
     if (BoxText("Ruka", "Beep", 1000, swfee::kGrowthSteep, 0, 0) != "Bring Ruka back beside Beep? " + head
-        + " It is free because none of the characters you brought back is alive. After this one, the next will cost c.1,000.") Fail("the box, free");
+        + " Free: none of the characters you brought back is alive. After this one, the next will cost c.1,000.") Fail("the box, free");
     if (BoxText("Ruka", "Beep", 0, swfee::kGrowthSteep, 3, 0) != "Bring Ruka back beside Beep? " + head) Fail("the box, amount 0");
-    if (BoxText("Seto", "Beep", 1000, swfee::kGrowthSteep, 2, 1) != "Bring Seto back beside Beep for c.4,000? Seto returns with all limbs and no equipment. Their gear stays with their body where they fell."
-        " The price is c.1,000 x 2 x 2 because 2 characters you brought back are alive. After this one, the next will cost c.9,000. What happened in the world because Seto died stays as it is.") Fail("the box, Seto");
+    if (BoxText("Seto", "Beep", 1000, swfee::kGrowthSteep, 2, 1) != "Bring Seto back beside Beep for c.4,000? Seto returns with all limbs and no gear. The gear stays where they fell."
+        " The price is c.1,000 x 2 x 2 because 2 characters you brought back are alive. After this one, the next will cost c.9,000. What Seto's death changed stays changed.") Fail("the box, Seto");
     if (std::string(kBoxTitle) != "BRING BACK" || std::string(kBoxCancel) != "CANCEL" || std::string(kBoxConfirm) != "BRING BACK") Fail("the box's title and buttons");
     if (ProgressLine("Ruka") != "Bringing Ruka back..." || DoneLine("Ruka", "Beep", 4000) != "Ruka is back, beside Beep. Paid c.4,000." || DoneLine("Ruka", "Beep", 0) != "Ruka is back, beside Beep.")
         Fail("the progress and done lines");

@@ -37,6 +37,7 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include "gameid.h"   /* kMaxStr */
 
 namespace coopshop {
 
@@ -46,7 +47,7 @@ const unsigned int kReqTagV2 = 0x32524853u; /* 'SHR2' (fold 2, protocol 96: + u3
 const unsigned int kReqTagSettle = 0x31534853u; /* 'SHS1': the 'SHR3' layout, a SETTLE-ONLY request (no price legs) */
 const unsigned int kCfTag = 0x31434853u;    /* 'SHC1' little-endian */
 const unsigned int kCfTag2 = 0x32434853u;   /* 'SHC2': T-1451 design 3 (protocol 242) - each piece key followed by u32 before, u32 after (save numbers) */
-const int kMaxStr = 96;                     /* a box key or a record sid; longer is refused */
+const int kMaxStr = (int)gameid::kGameIdMax;   /* a box key or a record sid (all a u8 length carries); longer is refused */
 const int kMaxPieces = 32;                  /* piece keys a confirm may name */
 const int kMaxUnits = 100000;
 
@@ -216,6 +217,7 @@ inline int RefusalShows(int perClick, int sameFrame, unsigned int id, unsigned i
 }
 
 /* ---------------- the original's cheap pre-checks (decomp_713150 :82-127) ---------------- */
+const int kTrCantWear = 5;   /* "Can't wear that item." (decomp_70ec10 :139-140) */
 const int kTrLocked = 7, kTrOutOfRange = 1, kTrNoRoom = 2, kTrCantAfford = 3, kTrKeeperBroke = 4, kTrQuiet = 11;
 /* 0 = pass; otherwise the TradeResult the original would have answered (locked 7, out of range 1), or kTrQuiet for an item this
    road does not carry (money - its first branch destroys it, a stack count that did not read). */
@@ -1094,6 +1096,289 @@ inline unsigned int MakeEpoch(unsigned int a, unsigned int b, unsigned int c)
     const unsigned int v[3] = { a, b, c };
     for (int i = 0; i < 3; ++i) for (int k = 0; k < 4; ++k) { h ^= (v[i] >> (8 * k)) & 0xFFu; h *= 16777619u; }
     return (h == 0) ? 1u : h;
+}
+
+/* ---------------- a bought item lands where it was dropped (a trader another game runs) ---------------- */
+/* The engine's own drop (0x714990) turns the screen point into a square (0x70CB60, rounding) and shifts it until the item fits the
+   section (0x74B380), then merges into a single matching stack under the footprint (addQuantity 0x75D6E0) or places the item there.
+   A buy from a trader another game runs is confirmed a round trip later, so the buyer's own game (the only writer of its inventory)
+   remembers the square at the drop and re-checks it live at the confirmation. THE ROOM TEST counts the drop window's inventory (a
+   worn pack) beside the character's own, since the landing tries that window before the character's own inventory. Each side that
+   did not read counts no room; at least one side must read (the fail safe of BuyFit). */
+inline int BuyFitTwo(int readOwn, int cellsOwn, int stacksOwn, int readTarget, int cellsTarget, int stacksTarget, int n)
+{
+    const int own = (readOwn != 0) ? RoomAdd(cellsOwn, stacksOwn) : 0;
+    const int tgt = (readTarget != 0) ? RoomAdd(cellsTarget, stacksTarget) : 0;
+    return BuyFit((readOwn != 0 || readTarget != 0) ? 1 : 0, own, tgt, n);
+}
+/* T-1618 (F2626): THE ROOM BuyFitTwo sums, as one number - each side that did not read counts none (nothing read = 0, no room). */
+inline int BuyRoomTwo(int readOwn, int cellsOwn, int stacksOwn, int readTarget, int cellsTarget, int stacksTarget)
+{
+    const int own = (readOwn != 0) ? RoomAdd(cellsOwn, stacksOwn) : 0;
+    const int tgt = (readTarget != 0) ? RoomAdd(cellsTarget, stacksTarget) : 0;
+    return RoomAdd(own, tgt);
+}
+/* T-1618 (F2626): THE SHIFT BUY'S AMOUNT. The plain game's Shift buy repeats a one-unit buy while it succeeds and stops at the first
+   failure - room or money (decomp_713d60 :10-17, decomp_713150 :270-283; the engine charges one unit per buy). A Shift right-click on
+   a trader another game runs asks ONE request, so it asks for the units that loop would have moved: as many of the n as fit (`room`,
+   BuyRoomTwo) and are affordable (purse / unit price; an unread purse or a free item is not limited by money - the reservation that
+   follows still decides). Nothing fits: n unchanged, so the room refusal answers as before. Something fits but not one unit is
+   affordable: ONE unit, so the money check that follows shows the engine's own "can't afford" notice, as the loop's first failed buy.
+   n of 1 or less (a plain click) is never changed. */
+inline int ShiftBuyUnits(int n, int room, int purseRead, int purse, int unitPrice)
+{
+    if (n <= 1) return n;
+    const int fit = (room < n) ? room : n;
+    if (fit < 1) return n;
+    if (purseRead == 0 || unitPrice <= 0) return fit;
+    const int afford = (purse > 0) ? purse / unitPrice : 0;
+    if (afford < 1) return 1;
+    return (afford < fit) ? afford : fit;
+}
+/* T-1618 review fold 1: THE ROOM LEFT once the units this buyer already asked for and has no answer to yet take theirs - a second
+   click before the answer never asks for the same room again (the confirmed extra would be paid and dropped at the buyer's feet).
+   Every buy asks it: a plain one-unit click had the same hole. */
+inline int RoomLessAsked(int room, int asked)
+{
+    if (room <= 0) return 0;
+    if (asked <= 0) return room;
+    return (room > asked) ? room - asked : 0;
+}
+inline int AskedFit(int roomLeft, int n) { return (roomLeft >= ((n > 0) ? n : 1)) ? kFitSend : kFitNoRoom; }
+/* T-1618 review folds 2 and 3: WHAT STOPPED A CUT-DOWN SHIFT BUY - the TradeResult whose notice the plain game's loop shows at its
+   failing step (decomp_713e50 :194): the money is asked before the add (decomp_713150 :336-337 before :455-500), so a next unit
+   that is not affordable is "can't afford" (3) even when the room also ends there; otherwise the room (2). kShiftWhole: not cut
+   down (the whole stack, a plain click, or none fits - the room refusal answers). kShiftNoneAffordable: not one unit affordable -
+   one unit is asked and the money check refuses it with the engine's notice; not a cut-down buy (not counted). */
+/* T-1618 re-check: A BUY WHILE AN EARLIER ONE IS UNANSWERED. Room is counted on the buyer's bag; a buy asked but not answered has
+   not landed there yet, so a second buy (any item) measured now would count the same free cells and one could be paid and dropped
+   at the buyer's feet. While this buyer has a buy unanswered, a new buy is HELD and asked only when that one settles (re-read then
+   as a fresh click is); a full hold queue refuses the click (the engine's own notice). A sale is never held. */
+const int kHoldSend = 0, kHoldQueue = 1, kHoldFull = 2;
+inline int BuyHoldDecide(int isBuy, int askedRows, int heldBuyer, int heldTotal, int capBuyer, int capTotal)
+{
+    if (isBuy == 0 || askedRows <= 0) return kHoldSend;
+    if (heldBuyer >= capBuyer || heldTotal >= capTotal) return kHoldFull;
+    return kHoldQueue;
+}
+/* a held buy at its turn: asked again only in the window it was clicked in, on the same stock, still asked of the other game, with
+   the item still there; else dropped (as a fresh click there would find nothing to buy, or take another road) */
+const int kHeldAsk = 0, kHeldDropWindow = 1, kHeldDropStock = 2, kHeldDropHolder = 3, kHeldDropGone = 4;
+inline int HeldTurn(int sameOpenWindow, int sameStock, int stillIntercept, int itemFound)
+{
+    if (sameOpenWindow == 0) return kHeldDropWindow;
+    if (sameStock == 0) return kHeldDropStock;
+    if (stillIntercept == 0) return kHeldDropHolder;
+    if (itemFound == 0) return kHeldDropGone;
+    return kHeldAsk;
+}
+const int kShiftWhole = 0, kShiftNoneAffordable = -1;
+inline int ShiftBuyStop(int n, int room, int purseRead, int purse, int unitPrice)
+{
+    const int k = ShiftBuyUnits(n, room, purseRead, purse, unitPrice);
+    if (n <= 1 || k < 1 || k >= n) return kShiftWhole;
+    const int money = (purseRead != 0 && unitPrice > 0) ? 1 : 0;
+    if (money != 0 && purse / unitPrice < 1) return kShiftNoneAffordable;
+    if (money != 0 && (long long)(k + 1) * (long long)unitPrice > (long long)purse) return kTrCantAfford;
+    return kTrNoRoom;
+}
+/* THE DROP'S COVER RULE (owner decision 2118: as the plain game; F2597). The engine's drop 0x714990 lists the items the dropped item
+   would cover (decomp_714990 :193, 0x7465A0 -> 0x7460D0) and decides on that list before any money moves: two or more -> refused, the
+   item goes back (:194, :656); none, with the section at its item limit (0x719B80) -> refused (:196-198); one, locked in place (the
+   lock 0x2AA550 answers) -> refused with the engine's own "locked" text, TradeResult 7 (:215-236); otherwise the drop goes on - a
+   matching stack with room merges (:560-601), any other single item is SWAPPED (:604-611: the old item onto the cursor, the dropped
+   one on its square). A buy from a trader another game runs asks this at the drop, before the request is sent: a refusal sends
+   nothing and charges nothing. */
+/* heldLocked: the DROPPED item's own lock, asked the same way after the covered item's (:238-261) - locked -> refused with the same
+   TradeResult 7. */
+const int kCoverSend = 0, kCoverRefuse = 1, kCoverLocked = 2;
+inline int DropCoverRule(int covered, int sectionFull, int oneLocked, int heldLocked)
+{
+    if (covered >= 2) return kCoverRefuse;
+    if (covered == 0 && sectionFull != 0) return kCoverRefuse;
+    if (covered == 1 && oneLocked != 0) return kCoverLocked;
+    return (heldLocked != 0) ? kCoverLocked : kCoverSend;
+}
+/* THE DROP'S SQUARE (decomp_714990 :148-160), asked before the cover list: 0x74B380 fits the item into the section at the dropped
+   square; when it does not, the drop is refused (0x70D000, the item back) - with the engine's TradeResult 6 "Invalid container type."
+   (decomp_70ec10 :151-152) when the section does not take this kind of item at all (0x74B0F0 answers no), silently otherwise. The
+   game's drag never puts the item anywhere but that square: a square that did not read refuses too (squareRead 0). */
+const int kTrInvalidContainer = 6;
+const int kCellOn = 0, kCellRefuse = 1, kCellRefuseInvalid = 2, kCellRefuseWear = 3, kCellRefuseContainer = 4;
+inline int DropCellRule(int squareRead, int fits, int slotCompatible)
+{
+    if (fits != 0 && squareRead != 0) return kCellOn;
+    if (fits == 0 && slotCompatible == 0) return kCellRefuseInvalid;
+    return kCellRefuse;
+}
+/* 0x7460D0's list, counted: a footprint (x, y, w, h) running past the section's own width / height covers nothing; otherwise every
+   placed record (rx, ry, rw, rh - InventorySection's item list, not the grid's cells) overlapping it counts once. */
+inline int CoverCount(int x, int y, int w, int h, int secW, int secH, const int* rx, const int* ry, const int* rw, const int* rh, int n)
+{
+    if (x + w > secW || y + h > secH) return 0;
+    int c = 0;
+    for (int i = 0; i < n; ++i)
+        if (rx[i] < x + w && rx[i] + rw[i] > x && ry[i] < y + h && ry[i] + rh[i] > y) ++c;
+    return c;
+}
+/* THE DROP'S CONTAINER TEST (decomp_714990 :130-143), its first check after the range: an item holding its own inventory (slot
+   0x160) that is not empty (0x745E70: that inventory's +0x18 count is not 0), dropped into a window whose inventory's owner (+0x80)
+   answers type 0x2E (slot 0x20), is refused with the engine's TradeResult 0x11 "Container cannot be placed here unless it is empty."
+   (decomp_70ec10 :261-262). read 0 = not read: refused without the text. */
+const int kTrContainerNotEmpty = 0x11, kOwnerTypeNoContainers = 0x2E;
+inline int DropContainerRule(int read, int hasOwnInventory, int ownInventoryEmpty, int windowOwnerType)
+{
+    if (read == 0) return kCellRefuse;
+    if (hasOwnInventory != 0 && ownInventoryEmpty == 0 && windowOwnerType == kOwnerTypeNoContainers) return kCellRefuseContainer;
+    return kCellOn;
+}
+/* THE DROP'S WEAR TEST (decomp_714990 :162-176), after the square's fit and before the cover list: a section whose type (+0xB8) is
+   not 7 asks the wear rules (0x5935C0's object, its slot 0) whether the window's owner can wear the item; no -> refused with the
+   engine's TradeResult 5 "Can't wear that item.". canWear: 1 yes, 0 no, -1 not asked (refused without the text). */
+const int kSecTypeAnyItem = 7;
+inline int DropWearRule(int sectionType, int canWear)
+{
+    if (sectionType == kSecTypeAnyItem || canWear == 1) return kCellOn;
+    return (canWear == 0) ? kCellRefuseWear : kCellRefuse;
+}
+/* What lies under the remembered square at the confirmation, re-read then (the inventory may have changed during the round trip), by
+   the same list and in the drop's order: kUnderEmpty - nothing covered; kUnderMatch - one stack of exactly the bought item with room
+   left (the drop merges into it); kUnderOther - one other item, another kind or a full stack of the same kind (the drop swaps it onto
+   the cursor); kUnderRefused - two or more covered, the one covered item locked, or nothing covered with the section at its limit (the
+   drop would refuse); kUnderUnread - the section's list did not read. */
+const int kUnderEmpty = 0, kUnderMatch = 1, kUnderOther = 2, kUnderUnread = 3, kUnderRefused = 4;
+inline int UnderAtConfirm(int covered, int sectionFull, int oneLocked, int oneMatchesWithRoom)
+{
+    if (covered < 0) return kUnderUnread;
+    if (DropCoverRule(covered, sectionFull, oneLocked, 0) != kCoverSend) return kUnderRefused;   /* the bought item is this game's new one */
+    if (covered == 0) return kUnderEmpty;
+    return (oneMatchesWithRoom != 0) ? kUnderMatch : kUnderOther;
+}
+/* The steps a confirmed bought item takes, in order; each is offered only the units the earlier steps left.
+   kLandExact - the remembered square itself; kLandMerge - onto the one matching stack there; kLandSwap - the one other item there
+   onto the cursor and the bought item on its square (the drop's swap, decomp_714990 :604-611); kLandSection - the first free square
+   of that section; kLandWindow - anywhere in the drop window's inventory (the engine's own add); kLandOwn -
+   anywhere in the character's own inventory (the engine's own add); kLandFeet - the ground at the character's feet; kLandKept -
+   kept alive and put into the inventory as soon as it fits. */
+const int kLandNone = 0, kLandExact = 1, kLandMerge = 2, kLandSwap = 3, kLandSection = 4, kLandWindow = 5, kLandOwn = 6, kLandFeet = 7, kLandKept = 8;
+const int kLandRoadCap = 8;
+inline const char* LandName(int step)
+{
+    switch (step)
+    {
+    case kLandExact: return "target";
+    case kLandMerge: return "merge";
+    case kLandSwap: return "swap";
+    case kLandSection: return "section";
+    case kLandWindow: return "window";
+    case kLandOwn: return "own";
+    case kLandFeet: return "feet";
+    case kLandKept: return "kept";
+    default: return "none";
+    }
+}
+/* The road for one confirmed buy. haveTarget - a square was remembered at the drop; leads - its inventory still belongs to the
+   buyer (its own, or a pack the buyer carries); haveSection - its section was found again; under - kUnder*; targetIsOwn - the drop
+   window is the character's own inventory (its own-inventory step is then the window step). `retry` 1 = the kept item's later try:
+   no feet and no kept step (it is already kept). Writes the steps into road[kLandRoadCap]; answers how many. */
+inline int LandRoad(int haveTarget, int leads, int haveSection, int under, int targetIsOwn, int retry, int* road)
+{
+    int k = 0;
+    if (haveTarget != 0 && leads != 0)
+    {
+        if (haveSection != 0)
+        {
+            if (under == kUnderEmpty) road[k++] = kLandExact;
+            else if (under == kUnderMatch) road[k++] = kLandMerge;
+            else if (under == kUnderOther) road[k++] = kLandSwap;
+            /* whatever the square did not take - a merge or swap that cannot be made, a square the drop would refuse, a list that did
+               not read - goes the road the engine's put-back 0x70CC90 takes for an item that cannot land where it was dropped: the
+               window inventory's own add, then the ground (decomp_70cc90). Never another square of that section. */
+        }
+        road[k++] = kLandWindow;
+    }
+    if (!(haveTarget != 0 && leads != 0 && targetIsOwn != 0)) road[k++] = kLandOwn;
+    if (retry == 0) { road[k++] = kLandFeet; road[k++] = kLandKept; }
+    return k;
+}
+/* THE KEPT ITEM'S LATER TRY (no drop happens then): the put-back's road only - its square when nothing covers it (0x70CC90 places
+   there only with an empty cover list), else the window, own, ground. Never a merge or a swap: the game moves nothing onto the cursor
+   without a drop. */
+inline int KeptRetryUnder(int under) { return (under == kUnderEmpty) ? kUnderEmpty : kUnderRefused; }
+/* THE ONE-ITEM SQUARE AT THE CONFIRMATION, as the drop does it (decomp_714990 :560-611; addQuantity's "this" is the BOUGHT item,
+   the covered one is added into it): kPlanWhole - a matching stack with room whose units all fit the bought stack: the old stack
+   leaves the section, merges whole into the bought one, is destroyed, and the bought stack takes the square (:567-580, no cursor);
+   kPlanCursor - otherwise (a matching stack that does not all fit, a full stack, another kind): the old units merge into the bought
+   stack as far as its limit (a no-op for another kind), the old item with what is left goes onto the cursor and out of the section,
+   and the bought stack takes the square (:581-611) - made only with the cursor empty and the drop window open; kPlanNone - the
+   put-back's road (also every kept retry). */
+const int kPlanNone = 0, kPlanWhole = 1, kPlanCursor = 2;
+inline int CoverPlan(int under, int oldQty, int boughtQty, int boughtLimit, int cursorEmpty, int windowOpen, int keptRetry)
+{
+    if (keptRetry != 0 || (under != kUnderMatch && under != kUnderOther)) return kPlanNone;
+    if (under == kUnderMatch && (long long)oldQty + (long long)boughtQty <= (long long)boughtLimit) return kPlanWhole;
+    return (cursorEmpty != 0 && windowOpen != 0) ? kPlanCursor : kPlanNone;
+}
+/* The bought units a confirmation placed: q0 bought, `left` the units the bought object still holds, `absorbed` the old stack's units
+   a merge moved INTO the bought object before its square refused it (they travel with it along the road) - never below 0 or above q0. */
+inline int LandPlaced(int q0, int left, int absorbed)
+{
+    const long long v = (long long)q0 + (long long)absorbed - (long long)left;
+    return (v < 0) ? 0 : ((v > (long long)q0) ? q0 : (int)v);
+}
+/* The units each step takes: room[step] (indexed by kLand*; a step's room as the live tries would find it) offered n units in the
+   road's order; took[step] gets each step's units. Answers the units no step took (0 once a kept step is on the road - it holds
+   whatever is left). The plugin's settle walks the same road with the engine's own adds; this is that walk, for the offline suite. */
+/* The units ONE step takes of the `left` still to place, when that step had room for `room` (a live add's answer in the plugin's
+   settle, ShopLandBought; the table in LandUnits): at most `left`, never below 0; the kept step holds whatever is left. */
+inline int LandStepTakes(int step, int room, int left)
+{
+    if (left <= 0) return 0;
+    if (step == kLandKept) return left;
+    const int r = (room > 0) ? room : 0;
+    return (r < left) ? r : left;
+}
+/* THE OLD STACK'S BACK-ROAD (a whole merge whose addQuantity left units): the same road as the bought stack's - its own square, the
+   window inventory, the character's own inventory, the ground - each step offered only what the earlier ones left (LandStepTakes).
+   took[kOldBackSteps] gets each step's units; answers the units no step took (0 = every unit accounted for). */
+const int kOldBackSquare = 0, kOldBackWindow = 1, kOldBackOwn = 2, kOldBackGround = 3, kOldBackSteps = 4;
+inline int OldBackWalk(int units, const int* room, int* took)
+{
+    int left = (units > 0) ? units : 0;
+    for (int i = 0; i < kOldBackSteps; ++i)
+    {
+        took[i] = LandStepTakes(kLandWindow, room[i], left);
+        left -= took[i];
+    }
+    return left;
+}
+/* the split note's units after an addQuantity (decomp_714990 :574 / :586 / :594 - made only when units moved, `if (c0 < f0)`) */
+inline int SplitNoteUnits(int before, int after) { return (after < before) ? before - after : 0; }
+/* the re-read after a square that refused the bought stack (ShopCoverLand's 2): the old units a merge moved into it, which go on with it */
+inline int AbsorbedAfter(int left, int nowHeld) { return (nowHeld > left) ? nowHeld - left : 0; }
+inline int LandUnits(const int* road, int steps, const int* room, int n, int* took)
+{
+    for (int s = 0; s <= kLandKept; ++s) took[s] = 0;
+    int left = (n > 0) ? n : 0;
+    for (int i = 0; i < steps && left > 0; ++i)
+    {
+        const int st = road[i];
+        if (st < 0 || st > kLandKept) continue;
+        const int t = LandStepTakes(st, room[st], left);
+        took[st] += t;
+        left -= t;
+    }
+    return left;
+}
+/* addQuantity 0x75D6E0's arithmetic (decomp_75d6e0). Each object carries a part unit (the float +0x118, chargesLeft; a whole unit is
+   the stack's +0x114). The two part units are summed into the stack's: over one whole unit the stack gains a unit and keeps the excess
+   (carry 1), otherwise the two part units become one (carry 0) - so the stack's count becomes stackQty + added - 1 + carry. Over the
+   section's limit (0x75D550) the stack is set to the limit and the excess is the leftover, written back to the added object. */
+inline int MergeCarry(float stackPart, float addedPart, float wholeUnit) { return (wholeUnit < stackPart + addedPart) ? 1 : 0; }
+inline int MergeLeftover(int stackQty, int added, int stackMax, int carry)
+{
+    const long long total = (long long)stackQty + (long long)added - 1 + (carry != 0 ? 1 : 0);
+    return (total > (long long)stackMax) ? (int)(total - (long long)stackMax) : 0;
 }
 
 }   /* namespace coopshop */

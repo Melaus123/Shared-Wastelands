@@ -22,6 +22,11 @@ void InstallFarm();                                   // preload (from InstallBu
 void FarmTick();                                      // MAIN THREAD, every frame (from BuildTick): verdicts, the held games' FARM_OP sends
 int FarmPutInHold(int ownOp, unsigned int uid);   /* T-1211, MAIN THREAD: hold an own caging's refusal while its put-in is owed (spawn.cpp) */
 void FarmDrain();                                     // K2 safe point (from BuildCopyDrain): apply FARM / FARM_OP, the writer's publish, the lever
+/* T-1559 (F2401), MAIN THREAD: character who's skill read as a crafting bench's work reads it, darkness on - the engine's getter
+   getStat(who+0x450, the bench's skill kind +0x3F8, false), the call the real worker's machine job makes every tick. It sets who's
+   'light asked' byte, so who's next update adds the lamps to its light. 1 asked; 0 a fault, no address or no stats. */
+int FarmSkillLightAsk(void* bench, void* who);
+void FarmLightAskCounts(long long* asked, long long* skipped, long long* fault);   /* the runner's spot rows (SpLightAskRound), for the craft REPORT line */
 void FarmForgetWorld();                               // world teardown (from BuildForgetWorld)
 void FarmNoteRecv(const coopfarm::FarmMsg& m, unsigned int fromPeer);   // MAIN THREAD (session dispatch): a decoded FARM / FARM_OP, kept
 std::string FarmTestArm(const std::string& arg);      // MAIN THREAD: `buildtest farm list | grow <key-substring> <age> | harvest <key-substring> [amount] | water <key-substring> <amount 0-1>` (test-only)

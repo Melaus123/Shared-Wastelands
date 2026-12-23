@@ -107,6 +107,9 @@ inline const UiDriveName* UiDriveTable(size_t* count)
         { "modsorder",     kDriveButton, "SWOptModsOrder",        0 },            /* T-1375: GAME OPTIONS' MODS tab's PUT MY MODS IN THE WORLD'S ORDER */
         { "modsyes",       kDriveButton, "SWOptModsYes",          0 },            /* the MODS tab's question box's YES (WORLD'S MODS / MOD ORDER) */
         { "modsno",        kDriveButton, "SWOptModsNo",           0 },            /* ... its NO (OK on the after-YES MOD ORDER box) */
+        { "modsaskno",     kDriveButton, "SWModsAskNo",           0 },            /* T-1634: the mods question in the world - NO, YES, its tick box */
+        { "modsaskyes",    kDriveButton, "SWModsAskYes",          0 },
+        { "modsasktick",   kDriveButton, "SWModsAskTick",         0 },
         /* T-290: PASSWORD REQUIRED's own JOIN and CANCEL (a JOIN refused for its password) */
         { "pwjoin",        kDriveButton, "SWPwJoinBtn",           0 },
         { "pwcancel",      kDriveButton, "SWPwCancelBtn",         0 },
@@ -286,6 +289,88 @@ inline int UiDrivePointName(const std::string& name, int* x, int* y)
     return 1;
 }
 
+/* T-1622 (owner 2150: the REPORT A BUG window's size grip) - TEST-ONLY `uiclick drag:<x1>,<y1>,<x2>,<y2>`: a REAL mouse drag through
+   MyGUI's InputManager, as `point:` clicks (ui.cpp UiDriveDragFire): a move to x1,y1, the left button pressed there, kDriveDragMoves
+   moves in even steps to x2,y2 with the button held (MyGUI raises the pressed widget's eventMouseDrag on each), the release at x2,y2.
+   Each point is a `point:` point (1..5 digits, at most kDrivePointMax, no sign, no blank). 1 (and the four numbers) when `name` is
+   that shape, else 0. UiDriveDragLike: it starts with `drag:`. */
+const int kDriveDragMoves = 8;
+inline int UiDriveDragLike(const std::string& name) { return name.compare(0, 5, "drag:") == 0 ? 1 : 0; }
+inline int UiDriveDragName(const std::string& name, int* x1, int* y1, int* x2, int* y2)
+{
+    if (UiDriveDragLike(name) == 0) return 0;
+    const size_t c1 = name.find(',', 5);
+    if (c1 == std::string::npos) return 0;
+    const size_t c2 = name.find(',', c1 + 1);
+    if (c2 == std::string::npos) return 0;
+    int a = 0, b = 0, c = 0, d = 0;
+    if (UiDrivePointName("point:" + name.substr(5, c2 - 5), &a, &b) == 0) return 0;
+    if (UiDrivePointName("point:" + name.substr(c2 + 1), &c, &d) == 0) return 0;
+    if (x1 != 0) *x1 = a;
+    if (y1 != 0) *y1 = b;
+    if (x2 != 0) *x2 = c;
+    if (y2 != 0) *y2 = d;
+    return 1;
+}
+/* The k-th (1..n) of n even steps from x1,y1 to x2,y2; the n-th is x2,y2 exactly. */
+inline void UiDriveDragStep(int x1, int y1, int x2, int y2, int k, int n, int* x, int* y)
+{
+    if (n < 1) n = 1;
+    if (k < 0) k = 0;
+    if (k > n) k = n;
+    *x = x1 + (x2 - x1) * k / n;
+    *y = y1 + (y2 - y1) * k / n;
+}
+
+/* T-1622 (owner 2149: the report box holds kDescMaxChars) - TEST-ONLY `uitype bugtext fill:<n>`: the box emptied, then n characters
+   of numbered lines KEYED into it one by one through MyGUI's InputManager, as a player's keystrokes reach it (ui.cpp
+   UiDriveFillKeys), so the box's own length limit and line breaks apply as for typing. Only for the bugtext box; n is 1..5 digits,
+   1..kDriveFillMax. 1 (and n) when `field` / `text` are that shape, else 0. UiDriveFillLike: the bugtext box and a text starting
+   `fill:` (a malformed one is a usage error, never typed as words). */
+const int kDriveFillMax = 20000;
+inline int UiDriveFillLike(const std::string& field, const std::string& text)
+{
+    return (field == "bugtext" && text.compare(0, 5, "fill:") == 0) ? 1 : 0;
+}
+inline int UiDriveFillCount(const std::string& field, const std::string& text, int* n)
+{
+    if (UiDriveFillLike(field, text) == 0 || text.size() < 6 || text.size() > 10) return 0;
+    int v = 0;
+    for (size_t i = 5; i < text.size(); ++i)
+    {
+        if (text[i] < '0' || text[i] > '9') return 0;
+        v = v * 10 + (text[i] - '0');
+    }
+    if (v < 1 || v > kDriveFillMax) return 0;
+    if (n != 0) *n = v;
+    return 1;
+}
+/* The fill's text: lines of kDriveFillLine characters, the line break counted - "L0001 " (the line's number, at least 4 digits),
+   plain words to 59 characters, then '\n' - cut to exactly n characters. */
+const int kDriveFillLine = 60;
+inline std::string UiDriveFillText(int n)
+{
+    static const char kWords[] = "the bug report box scrolls and keeps the caret row in view ";
+    std::string s;
+    if (n < 1) return s;
+    s.reserve((size_t)n + kDriveFillLine);
+    int line = 0;
+    while ((int)s.size() < n)
+    {
+        ++line;
+        std::string num;
+        for (int v = line; v > 0; v /= 10) num.insert(num.begin(), (char)('0' + v % 10));
+        while (num.size() < 4) num.insert(num.begin(), '0');
+        std::string row = "L" + num + " ";
+        size_t i = 0;
+        while ((int)row.size() < kDriveFillLine - 1) row += kWords[i++ % (sizeof(kWords) - 1)];
+        row += '\n';
+        s += row;
+    }
+    s.resize((size_t)n);
+    return s;
+}
+
 /* The four driver verbs. They are NOT counted as harness verbs (player-path-plan section 0 item 6: g_cmdVerbsRun). */
 /* T-290: a box whose typed text is a password - `uitype`'s log line names the box and shows <hidden> in place of the text. */
 inline int UiDriveTypedHidden(const std::string& field) { return (field == "password" || field == "hostpassword") ? 1 : 0; }
@@ -383,10 +468,13 @@ inline std::string UiDriveUsage(const std::string& verb, const std::string& args
     if (verb == "uistate") return a.empty() ? std::string() : std::string("usage: uistate (no argument)");
     if (verb == "uiclick")
     {
-        if (a.empty() || !rest.empty()) return "usage: uiclick <name> | uiclick engine:<LayoutSuffix> | uiclick point:<x>,<y> | uiclick closewindow:<LayoutSuffix>";
+        if (a.empty() || !rest.empty()) return "usage: uiclick <name> | uiclick engine:<LayoutSuffix> | uiclick point:<x>,<y> | uiclick drag:<x1>,<y1>,<x2>,<y2> | uiclick closewindow:<LayoutSuffix>";
         if (UiDrivePointLike(a) != 0)   /* T-903: the screen-point click; its on-screen check is live (the view size) */
             return UiDrivePointName(a, 0, 0) != 0 ? std::string()
                  : std::string("usage: uiclick point:<x>,<y> - x and y whole screen pixels 0..16383, no sign, no blanks");
+        if (UiDriveDragLike(a) != 0)   /* T-1622: the screen drag; its on-screen check is live (the view size) */
+            return UiDriveDragName(a, 0, 0, 0, 0) != 0 ? std::string()
+                 : std::string("usage: uiclick drag:<x1>,<y1>,<x2>,<y2> - whole screen pixels 0..16383, no sign, no blanks");
         if (UiDriveCloseWindowLike(a) != 0)   /* T-906: the window holding an engine widget, closed by its own X event */
             return UiDriveCloseWindowName(a, 0) != 0 ? std::string()
                  : std::string("usage: uiclick closewindow:<LayoutSuffix> - 1..48 letters and digits, the suffix after the engine widget's '_'");
@@ -407,6 +495,8 @@ inline std::string UiDriveUsage(const std::string& verb, const std::string& args
     {
         if (a.empty() || rest.empty()) return "usage: uitype <field> <text>";
         if (UiDriveFind(a, kDriveEdit) == 0 && UiDriveEngineName(a, 0) == 0) return "no field called '" + a + "'";
+        if (UiDriveFillLike(a, rest) != 0 && UiDriveFillCount(a, rest, 0) == 0)   /* T-1622 */
+            return "usage: uitype bugtext fill:<n> - n whole characters 1..20000, nothing after it";
         return std::string();
     }
     return "not a UI driver verb";

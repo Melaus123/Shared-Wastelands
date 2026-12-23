@@ -30,10 +30,11 @@
 
 #include "medical.h"
 #include "combat.h"   // K2: NoteKnockEdgeAnyThread - the knock edge hand-off to the hit hook
-#include "stats.h"   // S1: the stats counters ride the [P014] REPORT line
+#include "stats.h"   // S1: the stats counters ride the [MEDICAL] REPORT line
 #include "resurrect.h"   // T-556: the [FALLEN] REPORT line
 #include "worldsync.h"   // H030: AnnouncedToPeer
 #include "spawn.h"
+#include "handoff.h"   /* T3330 hungershow: ReadSquadOf / SquadView */
 #include "net/session.h"
 #include "addresses.h"   // C2-b: kApplyDamageRva / kApplyDamageHitRetRva come from the address table
 #include "appearance.h"   // crash1c (R2c): CopyRebuildInFlightAny
@@ -46,6 +47,7 @@
 #include "../common/prisonwire.h"   // par6 fold (review-par6 #1): MSG_PRISON kind 4 DEATH - the death request to the owner
 #include "../common/uidslots.h"     // the per-copy word tables' slot bookkeeping (hunger, knocked out, dead)
 #include "../common/corpsedecay.h"   // a copy's dead body is held short of the rot limit
+#include "../common/medrebase.h"     // T-1569 D3: the join clock jump re-bases the medical fed-check stamp
 #include "replicate.h"   // PuppetUidsSnapshot - the copies this game holds
 #include "effect.h"      // EffectKoAwaitingReq: a sneak knockout whose victim's owner applies the knockout
 #include <intrin.h>        // C2-b: _ReturnAddress - which caller is applying the damage
@@ -77,6 +79,7 @@ static unsigned long long kMig3Knockout = 0; static coop::AddrReg kMig3Knockout_
 static unsigned long long kMig3MedicalUpdate = 0; static coop::AddrReg kMig3MedicalUpdate_reg("MedicalSystem_healthTick", &kMig3MedicalUpdate);   /* Steam_1.0.65 0x651570 */
 static unsigned long long kT540SafeGetUp = 0; static coop::AddrReg kT540SafeGetUp_reg("Character_isItSafeToGetUp", &kT540SafeGetUp);   /* T-540 D1: Steam_1.0.65 0x5C99C0, 1.0.68 0x5CA450 (called only from 0x5CF620's get-up branch) */
 #include "../common/kohold.h"   /* T-540 D1: the copy's knockout hold and its 'safe to get up' answer - pure decisions */
+#include "../common/squadevent.h"   /* T-1429 review fold 2: LimbShare - a limb's flesh over its maximum */
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 
 #define WIN32_LEAN_AND_MEAN
@@ -711,6 +714,7 @@ void detour_knockout(MedicalSystem* self, float skill01)
     if (!PuppetKoAllowed(self, 2, skill01, ret)) return;   // refused: no clock started on this copy
     orig_knockout(self, skill01);
     coop::LeadNoteChar((const char*)self - kMedicalOffset, 0);   /* T-1442 step 6: after the original - its squad's leader announcement may change */
+    coop::StoreNoteHurt((const char*)self - kMedicalOffset, coop::kHurtWhyKnockout);   /* T-1429 (F2378 step 2): a knockout marks the record of a squad this game writes that holds it (queued off the main thread) */
 }
 
 void InstallPuppetKoGate()
@@ -719,14 +723,14 @@ void InstallPuppetKoGate()
     intptr_t ko = (intptr_t)coop::AddrAbs(kMig3Knockout);
     if (st == 0 || ko == 0)
     {
-        ErrorLog("[C2] startKnockoutTimer/knockout resolved to 0 - puppet knockout gate NOT installed");
+        ErrorLog("[KNOCKOUT] startKnockoutTimer/knockout resolved to 0 - puppet knockout gate NOT installed");
         return;
     }
     coop::HookStatus a =
         coop::AddHook((void*)st, (void*)&detour_startKnockoutTimer, (void**)&orig_startKnockoutTimer);
     coop::HookStatus b =
         coop::AddHook((void*)ko, (void*)&detour_knockout, (void**)&orig_knockout);
-    DebugLog(std::string("[C2] puppet knockout gate: startKnockoutTimer AddHook ")
+    DebugLog(std::string("[KNOCKOUT] puppet knockout gate: startKnockoutTimer AddHook ")
              + (a == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + ", knockout AddHook " + (b == coop::SUCCESS ? "SUCCESS" : "FAILED"));
 }
@@ -754,7 +758,7 @@ void InstallPuppetKoGate()
 //
 // Both callers reach 0x64E870 through the jump thunk 0x290AA (a bare E9, no frame of its own), so
 // _ReturnAddress() here is the caller's return address. DETOUR-THREAD RULES as above: no allocation, no lock, no
-// log - interlocked counters only, reported on the [P014] REPORT line.
+// log - interlocked counters only, reported on the [MEDICAL] REPORT line.
 unsigned long long kApplyDamageRva = 0; static coop::AddrReg kApplyDamageRva_reg("ApplyDamage", &kApplyDamageRva);   /* P8h: the address table fills this. Steam_1.0.65 0x64E870 */   /* MedicalSystem::applyDamage */
 unsigned long long kApplyDamageHitRetRva = 0; static coop::AddrReg kApplyDamageHitRetRva_reg("ApplyDamageHitRet", &kApplyDamageHitRetRva);   /* P8h: the address table fills this. Steam_1.0.65 0x65060C */   /* addWound's applyDamage call returns here */
 
@@ -803,13 +807,13 @@ void InstallCopyDamageSkip()
 {
     if (kApplyDamageRva == 0 || kApplyDamageHitRetRva == 0)
     {
-        ErrorLog("[C2-b] ApplyDamage / ApplyDamageHitRet not in the address table - copy damage skip NOT installed");
+        ErrorLog("ApplyDamage / ApplyDamageHitRet not in the address table - copy damage skip NOT installed");
         return;
     }
     g_dmgBase = (uintptr_t)::GetModuleHandleA(0);
     coop::HookStatus st = coop::AddHook((void*)(g_dmgBase + (uintptr_t)kApplyDamageRva),
                                                   (void*)&detour_applyDamage, (void**)&orig_applyDamage);
-    DebugLog(std::string("[C2-b] copy damage skip: applyDamage 0x64E870 AddHook ")
+    DebugLog(std::string("copy damage skip: applyDamage 0x64E870 AddHook ")
              + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + " (skipped only for a copy, only on the hit path, return 0x65060C)");
 }
@@ -833,6 +837,9 @@ const int kTreatHookParts = 32;          /* as cooptreat::kTreatMaxParts: a reco
 const size_t kMsPartCount = 0x198;       /* MedicalSystem: part count (partAt 0x2AA600 and the step's own loop bound read it) */
 const size_t kMsPartArray = 0x1A0;       /* MedicalSystem: the HealthPartStatus* array, 8 bytes a part */
 const size_t kPartBandage = 0x48;        /* HealthPartStatus::bandageLevel, the value the step raises */
+const size_t kPartFlesh = 0x40;          /* T-1429 review fold 2: HealthPartStatus::flesh (game/gamelayout.h HealthPartStatus_flesh; 05-findings F120-F122) */
+const size_t kPartMaxHealth = 0x54;      /* T-1429 review fold 2: HealthPartStatus::maxHealthBase, the part's maximum (HealthPartStatus_maxHealthBase; F121 / F122: sent and written, agreeing 7/7) */
+const size_t kMsDeadFlag = 0x164;       /* T-1429: MedicalSystem::dead (game/gamelayout.h MedicalSystem_dead) */
 
 /* Each part's bandageLevel into out[] (-1 for a part with no record); the part count, or -1 when the record cannot be read or holds
    more than cap parts. Guarded: a fault reads as -1. */
@@ -1072,7 +1079,7 @@ void DrainDeathRefusals()
 }
 
 // MAIN THREAD. Logs each refusal of the ring once (T-1546 e: the slot freed after; the lines refill per uid, about 5 a minute).
-static swlogbudget::Gate s_rlKoRefusal;   /* [C2] puppet knockout */
+static swlogbudget::Gate s_rlKoRefusal;   /* [KNOCKOUT] puppet knockout */
 void DrainKoRefusals()
 {
     DrainKoHolds();   // T-540 D1: the hold lines ride the same main-thread drain
@@ -1081,12 +1088,12 @@ void DrainKoRefusals()
         KoRefusal& r = g_koRefusal[sw_k];
         if (r.ready != 1) continue;
         ++g_koRefusalLogged;
-        const int sw_qd = QuietLogDecide(&s_rlKoRefusal, "[C2] puppet knockout", (unsigned long long)r.uid, SW_UIDKEY);
+        const int sw_qd = QuietLogDecide(&s_rlKoRefusal, "[KNOCKOUT] puppet knockout", (unsigned long long)r.uid, SW_UIDKEY);
         if (sw_qd == kLogGateDrop) { }
         else if (r.awaitReq != 0)
-            RateLogOut(sw_qd, "[C2] puppet knockout AWAITING STATE uid=" + N(r.uid) + " via StealthKO (req=" + N(r.awaitReq) + ")");
+            RateLogOut(sw_qd, "[KNOCKOUT] puppet knockout AWAITING STATE uid=" + N(r.uid) + " via StealthKO (req=" + N(r.awaitReq) + ")");
         else
-            RateLogOut(sw_qd, "[C2] puppet knockout timer REFUSED #" + N((long long)r.seq + 1) + " uid=" + N(r.uid)
+            RateLogOut(sw_qd, "[KNOCKOUT] puppet knockout timer REFUSED #" + N((long long)r.seq + 1) + " uid=" + N(r.uid)
                  + (r.fn == 1 ? std::string(" via startKnockoutTimer()")
                               : std::string(" via knockout(skill01=") + F2(r.arg) + ")")
                  + " timerNow=" + F2(r.timerNow)
@@ -1230,7 +1237,7 @@ int KnockOutOwned(unsigned int uid)
     detour_knockout(med, 1.0f);
     const int unc = med->unconcious ? 1 : 0;
     const bool pushed = StatePush(uid);
-    DebugLog("[P10] lever bodydown knockout (TEST) owned uid=" + N(uid) + " unconcious=" + N(unc)
+    DebugLog("[ANIMAL] lever bodydown knockout (TEST) owned uid=" + N(uid) + " unconcious=" + N(unc)
              + " koTimer=" + F2(med->knockoutClock) + " prone=" + N((int)c->poseState())
              + " pushed=" + N(pushed ? 1 : 0));
     return unc;
@@ -1288,7 +1295,7 @@ float KnockClockAtLeastOwned(unsigned int uid, float seconds)
     const float before = med->knockoutClock;
     if (before < seconds) med->knockoutClock = seconds;
     const bool pushed = StatePush(uid);
-    DebugLog("[P11] koself hold (TEST) owned uid=" + N(uid) + " koTimer " + F2(before) + " -> " + F2(med->knockoutClock)
+    DebugLog("[KOTEST] koself hold (TEST) owned uid=" + N(uid) + " koTimer " + F2(before) + " -> " + F2(med->knockoutClock)
              + " unconcious=" + N(med->unconcious ? 1 : 0) + " pushed=" + N(pushed ? 1 : 0));
     return med->knockoutClock;
 }
@@ -1513,7 +1520,7 @@ void ApplyOwnerDeath(unsigned int uid, int dead)
            the SPAWN). */
         const LONG64 n = InterlockedIncrement64(&g_deathHeldForLook);
         if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1490, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY)) RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the owner says dead - held: its first APPEARANCE is applied alive first"
-                             " (T-303 fold 1, decision 223; deathHeldForLook=" + N(n) + ")");
+                             " (deathHeldForLook=" + N(n) + ")");
         return;
     }
     if (CopyRebuildInFlightAny(c) != 0)
@@ -1684,7 +1691,7 @@ void SpawnDeathNoteLookApplied(unsigned int uid, bool ok)
     const LONG64 n = InterlockedIncrement64(ok ? &g_spawnDeadLookApplied : &g_spawnDeadNoLook);
     if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1660, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
         RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - its first APPEARANCE " + std::string(ok ? "applied" : "FAILED")
-                 + " on the alive copy; the kill follows once its body is built again (T-303 fold 1, decision 223; "
+                 + " on the alive copy; the kill follows once its body is built again ("
                  + std::string(ok ? "spawnDeadLookApplied=" : "spawnDeadNoLook=") + N(n) + ")");
 }
 
@@ -1714,7 +1721,7 @@ static int SpawnDeathTry(unsigned int uid, ::Character* c, SpawnDeadEntry* e, in
         if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1689, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
             RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - no APPEARANCE applied within "
                      + N((long long)kSpawnDeathLookWaitMs) + " ms of its body being built;"
-                     " killed with the look it has (T-303 fold 1, decision 223; spawnDeadNoLook=" + N(n) + ")");
+                     " killed with the look it has (spawnDeadNoLook=" + N(n) + ")");
     }
     if (CopyRebuildInFlightAny(c) != 0) { *whyOut = 3; return 0; }   // the look apply's rebuild: waited here, not counted deferred
     const LONG64 faultBefore = g_deathFault;
@@ -1744,7 +1751,7 @@ void ApplyOwnerDeathAtSpawn(unsigned int uid)
         g_spawnDeadPending.erase(uid);
         InterlockedIncrement64(&g_spawnDeadAtArrival);
         DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN says dead -> the copy is dead from its first frame, before any appearance"
-                 " or clothing (T-303; spawnDeadAtArrival=" + N(g_spawnDeadAtArrival) + ")");
+                 " or clothing (spawnDeadAtArrival=" + N(g_spawnDeadAtArrival) + ")");
         return;
     }
     if (r < 0)
@@ -1753,13 +1760,13 @@ void ApplyOwnerDeathAtSpawn(unsigned int uid)
         const LONG64 d = InterlockedIncrement64(&g_spawnDeadDropped);
         if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1729, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
             RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN says dead - declareDead FAULTED on the copy; not retried, left to the"
-                     " owner's STATE (T-303 fold 1; spawnDeadDropped=" + N(d) + ")");
+                     " owner's STATE (spawnDeadDropped=" + N(d) + ")");
         return;
     }
     const LONG64 n = InterlockedIncrement64(&g_spawnDeadNotYet);
     if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1735, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
         RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN says dead - the copy is not dead yet (" + std::string(SpawnDeathWhy(why))
-                 + "); retried every ~0.25 s for up to 30 s, its appearance and clothing held meanwhile (T-303; logged: first 8, #"
+                 + "); retried every ~0.25 s for up to 30 s, its appearance and clothing held meanwhile (logged: first 8, #"
                  + N(n) + ")");
 }
 
@@ -1781,7 +1788,7 @@ void SpawnDeathRetryTick()
         {
             InterlockedIncrement64(&g_spawnDeadRetried);
             DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN said dead -> the copy died on a retry "
-                     + N((long long)(DWORD)(now - it->second.at)) + " ms after its SPAWN (T-303; spawnDeadRetried=" + N(g_spawnDeadRetried) + ")");
+                     + N((long long)(DWORD)(now - it->second.at)) + " ms after its SPAWN (spawnDeadRetried=" + N(g_spawnDeadRetried) + ")");
             g_spawnDeadPending.erase(it++);
             continue;
         }
@@ -1791,7 +1798,7 @@ void SpawnDeathRetryTick()
             if (const int sw_qd = QuietLogDecide(&s_rlMedicalL1766, "[DEATH] uid", (unsigned long long)(uid), SW_UIDKEY))
                 RateLogOut(sw_qd, "[DEATH] uid=" + N(uid) + " the SPAWN said dead - declareDead FAULTED on a retry "
                          + N((long long)(DWORD)(now - it->second.at)) + " ms after its SPAWN; dropped from the retry, left to the owner's"
-                         " STATE (T-303 fold 1; spawnDeadDropped=" + N(d) + ")");
+                         " STATE (spawnDeadDropped=" + N(d) + ")");
             g_spawnDeadPending.erase(it++);
             continue;
         }
@@ -1800,7 +1807,7 @@ void SpawnDeathRetryTick()
             InterlockedIncrement64(&g_spawnDeadGaveUp);
             DebugLog("[DEATH] uid=" + N(uid) + " the SPAWN said dead - the copy is still not dead after 30 s ("
                      + std::string(SpawnDeathWhy(why))
-                     + "); left to the owner's STATE (T-303; spawnDeadGaveUp=" + N(g_spawnDeadGaveUp) + ")");
+                     + "); left to the owner's STATE (spawnDeadGaveUp=" + N(g_spawnDeadGaveUp) + ")");
             g_spawnDeadPending.erase(it++);
             continue;
         }
@@ -1879,6 +1886,15 @@ std::string KillLever(unsigned int uid)
                            + " refusedByCopyGate=" + N(refused) + " pushed=" + N(pushed ? 1 : 0);
     DebugLog("[DEATH] kill lever (TEST) " + line);
     return "ok kill " + line;
+}
+
+// T-1557 TEST-ONLY lever: `kill uid:<n>` - the exact character a request names by its uid (e.g. capturetest's slaver), wherever it
+// stands; refused when that uid is not this game's own (not here, or a copy - its death is its owner's game's), else `kill <uid>`.
+std::string KillOwnUidLever(unsigned int uid)
+{
+    if (FindSpawned(uid) == 0) return "error kill: uid " + N(uid) + " is not on this game";
+    if (!net::IsUidMine(uid)) return "error kill: uid " + N(uid) + " is not this game's own character (a copy of another game's) - kill it on its owner's game";
+    return KillLever(uid);
 }
 
 // T-306 TEST-ONLY: the engine's destroy of an eaten body, under SEH (no std::string here - C2712). The arguments are the
@@ -2031,8 +2047,260 @@ std::string DecaySoonLever(unsigned int uid, float hours)
     return "ok " + line;
 }
 
+// T-1569 (F2423, design D3) - THE JOIN CLOCK JUMP MOVES EACH CHARACTER'S MEDICAL FED-CHECK STAMP, AS THE ENGINE'S OWN LOAD DOES.
+// The pure rule, and why, is src/common/medrebase.h. Here: the jump's published state (written on the main thread by
+// store.cpp ClockJoinJumpIfOwed through MedJoinRebaseArm / Landed / Off), the detour of the medical update 0x64CFE0 (1.0.68
+// 0x64DA70; MedicalSystem vtable slot +0x10; row MedicalSystem_periodicUpdate) that re-bases a stale stamp before the
+// engine reads it, and the main-thread drain of the [CLOCK] lines.
+// The re-base is made where the stamp is read, not at the jump: the jump runs on the main thread whenever this game's world
+// is live (store.cpp ClockWorldLive / ClockRunPass), and nothing stops the medical updates there - a new game's character
+// screen happened to have the AI off in F2423's report, a returning player loading a save has no such screen.
+// DETOUR-THREAD RULES (as the other medical detours, F124): no allocation, no lock, no log - fixed arrays and interlocked
+// counters; lines are written by DrainJoinRebase on the main thread.
+typedef void (*MedPeriodicFn)(MedicalSystem*);
+static MedPeriodicFn orig_medPeriodic = 0;
+static unsigned long long kMedPeriodicRva = 0; static coop::AddrReg kMedPeriodicRva_reg("MedicalSystem_periodicUpdate", &kMedPeriodicRva);   /* Steam_1.0.65 0x64CFE0, 1.0.68 0x64DA70 */
+static const size_t kMedFedStampOff = 0x68;   // MedicalSystem: the last fed-check stamp (double, in-game hours; init 0x64D980 sets it to clock+0xA0)
+
+// The jump's state: seq is odd while the main thread rewrites it, so a reader on another thread never takes half of it.
+static volatile LONG g_rbSeq = 0;
+static volatile LONG g_rbState = medrebase::kOff;
+static volatile double g_rbBefore = 0.0;
+static volatile double g_rbAfter = 0.0;
+
+static volatile LONG64 g_rbRebased = 0;        // stamps set to now before the engine's update - this game's characters (own uid or uid 0)
+static volatile LONG64 g_rbRebasedCopy = 0;    // the same, copies of characters another game runs
+static volatile LONG64 g_rbDuring = 0;         // updates that billed across the jump as it landed: hunger and stomach put back
+static volatile LONG64 g_rbClockUnread = 0;    // a jump published but the clock could not be read in the detour
+static volatile LONG64 g_rbLinesDropped = 0;   // records the ring had no room for (the counters above still count them)
+static volatile LONG g_rbJoinGen = 0;          // one more per join jump published (MedJoinRebaseArm), so the drain's line budget is per join
+
+// MAIN THREAD. state 1 / 2 with its values, or 0.
+static void RbPublish(int state, double before, double after)
+{
+    InterlockedIncrement(&g_rbSeq);
+    g_rbBefore = before;
+    g_rbAfter = after;
+    InterlockedExchange(&g_rbState, (LONG)state);
+    InterlockedIncrement(&g_rbSeq);
+}
+
+// ANY THREAD. A consistent copy of the state; kOff when a rewrite kept it from being read.
+static int RbSnap(double* before, double* after)
+{
+    for (int i = 0; i < 64; ++i)
+    {
+        const LONG s1 = g_rbSeq;
+        if (s1 & 1) { YieldProcessor(); continue; }
+        _ReadWriteBarrier();
+        const int st = (int)g_rbState;
+        const double b = g_rbBefore, a = g_rbAfter;
+        _ReadWriteBarrier();
+        if (InterlockedCompareExchange(&g_rbSeq, 0, 0) != s1) continue;
+        *before = b; *after = a;
+        return st;
+    }
+    return medrebase::kOff;
+}
+
+void MedJoinRebaseArm(double before, double after) { InterlockedIncrement(&g_rbJoinGen); RbPublish(medrebase::kWriting, before, after); }
+void MedJoinRebaseLanded(double before, double after) { RbPublish(medrebase::kLanded, before, after); }
+void MedJoinRebaseOff() { RbPublish(medrebase::kOff, 0.0, 0.0); }
+
+// The records the detour leaves for the main thread's lines. who: 0 this game's uid, 1 uid 0 (never replicated), 2 a copy.
+const int kRbKindRebase = 1, kRbKindDuring = 2;
+const int kRbWhoMine = 0, kRbWhoUnreplicated = 1, kRbWhoCopy = 2;
+struct RbRec { volatile LONG ready; int kind; int whoKind; unsigned int uid; const void* who; double oldStamp, newStamp, clock, jumpH; };
+const LONG kRbRing = 1024;
+static RbRec g_rbRing[kRbRing];
+static volatile LONG g_rbWrite = 0;   // claimed by the detour threads
+static volatile LONG g_rbRead = 0;    // advanced by the main thread only
+
+static void RbPush(int kind, int whoKind, unsigned int uid, const void* who, double oldStamp, double newStamp, double clock, double jumpH)
+{
+    LONG w;
+    for (;;)
+    {
+        w = g_rbWrite;
+        if (w - g_rbRead >= kRbRing) { InterlockedIncrement64(&g_rbLinesDropped); return; }
+        if (InterlockedCompareExchange(&g_rbWrite, w + 1, w) == w) break;
+    }
+    RbRec& r = g_rbRing[w % kRbRing];
+    r.kind = kind; r.whoKind = whoKind; r.uid = uid; r.who = who; r.oldStamp = oldStamp; r.newStamp = newStamp; r.clock = clock; r.jumpH = jumpH;
+    InterlockedExchange(&r.ready, 1);
+}
+
+// MAIN THREAD (StateTick, ReportMedical). The first kRbLinesPerJoin records of a join get a line each; the rest are counted
+// and said in one summary line once a drain finds no more of them.
+const int kRbLinesPerJoin = 32;
+static LONG g_rbLinesGen = -1;
+static int g_rbLinesSaid = 0;
+static long long g_rbQuiet[3] = { 0, 0, 0 };   // records past the budget, by who
+void DrainJoinRebase()
+{
+    int took = 0;
+    for (;;)
+    {
+        const LONG r = g_rbRead;
+        if (r == g_rbWrite) break;
+        RbRec& rec = g_rbRing[r % kRbRing];
+        if (rec.ready == 0) break;   // claimed, not yet written
+        struct { int kind, whoKind; unsigned int uid; const void* who; double oldStamp, newStamp, clock, jumpH; } c;
+        c.kind = rec.kind; c.whoKind = rec.whoKind; c.uid = rec.uid; c.who = rec.who; c.oldStamp = rec.oldStamp; c.newStamp = rec.newStamp; c.clock = rec.clock; c.jumpH = rec.jumpH;
+        InterlockedExchange(&rec.ready, 0);
+        InterlockedExchange(&g_rbRead, r + 1);
+        ++took;
+        const LONG gen = g_rbJoinGen;
+        if (gen != g_rbLinesGen) { g_rbLinesGen = gen; g_rbLinesSaid = 0; }
+        if (g_rbLinesSaid >= kRbLinesPerJoin) { if (c.whoKind >= 0 && c.whoKind < 3) ++g_rbQuiet[c.whoKind]; continue; }
+        ++g_rbLinesSaid;
+        std::stringstream who;
+        if (c.whoKind == kRbWhoCopy) who << "uid " << c.uid << " (a copy of a character another game runs)";
+        else if (c.uid != 0) who << "uid " << c.uid;
+        else who << "uid 0 (a character this game never replicated, at 0x" << std::hex << (unsigned long long)(uintptr_t)c.who << ")";
+        DebugLog("[CLOCK] join re-base: " + who.str() + " fedStamp " + F3((float)c.oldStamp) + " -> " + F3((float)c.newStamp)
+                 + " (clock " + F3((float)c.clock) + ", jump " + F3((float)c.jumpH) + " h)"
+                 + (c.kind == kRbKindDuring ? " - the jump landed inside its medical update; hunger and stomach put back to before it" : ""));
+    }
+    if (took == 0 && (g_rbQuiet[0] + g_rbQuiet[1] + g_rbQuiet[2]) > 0)
+    {
+        DebugLog("[CLOCK] join re-base: " + N(g_rbQuiet[0] + g_rbQuiet[1] + g_rbQuiet[2]) + " more characters re-based without a line of"
+                 " their own (this game's uids " + N(g_rbQuiet[kRbWhoMine]) + ", never replicated " + N(g_rbQuiet[kRbWhoUnreplicated])
+                 + ", copies " + N(g_rbQuiet[kRbWhoCopy]) + ")");
+        g_rbQuiet[0] = g_rbQuiet[1] = g_rbQuiet[2] = 0;
+    }
+}
+
+// MAIN THREAD: the REPORT token.
+static std::string JoinRebaseReportToken()
+{
+    return " joinRebase[rebased,rebasedCopy,landedDuring,clockUnread,linesDropped]=" + N(g_rbRebased) + "," + N(g_rbRebasedCopy) + ","
+           + N(g_rbDuring) + "," + N(g_rbClockUnread) + "," + N(g_rbLinesDropped);
+}
+
+static const size_t kMedBloodShockOff = 0x163;   // MedicalSystem: the blood-loss shock latch (the struct's bloodLossShock): 0x648890 sets it when blood (+0x70) goes
+                                                 // below 0 on an unconscious character and raises the blood knockout threshold, 0x64CFE0 also sets it when
+                                                 // 0x6448C0 answers yes, 0x651570 clears it when blood grows back. A real blood state: hungershow reads it,
+                                                 // the re-base never writes it (T3330 manager correction)
+
+static int RbWhoKind(const MedicalSystem* self, unsigned int* uid)
+{
+    *uid = FindSpawnedUid((const void*)((const char*)self - kMedicalOffset));
+    if (medrebase::IsCopy(*uid, *uid != 0 && net::IsUidMineAnyThread(*uid) ? 1 : 0)) return kRbWhoCopy;
+    return (*uid != 0) ? kRbWhoMine : kRbWhoUnreplicated;
+}
+
+// The detour. Without a published jump it reads the jump's state, the stamp, hunger and stomach, calls the engine,
+// and reads the jump's state once more.
+static void detour_medPeriodic(MedicalSystem* self)
+{
+    double before = 0.0, after = 0.0;
+    const int st0 = RbSnap(&before, &after);
+    double* stampAt = (double*)((char*)self + kMedFedStampOff);
+    const double stamp0 = *stampAt;
+    const float hunger0 = self->hunger, fed0 = self->fed;
+    if (st0 == medrebase::kLanded)
+    {
+        double now = 0.0;
+        double ns = 0.0;
+        if (DecayClockNowPod(&now) == 0) InterlockedIncrement64(&g_rbClockUnread);
+        else if (medrebase::PreAct(st0, before, after, stamp0, now, &ns) == medrebase::kRebase)
+        {
+            /* Every character, copies included: the stamp is this game's own bookkeeping, and the engine's load re-bases them all. */
+            unsigned int uid = 0;
+            const int whoKind = RbWhoKind(self, &uid);
+            *stampAt = ns;   // what MedicalSystem::init 0x64D980 writes at a creation or a load
+            InterlockedIncrement64(whoKind == kRbWhoCopy ? &g_rbRebasedCopy : &g_rbRebased);
+            RbPush(kRbKindRebase, whoKind, uid, (const char*)self - kMedicalOffset, stamp0, ns, now, after - before);
+            orig_medPeriodic(self);
+            return;   // re-based before the engine read it: nothing to put back
+        }
+    }
+    orig_medPeriodic(self);
+    {
+        double b1 = 0.0, a1 = 0.0;
+        const int st1 = RbSnap(&b1, &a1);
+        if (st1 == medrebase::kOff) return;
+        const double stamp1 = *stampAt;
+        if (!medrebase::Crossed(st1, b1, a1, stamp0, stamp1)) return;
+        /* The jump landed inside this update, so it billed the whole gap. Copies too: 0x6448C0 / 0x648890 act on it inside this
+           same update, before the owner's hunger is put back in 0x651570. */
+        unsigned int uid = 0;
+        const int whoKind = RbWhoKind(self, &uid);
+        self->hunger = hunger0;
+        self->fed = fed0;   // the blood-loss shock latch is left as the engine set it: a blood state, not the bill (T3330)
+        InterlockedIncrement64(&g_rbDuring);
+        RbPush(kRbKindDuring, whoKind, uid, (const char*)self - kMedicalOffset, stamp0, stamp1, stamp1, a1 - b1);
+    }
+}
+
+// T-1569 (T3330) TEST-ONLY lever, READ ONLY: `hungershow <uid | name:<Name> | spawned:<Template>[#k] | made:<label>[#k]>` - for that
+// character and every member of its squad (Character+0x658, handoff.h ReadSquadOf - plain reads), one line each:
+// `[MED] hungershow uid=<u> '<name>' hunger=<h> stomach=<s> stamp=<t> now=<c> age=<now-stamp> bloodShock=<0|1> copy=<0|1>` - hunger
+// MedicalSystem+0x60, stomach +0x64 (the fields hungerset writes / reads), the fed-check stamp +0x68 (kMedFedStampOff, in-game hours),
+// the game clock (DecayClockNowPod, row ClockOwnerPtr; -1 when unreadable), the blood-loss shock latch +0x163 (kMedBloodShockOff).
+// Writes nothing. MAIN THREAD (the command channel, as hungerset).
+static int HungerShowReadPod(const MedicalSystem* med, float* hunger, float* fed, double* stamp, int* latch)
+{
+    __try
+    {
+        *hunger = med->hunger;
+        *fed = med->fed;
+        *stamp = *(const double*)((const char*)med + kMedFedStampOff);
+        *latch = (*((const unsigned char*)med + kMedBloodShockOff) != 0) ? 1 : 0;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int LeverNameUid(const std::string& w, unsigned int* uid, std::string* label);   /* items.cpp (items.h) */
+std::string HungerShowLever(const std::string& arg)
+{
+    unsigned int uid = 0; std::string lab;
+    const int nr = LeverNameUid(arg, &uid, &lab);
+    if (nr < 0) { DebugLog("[MED] hungershow REFUSED: " + lab); return "error hungershow: " + lab; }
+    if (nr == 0) uid = (unsigned int)strtoul(arg.c_str(), 0, 10);
+    if (uid == 0) { DebugLog("[MED] hungershow REFUSED: no target in '" + arg + "'"); return "error hungershow: usage hungershow <uid | name:<Name> | spawned:<Template>[#k] | made:<label>[#k]>"; }
+    ::Character* c = FindSpawned(uid);
+    if (c == 0 || !PlausiblePtr(c)) { DebugLog("[MED] hungershow REFUSED: no character for uid " + N(uid)); return "error hungershow: no character for uid " + N(uid); }
+    ::Character* list[kSquadViewCap + 1]; int n = 0;
+    SquadView sv;
+    const int sq = ReadSquadOf(c, &sv);
+    list[n++] = c;
+    if (sq == 1) for (int i = 0; i < sv.stored && n < kSquadViewCap + 1; ++i) if (sv.members[i] != 0 && sv.members[i] != c) list[n++] = sv.members[i];
+    double now = -1.0;
+    const int clockRead = DecayClockNowPod(&now);
+    int shown = 0, unread = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        ::Character* m = list[i];
+        if (!PlausiblePtr(m)) { ++unread; continue; }
+        const unsigned int mu = FindSpawnedUid((const void*)m);
+        const MedicalSystem* med = (const MedicalSystem*)((const char*)m + kMedicalOffset);
+        float h = 0.0f, f = 0.0f; double st = 0.0; int latch = 0;
+        if (!PlausiblePtr(med) || HungerShowReadPod(med, &h, &f, &st, &latch) == 0) { ++unread; DebugLog("[MED] hungershow uid=" + N(mu) + " unreadable"); continue; }
+        std::string name;
+        if (!NameOf((const void*)m, &name)) name = "?";
+        const int copy = medrebase::IsCopy(mu, mu != 0 && net::IsUidMine(mu) ? 1 : 0);
+        DebugLog("[MED] hungershow uid=" + N(mu) + " '" + name + "' hunger=" + F3(h) + " stomach=" + F3(f) + " stamp=" + F3(st)
+                 + " now=" + (clockRead != 0 ? F3(now) : std::string("-1")) + " age=" + (clockRead != 0 ? F3(now - st) : std::string("-1"))
+                 + " bloodShock=" + N(latch) + " copy=" + N(copy) + (m == c ? " (target)" : ""));
+        ++shown;
+    }
+    return "ok hungershow uid=" + N(uid) + " shown=" + N(shown) + " unreadable=" + N(unread) + (sq == 1 ? " squad=1" : " squad=0");
+}
+
+static void InstallJoinRebase()
+{
+    const intptr_t fn = (intptr_t)coop::AddrAbs(kMedPeriodicRva);
+    if (fn == 0) { ErrorLog("[CLOCK] join re-base NOT installed: row MedicalSystem_periodicUpdate is not bound"); return; }
+    const coop::HookStatus st = coop::AddHook((void*)fn, (void*)&detour_medPeriodic, (void**)&orig_medPeriodic);
+    if (st == coop::SUCCESS) DebugLog("[CLOCK] join re-base installed: the medical update's fed-check stamp follows a join clock jump");
+    else ErrorLog("[CLOCK] join re-base NOT installed: AddHook on the medical update failed");
+}
+
 void InstallMedicalProbe()
 {
+    InstallJoinRebase();   // T-1569 D3
     // par6 fold (review-par6 #1), stage 7/9: the event-kill caller ranges are address-table rows - armed when every one is bound.
     if (kDeathCheckRva != 0 && kDeathCheckEnd > kDeathCheckRva && kUnequipRva != 0 && kUnequipEnd > kUnequipRva
         && kMedUpdateDeathRet1Rva != 0 && kMedUpdateDeathRet2Rva != 0)
@@ -2046,19 +2314,19 @@ void InstallMedicalProbe()
     InstallCopyAmputateGate();   // LIMBS: a copy loses a limb only when its owner's STATE says so
     InstallCopyTreatCatch();   // a medic's per-part treatment of a copy is recorded for spawn.cpp TreatTick
     InstallRagdollRest();   // R3 (read-ragdoll): a copy's settled ragdoll is moved to its owner's rest, inside 0x7D38D0
-    SW_DEVLOG("[P014] resolving MedicalSystem::medicalUpdate ...");
+    SW_DEVLOG("[MEDICAL] resolving MedicalSystem::medicalUpdate ...");
     intptr_t fn = (intptr_t)coop::AddrAbs(kMig3MedicalUpdate);
     if (fn == 0)
     {
-        ErrorLog("[P014] medicalUpdate resolved to 0 - medical probe NOT installed");
+        ErrorLog("[MEDICAL] medicalUpdate resolved to 0 - medical probe NOT installed");
         return;
     }
 
     coop::HookStatus st =
         coop::AddHook((void*)fn, (void*)&detour_medicalUpdate, (void**)&orig_medicalUpdate);
     DebugLog(st == coop::SUCCESS
-             ? "[P014] medicalUpdate AddHook SUCCESS (MEASUREMENT ONLY - changes nothing)"
-             : "[P014] medicalUpdate AddHook FAILED");
+             ? "[MEDICAL] medicalUpdate AddHook SUCCESS (MEASUREMENT ONLY - changes nothing)"
+             : "[MEDICAL] medicalUpdate AddHook FAILED");
 }
 
 // M4 step 3 (F126): push the authority's full state for every character we own, ~1 Hz.
@@ -2072,6 +2340,7 @@ void InstallMedicalProbe()
 void StateTick()
 {
     DrainKoRefusals();   // C2 (read-KO): main-thread log of the first refusals
+    DrainJoinRebase();   // T-1569 D3: the [CLOCK] join re-base lines
     DrainDeathRefusals();   // par6 (parity P6): main-thread log of the first copy-death refusals
     DrainDeathRequests();   // par6 fold (review-par6 #1): refused event kills of copies -> death requests to their owners
     const int owned = net::OwnedUidCount();
@@ -2204,7 +2473,7 @@ static std::string StateReliableToken()
 void ReportMedical()
 {
     std::stringstream ss;
-    ss << "[P014] REPORT medCalls=" << N(g_medCalls)
+    ss << "[MEDICAL] REPORT medCalls=" << N(g_medCalls)
        << " ours=" << N(g_medCallsOurs)
        << " theirs=" << N(g_medCallsTheirs)
        << " medThread=" << N(g_medThreadId)
@@ -2279,7 +2548,8 @@ void ReportMedical()
        << RestReportToken()   /* R3 (read-ragdoll) */
        << GetupReportToken()   /* G1 (read-getup) */
        << SneakReportToken()   /* sneaking: STATE bit 7 */
-       << PoseReportToken();   /* POSE (read-poses) */
+       << PoseReportToken()   /* POSE (read-poses) */
+       << JoinRebaseReportToken();   /* T-1569 D3 */
     DebugLog(ss.str());
     DebugLog(NameReportLine());   /* names1 */
     DebugLog(ResurrectReportLine());   /* T-556 */
@@ -2288,6 +2558,7 @@ void ReportMedical()
     DebugLog(TagsReportLine());   /* tags1 */
     DrainKoRefusals();
     DrainDeathRefusals();   /* par6 */
+    DrainJoinRebase();   /* T-1569 D3 */
 }
 
 // F128: `updateDamageState` (0x645DD0) does NOT loop over parts - it reads exactly two,
@@ -2322,19 +2593,19 @@ std::string WoundPartLever(unsigned int uid, int part, float stun, float cut)
 {
     if (!net::IsUidMine(uid))
     {
-        ErrorLog("[M4] wound refused: uid " + N(uid) + " is not ours - writing a character"
+        ErrorLog("[WOUND] wound refused: uid " + N(uid) + " is not ours - writing a character"
                  " we do not own is the one thing replication must never do");
         return "error wound: uid " + N(uid) + " is not ours - this game does not drive it";
     }
     Character* c = FindSpawned(uid);
-    if (c == 0) { ErrorLog("[M4] wound: no local object for uid " + N(uid)); return "error wound: no local object for uid " + N(uid); }
+    if (c == 0) { ErrorLog("[WOUND] wound: no local object for uid " + N(uid)); return "error wound: no local object for uid " + N(uid); }
 
     MedicalSystem* med = (MedicalSystem*)((char*)c + kMedicalOffset);
     if (!PlausiblePtr(med)) return "error wound: the medical system of uid " + N(uid) + " is unreadable";
     int n = med->countBodyParts();
     if (part < 0 || part >= n)
     {
-        ErrorLog("[M4] wound refused: part " + N(part) + " out of range (0.." + N(n - 1) + ")");
+        ErrorLog("[WOUND] wound refused: part " + N(part) + " out of range (0.." + N(n - 1) + ")");
         return "error wound: part " + N(part) + " out of range (0.." + N(n - 1) + ")";
     }
     MedicalSystem::HealthPartStatus* p = med->partAt((unsigned __int64)part);
@@ -2350,7 +2621,7 @@ std::string WoundPartLever(unsigned int uid, int part, float stun, float cut)
              + " -> f=" + F2(p->flesh) + " stun=" + F2(p->stunDamage)
              + " coll=" + F2(p->flesh - p->stunDamage + p->splintLevel)
              + " prone=" + N((int)c->poseState());
-    DebugLog("[M4] " + line);
+    DebugLog("[WOUND] " + line);
     return "ok " + line + " knockout=not-attempted (wound only damages a part; koself is the sure knock-out)";
 }
 
@@ -2377,7 +2648,7 @@ std::string LatchString(Character* c)
 void SetMedicalGate(bool on)
 {
     InterlockedExchange(&g_medGate, on ? 1 : 0);
-    DebugLog(std::string("[H012] medical gate ") + (on ? "ON" : "OFF")
+    DebugLog(std::string("[MEDGATE] medical gate ") + (on ? "ON" : "OFF")
              + " - characters we do NOT own "
              + (on ? "no longer run their own medical simulation; the authority's STATE is the"
                      " only thing that moves them"
@@ -2390,7 +2661,7 @@ void ReportKO(unsigned int uid)
     Character* c = FindSpawned(uid);
     if (c == 0)
     {
-        DebugLog("[M4] ko: no local object for uid " + N(uid));
+        DebugLog("[WOUND] ko: no local object for uid " + N(uid));
         return;
     }
 
@@ -2404,7 +2675,7 @@ void ReportKO(unsigned int uid)
         prone == 0 ? "NORMAL" : prone == 1 ? "STAYING_LOW" : prone == 2 ? "CRIPPLED" :
         prone == 3 ? "PLAYING_DEAD" : prone == 4 ? "KO" : "?";
 
-    DebugLog("[M4] ko uid=" + N(uid)
+    DebugLog("[WOUND] ko uid=" + N(uid)
              + " prone=" + N(prone) + "(" + proneName + ")"
              + " dead=" + N(c->hasDied() ? 1 : 0)
              + " blood=" + F2(med->blood)
@@ -2547,4 +2818,161 @@ bool PlayerOrderLever(unsigned int medicUid, unsigned int patientUid, int task)
     return called != 0;
 }
 
+/* T-1429 (F2378 step 2, store.cpp HbNoteBands): a LIVING character's limb health - each part's flesh (HealthPartStatus +0x40) over its
+   maximum (+0x54), sqevent::LimbShare (1.0 = whole; NaN when the maximum does not read above 0) into out[] (review fold 2: not the
+   engine's +0x60 fraction, which reads below 0 on slightly hurt limbs - 05-findings F119), read through the part array the treatment catch reads (TreatPartsRead:
+   MedicalSystem +0x198 count, +0x1A0 array) and the MedicalSystem's dead flag (+0x164, MedicalSystem_dead). The part count; 0 = dead or
+   no parts; -1 = unreadable or more than cap parts. Guarded: a fault reads as -1. Any thread; called by the main thread's 1 s walk. */
+int LimbHealthRead(const void* character, float* out, int cap)
+{
+    if (character == 0 || out == 0 || cap <= 0) return -1;
+    __try
+    {
+        const char* const ms = (const char*)character + kMedicalOffset;
+        if (*(const bool*)(ms + kMsDeadFlag)) return 0;
+        const unsigned int n = *(const unsigned int*)(ms + kMsPartCount);
+        if (n > (unsigned int)cap) return -1;
+        const char* const* parts = *(const char* const* const*)(ms + kMsPartArray);
+        if (n > 0 && parts == 0) return -1;
+        for (unsigned int i = 0; i < n; ++i)
+            out[i] = parts[i] != 0 ? sqevent::LimbShare(*(const float*)(parts[i] + kPartFlesh), *(const float*)(parts[i] + kPartMaxHealth)) : -1000.0f;
+        return (int)n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+/* T-1552 (diagnostic, store.cpp HbLogCharValues): a LIVING character's raw limb values - each part's flesh (+0x40) and maximum (+0x54)
+   into flesh[] / maxh[] (a missing part: -1000 / 0), and (T3253, F2396) which limb it is: its part kind (+0x08, BodyPartKind) and side
+   (+0x20, BodySide) into kind[] / side[] (a missing part: -1 / -1), so a limb is named, not counted by its place in the list.
+   The part count; 0 = dead or no parts; -1 = unreadable or more than cap parts. Guarded: a fault reads as -1. MAIN THREAD (log lines
+   only - nothing is written). */
+const size_t kPartKind = 0x08;           /* T-1552: HealthPartStatus::partKind (game/gamelayout.h HealthPartStatus_partKind; a 4-byte enum) */
+const size_t kPartSide = 0x20;           /* T-1552: HealthPartStatus::side (HealthPartStatus_side; BodySide, a 4-byte enum) */
+/* T-1552 (T3253: two limbs both read kind 0 side 0 - Inferred chest and stomach): a part's data record name, so a limb is named by
+   the game's own record. HealthPartStatus +0x00 is its GameData* (game/gamelayout.h HealthPartStatus_data; the struct is not
+   polymorphic), and GameData +0x28 its name (GameData_name, a VS2010 std::string: inline buffer or pointer at +0, size +0x10,
+   capacity +0x18). Spaces and commas become '_' so the name is one word of a log line. Its own guard: a fault, no record or an
+   implausible length gives "?" and the part's values are still read. Log only. */
+const size_t kPartData = 0x00;          /* HealthPartStatus_data (GameData*) */
+const size_t kGameDataName = 0x28;      /* GameData_name (std::string) */
+static void LimbPartName(const char* part, char* out, int cap)
+{
+    out[0] = '?'; out[1] = 0;
+    if (part == 0 || cap < 2) return;
+    __try
+    {
+        const char* const gd = *(const char* const*)(part + kPartData);
+        if ((uintptr_t)gd < 0x10000u) return;
+        const char* const s = gd + kGameDataName;
+        const size_t len = *(const size_t*)(s + 0x10);
+        const size_t res = *(const size_t*)(s + 0x18);
+        if (len == 0 || len > 256 || res < len) return;
+        const char* const p = (res >= 16) ? *(const char* const*)s : s;
+        size_t n = len; if (n > (size_t)(cap - 1)) n = (size_t)(cap - 1);
+        for (size_t i = 0; i < n; ++i) { const char c = p[i]; out[i] = (c == ' ' || c == ',' || c == '=' || (unsigned char)c < 0x20) ? '_' : c; }
+        out[n] = 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = '?'; out[1] = 0; }
+}
+/* names (may be 0): cap rows of nameCap chars - each part's data record name (LimbPartName); a missing part: "-" */
+int LimbRawRead(const void* character, float* flesh, float* maxh, int* kind, int* side, int cap, char* names, int nameCap)
+{
+    if (character == 0 || flesh == 0 || maxh == 0 || kind == 0 || side == 0 || cap <= 0) return -1;
+    __try
+    {
+        const char* const ms = (const char*)character + kMedicalOffset;
+        if (*(const bool*)(ms + kMsDeadFlag)) return 0;
+        const unsigned int n = *(const unsigned int*)(ms + kMsPartCount);
+        if (n > (unsigned int)cap) return -1;
+        const char* const* parts = *(const char* const* const*)(ms + kMsPartArray);
+        if (n > 0 && parts == 0) return -1;
+        for (unsigned int i = 0; i < n; ++i)
+        {
+            flesh[i] = parts[i] != 0 ? *(const float*)(parts[i] + kPartFlesh) : -1000.0f;
+            maxh[i] = parts[i] != 0 ? *(const float*)(parts[i] + kPartMaxHealth) : 0.0f;
+            kind[i] = parts[i] != 0 ? *(const int*)(parts[i] + kPartKind) : -1;
+            side[i] = parts[i] != 0 ? *(const int*)(parts[i] + kPartSide) : -1;
+            if (names != 0 && nameCap >= 2) { char* const nm = names + (size_t)i * (size_t)nameCap; if (parts[i] != 0) LimbPartName(parts[i], nm, nameCap); else { nm[0] = '-'; nm[1] = 0; } }
+        }
+        return (int)n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+
+/* Owner 2038 (F2445 R3, REPORT FILE ONLY): report.txt's body-part block - for the selected characters (or, with none selected or
+   the selection unreadable, every character this game drives): each part's health (flesh), its maximum (age * maxHealthBase *
+   healthScale), its ceiling (that maximum less limb wear - what MedicalSystem::clampHealth holds it to, AdminHealOwned's bound),
+   limb wear, whether a robotic limb is fitted on its limb (clothing.cpp LimbStatesRead), and who writes it: a character this game
+   drives is written by this game's engine; any other is overwritten from its driving game's STATE (spawn.cpp, every part's six
+   floats). Uids only - no names. MAIN THREAD (bugreport.cpp FillJob). */
+struct BodyRow { int kind, side; float flesh, stun, wear, maxBase, age, scale; };
+static int BodyRowsPod(void* character, BodyRow* rows, int cap, int* dead)
+{
+    __try
+    {
+        MedicalSystem* med = (MedicalSystem*)((char*)character + kMedicalOffset);
+        *dead = med->dead ? 1 : 0;
+        const int count = med->countBodyParts();
+        if (count <= 0 || count > cap) return -1;
+        for (int i = 0; i < count; ++i)
+        {
+            MedicalSystem::HealthPartStatus* p = med->partAt((unsigned __int64)i);
+            if (p == 0) return -1;
+            BodyRow& r = rows[i];
+            r.kind = (int)p->partKind; r.side = (int)p->side;
+            r.flesh = p->flesh; r.stun = p->stunDamage; r.wear = p->limbWear;
+            r.maxBase = p->maxHealthBase; r.age = p->age; r.scale = p->healthScale;
+        }
+        return count;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+std::string MedicalBodyReportText()
+{
+    const int kChars = 8;
+    const size_t kTextCap = 7000;
+    void* chars[16];
+    int n = SelectedCharacters(chars, 16);
+    const char* from = "the selected characters";
+    if (n <= 0)
+    {
+        from = "no selection read - every character this game drives";
+        std::vector<unsigned int> owned;
+        net::OwnedUidsSnapshot(&owned);
+        n = 0;
+        for (size_t i = 0; i < owned.size() && n < 16; ++i) { ::Character* c = FindSpawned(owned[i]); if (c != 0) chars[n++] = c; }
+    }
+    std::string t = std::string("Body parts (") + from + "; uids only):\r\n";
+    if (n <= 0) return t + "  none read\r\n\r\n";
+    char line[400];
+    for (int k = 0; k < n && k < kChars; ++k)
+    {
+        void* const c = chars[k];
+        const unsigned int uid = (c != 0) ? FindSpawnedUid(c) : 0u;
+        const int mine = (uid != 0 && net::IsUidMine(uid)) ? 1 : 0;
+        BodyRow rows[32];
+        int dead = 0;
+        const int count = (c != 0 && PlausiblePtr(c)) ? BodyRowsPod(c, rows, 32, &dead) : -1;
+        int limbs[cooplimb::kLimbCount];
+        const int limbsRead = (count > 0) ? LimbStatesRead(c, limbs) : -1;
+        _snprintf_s(line, sizeof line, _TRUNCATE, "Character uid=%u driven by=%s written by=%s dead=%d parts=%d\r\n", uid,
+                    uid == 0 ? "unknown (not in the mod's table)" : (mine != 0 ? "this game" : "another game"),
+                    mine != 0 ? "this game's engine" : "the driving game's updates (each STATE writes every part)", dead, count);
+        t += line;
+        for (int i = 0; i < count; ++i)
+        {
+            const BodyRow& r = rows[i];
+            const int limb = cooplimb::LimbOfPart(r.kind, r.side);
+            const float maxv = r.age * r.maxBase * r.scale;
+            const char* robot = (limb < 0) ? "no (not a limb)" : (limbsRead < 0 ? "?" : (limbsRead == 1 && limbs[limb] == (int)cooplimb::kLimbReplaced) ? "yes" : "no");
+            _snprintf_s(line, sizeof line, _TRUNCATE, "  part %d kind=%d side=%d limb=%d health=%.2f max=%.2f ceiling=%.2f limbWear=%.2f stun=%.2f maxBase=%.2f robotic=%s\r\n",
+                        i, r.kind, r.side, limb, r.flesh, maxv, maxv - r.wear, r.wear, r.stun, r.maxBase, robot);
+            t += line;
+        }
+        if (t.size() > kTextCap) { t += "  (more characters not listed: the block's size cap)\r\n"; break; }
+    }
+    if (n > kChars) t += "  (" + N(n - kChars) + " more characters not listed)\r\n";
+    return t + "\r\n";
+}
 } // namespace coop

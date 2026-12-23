@@ -21,8 +21,8 @@
  * A record that is cut short, carries an unknown marker or format, a slot out of range, a bad sid or kind id, a repeated kind id, an
  * hour that is not a finite number in [0, kRrHoursMax], or bytes after the last field DECODES TO REFUSED.
  *
- * THE WORLD SERVER'S RULE (RaidRollJudgeWrite): the writer is a game whose player is on the record's OWNER'S TEAM (the world
- * server's own team table, teams.txt - store_main.cpp g_team) and is not the owner; the record names that game as its writer; a write
+ * THE WORLD SERVER'S RULE (RaidRollJudgeWrite): the writer is the record's OWNER'S own game, or a game whose player is on the owner's
+ * team (the world server's own team table, teams.txt - store_main.cpp g_team); the record names that game as its writer; a write
  * carries a generation above the stored one (the very same bytes at the stored generation are a harmless repeat, nothing is written);
  * the record's own owner slot and faction sid make its id; a raid roller record is never removed by a game. A refused write is
  * answered with boxrec.h's BOX_REFUSE message and reasons, and a write refused as older or at the stored generation is also answered
@@ -58,7 +58,7 @@
 
 namespace raidrollrec {
 
-const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries raid roller records */
+const unsigned int kProtocol = 227;            /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries raid roller records */
 
 const unsigned int kRrMarker = 0x314D5252u;    /* 'R','R','M','1' little-endian */
 const unsigned int kRrFormat = 1u;
@@ -255,7 +255,7 @@ inline int RaidRollJudgeWrite(const std::string& id, const char* p, size_t size,
     if (out != 0) *out = r;
     if (MakeRaidRollId(r.ownerSlot, r.faction) != id) return coopbrec::kBrRefuseWrongBox;
     if (senderSlot < 0 || r.writerSlot != senderSlot) return coopbrec::kBrRefuseWriter;
-    if (senderSlot == owner || senderTeamOfOwner == 0) return coopbrec::kBrRefuseNotWriter;   /* the owner's own engine keeps its own stamps; only a teammate rolls for it */
+    if (senderSlot != owner && senderTeamOfOwner == 0) return coopbrec::kBrRefuseNotWriter;   /* T-1590 piece 2 (a): the owner's own game writes its engine's roll; a teammate's game rolls for it while it is away */
     if (exists != 0)
     {
         if (r.generation < storedGen) return coopbrec::kBrRefuseOlder;
@@ -510,6 +510,80 @@ inline int RrGateKeep(int recordsIn, const RrKeep& k, int step, int coversAny)
     if (k.inflight != 0) return kRgInFlight;
     if (k.stopped != 0) return kRgStopped;
     return RrGate(1, k.notWriter, step, k.unsent, coversAny);
+}
+
+/* ---- T-1590 piece 2 (a): THE OWNER'S OWN GAME (F2530, owner 2078) ----
+   The owner's own engine rolls its war managers' raids on it (the war-manager update 0x9CA440 moves the timer wm+0xB0, the start
+   0x9C8960 stamps the campaign kind's repeat stamp kind+0x108). Those values were kept only in the owner's save, so a teammate's
+   stand-in roller and the owner's own game kept two timers. Now one record per (raiding faction, owner) holds both: the owner's game
+   writes its engine's timer and stamps after an update that moved them, and lays the world server's record over the war manager at
+   load (the save's values are a backup; the server always wins). */
+/* What this game has laid on (or written from) a war manager: the war manager and the record. Emptied with the world. */
+struct RrLaid
+{
+    const void* wm; unsigned int gen; int writer;
+    RrLaid() : wm(0), gen(0), writer(-1) {}
+};
+/* 1 = the engine's timer or one of its kinds' stamps differs from the record (a kind the record does not list counts as 0.0 there;
+   an engine stamp of 0.0 the record lists as set counts as a difference too) */
+inline int RrOwnChanged(const RaidRollRec& rec, double engineNext, const std::vector<RrKindStamp>& engine)
+{
+    if (rec.next != engineNext) return 1;
+    for (size_t i = 0; i < engine.size(); ++i) if (RrStampOf(rec, engine[i].kind) != engine[i].stamp) return 1;
+    return 0;
+}
+/* THE LAY DECISION on the owner's game: 1 = lay the accepted record's timer and stamps over war manager wm now. Only once the world
+   server's records are in; never while this game's own write is in flight or kept unsent (the engine already carries it); then
+   whenever the accepted record is not the one already on this war manager (a new load, a newer record). */
+inline int RrOwnLayDecide(const RrKeep& k, const RrLaid& laid, const void* wm, int recordsIn)
+{
+    if (k.haveAcc == 0 || recordsIn == 0 || wm == 0) return 0;
+    if (k.inflight != 0 || k.unsent != 0) return 0;
+    return (laid.wm != wm || laid.gen != k.acc.generation || laid.writer != k.acc.writerSlot) ? 1 : 0;
+}
+/* THE WRITE DECISION on the owner's game, after the engine's update: 1 = write the engine's timer and stamps as the next record.
+   Only once the records are in; never while a write is in flight, a writer hold or a stop lasts; never before a known record was laid
+   on this war manager (the save's older values are not written over the server's); a first record when none is known, else only on a
+   change (RrOwnChanged). */
+inline int RrOwnWriteDecide(int recordsIn, const RrKeep& k, const RrLaid& laid, const void* wm, double engineNext, const std::vector<RrKindStamp>& engine)
+{
+    if (recordsIn == 0 || wm == 0 || !RrHoursOk(engineNext)) return 0;
+    if (k.inflight != 0 || k.notWriter != 0 || k.stopped != 0) return 0;
+    if (k.haveAcc != 0 && laid.wm != wm) return 0;
+    if (k.have == 0 || k.unsent != 0) return 1;   /* no record yet, or this game's own write kept unsent (written again) */
+    return RrOwnChanged(k.r, engineNext, engine);
+}
+/* Review M1 (2026-12-09): THE RECORD THE OWNER'S GAME WRITES. With this game's own write kept unsent (RrOnArrive merged a teammate's
+   later record into it by the floor rule, and the lay waits for the write), the later value per field of the engine's and the kept
+   record's: the later timer, each kind's later stamp, and a kind only the record lists kept - laid on the war manager too, so the
+   engine and the record hold the same values and a teammate's later stamp is never written back as the engine's older one. With no
+   write kept unsent: the engine's own timer and stamps (as before). */
+inline RaidRollRec RrOwnWriteRec(const RrKeep& k, double engineNext, const std::vector<RrKindStamp>& engine)
+{
+    RaidRollRec m;
+    m.next = engineNext; m.kinds = engine;
+    if (k.have == 0 || k.unsent == 0) return m;
+    if (k.r.next > m.next) m.next = k.r.next;
+    for (size_t i = 0; i < k.r.kinds.size(); ++i)
+        if (k.r.kinds[i].stamp > RrStampOf(m, k.r.kinds[i].kind)) (void)RrStampSet(&m, k.r.kinds[i].kind, k.r.kinds[i].stamp);
+    return m;
+}
+/* Review M1: 1 = lay RrOwnWriteRec's values on war manager wm before the engine's update, so a teammate's later stamp is on the engine
+   before it can start that kind again: this game's own write is kept unsent, none is in flight, the records are in, and this game
+   already laid or wrote this war manager (the save's values are never the base) */
+inline int RrOwnLaterLayDecide(const RrKeep& k, const RrLaid& laid, const void* wm, int recordsIn)
+{
+    if (recordsIn == 0 || wm == 0 || k.have == 0 || k.unsent == 0 || k.inflight != 0) return 0;
+    return laid.wm == wm ? 1 : 0;
+}
+
+/* T3408: the log gate key of a record line (towngen.cpp RrRecLine): the line's kind key (coop_log.h LogKindKey - its words up to the
+   first digit, which every "record raidroll.<slot>..." line shares) mixed with the record id, so each record's lines pass their own gate */
+inline unsigned long long RrLineGateKey(unsigned long long kindKey, const std::string& id)
+{
+    unsigned long long h = kindKey ^ 1469598103934665603ull;
+    for (size_t i = 0; i < id.size(); ++i) { h ^= (unsigned char)id[i]; h *= 1099511628211ull; }
+    return h == 0 ? 1 : h;
 }
 
 }  // namespace raidrollrec

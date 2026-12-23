@@ -434,6 +434,20 @@ inline float FarmWorkSlice(float left, float dt, float chunkAmount, float* amoun
     return w;
 }
 
+/* A MINE_OP WORKER'S QUEUED WORK after one step of the building's own class was asked for a slice of it (items.cpp ProdOperateRun):
+   kMnStepRan - the slice is used; kMnStepWaited - a crafting bench's step waits on the bench's runner (a finish's count not settled, the
+   bench not cleared, or its head's product unread): nothing ran and the whole work stays queued for a later drain; kMnStepFault - nothing
+   ran (no hook, or the engine faulted): the worker's work is dropped */
+const int kMnStepFault = 0, kMnStepRan = 1, kMnStepWaited = 2;
+/* a worker's queued work with more merged in: at most cap (the entry's own, and the last entry's when the queue is full) */
+inline float MineWorkMerge(float have, float add, float cap) { const float w = have + add; return (w > cap) ? cap : w; }
+inline float MineWorkAfterStep(int result, float work, float slice)
+{
+    if (result == kMnStepRan) { const float w = work - slice; return (w < 1.0e-7f) ? 0.0f : w; }
+    if (result == kMnStepWaited) return work;
+    return 0.0f;
+}
+
 /* THE PRODUCTION WRITER, three ways (items.cpp ProdStepWriterHere): 1 this game writes the building, 2 another game does,
    0 no answer yet (the area map or the owner cannot be read now). */
 const int kProdWriterNone = 0, kProdWriterHere = 1, kProdWriterOther = 2;
@@ -978,6 +992,32 @@ inline int SpotRunnerFreeRow(int released, int counted, int copyGone, unsigned i
 {
     const int gone = (counted != 0) ? ((msSinceAsk > kSpotCountedForgetMs) ? 1 : 0) : copyGone;
     return SpotRunnerFree(released, gone, runsHere);
+}
+
+/* T-1559 (F2401): THE SKILL'S LIGHT, asked every frame for a worker whose machine job does not run on this game. The engine adds the
+   lamps to a character's light only when a darkness-aware skill read set its 'light asked' byte since its last update; the real
+   worker's machine job reads its skill that way every tick, a copy of another game's worker runs no such job here, so nothing asked
+   and its light was the sun's alone. The runner asks for each spot row it granted (SpotLightAskOf, farm.cpp SpLightAskRound), every
+   other game for a bench's recorded smith (SmithLightAskOf, build.cpp PccSmithLightRound). kLightAsk = ask; any other = skipped, by why. */
+const int kLightAsk = 0, kLightSkipCounted = 1, kLightSkipNoBuilding = 2, kLightSkipNotBench = 3, kLightSkipNoCopy = 4,
+          kLightSkipRunner = 5, kLightSkipNoSmith = 6;
+/* the runner's spot row: a counted row (no copy here, no hand) is skipped before anything is read; then the building found here, a
+   crafting bench (only a bench keeps the skill its work uses, +0x3F8), the copy live here */
+inline int SpotLightAskOf(int counted, int resolved, int bench, int copyLive)
+{
+    if (counted != 0) return kLightSkipCounted;
+    if (resolved == 0) return kLightSkipNoBuilding;
+    if (bench == 0) return kLightSkipNotBench;
+    return (copyLive != 0) ? kLightAsk : kLightSkipNoCopy;
+}
+/* every other game: a bench whose smith hand this game's record apply set - the bench found here, not run here (the runner's rows ask
+   there), its hand still naming the character the apply wrote (smithNamed), that character live here */
+inline int SmithLightAskOf(int resolved, int runner, int smithNamed, int charLive)
+{
+    if (resolved == 0) return kLightSkipNoBuilding;
+    if (runner != 0) return kLightSkipRunner;
+    if (smithNamed == 0) return kLightSkipNoSmith;
+    return (charLive != 0) ? kLightAsk : kLightSkipNoCopy;
 }
 
 /* T-1192 (d). THE BUILDINGS WHOSE WORKER SPOTS THEIR RUNNER COUNTS, by the work step their work slot leads to (WorkStepKind above):

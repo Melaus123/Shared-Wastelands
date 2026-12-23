@@ -122,7 +122,7 @@ void ZonesForgetPeerSectors();
 /* W1-b (T240; review 2026-09-22 H2/H3): the EFFECTIVE area map (coopdrop::AreaEffectiveMask) - a reporter listed in an AREAMAP is
    taken exactly, one absent from it keeps its last known bits. ZonesForgetEffectiveMask forgets a departed player in it and is called ONLY from the
    session peer-gone path (WorldsyncPeerGone) and PLAYER_GONE (WorldsyncPlayerGone, M8): not at a notebook link-down - the peer did not go anywhere when the notebook did,
-   and the map is carried unchanged through the outage (M2 freeze rule; the relay-absent fills are deleted). The two counters feed the [P033] REPORT line. All three any thread, under g_heldLock. */
+   and the map is carried unchanged through the outage (M2 freeze rule; the relay-absent fills are deleted). The two counters feed the [ADOPT] REPORT line. All three any thread, under g_heldLock. */
 int ZonesForgetEffectiveMask(int slot);   /* M8: slot >= 0 forgets and arms that slot's bit only; -1 = every bit, as before. M9 (T-197): the bit is the SEAT the slot's column holds (returns 1; 0 when it has no column yet - it is armed at the first map that lists it); -1 returns 256 */
 std::string ZonesAreaMapCounters();   /* M9: "rows,seats,rekeyed,bytes areaMapOdd[rekeyDropped,malformed]=d,m" for the report line */
 long long ZonesAnnounceAbsentReporter();   /* maps in which a slot other than mine was carried because it was absent from the map */
@@ -132,6 +132,7 @@ int  ZonesEffCarriedCells();               /* latest map: sectors whose effectiv
 void ZonesForgetHeldGrid(int keepRelayGrid);               /* world teardown: the locked sector grids are emptied as described above */                    // review-p4b HIGH-1: init the sector-grid lock once, main thread
 int  HostHoldsSectorTS(const Sector& s);
 int  OtherLoadedTS(const Sector& s);      /* T215: any thread; 1 another game has this area LOADED, 0 not, -1 no fresh relay map */
+int  OtherSeesAreaTS(const Sector& s);    /* T-1587 (F2577): any thread; OtherLoadedTS, and 1 too where the world server keeps the area for a game cut off with it open (the reconnect window, areaaway.h) - the ground close's question only */
 int  HeldByOtherTS(const Sector& s);      /* decision 31(b): any thread, either side; 1 held by another player, 0 not, -1 no fresh map */   // P4b: any thread; 1 held by the host, 0 not, -1 no fresh map (client side)
 int  MineHeldTS(const Sector& s);         /* decision 35: any thread; 1 = I hold this area myself, 0 = I do not, -1 = no fresh map */
 void ZonesKeepLentForget(void* platoon);   /* T-1356 review fold 4: a lent copy's row in the keep-check hook's move table goes (its copy destroyed). MAIN THREAD */
@@ -213,6 +214,7 @@ double SectorReportedAgoTS(const Sector& s);   /* fold 3 (T1506): ANY THREAD - s
 void ZonesNoteReported(const std::vector<Sector>& loaded);   /* fold 4 (review): only a report the world server takes */
 std::string ZonesAreaQuietCommand(int x, int y, int on);   /* T-772 T1544 TEST-ONLY, MAIN THREAD: `areaquiet <x>,<y> on|off` - this game's AREAS report leaves that area out (so the other games send no people there while on - see zones.cpp); one status line */
 std::string ZonesAreaMapHoldCommand(int x, int y, int secs);   /* T-1100 TEST-ONLY, MAIN THREAD: `areamaphold <x>,<y> <secs>` - every area map for secs s keeps this game's present view of who holds that area (0 = release at the next map); one status line */
+int AreaLastHolderTS(const Sector& s, int mySlot, int* lastNamed, double* givenUpAt);   /* T-1322: ANY THREAD - who was last in charge of s: zonerec::kLh* (nobody and this game last / another last / never; a game is; not known), the last slot named on this link and when nobody was named after it */
 int AreaHolderBeforeMeTS(const Sector& s, int mySlot);   /* T-1100: ANY THREAD - the holder this game's area map named for s just before it named mySlot; -1 when the last holder named is not mySlot or none came before */
 unsigned ZonesReportSeqTS();                   /* fold 4 (review): ANY THREAD - taken loaded reports counted (an event) */
 unsigned SectorReportSeqTS(const Sector& s);   /* fold 4 (review): ANY THREAD - the number of the last taken report naming the area; 0 none on this link */
@@ -230,6 +232,8 @@ int  PeerSectorLoadedTS(const Sector& s);
 int  HolderLoadedTS(const Sector& s);   /* T-1261 fold (review LOW 4): ANY THREAD - is the area's naming confirmed: 1 = the holder the fresh map names has the area in its loaded bits; 0 = it does not (an unconfirmed assignment, or a holder past its report); -1 = no fresh map, nobody named, a frozen holder, off the grid */
 int  SlotMapLoadedTS(const Sector& s, int slot);   /* inv4 fold: ANY THREAD - `slot`'s bit in the notebook's effective loaded map; 1 / 0 / -1 no fresh map */
 int  AreaSquadViewTS(const Sector& s, int* holderOut, int* slots, int* bits, int cap, int* nOut, int* sideBits = 0);   /* T-650 fold 1 (review L1): ANY THREAD - ONE locked read of the area's holder and every seated slot's loaded bit; 1 fresh, 0 not, -1 off the grid. sideBits (cap * 4, may be 0) = each row's bit in the W, E, S, N side neighbours (off the grid = 1) */
+void AreaMapFreeze(double silenceSec);   /* T-1586 gap 1 (F2563): MAIN THREAD - the lease's copy of the area map, its freshness judged silenceSec before the copy (the last message heard) */
+int  AreaSquadViewFrozen(const Sector& s, int* holderOut, int* slots, int* bits, int cap, int* nOut, int* sideBits = 0);   /* T-1586 gap 1: MAIN THREAD - AreaSquadViewTS's answer from that copy, fresh as it was at the freeze */
 double MyMapLoadedSinceTS(const Sector& s);       /* inv4 fold: ANY THREAD - when my bit appeared in that cell (0 = clear) */
 int ZonesSendLoadingMark();   /* T-1547: MAIN THREAD - one AREAS with the loading mark now (the last report's list); 1 sent, 0 nothing to build on, -1 send failed */
 int ZonesLoadField();   /* T-1550: MAIN THREAD - the zone manager's loading field (0 not loading, 1..5 a load's steps; -1 unreadable) */

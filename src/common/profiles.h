@@ -843,7 +843,7 @@ inline bool EditorResetButtonName(const std::string& name)
     return p != std::string::npos && name.compare(p + 1, std::string::npos, kName) == 0;
 }
 /* The greyed button's hover note, word for word as approved. */
-const char* const kEditorResetRefusedText = "Reset Population is turned off in a multiplayer world. It deletes your own squad, and the other players would keep the old townspeople.";
+const char* const kEditorResetRefusedText = "Reset Population is off in multiplayer. It deletes your squad, and other players would keep the old townspeople.";
 /* T-1414 (owner decisions 1763 / 1764): THE WHOLE LEVEL EDITOR IS OFF IN A MULTIPLAYER WORLD, for every player; single player is
    untouched. The editor has no button - its key (Shift+F12) runs the engine's toggle, which makes the editor and shows it. Each show
    in a multiplayer world is closed on the next frame through that same toggle (the close a second press makes) and the approved
@@ -853,7 +853,7 @@ const char* const kEditorResetRefusedText = "Reset Population is turned off in a
 const int kEditorOpenLeave = 0, kEditorOpenClose = 1;
 inline int EditorOpenDecide(bool mpWorld, bool shown, bool leverOpening) { return (mpWorld && shown && !leverOpening) ? kEditorOpenClose : kEditorOpenLeave; }
 /* The short message, word for word as approved (decision 1763 / 1764). */
-const char* const kEditorOffText = "The Level Editor is turned off in a multiplayer world.";
+const char* const kEditorOffText = "The Level Editor is off in multiplayer.";
 /* T-1462 (owner decisions 1838 / 1839): THE LEVEL EDITOR KEY IN A MULTIPLAYER WORLD OPENS THE MOD'S OWN SMALL WINDOW. The real editor
    is still closed the frame after its show (EditorOpenDecide above; F1770: it is never left open); once the close is done the mod's
    window opens with one tool, 'Regenerate sector' - the engine's own area rebuild for the area in view, on this game only (build.cpp
@@ -868,9 +868,9 @@ inline int EditorAfterCloseDecide(bool closed, bool windowUp)
 }
 /* The window's words, word for word as approved (decision 1838). */
 const char* const kEditorToolTitle        = "Level Editor";
-const char* const kEditorToolText         = "In a multiplayer world only this tool is available.";
+const char* const kEditorToolText         = "Only this tool works in multiplayer.";
 const char* const kEditorToolRegenCaption = "Regenerate sector";
-const char* const kEditorToolRegenHover   = "Rebuild the walking paths for the area in view, on your game only.";
+const char* const kEditorToolRegenHover   = "Rebuild walking paths for the area in view (your game only).";
 const char* const kEditorToolCloseCaption = "Close";
 const char* const kEditorToolDoneText     = "Walking paths rebuilt for this area.";
 /* Decision 1839: the engine's hidden 'rebuild_navmesh' key action - key command 0x386 in processKeys (1.0.65 0x7875C0; part of the

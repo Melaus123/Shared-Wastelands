@@ -760,22 +760,50 @@ inline bool BuildTaskGated(int task)
 }
 inline bool BuildTaskRefused(int task, int handedAway) { return BuildTaskGated(task) && handedAway != 0; }
 /* T-805: a dismantle order on a piece another player owns. A player of another faction gets none (decision 548); a team member's
-   (owner 797 a) is not given to the engine here - it is ASKED of the owner's game, which dismantles its own piece; with the owner's
-   game out of reach it is refused at the click. Every other order goes on. */
+   (owner 797 a) is not given to the engine here - it is ASKED of the game writing the piece's record (T-1615, owner 2131: the owner's
+   game while it has the area loaded, else the area's holder - BuildDismantleRoute), which dismantles it; with no such game reachable
+   (writerReachable 0: the route's AWAY) it is refused at the click. Every other order goes on. */
 const int kBuildDmOrderGoes = 0, kBuildDmOrderRefusedOther = 1, kBuildDmOrderRefusedMember = 2, kBuildDmOrderOwnerAway = 3, kBuildDmOrderAsk = 4;
-inline int BuildDismantleOrderVerdict(int task, int otherPlayersPiece, int member, int memberMayDismantle, int ownerReachable)
+inline int BuildDismantleOrderVerdict(int task, int otherPlayersPiece, int member, int memberMayDismantle, int writerReachable)
 {
     if (task != kBuildTaskDismantle || otherPlayersPiece == 0) return kBuildDmOrderGoes;
     if (member == 0) return kBuildDmOrderRefusedOther;
     if (memberMayDismantle == 0) return kBuildDmOrderRefusedMember;
-    return ownerReachable != 0 ? kBuildDmOrderAsk : kBuildDmOrderOwnerAway;
+    return writerReachable != 0 ? kBuildDmOrderAsk : kBuildDmOrderOwnerAway;
 }
-/* T-805: the owner's game on a DISMANTLE_ASK - the asker must share this player's team NOW, the piece must be loaded here, be this
-   game's own and not dismantled; a wall (or a piece whose class cannot be read) is refused (a wall's dismantle defers, 0x548860); a
+/* T-1615 (owner 2131): where a team member's dismantle of a teammate's piece is carried out - the game writing the piece's record now
+   (writerSlot: the owner's while its game has the area loaded, else the area's holder). HERE - this game is that writer and writes the
+   copy (writesHere: its record kept here); ASK - another game, reachable by its own slot; AWAY - no writer known, the writer not
+   reachable, or this game named the writer without the copy's record (refused at the click) */
+const int kBuildDmRouteAsk = 0, kBuildDmRouteHere = 1, kBuildDmRouteAway = 2;
+inline int BuildDismantleRoute(int writerSlot, int mySlot, int writesHere, int writerReachable)
+{
+    if (writerSlot < 0) return kBuildDmRouteAway;
+    if (mySlot >= 0 && writerSlot == mySlot) return writesHere != 0 ? kBuildDmRouteHere : kBuildDmRouteAway;
+    return writerReachable != 0 ? kBuildDmRouteAsk : kBuildDmRouteAway;
+}
+/* T-1615: the writing game's membership test on an ask - the asker must share the PIECE OWNER's team now and not be that owner
+   (sameTeam: TeamSameAnyThread(ownerSlot, asker)); the owner is this game for its own piece, the copy's owner for a copy this game
+   writes (an ask this game kept for itself is judged the same way) */
+inline int BuildDismantleAskMember(int asker, int ownerSlot, int sameTeam)
+{
+    return (asker >= 0 && ownerSlot >= 0 && asker != ownerSlot && sameTeam != 0) ? 1 : 0;
+}
+/* T-805: the writing game on a DISMANTLE_ASK (T-1615: the owner's game, or the area's holder writing the copy while the owner's game is
+   away) - the asker must share the piece owner's team NOW (BuildDismantleAskMember), the piece must be loaded here, be this game's own
+   or a copy it writes now (ownHere), and not dismantled; `wall`: a wall whose joined group this game may not take down whole (T-1615,
+   owner 2147: BuildWallDismantleOk - the game takes every section of a joined wall, 0x548860), or a piece whose class cannot be read; a
    piece the engine's dismantle job itself refuses (furniture in it, a research bench - `blocked`) is refused. kBuildDmDone = the
    engine's dismantle runs. */
 const unsigned char kBuildDmAsk = 0, kBuildDmDone = 1, kBuildDmNotMember = 2, kBuildDmGone = 3, kBuildDmNotOwn = 4, kBuildDmWall = 5, kBuildDmFaulted = 6,
                     kBuildDmBlocked = 7;
+/* T-1615 (owner 2147): a joined wall asked down - the game takes the whole group (0x548860: every listed section, then the lead), so the
+   writing game takes it only when the group is whole here, every section is a row of its registry, all of one owner, each with its
+   placement number (the copy road's removal marks name it) and each one this game may write now. 1 = may (the wall is not refused) */
+inline int BuildWallDismantleOk(int groupWhole, int allRows, int oneOwner, int allNumbered, int allWritable)
+{
+    return (groupWhole != 0 && allRows != 0 && oneOwner != 0 && allNumbered != 0 && allWritable != 0) ? 1 : 0;
+}
 inline int BuildDismantleAskVerdict(int senderMember, int found, int ownHere, int dismantled, int wall, int blocked)
 {
     if (senderMember == 0) return kBuildDmNotMember;
@@ -783,6 +811,102 @@ inline int BuildDismantleAskVerdict(int senderMember, int found, int ownHere, in
     if (ownHere == 0) return kBuildDmNotOwn;
     if (wall != 0) return kBuildDmWall;
     if (blocked != 0) return kBuildDmBlocked;
+    return kBuildDmDone;
+}
+/* T-1615 review fold 7: the game writing another player's copy dismantles it only while the copy is its owner's stand-in's and its
+   placement number is known - a removal mark without the number would leave the owner's piece standing on its return (the owner's
+   removal-mark road takes down only the placement the mark names). 1 = may */
+inline int BuildCopyDmMay(int copyWriter, int pieceHere, int haveNumber, int standInOwns)
+{
+    return (copyWriter != 0 && pieceHere != 0 && haveNumber != 0 && standInOwns != 0) ? 1 : 0;
+}
+/* T-1615 review fold 3: an engine removal of a copy, taken as the copy road's - the piece this game dismantled as the copy's writer
+   (asked), or a piece taken down inside the panel's dismantle here while this game writes it (one mounted on the dismantled copy). 1 =
+   its door records go, and a mounted piece's row, record and box record go by the copy road */
+inline int BuildCopyDmEngineRemoved(int isCopy, int panelScope, int writerHere, int asked)
+{
+    if (isCopy == 0) return 0;
+    return (asked != 0 || (panelScope != 0 && writerHere != 0)) ? 1 : 0;
+}
+/* T-1615 re-check fold B: write first, apply on acceptance - the verdict the game writing a copy gives a member's dismantle when the
+   world server answers its removal mark: refused (the mark not taken: nothing dismantled) = kBuildDmNotOwn; taken, but the copy no
+   longer loaded here, no longer its owner's stand-in's or already dismantled = kBuildDmGone; else kBuildDmDone (the engine's dismantle
+   runs now) */
+/* T-1615 third re-check fold 6: a copy's removal marks (its own and its mounted pieces', written together) as the world server answers
+   them - one refused: nothing is dismantled (kBuildCopyDmMarksRefused); any unanswered: wait; all stored: the dismantle runs */
+const int kBuildCopyDmMarksWait = 0, kBuildCopyDmMarksStored = 1, kBuildCopyDmMarksRefused = 2;
+inline int BuildCopyDmMarksVerdict(int waiting, int refused)
+{
+    if (refused > 0) return kBuildCopyDmMarksRefused;
+    return waiting > 0 ? kBuildCopyDmMarksWait : kBuildCopyDmMarksStored;
+}
+/* T-1615 last re-check fold 4: a mark of a group already settled as refused, still in flight then, answered late - stored: it stays
+   stored (counted markStranded: the server takes no standing record from this game over it - kPrRefuseOverRemoval, and a seed of
+   another player's piece is refused); refused: its write state is reset again. 0 = not such a mark */
+/* T-1615 (owner 2147) wall fold 1: a joined wall's marks (every section's, and their mounted pieces') answered - the group waits for
+   EVERY answer; then one stored is enough to take it down here (kBuildCopyDmMarksStored: a stored removal mark cannot be taken back -
+   kPrRefuseOverRemoval - and every game that applies it takes the whole group, 0x548860; the refused marks stay with this game's write
+   road, PieceRefuseNext), none stored: nothing is taken down (kBuildCopyDmMarksRefused) */
+inline int BuildCopyDmWallMarksVerdict(int waiting, int stored, int refused)
+{
+    if (waiting > 0) return kBuildCopyDmMarksWait;
+    if (stored > 0) return kBuildCopyDmMarksStored;
+    return refused > 0 ? kBuildCopyDmMarksRefused : kBuildCopyDmMarksStored;
+}
+/* wall re-check 1: the same over a joined wall's every mark state (0 unanswered, 1 stored, 2 refused) - the group's own section marks
+   come first (sectionMarks of them: the asked section's, then the others'), the mounted pieces' after; only a stored SECTION mark takes
+   the group down (a mounted piece's stored mark alone does not - with the group refused it stays stored, counted markStranded) */
+inline int BuildCopyDmWallStateVerdict(const int* state, int n, int sectionMarks)
+{
+    int waiting = 0, sectionStored = 0, refused = 0;
+    for (int i = 0; state != 0 && i < n; ++i)
+    {
+        if (state[i] == 0) ++waiting;
+        else if (state[i] == 2) ++refused;
+        else if (state[i] == 1 && i < sectionMarks) ++sectionStored;
+    }
+    return BuildCopyDmWallMarksVerdict(waiting, sectionStored, refused);
+}
+/* wall re-check 2: a section handed to the REMOVE road - queued: still there; rowDown: its row is marked down. 0 = wait, 1 = down (its
+   box and door records go), 2 = the REMOVE road let it go standing (its noted key is taken back, counted) */
+const int kBuildDmWallHandWait = 0, kBuildDmWallHandDown = 1, kBuildDmWallHandStands = 2;
+inline int BuildDmWallHandedNext(int queued, int rowDown)
+{
+    if (rowDown != 0) return kBuildDmWallHandDown;
+    return queued != 0 ? kBuildDmWallHandWait : kBuildDmWallHandStands;
+}
+/* wall re-check 3: a refused mark of a group taken down here is written again when the write road dropped it (its write state is here
+   and holds nothing); one the write road holds goes by itself; none here (the world server holds no record) is not written */
+inline int BuildDmWallMarkAgain(int haveWriteState, int held)
+{
+    return (haveWriteState != 0 && held == 0) ? 1 : 0;
+}
+/* wall fold 2: room for one more joined wall taken down on the copy road - the groups being taken down and those whose marks wait,
+   under the cap; checked at the ask, before any mark is written. 1 = room */
+inline int BuildDmWallRoom(int open, int waiting, int cap)
+{
+    return (open >= 0 && waiting >= 0 && open + waiting < cap) ? 1 : 0;
+}
+/* wall fold 3: a copy group's next turn - left: its sections still standing here; tries: the second calls given; handed: the standing
+   ones went to the REMOVE road (its retries and give-up). 0 = done, 1 = give the lead a second call, 2 = hand the standing sections to the
+   REMOVE road, 3 = wait for the REMOVE road */
+const int kBuildDmWallDone = 0, kBuildDmWallCall = 1, kBuildDmWallHand = 2, kBuildDmWallWait = 3;
+inline int BuildDmWallStep(int left, int tries, int maxTries, int handed)
+{
+    if (left <= 0) return kBuildDmWallDone;
+    if (handed != 0) return kBuildDmWallWait;
+    return tries < maxTries ? kBuildDmWallCall : kBuildDmWallHand;
+}
+const int kBuildCopyDmLateNone = 0, kBuildCopyDmLateStranded = 1, kBuildCopyDmLateUndo = 2;
+inline int BuildCopyDmLateAnswer(int late, int stored)
+{
+    if (late == 0) return kBuildCopyDmLateNone;
+    return stored != 0 ? kBuildCopyDmLateStranded : kBuildCopyDmLateUndo;
+}
+inline int BuildCopyDmAtAnswer(int markTaken, int pieceHere, int standInOwns, int dismantled)
+{
+    if (markTaken == 0) return kBuildDmNotOwn;
+    if (pieceHere == 0 || standInOwns == 0 || dismantled != 0) return kBuildDmGone;
     return kBuildDmDone;
 }
 inline const char* BuildDmWord(int v)
@@ -1320,16 +1444,82 @@ inline int BuildOwnWallArriveState(int own, int copyHere, int removed, int sentO
 {
     return (own != 0 && copyHere == 0 && removed == 0 && sentOk != 0 && isWall != 0) ? 1 : 0;
 }
+/* T-1525 (T3546): an own row with nothing sent yet (sentOk 0 - a restore or scan piece that waited for its area's records) whose record is
+   laid here by its area's apply or written by this game (its seed) - the other games hold that record now: what it carried is the row's
+   'sent' (so the own wall's arrival STATE, BuildOwnWallArriveState, is no longer skipped). A row already sent keeps its sent values */
+inline int BuildSentFromRecord(int own, int copyHere, int sentOk)
+{
+    return (own != 0 && copyHere == 0 && sentOk == 0) ? 1 : 0;
+}
+/* T-1525 review LOW-1: whether a loaded area's records are known here - in single player no area's records are ever fetched (g_pcaDone
+   is never set) and none exist to wait for: known (a standing piece registers, it is not counted as waiting) */
+inline int BuildAreaRecordsKnown(int single, int areaApplied)
+{
+    return (single != 0 || areaApplied != 0) ? 1 : 0;
+}
+/* T-1525 (T3546): an engine note (a progress call, kind 1, or a ruin flag flip, kind 3) on an OWN piece, queued while the mod's own write
+   ran (self) and numbered at or before the mod's last write of the row from a live read (liveSeq, 0 = none) is older than the row: its
+   numbers are a snapshot from inside that write (the ruin reset's 0.4 share before the record's progress is laid). The row is left alone
+   and nothing is marked to send. Any other note - a player's work, the engine's own, a copy's, a later one - is copied and marked */
+inline int BuildNoteStale(int kind, int ownPiece, int self, unsigned long long seq, unsigned long long liveSeq)
+{
+    if (kind != 1 && kind != 3) return 0;
+    return (ownPiece != 0 && self != 0 && liveSeq != 0 && seq <= liveSeq) ? 1 : 0;
+}
+/* T-1525 review fold 2: a ruin reset the mod ran on an own piece that the engine deferred (message 16) holds the row while its STATE
+   waits for its retry (holdTo = the safe point the hold ends at, 0 = none). The deferred flag clear runs later OUTSIDE the mod's write and
+   carries the reset's 0.4 share: every progress note or flag flip on the held own piece is left out until the retry reads it back */
+inline int BuildResetHeld(unsigned int holdTo, unsigned int drainNo)
+{
+    return (holdTo != 0 && drainNo <= holdTo) ? 1 : 0;
+}
+/* T-1525: the drain's one test - an own piece's note older than the row (BuildNoteStale) or on a held reset (BuildResetHeld) is left out */
+inline int BuildNoteSkip(int kind, int ownPiece, int self, unsigned long long seq, unsigned long long liveSeq, int resetHeld)
+{
+    if (BuildNoteStale(kind, ownPiece, self, seq, liveSeq) != 0) return 1;
+    return ((kind == 1 || kind == 3) && ownPiece != 0 && resetHeld != 0) ? 1 : 0;
+}
+/* T-1525 review fold 1: the row takes the piece as read live after the mod's own writes, numbered seq (the notes at or before it are
+   older - BuildNoteStale); a held reset ends only when endHold is 1 (the STATE road's reads: the retry's read-back). Re-check L2: the help
+   road passes 0 - its read-back does not end a deferred reset's hold, so the late flag clear (the 0.4 share) stays left out */
+template <class R> inline void BuildRowTakeLive(R& r, float p, float n, int c, int x, unsigned long long seq, int endHold = 1)
+{
+    r.progress = p; r.needed = n; r.complete = c; r.destroyed = x; r.liveSeq = seq;
+    if (endHold != 0) r.resetHoldTo = 0;
+}
+/* T-1525 review fold 3 (LOW-2): the record the other games hold carried the row's values - all of them (progress, complete, destroyed,
+   broken, materials), so read them into the row first */
+template <class R> inline void BuildSentTakeRow(R& r, unsigned int maxMats)
+{
+    r.sentOk = 1; r.sentProgress = r.progress; r.sentComplete = r.complete; r.sentDestroyed = r.destroyed; r.sentBroken = r.broken;
+    const int n = (r.nMats < 0) ? 0 : (r.nMats > (int)maxMats ? (int)maxMats : r.nMats);
+    r.sentN = n;
+    for (int i = 0; i < n; ++i) r.sentMats[i] = r.mats[i];
+}
+/* T-1525 re-check L1: the own-finished return lays only the record's materials (its progress stays the piece's own, a wall's broken flag
+   may stay too) while the other games hold the RECORD: 'sent' takes the record's values (progress, complete, destroyed, broken,
+   materials), so a row that differs from them is sent at the next look */
+template <class R, class M> inline void BuildSentTakeRecord(R& r, const M& m, unsigned int maxMats)
+{
+    r.sentOk = 1; r.sentProgress = m.progress; r.sentComplete = (int)m.complete; r.sentDestroyed = (int)m.destroyed; r.sentBroken = (int)m.broken;
+    const int n = ((int)m.nMats > (int)maxMats) ? (int)maxMats : (int)m.nMats;
+    r.sentN = n;
+    for (int i = 0; i < n; ++i) r.sentMats[i] = m.mats[i];
+}
 /* TEST LEVER `buildtest progress` on a COMPLETE piece that is not a ruin: the engine's progress routine raises a complete piece's
    health past its needed amount, so the lever sets the health itself - the live health plus amount, never above needed (an amount
-   at or past the gap repairs it to full; a health already above needed is put back to needed). kBuildTestRepairEngine = not this
-   case (an unfinished piece or a ruin keeps the engine's routine), kBuildTestRepairWrite = write *to, kBuildTestRepairNone = nothing
-   to change. */
-const int kBuildTestRepairEngine = 0, kBuildTestRepairWrite = 1, kBuildTestRepairNone = 2;
-inline int BuildTestRepairTarget(int complete, int destroyed, float p, float n, float amount, float* to)
+   at or past the gap repairs it to full; a health already above needed is put back to needed). ownedHere = this game owns the piece
+   (its row is here, owned, and not a copy): a complete piece another game owns is refused - only its owner writes its health, so the
+   lever never makes the copies differ; a teammate repairs it by the repair job. kBuildTestRepairEngine = not this case (an unfinished
+   piece or a ruin keeps the engine's routine), kBuildTestRepairWrite = write *to, kBuildTestRepairNone = nothing to change,
+   kBuildTestRepairRefused = another game's complete piece, nothing changed. */
+const int kBuildTestRepairEngine = 0, kBuildTestRepairWrite = 1, kBuildTestRepairNone = 2, kBuildTestRepairRefused = 3;
+inline int BuildTestRepairTarget(int complete, int destroyed, int ownedHere, float p, float n, float amount, float* to)
 {
     *to = p;
-    if (complete == 0 || destroyed != 0 || !(n > 0.0f && n < 3.0e38f) || !(p > -3.0e38f && p < 3.0e38f)) return kBuildTestRepairEngine;
+    if (complete == 0 || destroyed != 0) return kBuildTestRepairEngine;
+    if (ownedHere == 0) return kBuildTestRepairRefused;
+    if (!(n > 0.0f && n < 3.0e38f) || !(p > -3.0e38f && p < 3.0e38f)) return kBuildTestRepairEngine;
     float t = p;
     if (p > n) t = n;
     else if (amount > 0.0f) t = (amount >= n - p) ? n : p + amount;
@@ -1576,6 +1766,44 @@ inline int BuildLocalDestroyVerdict(int isCopy, int modsOwn, int destroyedNow, i
 }
 /* house2: orderKept - the placement commit issues ONE build order (4d6810:452), so an ungated commit that handed any piece counts once */
 inline int BuildCommitOrderKept(int handedInCommit, int gateInstalled) { return (handedInCommit > 0 && gateInstalled == 0) ? 1 : 0; }
+/* T-1506 (F2175): ONE TOP-LEVEL PIECE A PLACEMENT COMMIT MADE - what build.cpp's createBuilding detour saw for it. The commit keeps them
+   in a list in the order made, with no cap (a dragged wall line makes as many pieces as it is long); detour_commit walks the whole list.
+   Plain data: the engine pointers are carried, never read here. */
+struct CommitPiece
+{
+    void* b;              /* the piece createBuilding returned */
+    float pos[3];         /* build1-b: the floats that createBuilding call received */
+    float rot[4];
+    int meta;             /* bit 0 pos+rot read, bit 1 furniture (furnitureOf or isIndoorsOf set) */
+    void* host;           /* build1-e: the host building (0 = none) */
+    int form;             /* build1-e: kBuildHost* */
+    int floor, outside;   /* build1-e: createBuilding's floor / outsideFurniture */
+    void* town;           /* T-923: the teammate's outpost town an outdoor piece was handed by (0 = not handed by its town) */
+    int handed, handWhy;  /* build1h: the slot the piece was handed to at the commit (-1 kept), and why */
+};
+/* a piece as first seen: everything 0, kept (handed -1) */
+inline CommitPiece CommitPieceOf(void* b)
+{
+    CommitPiece p;
+    std::memset(&p, 0, sizeof p);
+    p.b = b;
+    p.handed = -1;
+    return p;
+}
+/* house1b: 1 = b is one of the list's pieces and the commit handed it to a house or town owner */
+inline int CommitHandedHas(const std::vector<CommitPiece>& v, const void* b)
+{
+    if (b == 0) return 0;
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].b == b && v[i].handed >= 0) return 1;
+    return 0;
+}
+/* house2: the pieces the commit handed (BuildCommitOrderKept's handedInCommit) */
+inline int CommitHandedCount(const std::vector<CommitPiece>& v)
+{
+    int n = 0;
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].handed >= 0) ++n;
+    return n;
+}
 /* house2 + fold (review-house2 MED2): a hand-over PLACE (an owner slot named) is LATE - re-sent before the REMOVE reached the placer -
    when the very placement it names was removed here: its (key, nonce) is on the removed list (exactListed). A new placement at the same
    spot draws a new nonce and is accepted. A PLACE with no nonce (an old sender, an old owed-file row) keeps the key-only rule
@@ -1674,11 +1902,21 @@ const int kBuildRsPresentNothing = 0;
 const int kBuildRsPresentNonce = 1;
 const int kBuildRsPresentRegister = 2;
 const int kBuildRsPresentDropWorld = 3;   /* the piece standing mine is a world resource node (coopown::WorldNodeOf): its saved row goes */
-inline int BuildRestorePresentAct(int mineLive, int rowExists, int own, int copyHere, int worldNode = 0)
+const int kBuildRsPresentRecord = 4;      /* T-1587 rule 13: no row, and the world server holds a record of the piece - registered, its record applied, nothing sent */
+const int kBuildRsPresentWait = 5;        /* T-1587 review MED-1: no record held and the area's records not applied on this load and link
+                                             (not fetched, or emptied at a disconnect) - unknown, not 'none': registered only; the area's own
+                                             apply lays the record, or the seed pass seeds it */
+/* T-1587 rule 13 (owner 2026-12-09 "the server always wins"; F2526): no local row is not 'no server record'. recordKept: a piece
+   record of the key is held here (a removal mark too) - the record decides the piece; only a piece with no record registers the
+   loaded area's values and owes their PLACE + STATE. T-1525 (F2296 (1), owner "the server always wins"): no record held while the
+   area's records are not applied here on this load and link (areaApplied 0) is unknown, not 'none' - the zone scan's wait
+   (kBuildRsPresentWait, BuildScanRegisterAct): registered only, nothing of the loaded copy owed; the area's own apply lays the record
+   over it, or the seed pass seeds it */
+inline int BuildRestorePresentAct(int mineLive, int rowExists, int own, int copyHere, int worldNode = 0, int recordKept = 0, int areaApplied = 1)
 {
     if (mineLive == 0) return kBuildRsPresentNothing;
     if (worldNode != 0) return kBuildRsPresentDropWorld;
-    if (rowExists == 0) return kBuildRsPresentRegister;
+    if (rowExists == 0) return (recordKept != 0) ? kBuildRsPresentRecord : ((areaApplied != 0) ? kBuildRsPresentRegister : kBuildRsPresentWait);
     return (own != 0 && copyHere == 0) ? kBuildRsPresentNonce : kBuildRsPresentNothing;
 }
 /* T-1335 (H-T1335-buyerrevert, design a): THIS game's own word names it a piece's owner - its own row (a pp.build restore, the purchase
@@ -1719,16 +1957,26 @@ inline BuildOwnRsPlan BuildOwnRestorePlanOf(int act, int furniture, int forSale)
     pl.worldSide = 1; pl.heldFirst = 1; pl.teardown = 1;
     return pl;
 }
+/* T-1587 (rule 13's sibling, the zone scan / roster scan): an own piece the scan registers with no row (or an own row marked removed
+   that stands again) - a held piece record of the key decides it (kBuildRsPresentRecord: registered, its record applied, nothing sent);
+   with none the area's values are registered and owed (kBuildRsPresentRegister) */
+inline int BuildScanRegisterAct(int recordKept, int areaApplied)
+{
+    if (recordKept != 0) return kBuildRsPresentRecord;
+    return (areaApplied != 0) ? kBuildRsPresentRegister : kBuildRsPresentWait;
+}
 /* What a present act writes. A world node's saved row is only retired from this player's records (pp.build): no tombstone (the
    next load would take the rock down here) and no REMOVE (the other game would dismantle its own copy of the rock - a REMOVE
    zeroes its materials). The other acts take the PLACE's nonce or register the live piece, and never write either. */
-struct BuildRsPresentPlan { int retireRow; int tombstone; int sendRemove; int registerLive; int takeNonce; };
+struct BuildRsPresentPlan { int retireRow; int tombstone; int sendRemove; int registerLive; int takeNonce; int owePlace; int applyRecord; };
 inline BuildRsPresentPlan BuildRsPresentPlanOf(int act)
 {
     BuildRsPresentPlan p;
-    p.retireRow = 0; p.tombstone = 0; p.sendRemove = 0; p.registerLive = 0; p.takeNonce = 0;
+    p.retireRow = 0; p.tombstone = 0; p.sendRemove = 0; p.registerLive = 0; p.takeNonce = 0; p.owePlace = 0; p.applyRecord = 0;
     if (act == kBuildRsPresentDropWorld) p.retireRow = 1;
-    else if (act == kBuildRsPresentRegister) p.registerLive = 1;
+    else if (act == kBuildRsPresentRegister) { p.registerLive = 1; p.owePlace = 1; }
+    else if (act == kBuildRsPresentRecord) { p.registerLive = 1; p.applyRecord = 1; }
+    else if (act == kBuildRsPresentWait) p.registerLive = 1;
     else if (act == kBuildRsPresentNonce) p.takeNonce = 1;
     return p;
 }
@@ -2078,7 +2326,8 @@ inline int BuildWallHelpKind(int wall, int ownRecord)
 /* T-1408 (F1216 design read): kBuildWallKindGroupOwner - a wall copy whose record is a group's (ownRecord 0, not unreadable), not a
    ruin, whose group's lead is a wall of the SAME owner (the lead itself, or the wall whose record it holds). The helper's work goes out
    under the key its hook sees (the engine's wall step 0x5594A0 forwards a member's step to its lead, so that is its lead copy) and the
-   owner's game resolves its own group (its own wall step on its piece of that key). A group of mixed owners, a ruin or an unreadable
+   game writing the group's record resolves it (T-1615, owner 2131: the owner's game while it has the area loaded, else the area's
+   holder - its wall step on its piece of that key). A group of mixed owners, a ruin or an unreadable
    record stays kBuildWallKindGroup (refused). */
 const int kBuildWallKindGroupOwner = 3;
 inline int BuildWallHelpKindG(int wall, int ownRecord, int leadSameOwner, int ruin)
@@ -2097,13 +2346,14 @@ inline int BuildHelpOrderVerdict(int task, int standIn, int wallKind)
     if (standIn == 0) return kBuildHelpOrderNone;
     return (wallKind == kBuildWallKindGroup) ? kBuildHelpOrderWallRefused : kBuildHelpOrderGiven;
 }
-/* T-1408: the order verdict with the owner's presence - a copy of a group that is the owner's alone (kBuildWallKindGroupOwner) is help
-   only while the owner's game is in the world (ownerInWorld 1): the owner's game resolves its own group, so with it away the work is
-   refused as any grouped wall copy's. Every other kind: BuildHelpOrderVerdict. */
-inline int BuildHelpOrderVerdictW(int task, int standIn, int wallKind, int ownerInWorld)
+/* T-1408, T-1615 (owner 2131): the order verdict with the presence of the game writing the copy's record - a copy of a group that is the
+   owner's alone (kBuildWallKindGroupOwner) is help only while that game is this game or in the world (writerInWorld 1: the owner's game
+   while it has the area loaded, else the area's holder, which applies the work to the whole group); with none, refused as any grouped
+   wall copy's. The off-main roads pass 1 and leave that presence to the main thread's work step. Every other kind: BuildHelpOrderVerdict. */
+inline int BuildHelpOrderVerdictW(int task, int standIn, int wallKind, int writerInWorld)
 {
     const int v = BuildHelpOrderVerdict(task, standIn, wallKind);
-    if (v == kBuildHelpOrderGiven && wallKind == kBuildWallKindGroupOwner && ownerInWorld != 1) return kBuildHelpOrderWallRefused;
+    if (v == kBuildHelpOrderGiven && wallKind == kBuildWallKindGroupOwner && writerInWorld != 1) return kBuildHelpOrderWallRefused;
     return v;
 }
 /* T-1408: one group member's share of its group's progress as the engine's wall step draws it after each step (0x5594A0, Read: the lead's
@@ -2126,23 +2376,25 @@ inline int BuildWallGroupWhole(int leadCount, int resolved) { return (leadCount 
    verdict and the owner's apply both ask it */
 inline int BuildWallGroupOneOwner(int leadSame, int membersRead, int membersOther) { return (leadSame != 0 && membersRead != 0 && membersOther == 0) ? 1 : 0; }
 /* T-1408 fold 1 (review 1): a running help job on a grouped wall copy is ENDED (the road that ends a job the help rule refuses) when its
-   step is refused for good: a group not its owner's alone (kBuildWallKindGroup), or a group the owner's alone while the owner's game is
-   KNOWN away (ownerInWorld 0, a fresh answer). Not known (-1: no fresh answer) never ends a job - the step refusal still guards the work */
+   step is refused for good: a group not its owner's alone (kBuildWallKindGroup), or a group the owner's alone while the game writing its
+   record is KNOWN away (ownerInWorld 0 - T-1615: that game's presence, BdWallWriterIn; the off-main job road passes -1). Not known (-1)
+   never ends a job - the step refusal still guards the work */
 inline int BuildHelpWallJobEnd(int wallKind, int ownerInWorld)
 {
     if (wallKind == kBuildWallKindGroup) return 1;
     return (wallKind == kBuildWallKindGroupOwner && ownerInWorld == 0) ? 1 : 0;
 }
-/* T-1408 fold 1 (review 3, 4; manager's decision 4: the owner resolves its own group): help work carrying build progress for a grouped
-   wall here. PLAIN - not a grouped wall, or no progress: the ordinary road. HOLD - kept and judged again later, nothing applied, nothing
-   confirmed (as the 'area not loaded' wait): this game is not the owner's own game (the T-23 writer of a copy), or the group is the
-   owner's alone but not wholly loaded here. MATS - materials only, confirmed: the group is not its owner's alone (or the scale did not
-   read). STEP - the owner's wall step on its whole group. */
+/* T-1408 fold 1, T-1615 (owner 2131): help work carrying build progress for a grouped wall on the game writing its record - the owner's
+   own game, or the T-23 writer of a copy (its owner's game away, this game the area's holder). PLAIN - not a grouped wall, or no
+   progress: the ordinary road. HOLD - kept and judged again later, nothing applied, nothing confirmed (as the 'area not loaded' wait):
+   this game does not write the record (writerHere 0), or the group is the owner's alone but not wholly loaded here. MATS - materials
+   only, confirmed: the group is not its owner's alone (or the scale did not read). STEP - the wall step on its whole group (on a copy's
+   writer BdWriterGroupNote then writes every section's record). */
 const int kBuildWallApplyPlain = 0, kBuildWallApplyStep = 1, kBuildWallApplyHold = 2, kBuildWallApplyMats = 3;
-inline int BuildWallGroupApply(int grouped, int hasProgress, int ownerGame, int oneOwner, int whole)
+inline int BuildWallGroupApply(int grouped, int hasProgress, int writerHere, int oneOwner, int whole)
 {
     if (grouped == 0 || hasProgress == 0) return kBuildWallApplyPlain;
-    if (ownerGame == 0) return kBuildWallApplyHold;
+    if (writerHere == 0) return kBuildWallApplyHold;
     if (oneOwner == 0) return kBuildWallApplyMats;
     return whole != 0 ? kBuildWallApplyStep : kBuildWallApplyHold;
 }
@@ -2154,23 +2406,39 @@ inline float BuildWallHelpScale(float dP, float leadNeeded, float pieceNeeded)
     if (!BuildFloatOk(dP) || !BuildFloatOk(leadNeeded) || !BuildFloatOk(pieceNeeded) || !(leadNeeded > 0.0f) || !(pieceNeeded > 0.0f)) return -1.0f;
     return dP * (leadNeeded / pieceNeeded);
 }
-/* T-1408 fold 2: the helper's step on its grouped wall copy (the lead copy: the engine forwards a member's step to it). RUN - the owner's
-   group, the owner's game in the world, not this game the copy's writer, not told HELD. REFUSE (noted: the job road ends the job) - a
-   group not its owner's alone, the owner's game known away, this game the copy's writer, or the holding game's HELP_HELD. WAIT - the
-   owner's game's status not known (-1, a load): the step is skipped (no work counted) and the job is NOT ended - no stop / restart churn */
+/* T-1408 fold 2, T-1615 (owner 2131): the helper's step on its grouped wall copy (the lead copy: the engine's wall step 0x5594A0 forwards
+   a member's step to its lead). RUN - the owner's group, and this game writes the copy (writerHere: the engine's step runs here and
+   every section's record takes it - BdWriterGroupNote), or the game writing its record (the owner's while its game has the area loaded,
+   else the area's holder) is in the world and has not told HELD. REFUSE (noted: the job road ends the job) - a group not its owner's
+   alone, the writing game known away, or its HELP_HELD. WAIT - the writing game's status not known (-1, a load): the step is skipped
+   (no work counted) and the job is NOT ended - no stop / restart churn */
 const int kBuildWallStepRun = 0, kBuildWallStepWait = 1, kBuildWallStepRefuse = 2;
-inline int BuildHelpWallStep(int wallKind, int ownerInWorld, int writerHere, int ownerHeld)
+inline int BuildHelpWallStep(int wallKind, int writerInWorld, int writerHere, int writerHeld)
 {
     if (wallKind != kBuildWallKindGroupOwner) return kBuildWallStepRefuse;
-    if (ownerInWorld == 0 || ownerHeld != 0) return kBuildWallStepRefuse;
-    if (ownerInWorld != 1) return kBuildWallStepWait;
-    return writerHere != 0 ? kBuildWallStepRefuse : kBuildWallStepRun;
+    if (writerHere != 0) return kBuildWallStepRun;
+    if (writerInWorld == 0 || writerHeld != 0) return kBuildWallStepRefuse;
+    if (writerInWorld != 1) return kBuildWallStepWait;
+    return kBuildWallStepRun;
 }
 /* T-1408 fold 2: the job road's end - fold 1's rule, and a group the owner's alone whose help work the holding game told HELD */
 inline int BuildHelpWallJobEndH(int wallKind, int ownerInWorld, int ownerHeld)
 {
     if (BuildHelpWallJobEnd(wallKind, ownerInWorld) != 0) return 1;
     return (wallKind == kBuildWallKindGroupOwner && ownerHeld != 0) ? 1 : 0;
+}
+/* T-1615 review fold 4, re-check fold C: an order or a job on a one-owner grouped wall copy whose work step was refused here (its writing
+   game away) is refused at the order and the job finder too while the group is PARKED - until the next area map arrives (the writer may
+   have changed); no clock. No job is given only for its step to refuse it. 1 = refused */
+inline int BuildWallStepRefusedBlocks(int wallKind, int refusedRecently)
+{
+    return (wallKind == kBuildWallKindGroupOwner && refusedRecently != 0) ? 1 : 0;
+}
+/* T-1615 review fold 5: the step of a grouped wall copy this game writes runs only on a group wholly loaded here (received work on a
+   group not whole is held - BuildWallGroupApply); otherwise it WAITS (no work counted, the job kept). step = BuildHelpWallStep's verdict */
+inline int BuildHelpWallStepWhole(int step, int writerHere, int groupWhole)
+{
+    return (step == kBuildWallStepRun && writerHere != 0 && groupWhole != 1) ? kBuildWallStepWait : step;
 }
 /* T-1408 fold 2: a HELD grouped-wall entry is PARKED - judged again only on an event that can change the verdict, never on a clock:
    kBuildWakeAreaLaid (an area's pieces laid here - the zone walk finished: a member may have loaded), kBuildWakeAreaLeft (an area left
@@ -2307,10 +2575,14 @@ inline int BuildPieceDamaged(int complete, int destroyed, float progress, float 
    piece, which is not taken for walls). Anything else 0. */
 const int kBuildRepairOrderDamagedHelp = 3;
 const int kBuildRepairWallNone = 0, kBuildRepairWallGroup = 1, kBuildRepairWallOwnRecord = 2;
+/* T-1615 (owner 2131): a wall copy whose record is its group's and whose group is its owner's alone (kBuildWallKindGroupOwner) - a damaged
+   one is repair help (3) as an own-record wall's: the game writing its record applies it to the whole group (BuildRepairWallAppliesG);
+   its ruin stays refused (2). A mixed-owner group, an unreadable record or a repair the writing game refused stays kBuildRepairWallGroup. */
+const int kBuildRepairWallGroupOwner = 3;
 inline int BuildRepairHelpVerdict(int task, int standInOwned, int destroyed, int damaged, int wall)
 {
     if (task != kBuildTaskRepair || standInOwned == 0 || (destroyed == 0 && damaged == 0)) return kBuildRepairOrderNone;
-    if (wall == kBuildRepairWallOwnRecord && destroyed == 0) return kBuildRepairOrderDamagedHelp;
+    if ((wall == kBuildRepairWallOwnRecord || wall == kBuildRepairWallGroupOwner) && destroyed == 0) return kBuildRepairOrderDamagedHelp;
     if (wall != kBuildRepairWallNone) return kBuildRepairOrderRefused;
     return destroyed != 0 ? kBuildRepairOrderHelp : kBuildRepairOrderDamagedHelp;
 }
@@ -2322,6 +2594,15 @@ inline int BuildRepairHelpVerdict(int task, int standInOwned, int destroyed, int
 inline int BuildRepairWallApplies(int wall, int ownRecord)
 {
     return (wall == 0 || ownRecord > 0) ? 1 : 0;
+}
+/* T-1615 (owner 2131): the game writing the piece's record (the owner's, or a copy's writer while its owner's game is away) also takes
+   repair work on a wall whose record is its group's (ownRecord 0) when the group is its owner's alone and wholly loaded here and the
+   work's scale read (groupOk): written to the group's record through its lead, every member drawn from it. Anything else as
+   BuildRepairWallApplies. */
+inline int BuildRepairWallAppliesG(int wall, int ownRecord, int groupOk)
+{
+    if (BuildRepairWallApplies(wall, ownRecord) != 0) return 1;
+    return (wall != 0 && ownRecord == 0 && groupOk != 0) ? 1 : 0;
 }
 /* a progress step on a copy a stand-in holds, by help kind: an unfinished piece - build (amount above 0) or the add-materials task's
    amount-0 call (materials); a complete ruin or complete damaged piece - repair (amount above 0); anything else -1 (a whole complete
@@ -3768,8 +4049,8 @@ inline int BuildTownArgMatch(const std::string& arg, const std::string& key, con
     return 0;
 }
 
-/* TEST LEVER ONLY (`buildtest upgrade|downgrade <key-substring>`, T-609 U): whether the lever calls the engine's upgrade / downgrade on
-   a registered, loaded piece. Checked in this order; kBuildUpgradeGo = call it. The engine's own upgrade (1.0.65 0x2A49A0) does nothing
+/* TEST LEVER ONLY (`buildtest upgrade|downgrade <key-substring> [wall|copy]`, T-609 U): whether the lever calls the engine's upgrade /
+   downgrade on a registered, loaded piece. Checked in this order; kBuildUpgradeGo = call it. The engine's own upgrade (1.0.65 0x2A49A0) does nothing
    when the 'upgrades to' record (vt+0x268; downgrade: vt+0x270) is 0. vt+0x268 (0x29BEE0) answers only when the record's 'upgrades to'
    list is not empty, the owner is a player faction and the target is in the research object's enabled-buildings set ([0x2133630]+0x38,
    +0x130, filled from finished research's 'enable buildings' - Research::setResearched 0x833680; read 2026-10-17). */
@@ -3779,27 +4060,36 @@ const int kBuildUpgradeGo = 0, kBuildUpgradeNotOwn = 1, kBuildUpgradeNoState = 2
    (wallGroupCount, its +0x390 count, is 0 - a wall made at runtime starts ungrouped with a count of 0). The wall's upgrade override
    (1.0.65 0x2A5DE0, build/decomp_2a5de0.txt:13-45) upgrades each wall of that list first, then itself (0x2A49A0), then queues the wall's
    box on the deferred walking-map list (0x4D21F0) - with a count of 0 it changes this wall only, as a player's upgrade of a lone wall
-   does. A count that does not read (-1) or is above 0 is refused. */
+   does. A count that does not read (-1) or is above 0 is refused.
+   T-1620 (down = 1): the building window's Downgrade button (1.0.65 0x302FF0, build/decomp_303073.txt:460-461, 583) is clickable only
+   while the 'downgrades to' record (vt+0x270) is not 0 and the construction state's +0 'complete' byte is 0; its click handler
+   (0x313D50) is one jump through vt+0x260, the call this lever makes - so a downgrade of an UNFINISHED piece is the player's cancel of
+   a started upgrade, and goes through. A downgrade of a finished piece also goes through (the button is greyed there; the lever's
+   line says which road it took - BuildDowngradeButtonOpen). An upgrade still needs a finished piece.
+   copyAsked (`copy` at the end of the line): another game's copy goes through, as the button does on any building in this game's
+   world; without it a copy, or a row this game does not own, is refused. */
 inline int BuildUpgradeLeverVerdict(int own, int isCopy, int stateRead, int complete, int dismantled, int ruin, int hasRecord, int isWall,
-                                    int wallAsked = 0, int wallGroupCount = -1)
+                                    int wallAsked = 0, int wallGroupCount = -1, int down = 0, int copyAsked = 0)
 {
-    if (own == 0 || isCopy != 0) return kBuildUpgradeNotOwn;
+    if (isCopy != 0 ? copyAsked == 0 : own == 0) return kBuildUpgradeNotOwn;
     if (isWall != 0 && wallAsked == 0) return kBuildUpgradeWall;   /* a wall's upgrade override also upgrades its linked walls, which may be other games' pieces */
     if (isWall != 0 && wallGroupCount != 0) return kBuildUpgradeWallGroup;
     if (stateRead == 0) return kBuildUpgradeNoState;
     if (dismantled != 0) return kBuildUpgradeDismantled;
     if (ruin != 0) return kBuildUpgradeRuin;
-    if (complete == 0) return kBuildUpgradeNotComplete;
+    if (complete == 0 && down == 0) return kBuildUpgradeNotComplete;
     if (hasRecord == 0) return kBuildUpgradeNoRecord;
     return kBuildUpgradeGo;
 }
+/* 1 = the plain game's Downgrade button is clickable on this piece (0x302FF0: a 'downgrades to' record and an unfinished piece) */
+inline int BuildDowngradeButtonOpen(int complete, int hasRecord) { return (complete == 0 && hasRecord != 0) ? 1 : 0; }
 /* the refusal's reason, as the lever's line says it */
 inline const char* BuildUpgradeLeverWhy(int verdict, int down)
 {
     switch (verdict)
     {
     case kBuildUpgradeGo:          return "go";
-    case kBuildUpgradeNotOwn:      return "not this game's own piece (a copy, or no own row)";
+    case kBuildUpgradeNotOwn:      return "not this game's own piece (a copy, or no own row; `copy` at the end of the line lets a copy through)";
     case kBuildUpgradeNoState:     return "its construction state does not read";
     case kBuildUpgradeDismantled:  return "it is dismantled";
     case kBuildUpgradeRuin:        return "it is a ruin";
@@ -3989,7 +4279,7 @@ inline int BuildDeadHandlesEntryOk(int restore, int recMake, int ownRowsState, i
    not run (-1); rowsRead 1 = its own pp.build rows were read and handed (1); noRecord 1 = the whole restore was armed as "no-record" -
    the records store had no record yet, at a load's overlay or at a reset world's import: nothing of this game's own could be
    restored, so a handed restore is not one of its own rows (1); else 0 (own records off, unreadable, refused for identity, single,
-   claim-busy). Only the dead-handle gate reads it: the make road's rows-read (piecerec::PieceOwnMakeMats) keeps PcaOwnRowsState. */
+   or claim-busy - a claim of the previous load still held when the load's wait ran out, refused final). Only the dead-handle gate reads it: the make road's rows-read (piecerec::PieceOwnMakeMats) keeps PcaOwnRowsState. */
 inline int BuildHandedRowsState(int pending, int rowsRead, int noRecord)
 {
     if (pending != 0) return -1;
@@ -5051,7 +5341,7 @@ inline const char* CopyTownJudgeWord(int step)
     static const char* const n[] = { "MATCH", "DIFFER - switched to the builder's town", "DIFFER - NOT switched yet: the record link refused (tried again at its next look)",
                                      "DIFFER - NOT switched yet: the link write FAULTED (tried again at its next look)",
                                      "DIFFER - NOT switched yet: it stands inside a building (its host's town rules it; tried again at its next look)",
-                                     "DIFFER - not switched: this game owns the piece, its engine's link rules here (T-1047)" };
+                                     "DIFFER - not switched: this game owns the piece, its engine's link rules here" };
     return (step >= 0 && step <= kCjMax) ? n[step] : "?";
 }
 /* T-1427 fold 2 (re-review SHOULD 1): a world-town fact's town here - the ONE live world town whose stringID is `want`, out of EVERY

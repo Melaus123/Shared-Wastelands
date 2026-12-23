@@ -11,6 +11,12 @@
  *     heartbeat tracks - it never reads through a queued address;
  *   - a member joining or leaving (a recruit, a hire, a transfer between squads) is seen by the main thread's once-a-second walk
  *     of the awake world squads (store.cpp DeathWatchTick) as a change in the squad's member count or member set;
+ *   - an awake squad this game writes that moved a step from its last record is sent a POSITION-ONLY record by the same walk (the
+ *     sleeping squad's own step note, not a whole record - MovedMarks, MovePosStamp); one that first appears awake with no record on
+ *     the world server is marked by it (EarlyMark - T-1429);
+ *   - a hit, a wound, a lost limb, a knockout or a skill level on a member of a squad this game writes is noted by the engine's
+ *     hooked writer and marks it; a member's limb health crossing a band is seen by the same walk (T-1429, "hurt, limbs
+ *     and stats" below);
  *   - the mark is two flags, so any number of events before the squad's next visit publish its record once;
  *   - a home or a restock noted inside the squad's WAKE WINDOW (from its wake until its people are seen - the wake's people wait
  *     ends, or, for a wake with no wait, its first heartbeat visit - the time in which the engine reads the squad in) is the
@@ -70,7 +76,7 @@ inline int MarkAccepted(int registered, int foreign) { return (registered != 0 &
 
 /* THE FLAGS A MARK SETS (store.cpp HbMarkDirty). A wake sets `dirty` alone: waking is not a change to the record. Every other
    cause - an item move, a death, a member in or out, money, a home - is a change to the record and sets `dirtyRecord` too, so the
-   giant wait and an older record's budget debt do not hold it (DueForVisit; hbmath.h BudgetAllowsGroup). Flags, set and never
+   giant wait does not hold it (DueForVisit; hbmath.h QueueSlotOf: its deadline is its first mark + 2 s). Flags, set and never
    counted: N events before the next visit leave the entry as one event does, and that visit clears them and publishes once. */
 inline void MarkFlags(int isWake, int* dirty, int* dirtyRecord)
 {
@@ -78,7 +84,8 @@ inline void MarkFlags(int isWake, int* dirty, int* dirtyRecord)
     if (isWake == 0) *dirtyRecord = 1;
 }
 
-/* MAY A TRACKED SQUAD PUBLISH AT THIS VISIT? (store.cpp HbDue). `dirtyPass` = the visit is the dirty pass (true) or the cursor's
+/* MAY A TRACKED SQUAD PUBLISH AT THIS VISIT? (the old store.cpp HbDue; T-1552: the plugin's write queue now decides by hbmath.h
+   QueueSlotOf, which keeps these rules - the 2 s gap for a change, the giant wait for a wake alone, the slow squad's 5x floor). `dirtyPass` = the visit is the dirty pass (true) or the cursor's
    floor turn (false). A squad whose last serialise was slow keeps a 5x floor; a dirty squad marked by a wake alone (no change to
    its record, no change of writer, no budget deferral) waits as on the floor when it is a giant; any change to the record uses
    the 2 s gap whatever the size. */
@@ -205,6 +212,194 @@ inline int WindowHolds(const WakeWindow* w, unsigned int stamp) { return WakeWin
 inline int VisitHeldForPeople(int peopleWaitRuns) { return peopleWaitRuns != 0 ? 1 : 0; }
 inline int WindowClosesAtVisit(int peopleWaitRuns) { return peopleWaitRuns == 0 ? 1 : 0; }
 inline int PruneKeeps(int peopleWaitRuns) { return peopleWaitRuns != 0 ? 1 : 0; }
+
+/* ---- position and arrival (T-1429, F2378 steps 3 and 4) ----------------------------------------------------------------- */
+/* What the death watch's 1 s walk does (store.cpp HbNoteMoveAndArrival) for a squad this game writes only: a step sends a position-only
+   record (T-1429 review fold 1: the whole record is no longer written for a move); a first sight with no record is an HbMarkDirty mark. */
+
+/* THE POSITION STEP. An awake squad's moving has no event of its own; the walk reads where it is (the first member whose position
+   reads, as the writer reads it) and sends a position-only record (store.cpp HbSendMovePos - the sleeping squad's own note, no squad
+   bytes: the world server keeps the record's other fields) when it lies `step` or more from its reference: the
+   position of the last record this game wrote of it, or of the world record it had when first looked at, or where the last position
+   mark was taken (so a squad that stands still after a mark, or whose write was refused, is not marked again until it moves another
+   step). `step` is the sleeping squad's own rule (store.cpp kTravelStepUnits, squadwriter.h SleepPosPublish: a record is sent when the
+   squad lies that far or further from it), so an awake squad's record follows it as closely as a sleeping one's. `foreign` 1 = another
+   game writes it: never. `haveRef` 0 = no reference yet (no record known here - the early mark's case); `posRead` 0 = no member's
+   position read. 1 = send. */
+inline int MovedMarks(int foreign, int haveRef, int posRead, float dx, float dz, float step)
+{
+    if (foreign != 0 || haveRef == 0 || posRead == 0 || !(step > 0.0f)) return 0;
+    return (dx * dx + dz * dz >= step * step) ? 1 : 0;
+}
+/* THE POSITION NOTE'S STAMP. The world server takes a position-only record only when its stamp is newer than the record's position
+   stamp (store_main.cpp OnRecordFrom: `posAt >= writtenAt` drops it, unlogged), and a whole record this game wrote in the same second
+   may carry now + 1 (HbPublishOne's max(now, last + 1)). So: now, or one past the record's last position stamp. */
+inline long long MovePosStamp(long long now, long long lastPosAt) { return now > lastPosAt ? now : lastPosAt + 1; }
+/* T3558: A FULL WRITE'S STAMP ABOVE ITS RECORD'S POSITION STAMP. A position note may run ahead of now (MovePosStamp), and the whole record's
+   max(now, last + 1) looks only at the last whole record: a whole record written after such a note could carry the note's very stamp, and
+   the world server's echoes of the two (RECORD_SEQ: id, seq, stamp alike) could not be told apart by stamp (squadsplit.h SplitWaits: a
+   split's new squads are released by the echo of the old squad's recorded full write). So the whole record takes one past the position
+   stamp when that is not below it; a position note after it takes one past it (MovePosStamp on the record's posAt = its stamp). */
+inline long long WholeStampAbovePos(long long stamp, long long lastPosAt) { return stamp > lastPosAt ? stamp : lastPosAt + 1; }
+/* T-1552 re-check fold A: WHICH ROAD A STEP TAKES. The world server's writer register refuses a position note from a game that is not
+   the squad's holder while the squad is unregistered (squadwriterreg.h Judge, kSwRefusePos) where a whole record would be taken, and
+   that refusal stops the squad's whole records here too until asked again (store.cpp SwWriterGate). So a position-only record goes
+   only under this game's writer grant for the squad (store.cpp g_swGranted - the world server's taking answer); without it the step
+   marks the squad for a whole record, the earlier road (HbMarkDirty kHbCauseMove: the 2 s gap and the byte budget as before). */
+const int kMoveSendPosition = 1, kMoveMarkWhole = 2;
+inline int MoveRoad(int granted) { return granted != 0 ? kMoveSendPosition : kMoveMarkWhole; }
+/* T-1552 (after T3238; fold): THE SAME RULE FOR EVERY POSITION-ONLY NOTE (the awake move, the link-up re-push of a record whose file
+   reads empty, the sleeping squads' 1 Hz step): it goes only when the world server's own writer rule would take it (squadwriterreg.h
+   GameNoteAccepted on this game's view - store.cpp SwPosNoteAccepted); otherwise the awake / tracked roads mark a whole record and the
+   sleeping step sends nothing (only in cases the world server would refuse - no update it would have stored is lost). */
+inline int PositionNoteRoad(int accepted) { return accepted != 0 ? kMoveSendPosition : kMoveMarkWhole; }
+
+/* THE EARLY MARK. A squad first seen awake here waits for the gap and then its 30 s floor turn before its first record; one the world
+   server holds no record of is marked at once instead (written within the 2 s gap), so a game that restarts soon after finds it. Asked
+   at every walk until it settles: kEarlyWait = not decided yet - another game writes it (when this game takes it over the writer's own
+   mark writes it), this link's record list has not ended (`listEnded` 0: a record not listed yet is not known to be missing), or it is
+   a save-made squad still being decided (`pending`: it is not written until then); kEarlyMark = marked, settled; kEarlyHasRecord = the
+   world server holds a record of it: today's behaviour, settled. */
+const int kEarlyWait = 0, kEarlyMark = 1, kEarlyHasRecord = 2;
+inline int EarlyMark(int foreign, int listEnded, int pending, int haveRecord)
+{
+    if (foreign != 0 || listEnded == 0 || pending != 0) return kEarlyWait;
+    return haveRecord != 0 ? kEarlyHasRecord : kEarlyMark;
+}
+
+/* ---- hurt, limbs and stats (T-1429, F2378 step 2) --------------------------------------------------------------------- */
+/* A squad's health, limbs and skills change without a squad event. The engine's writers (F2379) are the melee hit, the ranged hit
+   (a wound added), an amputation, a knockout and the skill sinks (first aid is not noted - review fold 3), each hooked by the mod and each one call per change;
+   bleeding, regeneration, acid and hunger change a limb's health every frame through functions no hook sees. So:
+     - each hooked writer NOTES the character after the engine's call (store.cpp StoreNoteHurt, any thread): on the main thread its
+       squad is found at once; elsewhere the address goes into the hurt ring (its own ring, so a big fight's hits never take the room
+       a death needs) tagged with WHY, and the main thread's 1 Hz block takes it (store.cpp HurtDrainTick);
+     - the squad is found from the character by the member index the 1 s walk keeps (store.cpp g_hbMemberOf: each tracked squad's
+       members, refreshed when its member set changes) - a map find, never a walk of the squads; the address is never read through;
+     - the slow changes are seen by the same 1 s walk: a FINGERPRINT of the living members' limb-health BANDS, marked when it differs
+       from the one at the squad's last written record (store.cpp HbNoteBands, HbPublishOne).
+   Only a squad this game writes is marked (MarkAccepted - the writer rule unchanged); the mark is HbMarkDirty's (2 s gap, byte limit). */
+/* T-1429 review fold 3: no first-aid why - first aid raises a part's bandage level (medical.cpp MedTreatParts) and the healing that
+   follows moves the limb's flesh, which the band walk sees; the bandage level itself rides the next 30 s floor record.
+   kHurtDropped (fold 4): a note the full ring could not take, kept as a bit (HurtDropBit) and turned into a mark by the next walk. */
+const int kHurtHit = 0, kHurtRanged = 1, kHurtLimb = 2, kHurtKnockout = 3, kHurtLevel = 4, kHurtBand = 5, kHurtDropped = 6;
+const int kHurtWhyCount = 7;
+inline const char* HurtWhyName(int why)
+{
+    static const char* const k[kHurtWhyCount] = { "hit", "ranged", "limb", "knockout", "level", "band", "dropped" };
+    return (why >= 0 && why < kHurtWhyCount) ? k[why] : "?";
+}
+/* The record cause a why counts under (store.h kHbCauseHurt / Limb / Stats): a lost limb is a limb; a skill level is a stat; a hit, a
+   wound, a knockout, a band crossing and a dropped note are health. */
+const int kHurtGroupHurt = 0, kHurtGroupLimb = 1, kHurtGroupStats = 2;
+inline int HurtGroup(int why)
+{
+    if (why == kHurtLimb) return kHurtGroupLimb;
+    if (why == kHurtLevel) return kHurtGroupStats;
+    return kHurtGroupHurt;
+}
+/* THE MELEE HIT: the engine's answer (combat.cpp detour_hitByMelee; meleewire.h: 2 landed, 5 blocked, 0 no hit). A landed or a blocked
+   blow can change health (a block still takes stun); no hit (0) changes nothing. 1 = note. */
+inline int MeleeHitNotes(int result) { return result != 0 ? 1 : 0; }
+/* A SKILL'S WHOLE-NUMBER LEVEL CHANGED (kapi.cpp, around the skill sinks addSkillXp / taskXp): the skill's value before and after the
+   engine's call, compared by whole number (floor). A value that did not read (NaN) or lies outside +-1000 is no change. 1 = note. */
+inline int WholeLevel(float v)
+{
+    int n = (int)v;
+    if ((float)n > v) --n;
+    return n;
+}
+inline int LevelChanged(float before, float after)
+{
+    if (!(before == before) || !(after == after)) return 0;
+    if (before < -1000.0f || before > 1000.0f || after < -1000.0f || after > 1000.0f) return 0;
+    return WholeLevel(before) != WholeLevel(after) ? 1 : 0;
+}
+/* THE HURT RING'S TAG: the character's address with the why in its low 3 bits (the engine's objects are 8-byte aligned). 0 = cannot
+   be tagged (null, unaligned, above the user-mode range, or no such why). */
+inline void* HurtTag(const void* p, int why)
+{
+    const unsigned long long a = (unsigned long long)(size_t)p;
+    if (p == 0 || why < 0 || why >= kHurtWhyCount || (a & 7ULL) != 0 || (a >> 48) != 0) return 0;
+    return (void*)(size_t)(a | (unsigned long long)why);
+}
+inline void* HurtUntag(const void* v, int* why)
+{
+    const unsigned long long a = (unsigned long long)(size_t)v;
+    *why = (int)(a & 7ULL);
+    return (void*)(size_t)(a & 0x0000FFFFFFFFFFF8ULL);
+}
+/* T-1429 review fold 4: WHO IS NOTED. A player character, or another game's copy of one, is never in a squad the heartbeat writes (a
+   player's squads are not world state), so its hits would only take room in the ring. `pc` is the mod's any-thread answer for the
+   character's network id (spawn.cpp IsUidPlayerCharAnyThread: 1 a player character / player-faction person, 0 an NPC, -1 not in the
+   table or no id). Only a known player character is skipped: an NPC can carry a network id too (one run by another game). 1 = noted. */
+inline int HurtNotes(int pc) { return pc == 1 ? 0 : 1; }
+/* T-1429 review fold 4: A NOTE THE FULL RING COULD NOT TAKE is not lost: its character's address sets one bit of a small table
+   (kHurtDropWords 64-bit words, set with an interlocked OR on any thread); the main thread's drain takes the table, and each indexed
+   character whose bit is set flags its squad (HbEntry::hurtDropped), which the next walk turns into a mark. Two characters can share a
+   bit: the cost is an extra record of a squad this game writes, never a lost one. */
+const int kHurtDropWords = 16;   /* 1024 bits */
+inline void HurtDropBit(const void* p, int* word, unsigned long long* mask)
+{
+    unsigned long long a = (unsigned long long)(size_t)p >> 3;
+    a ^= a >> 17; a *= 0x9E3779B97F4A7C15ULL; a ^= a >> 29;
+    const unsigned int bit = (unsigned int)(a % (unsigned long long)(kHurtDropWords * 64));
+    *word = (int)(bit >> 6);
+    *mask = 1ULL << (bit & 63u);
+}
+inline int HurtDropHas(const unsigned long long* bits, const void* p)
+{
+    int w = 0; unsigned long long m = 0;
+    HurtDropBit(p, &w, &m);
+    return (bits[w] & m) != 0 ? 1 : 0;
+}
+
+/* THE LIMB-HEALTH BAND (T-1429 review fold 2). A limb's health is its raw flesh (HealthPartStatus +0x40, flesh) over its maximum
+   (+0x54, maxHealthBase; game/gamelayout.h) - both fields the project already sends and writes and saw agree between two games, part by
+   part (05-findings F121 / F122, Confirmed). Not the engine's +0x60 fraction: it reads below 0 on slightly hurt limbs (F119), against
+   its own "1.0 = whole" reading. The share is LimbShare (1.0 = whole; below 0 when the flesh is); its band is the whole number of
+   kLimbBandPoints percent points it holds (floor), held to [-kLimbBandLimit, kLimbBandLimit]; a value that does not read is
+   kLimbBandUnread. */
+const int kLimbBandPoints = 10;     /* percent points of a limb's health in one band: a change of 10 points or more always crosses one */
+const int kLimbBandLimit  = 20;     /* -200 % .. +200 %: past either end a limb's health is one band */
+const int kLimbBandUnread = 127;
+const int kLimbBandParts  = 32;     /* parts read per member (as medical.cpp kTreatHookParts); a member with more is not read */
+/* the limb's share of its maximum: flesh / maximum; NaN (an unread band) when either does not read or the maximum is not above 0 */
+inline float LimbShare(float flesh, float maxHealth)
+{
+    if (!(flesh == flesh) || !(maxHealth == maxHealth) || !(maxHealth > 0.0f)) { volatile float z = 0.0f; return z / z; }
+    return flesh / maxHealth;
+}
+inline int LimbBand(float fraction)
+{
+    if (!(fraction == fraction)) return kLimbBandUnread;
+    float pct = fraction * 100.0f;
+    const float lim = (float)(kLimbBandLimit * kLimbBandPoints);
+    if (pct > lim) pct = lim;
+    if (pct < -lim) pct = -lim;
+    return WholeLevel(pct / (float)kLimbBandPoints);
+}
+/* THE BAND FINGERPRINT of a squad's living members: each (member's place in the list, part, band) mixed in order, from
+   kBandPrintStart. Compared, never read through. A member set change moves the places: that is a member mark of its own. */
+const unsigned long long kBandPrintStart = 0xCBF29CE484222325ULL;
+inline unsigned long long BandPrintAdd(unsigned long long print, int member, int part, int band)
+{
+    const unsigned long long v = ((unsigned long long)(unsigned int)member << 24) ^ ((unsigned long long)(unsigned int)part << 12)
+                               ^ (unsigned long long)(unsigned int)(band + 2048);
+    for (int i = 0; i < 6; ++i) { print ^= (v >> (i * 8)) & 0xFFULL; print *= 0x100000001B3ULL; }
+    return print;
+}
+/* THE BAND MARK (store.cpp HbNoteBands). `foreign` 1 = another game writes it: never. `haveRef` 0 = no reference yet (the first look
+   takes the current print as it); `printRead` 0 = no member read. Marked when the print differs from the one at the last record this
+   game wrote of it (`ref`) and from the one a band mark was last taken at (`marked`, when `markedHas`): a squad that stands still
+   after a write, or after a mark not yet written, is not marked again. 1 = mark. */
+inline int BandMarks(int foreign, int haveRef, int printRead, unsigned long long print, unsigned long long ref, int markedHas, unsigned long long marked)
+{
+    if (foreign != 0 || haveRef == 0 || printRead == 0) return 0;
+    if (print == ref) return 0;
+    if (markedHas != 0 && print == marked) return 0;
+    return 1;
+}
 
 /* ---- the off-thread queue ----------------------------------------------------------------------------------------------- */
 /* What a queued address is: its low bits carry the kind (the engine's objects are 8-byte aligned) and its top 16 bits the stamp

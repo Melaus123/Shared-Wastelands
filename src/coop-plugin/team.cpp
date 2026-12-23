@@ -86,6 +86,7 @@ std::map<unsigned, std::string> g_names;   // the roster's name for each slot se
    held RESTORE rows not written yet (tried again after swteam::RestoreRetryMs) */
 swteam::TeamRec g_rec;
 unsigned g_recTeam = 0;                    // the team number the record is for (0 = none held)
+std::string g_recWorld;                    // T-1592 fold A: the linked world's id when the record arrived (swteam::TeamRecDrop)
 bool g_recOwed = false;                    // the record is to be written onto this world's faction
 unsigned g_recWrittenGen = 0;
 int g_seedLink = -1; unsigned g_seedTeam = 0;   // the link generation and team a SEED went on
@@ -556,6 +557,16 @@ void SendDeltasNow()
 }
 void RecordTick()
 {
+    {   /* T-1592 fold A: a record held from another world (this game was welcomed into a reset world, which has a new id) is dropped before
+           anything reads it - never written onto the fresh faction; the founder seeds the new world's record (SeedDue: none held) */
+        const std::string lw = StoreLinkWorldId();
+        if (swteam::TeamRecDrop(g_recTeam != 0, g_recWorld, lw))
+        {
+            DebugLog("[TEAM] record: team " + N((long long)g_recTeam) + " gen " + N((long long)g_rec.gen) + "'s record came from world " + (g_recWorld.empty() ? std::string("(not noted)") : g_recWorld)
+                     + " and this game is now in world " + lw + " - dropped, never written onto this world's faction");
+            g_rec = swteam::TeamRec(); g_recTeam = 0; g_recWorld.clear(); g_recOwed = true;
+        }
+    }
     const int me = StoreMySlot();
     if (me < 0 || g_tableGen < 0) return;
     int founder = 0;
@@ -1109,6 +1120,7 @@ void TeamArrive(const std::vector<char>& payload)
             g_fillWait.clear();
         }
         g_rec = d.rec; g_recTeam = d.recTeam; g_recOwed = true; ++g_records;
+        g_recWorld = StoreLinkWorldId();   /* T-1592 fold A */
         if (news && (g_records <= 40 || g_records % 50 == 0))
             DebugLog("[TEAM] record of team " + N((long long)d.recTeam) + " gen " + N((long long)d.rec.gen) + " from the world server: " + N((long long)d.rec.rows.size()) + " NPC factions, "
                      + N((long long)d.rec.stances.size()) + " stances" + (d.rec.seeded ? std::string() : std::string(" (not seeded)")) + " - owed onto this game's faction (records " + N(g_records) + ")");
@@ -1624,7 +1636,15 @@ std::string TeamCommand(const std::string& args)
                      + " | " + ResearchText());
             return "ok team research show finished=" + N((long long)mine.size());
         }
-        return "error team research usage: team research finish <techStringID> | queue <techStringID> | show [<techStringID>]";
+        if (what == "bookshort")
+        {   /* TEST-ONLY: the next ASK this game answers as a bench's writer reads every asked bench as holding no Books (answers 'short',
+               takes nothing) - a refusal for too few Books on demand; one ASK */
+            if (!GameplayRunning() || EngineWritesBlocked()) return "error team research bookshort: no world running";
+            StoreBookTestShortNext();
+            DebugLog("[TEAM] research bookshort (TEST): the next ASK answered here reads every asked bench as holding no Books");
+            return "ok team research bookshort";
+        }
+        return "error team research usage: team research finish <techStringID> | queue <techStringID> | show [<techStringID>] | bookshort";
     }
     if (sub == "invite" || sub == "remove")
     {

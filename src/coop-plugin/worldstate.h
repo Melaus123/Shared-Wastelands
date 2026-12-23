@@ -52,6 +52,7 @@ void ApplyRemoteUniqueState(const std::string& sid, int state, int playerInvolve
 // states, this game's sends the link took (dead stays dead, as the world server stores them) and the world creator's WORLD_START
 // dead list; never written into the engine's table. MAIN THREAD ONLY (off it: false / -1, counted).
 bool WsWorldValue(const char* sid, int* state, int* playerInvolved);   // true = the world has a row (*state 0 dead / 1 alive / 2 imprisoned); false = no row = ALIVE, not involved
+bool WsWorldValueRow(const char* sid, int* state, int* provisional);   // T-1557 fold R2: as WsWorldValue, with the row's provisional flag (1 = a WORLD_START row not confirmed yet)
 bool WsWorldValuesIn();                                                // true once this world's record download is applied (StoreSnapshotApplied)
 void WsWorldNoteWorldStart(const std::string& sid, int playerInvolved); // store.cpp: one dead row of the WORLD_START the link took (an id already held is left as it is)
 int WsRecordSid(void* gd, char* out, int cap);                         // a named character's record -> its string id (1 = read)

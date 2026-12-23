@@ -19,6 +19,7 @@
 #include "policy.h"   /* LIMBS: PolicyVtableRvaPod / PolicyClassNamePod - the made limb item's RTTI class */
 #include "combat.h"   /* copy3: ReadAnimalAge01 - the animal test (CharacterAnimal getter offset) */
 #include "stats.h"    /* LIMBS: StatsRecalcCopy - a copy's stats recalculated after its limb changes */
+#include "../common/clothsweep.h"   /* T-1570 (owner 2027): the clothing sweep's decisions and lines */
 
 #include "coop_log.h"
 #include <stdint.h>   /* mig3: what <core/Functions.h> also brought in */
@@ -279,14 +280,14 @@ static void CaptureBag(Item* item, GarmentSet* out)
     if (out->Count() == 0) return;
     coopbag::KitBag kb;
     kb.kitIndex = (unsigned int)(out->Count() - 1);
-    int why = 0;
-    const int r = coop::ItemBagRowsOf((void*)item, &kb.rows, &why);
+    int why = 0, overLong = 0;   /* T-1579 T3636 fold: coopbag::kBagReadKit - an item whose id is over 255 is left out alone, as the pack's ADD leaves it */
+    const int r = coop::ItemBagRowsOf((void*)item, &kb.rows, &why, coopbag::kBagReadKit, &overLong);
     if (r == 0 || (r == 1 && kb.rows.empty())) return;
     if (r < 0)
     {
         if (g_captureForDigest != 0) return;   /* T-1463: a digest read - the pack is left out as the kit's send leaves it out */
         ++g_bagPacksRefused;
-        ErrorLog("[P022] kit pack " + out->baseSids.back() + " in '" + out->sections.back() + "': its contents cannot ride the kit ("
+        ErrorLog("[DEADLOOK] kit pack " + out->baseSids.back() + " in '" + out->sections.back() + "': its contents cannot ride the kit ("
                  + coop::ItemBagWhyName(why) + ") - the copy's pack will be EMPTY (bagPacksRefused)");
         return;
     }
@@ -544,7 +545,7 @@ static int KitBagLostWith(const GarmentSet& set, size_t i)
 {
     const coopbag::KitBag* kb = KitBagFor(set, i);
     if (kb == 0) return 0;
-    ErrorLog("[P022] kit pack " + set.baseSids[i] + " could not be created here - its " + S((long long)kb->rows.size())
+    ErrorLog("[DEADLOOK] kit pack " + set.baseSids[i] + " could not be created here - its " + S((long long)kb->rows.size())
              + " row(s) are LOST on this copy (bagRows lost)");
     return (int)kb->rows.size();
 }
@@ -666,7 +667,7 @@ static bool EmptyKeptPack(Item* item, int* emptied)
     for (size_t k = 0; k < doomed.size(); ++k)
     {
         Item* gone = KitTakeOutPod(pinv, doomed[k]);
-        if (Obj(gone) && KitDestroyPod(gone, "coop copy kit: a kept pack's old contents (T-1449)") == 1) ++*emptied;
+        if (Obj(gone) && KitDestroyPod(gone, "coop copy kit: a kept pack's old contents") == 1) ++*emptied;
     }
     return true;
 }
@@ -691,7 +692,7 @@ static __declspec(noinline) bool ApplyGarmentsBody(::Character* c, const Garment
     if (container == 0)
     {
         ++g_c.noContainer;
-        ErrorLog("[P022] apply refused: no data container reachable for this character");
+        ErrorLog("[DEADLOOK] apply refused: no data container reachable for this character");
         return false;
     }
     // RootObjectFactory is NON-polymorphic (F073), so the vtable guard must not be used
@@ -743,11 +744,11 @@ static __declspec(noinline) bool ApplyGarmentsBody(::Character* c, const Garment
             char qb[64];
             std::sprintf(qb, " quality have=%.3f kit=%.3f", cur[(size_t)same[q].first].detail.quality,
                          haveDetail ? set.details[(size_t)same[q].second].quality : -1.0f);
-            DebugLog("[P022] kit slot changed uid=" + S((long long)FindSpawnedUid((const void*)c)) + " section=" + w.section + " base=" + w.base
+            DebugLog("[DEADLOOK] kit slot changed uid=" + S((long long)FindSpawnedUid((const void*)c)) + " section=" + w.section + " base=" + w.base
                      + " differs=" + coopkitdelta::DiffWords(h, w)
                      + " have[maker=" + h.maker + ",material=" + h.material + ",level=" + S((long long)h.level) + ",colour=" + h.colour + "]"
                      + " kit[maker=" + w.maker + ",material=" + w.material + ",level=" + S((long long)w.level) + ",colour=" + w.colour + "]" + qb
-                     + " (T-1449 review fold 1; line " + S(g_kdSameSlotLines) + " of " + S((long long)coopkitdelta::kSameSlotLineCap) + " a life, every one counted in kitSameSlot)");
+                     + " (line " + S(g_kdSameSlotLines) + " of " + S((long long)coopkitdelta::kSameSlotLineCap) + " a life, every one counted in kitSameSlot)");
         }
     }
 
@@ -759,7 +760,7 @@ static __declspec(noinline) bool ApplyGarmentsBody(::Character* c, const Garment
         if (plan.itemRow[k] != coopkitdelta::kRemove) continue;
         Item* gone = KitTakeOutPod(inv, cur[k].item);
         if (!Obj(gone)) { ++removeFault; continue; }
-        const int d = KitDestroyPod(gone, wornOnly ? "coop dead-copy clothing (worn slot)" : "coop copy kit: an item not in the owner's kit (T-1449)");
+        const int d = KitDestroyPod(gone, wornOnly ? "coop dead-copy clothing (worn slot)" : "coop copy kit: an item not in the owner's kit");
         if (d == 1) ++removed;
         else if (d < 0) ++removeFault;
         else ++removeRefused;
@@ -786,10 +787,10 @@ static __declspec(noinline) bool ApplyGarmentsBody(::Character* c, const Garment
         if (!wornOnly && coop::ItemBagInventoryOf((void*)item) != 0)
         {
             std::vector<coopbag::BagRow> have;
-            int why = 0;
+            int why = 0, overLong = 0;   /* T-1579 T3636 fold: read as the kit was captured (kBagReadKit), so the same rows compare same */
             const coopbag::KitBag* kb = KitBagFor(set, i);
             const std::vector<coopbag::BagRow> none;
-            const bool same = coop::ItemBagRowsOf((void*)item, &have, &why) == 1 && coopkitdelta::BagRowsSame(have, kb != 0 ? kb->rows : none);
+            const bool same = coop::ItemBagRowsOf((void*)item, &have, &why, coopbag::kBagReadKit, &overLong) == 1 && coopkitdelta::BagRowsSame(have, kb != 0 ? kb->rows : none);
             if (!same) pack = EmptyKeptPack(item, &emptied);
         }
         coop::ItemApplyingEnter();
@@ -916,7 +917,7 @@ static __declspec(noinline) bool ApplyGarmentsBody(::Character* c, const Garment
     g_kdNotKeptMark += plan.notKeptMark; g_kdPacksRefilled += packsRefilled; g_kdRemoveFault += removeFault + removeRefused + moveFault;
     coop::ItemApplyingLeave(kitPrevApplying);   /* kit2: the marker as it was before this apply */
 
-    SW_DEVLOG("[P022] applied garments: wanted=" + S((long long)set.Count())
+    SW_DEVLOG("[DEADLOOK] applied garments: wanted=" + S((long long)set.Count())
              + " created=" + S(created)
              + " unresolved=" + S(unresolved)
              + " addFailed=" + S(t.addFailed)
@@ -980,13 +981,13 @@ static void PlaceKitItem(Inventory* inv, const GarmentSet& set, size_t i, Item* 
         else
         {
             ++t->kitLost;
-            ErrorLog("[P022] kit item " + set.baseSids[i] + " has no room in '" + set.sections[i] + "'"
+            ErrorLog("[DEADLOOK] kit item " + set.baseSids[i] + " has no room in '" + set.sections[i] + "'"
                      + (own == 0 ? std::string(" (no such section on this copy)") : std::string()) + " - LOST on this copy (kitLost)");
             const int gone = KitDestroyPod(item, "coop copy kit item: no room in the owner's section (kit2)");
             const int which = coopkeep::KitDestroyCounter(gone);
             if (*packA > 0)
             {
-                ErrorLog("[P022] kit pack " + set.baseSids[i] + " found no place on this copy - its " + S((long long)*packA)
+                ErrorLog("[DEADLOOK] kit pack " + set.baseSids[i] + " found no place on this copy - its " + S((long long)*packA)
                          + " row(s) are LOST with it (bagRows lost)");
                 *packL += *packA; *packA = 0; *packR = 0;
             }
@@ -1024,7 +1025,7 @@ static void PlaceKitItem(Inventory* inv, const GarmentSet& set, size_t i, Item* 
             const int which = coopkeep::KitDestroyCounter(gone);   /* copy2: a refused or faulted destroy is counted */
             if (*packA > 0)   /* bag23 part 1: the rows inside a pack that found no place went with it */
             {
-                ErrorLog("[P022] kit pack " + set.baseSids[i] + " found no place on this copy - its " + S((long long)*packA)
+                ErrorLog("[DEADLOOK] kit pack " + set.baseSids[i] + " found no place on this copy - its " + S((long long)*packA)
                          + " row(s) are LOST with it (bagRows lost)");
                 *packL += *packA; *packA = 0; *packR = 0;
             }
@@ -1073,6 +1074,7 @@ std::string GarmentSummary(const GarmentSet& set)
     return out + "]";
 }
 
+long long g_garmentColourRefused = 0;   /* T-1579: kit colour ids over coopgarment::kGarmentMaxColor written empty */
 void SerialiseGarments(const GarmentSet& set, std::vector<char>* b)
 {
     PutU32(b, (unsigned int)set.Count());
@@ -1084,14 +1086,25 @@ void SerialiseGarments(const GarmentSet& set, std::vector<char>* b)
         PutStr(b, i < set.materialSids.size() ? set.materialSids[i] : std::string());
         PutU32(b, (unsigned int)(i < set.levels.size() ? set.levels[i] : 0));
     }
-    if (set.details.size() == set.Count()) coopgarment::EncodeGarmentDetails(b, set.details);   /* quality1: after the list */
+    if (set.details.size() == set.Count())   /* quality1: after the list */
+    {
+        unsigned int colourRefused = 0;
+        coopgarment::EncodeGarmentDetails(b, set.details, &colourRefused);
+        if (colourRefused != 0)   /* T-1579: a colour id over 255 characters goes empty, never cut - counted and named once per id */
+        {
+            g_garmentColourRefused += colourRefused;
+            for (size_t i = 0; i < set.details.size(); ++i)
+                if (set.details[i].colorSid.size() > coopgarment::kGarmentMaxColor)
+                    ItemIdTooLongSay(set.details[i].colorSid, gameid::kPartColour, coopgarment::kGarmentMaxColor, "worn kit");
+        }
+    }
     /* bag23 part 1 (inv3 phase 2, protocol 81): the packs' contents, LAST - after the details and their OWNL tail. Nothing when no
        pack holds anything. The capture already refused any pack that cannot travel whole, so an encode that still refuses is a
        defect: said and counted, and the kit goes without it (its garments still dress the copy). */
     if (!set.bags.empty() && !coopbag::EncodeKitBags(b, set.bags, set.Count()))
     {
         ++g_bagKitEncodeRefused;
-        ErrorLog("[P022] the kit's packs block would not encode (" + S((long long)set.bags.size()) + " pack(s)) - the copy's packs"
+        ErrorLog("[DEADLOOK] the kit's packs block would not encode (" + S((long long)set.bags.size()) + " pack(s)) - the copy's packs"
                  " will be EMPTY (bagKitEncodeRefused, a defect)");
     }
     /* kit2 (owner 102, protocol 83): each item's cell, LAST - after the packs block. Only when every item's cell was read; an encode
@@ -1099,7 +1112,7 @@ void SerialiseGarments(const GarmentSet& set, std::vector<char>* b)
     if (set.Count() != 0 && set.cells.size() == set.Count() && !coopkitcell::EncodeKitCells(b, set.cells, set.Count()))
     {
         ++g_kitCellsEncodeRefused;
-        ErrorLog("[P022] the kit's cells block would not encode (" + S((long long)set.Count()) + " item(s)) - the copy places them"
+        ErrorLog("[DEADLOOK] the kit's cells block would not encode (" + S((long long)set.Count()) + " item(s)) - the copy places them"
                  " where its engine picks (kitCellsEncodeRefused)");
     }
     /* review-inv6p2 LOW: the kit's marked rows are counted by SendClothing after a successful send - not while serialising */
@@ -1149,7 +1162,7 @@ bool DeserialiseGarments(const std::vector<char>& b, size_t at, GarmentSet* out)
             if (rowWhy == coopbag::kBagBadOwner) coop::ItemOwnerNoteBadRecv();
             else if (rowWhy == coopbag::kBagBadGear) coop::ItemGearNoteBadRecv();   /* a pack's rows with a bad gear tail */
             else if (rowWhy == coopbag::kBagBadNest) coop::ItemBagNestNoteBadRecv();   /* a pack's rows with a bad pack-inside-pack tail */
-            ErrorLog("[P022] CLOTHING packs block malformed (" + std::string(rowWhy == coopbag::kBagOk ? "its wrapper" : coopbag::BagDecodeWhy(rowWhy))
+            ErrorLog("[DEADLOOK] CLOTHING packs block malformed (" + std::string(rowWhy == coopbag::kBagOk ? "its wrapper" : coopbag::BagDecodeWhy(rowWhy))
                      + ") - the garments apply, the copy's packs stay EMPTY (bagRows lost, bagKitBad)");
         }
         /* kit2 (owner 102, protocol 83): the cells block, LAST - right after the details when the kit has no packs, else after the
@@ -1164,11 +1177,11 @@ bool DeserialiseGarments(const std::vector<char>& b, size_t at, GarmentSet* out)
             {
                 out->cells.clear();
                 ++g_kitCellsBad;
-                ErrorLog("[P022] CLOTHING cells block malformed - the garments apply where this copy's engine places them (kitCellsBad)");
+                ErrorLog("[DEADLOOK] CLOTHING cells block malformed - the garments apply where this copy's engine places them (kitCellsBad)");
             }
         }
     }
-    else ErrorLog("[P022] CLOTHING details block unreadable - a packs block after it cannot be located; the copy's packs stay EMPTY");
+    else ErrorLog("[DEADLOOK] CLOTHING details block unreadable - a packs block after it cannot be located; the copy's packs stay EMPTY");
     return true;
 }
 
@@ -1242,6 +1255,12 @@ static int ReadLimbsPod(const void* c, int* states, void** items)
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+/* owner 2038 (LOG ONLY): the four limb states (cooplimb::kLimb*) through ReadLimbsPod; 1 read, 0 no RobotLimbs (all whole), -1 faulted */
+int LimbStatesRead(const void* character, int* states)
+{
+    void* items[cooplimb::kLimbCount];
+    return ReadLimbsPod(character, states, items);
+}
 static unsigned char LimbStateByte(int s)
 {
     return (s >= (int)cooplimb::kLimbOriginal && s <= (int)cooplimb::kLimbCrushed) ? (unsigned char)s : cooplimb::kLimbOriginal;
@@ -1255,7 +1274,8 @@ static bool LimbItemSid(void* item, char* out)
     ::GameData* gd = ((Item*)item)->getRecordDirect();
     if (!Obj(gd)) return false;
     const std::string& sid = gd->stringID;
-    if (sid.empty() || sid.size() > cooplimb::kLimbSidMax) return false;
+    if (sid.empty()) return false;
+    if (sid.size() > cooplimb::kLimbSidMax) { ItemIdTooLongSay(sid, gameid::kPartItem, cooplimb::kLimbSidMax, "limb"); return false; }   /* T-1579 */
     std::memcpy(out, sid.c_str(), sid.size());
     out[sid.size()] = 0;
     return true;
@@ -1803,7 +1823,7 @@ int PoseToolTakeOff(::Character* c, void* item)
     const std::string slot("hands");
     const long prev = ItemApplyingEnter();
     int r = ToolSlotPod(c, kCharDetachVt, &slot, item);
-    if (r == 1 && KitDestroyPod((Item*)item, "work tool taken off a copy (T-890)") != 1) r = -2;
+    if (r == 1 && KitDestroyPod((Item*)item, "work tool taken off a copy") != 1) r = -2;
     ItemApplyingLeave(prev);
     return r;
 }
@@ -2179,7 +2199,7 @@ std::string LimbTestLever(const std::string& args)
     s_limbTest.armed = true;
     DebugLog(std::string("[LIMB] limbtest ") + what + " uid=" + S((long long)uid) + " " + cooplimb::LimbName((unsigned int)limb)
              + (kind == cooplimb::kLimbTestFit ? " item=" + sid : std::string())
-             + (kind == cooplimb::kLimbTestFit && level >= 0 ? " level=" + S((long long)level) : std::string()) + " armed for the K2 safe point");
+             + (kind == cooplimb::kLimbTestFit && level >= 0 ? " level=" + S((long long)level) : std::string()) + " armed for the safe point");
     return std::string("ok limbtest ") + what + " armed";
 }
 
@@ -2202,6 +2222,7 @@ void detour_limbAmputate(void* med, int limb, bool createSeveredItem, const floa
     else if (uid != 0 && GodOn(uid)) { InterlockedIncrement64(&g_godAmputateRefused); return; }   /* T-1205 /god: no lost limbs */
     else { InterlockedIncrement64(&g_copyAmputatePassed); noteOwn = (uid != 0); }
     orig_limbAmputate(med, limb, createSeveredItem, force);
+    if (who != 0) coop::StoreNoteHurt(who, coop::kHurtWhyLimb);   /* T-1429 (F2378 step 2): the lost limb marks the record of a squad this game writes that holds it - interlocked off the main thread */
     /* T-1442 step 2: after the original - the new limb state exists only now. Interlocked only (limbevent.h); the main thread's
        LimbEventDrainTick sends the STATE next frame. */
     if (noteOwn) cooplimbev::LimbEvAdd(&g_limbEvNotes, uid);
@@ -2243,9 +2264,10 @@ static void ReportLimbCounters()
              + S((long long)g_copyAmputatePassed) + " godRefused=" + S((long long)g_godAmputateRefused));
 }
 
+static void ReportClothSweepCounters();   /* T-1570: below, beside the clothing sweep */
 void ReportClothingCounters()
 {
-    SW_DEVLOG("[P022] REPORT captured=" + S(g_c.captured)
+    SW_DEVLOG("[DEADLOOK] REPORT captured=" + S(g_c.captured)
              + " itemsCaptured=" + S(g_c.itemsCaptured)
              + " applied=" + S(g_c.applied)
              + " itemsCreated=" + S(g_c.itemsCreated)
@@ -2270,6 +2292,144 @@ void ReportClothingCounters()
              + S(g_kdPacksRefilled) + "," + S(g_kdRemoveFault)
              + " kitSameSlot[changes,lines]=" + S(g_kdSameSlot) + "," + S(g_kdSameSlotLines));   /* review fold 1 */
     ReportLimbCounters();   /* LIMBS: its own [LIMBS] REPORT line */
+    ReportClothSweepCounters();   /* T-1570: the clothing sweep's [MODS] REPORT line */
+}
+
+/* ---- T-1570 (owner decision 2027, design D; F2422 / F2426): THE CLOTHING SWEEP ----
+   Every loaded record's 'clothing' list, once each time the game's data has loaded: an entry the dressing code 0x580390 would look up
+   (first number not 0, weight above 0) whose name the engine's own lookup does not find gets the engine's skip - its first number set
+   to 0 - and one [MODS] line. The lookup is the engine's (0x6BEE10): the entry's kept pointer when set, else the game data container's
+   lookup by name (GdcGetData on GameWorld+0x20, the container 0x6BEE10 is handed). The change is in memory only. */
+static unsigned long long kCsGdcGetData = 0; static coop::AddrReg kCsGdcGetData_reg("GdcGetData", &kCsGdcGetData);   /* Steam_1.0.65 0x6BD190 / 1.0.68 0x6BD4E0 */
+typedef void* (*CsGetDataFn)(void* container, const std::string* sid);
+static long long g_csPasses = 0, g_csClearedTotal = 0, g_csLookupFaults = 0, g_csKnownZeroTotal = 0;
+static volatile LONGLONG g_csSaveRestored = 0, g_csOwnPutRestored = 0;   /* added on save threads (InterlockedExchangeAdd64) */
+/* (record string id, entry name) -> the entry's first number before it was cleared: put back for the length of every engine save of a
+   container (GameDataContainer::save writes each record's reference lists with all three numbers, 1.0.65 decomp_6bd220.txt:166-213), so
+   no save holds the clear. Written by the sweep (the load, main thread); read by the saves, which run on worker threads too - every
+   access holds g_csLock, and only for the lookup or the copy (never across an engine call). Never emptied: a load that does not read
+   a record again finds it already 0, and the value kept is the first sweep's (clothsweep::KeepFirst). */
+static clothsweep::Kept g_csCleared;
+struct CsLockInit { CRITICAL_SECTION cs; CsLockInit() { ::InitializeCriticalSection(&cs); } };
+static CsLockInit g_csLock;
+struct CsHold { CsHold() { ::EnterCriticalSection(&g_csLock.cs); } ~CsHold() { ::LeaveCriticalSection(&g_csLock.cs); } };
+/* the engine's lookup, guarded: 1 = found, 0 = not found, -1 = it faulted */
+static int CsLookupPod(uintptr_t fn, void* container, const std::string* sid)
+{
+    __try { return ((CsGetDataFn)fn)(container, sid) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+void ClothingSweepAfterData()
+{
+    GameWorld* w = coop::GameWorldPtr();
+    const uintptr_t fn = (uintptr_t)coop::AddrAbs(kCsGdcGetData);
+    ++g_csPasses;
+    if (w == 0 || fn == 0)
+    {
+        ErrorLog("[MODS] clothing sweep " + S(g_csPasses) + " NOT run: " + (w == 0 ? "no game world" : "GdcGetData is not in the address table")
+                 + " - a clothing entry naming an item that is not loaded can still crash the making of a character");
+        return;
+    }
+    void* container = (void*)&w->gamedata;
+    clothsweep::Counts c;
+    typedef GameHashMap<std::string, Ogre::vector<GameDataReference>::type>::type Lists;
+    const GameHashMap<int, ::GameData*>::type& all = w->gamedata.allRecords();
+    for (GameHashMap<int, ::GameData*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        ::GameData* gd = it->second;
+        ++c.records;
+        if (gd == 0) { ++c.badRecords; continue; }
+        Lists::iterator li = gd->referenceLists.find(clothsweep::kClothingList);
+        if (li == gd->referenceLists.end()) continue;
+        ++c.lists;
+        Ogre::vector<GameDataReference>::type& list = li->second;
+        if (list.size() > clothsweep::kListMax) { ++c.badRecords; continue; }
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            GameDataReference& e = list[i];
+            int found = 1;
+            if (e.values.value[0] != 0 && e.values.value[1] > 0 && e.ptr == 0)
+            {
+                found = CsLookupPod(fn, container, &e.sid);
+                if (found < 0)
+                {   /* the lookup faulted: the entry is left as it is (nothing is known about it) */
+                    ++g_csLookupFaults;
+                    if (g_csLookupFaults <= 5) ErrorLog("[MODS] clothing sweep: the game's lookup FAULTED for '" + e.sid + "' in '" + gd->stringID + "' - left as it is");
+                    found = 1;
+                }
+            }
+            const int v = clothsweep::EntryDecide(e.values.value[0], e.values.value[1], found != 0);
+            clothsweep::CountVerdict(&c, v);
+            if (v == clothsweep::kEntrySkipZero)
+            {
+                CsHold h;
+                if (g_csCleared.count(std::make_pair(gd->stringID, e.sid)) != 0) ++c.knownZero;
+            }
+            if (v != clothsweep::kEntryClear) continue;
+            { CsHold h; clothsweep::KeepFirst(&g_csCleared, gd->stringID, e.sid, e.values.value[0]); }
+            e.values.value[0] = 0;   /* the engine's own skip (0x580390) */
+            if (clothsweep::ClearedLineDue(c.cleared)) DebugLog(clothsweep::ClearedLine(gd->stringID, e.sid));
+        }
+    }
+    g_csClearedTotal += c.cleared;
+    g_csKnownZeroTotal += c.knownZero;
+    DebugLog(clothsweep::SummaryLine(c, g_csPasses));
+}
+/* AROUND EVERY ENGINE SAVE OF A CONTAINER (store.cpp GdcSaveClothKept): each cleared entry in that container - the record by its string
+   id, so a copy of a cleared record is found too - gets its first number back before the save and 0 again after it. */
+void ClothingSaveBegin(void* container, std::vector<void*>* put)
+{
+    put->clear();
+    if (container == 0) return;
+    clothsweep::Kept kept;
+    { CsHold h; if (g_csCleared.empty()) return; kept = g_csCleared; }   /* the copy under the lock; the walk and the save without it */
+    typedef GameHashMap<std::string, Ogre::vector<GameDataReference>::type>::type Lists;
+    const GameHashMap<int, ::GameData*>::type& all = ((::GameDataContainer*)container)->allRecords();
+    for (GameHashMap<int, ::GameData*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        ::GameData* gd = it->second;
+        if (gd == 0) continue;
+        Lists::iterator li = gd->referenceLists.find(clothsweep::kClothingList);
+        if (li == gd->referenceLists.end() || li->second.size() > clothsweep::kListMax) continue;
+        for (size_t i = 0; i < li->second.size(); ++i)
+        {
+            GameDataReference& e = li->second[i];
+            if (e.values.value[0] != 0) continue;
+            clothsweep::Kept::const_iterator k = kept.find(std::make_pair(gd->stringID, e.sid));
+            if (k == kept.end()) continue;
+            e.values.value[0] = k->second;
+            put->push_back((void*)&e);
+        }
+    }
+    if (!put->empty()) ::InterlockedExchangeAdd64(&g_csSaveRestored, (LONGLONG)put->size());
+}
+void ClothingSaveEnd(const std::vector<void*>& put)
+{
+    for (size_t i = 0; i < put.size(); ++i) ((GameDataReference*)put[i])->values.value[0] = 0;
+}
+/* THE MOD'S OWN RECORD WRITER (store.cpp OwnPutRefs): the first number to write for a 'clothing' entry whose live first number is
+   `live` - the kept original when it is 0 and (record, entry) is a kept clear (clothsweep::OwnPutFirst). The two names are copied out
+   of engine memory by the caller; the lock is held for the lookup only. */
+int ClothingOwnPutFirst(const char* rec, size_t recLen, const char* entry, size_t entryLen, int live)
+{
+    if (live != 0) return live;
+    const std::pair<std::string, std::string> key(std::string(rec, recLen), std::string(entry, entryLen));
+    int known = 0, kept = 0;
+    {
+        CsHold h;
+        clothsweep::Kept::const_iterator k = g_csCleared.find(key);
+        if (k != g_csCleared.end()) { known = 1; kept = k->second; }
+    }
+    const int first = clothsweep::OwnPutFirst(live, known, kept);
+    if (first != live) ::InterlockedIncrement64(&g_csOwnPutRestored);
+    return first;
+}
+/* the sweep's REPORT tag (ReportClothingCounters) */
+static void ReportClothSweepCounters()
+{
+    DebugLog("[MODS] REPORT clothSweep[passes,cleared,knownZero,lookupFaults,saveRestored,ownPutRestored]=" + S(g_csPasses) + "," + S(g_csClearedTotal)
+             + "," + S(g_csKnownZeroTotal) + "," + S(g_csLookupFaults) + "," + S((long long)::InterlockedCompareExchange64(&g_csSaveRestored, 0, 0))
+             + "," + S((long long)::InterlockedCompareExchange64(&g_csOwnPutRestored, 0, 0)));
 }
 
 } // namespace coop

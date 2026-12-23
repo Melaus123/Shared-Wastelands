@@ -1,0 +1,124 @@
+# src/common/worknum_cases.txt - the cases swworknum::Scrub (src/common/worknum.h) and tools/worknum_check.py are both tested on.
+# "<line> => <line after>" : the work references are taken out and the gap closed.
+# "= <line>"               : real content - the line must come out exactly as it went in.
+kept the squad (T-1279) at the gate => kept the squad at the gate
+[ZONE] T-1587 KEPT zone.21.32 => [ZONE] KEPT zone.21.32
+T-1587: the squad is kept => the squad is kept
+area held (T-1587: contents=3) => area held (contents=3)
+refused (decision 52) => refused
+B12 (decision 52): the queue holds => B12: the queue holds
+read the file (F2514) => read the file
+as asked (owner 2091 a) => as asked
+lever (T-1587 B4-3 M4: on) set => lever (on) set
+spot F-T3446-ORIGINSPOT reached => spot F-ORIGINSPOT reached
+run (T3463) done => run done
+T3470: all stale re-uploads refused => all stale re-uploads refused
+bad write at store.cpp:812 => bad write at
+the rule (coop_log.h:40) holds => the rule holds
+tag review-b10 folded => tag folded
+[PROBE] P351 nav area 3,4 => [PROBE] nav area 3,4
+(cap: the last P181 line) => (cap: the last line)
+held T-1587/T-1590 rows => held rows
+(T-1587, F2514) kept => kept
+(owner decision 1807) linked => linked
+M15: T-1547 stall drain => stall drain
+the world refused - T-1578 => the world refused
+wait (x=1, T-1590) => wait (x=1)
+decisions 52/53 apply => apply
+owner 2062 / 2073 said => said
+a box (T-1546 d) => a box (d)
+sent (owner 97a) => sent (owner 97a)
+= owner 0 took slot s1
+= app[141,142,143,E8]=1,2,3,4
+= world mptest-t1533 zone.21.32
+= protocol 214 uid=4194305 pos=-120.5,33.0,88.25
+= money 1200 squad Fac_12 version 0.4.12
+= owner 12 holds seat 3
+= T-shirt and T-10s
+= F12 key, P12 and F1234567 hash id=F1234
+= a date owner 2026-11-06 stays
+= [LIFE] spawn uid 4194305 at 12.0,0.0,-4.5
+= Tx T123x review: plain
+= the 2nd decisionmaker
+= file save.cpp opened
+= time 12:30:45 dist 3.5
+= ip 192.168.1.20:27800
+= [LOOT2] 3 items, [TOWNS2] 4 towns
+under it (P7i, T233 section 5) => under it (section 5)
+P105g: the land is matched => the land is matched
+seen in the report (H069) => seen in the report
+the plan P8j left it => the plan left it
+= [SLAVEBLOCK] owner squad Fac_12 built - ownerUid 4194305 for slave uid=4194306
+= [STORE] record owner slot 3 writtenAt 120
+= ROSTER scan key=k1: owner: 1234; owner at 0000021F3A2B4C50 'Beep'
+= slot 2 owner=1234 at 10.5,3.0
+= hash=H123a id=P7i key P12 and H12 and H1000 ABH100 P2pool P123abc
+= prologue 40 53 48 83 EC 40 80 B9 read
+# short plan and step codes (ShortCode), and the text around them that must stay
+the data folder (PP3) at once => the data folder at once
+[SAVE] PP6' fold: NEW GAME refused => [SAVE] fold: NEW GAME refused
+not read either (PP3e). => not read either.
+[STORE] E38 link at title => [STORE] link at title
+[CFG] U2 re-arm requested => [CFG] re-arm requested
+[CFG] W3-g: world 'w' => [CFG] world 'w'
+skipped here (C2-b); the hit => skipped here; the hit
+entered (M11a world road) => entered (world road)
+[net] M13: ENet REFUSED => [net] ENet REFUSED
+answers it (S2-66, bag) => answers it (bag)
+[STORE] R5 area 3 => [STORE] area 3
+[STORE] Q12 fault => [STORE] fault
+[STORE] M11a S3: an operator => [STORE] an operator
+[UI] N1b: the box => [UI] the box
+queued for the K2 drain => queued for the drain
+[G1-b] getup goal cleared => getup goal cleared
+probe L3 after create => probe after create
+= bytes 48 8B 81 E0 00 00 00 48 83 C0 08 C3 read
+= a jump (E9, or FF 25 rip-relative) at D8
+= press F5 to save, F12 for a picture
+= x64 build v0.4.6 at E 12, register r12, D3D11 and UTF8 text
+= block HLD1 and ASK1' trailer, STK1 RQT1 BSQ1 RST1 LND1 SPT1 OWN1 LG3
+= Data P1 P4 P7 P8 fields, DIR0-no-direction-written, ACT18
+= item MK2 at A12B, M2x3 grid, E22bb
+# a plan step P with 1-2 digits where only a code stands: after an opening '(' or a bracket label's '] ' (LabelCode)
+[TALK] P25 req=3 npc uid=4 => [TALK] req=3 npc uid=4
+[BUILD] P87 copy list key=k => [BUILD] copy list key=k
+drops into the road (P2: animal drops) => drops into the road (animal drops)
+opens that window itself (P25) => opens that window itself
+answered unreadable (P94 / P109, parityAnswer) kept => answered unreadable (parityAnswer) kept
+(P26 stage 5) joins => (stage 5) joins
+= [EVT]P1 and (PX2) and key P12) stay
+= has no fixed call (E8) at pattern offset 4
+= [WER] APPCRASH p4=a.dll p7=c0000005 p8=12
+# a step code joined to a reference just found (JoinedCode); alone it stays
+seen (M11 C5 fold 1, owner 357 a) here => seen (fold 1) here
+on the camp list (F1688 D1) => on the camp list
+x; M11 C1, presenceEdges 3 => x; presenceEdges 3
+(M7a A1 wdStale 3) => (wdStale 3)
+= press F5, C3 and D1 alone stay
+# review tags, dashed finding ids, decision sub-letters (T-1583 review)
+try again (H-4: this walk makes a call) => try again (this walk makes a call)
+a DUPLICATION (L-6, still open) here => a DUPLICATION (still open) here
+it clamps (U-13) => it clamps
+the counter (M-2). next => the counter. next
+nothing removed (review MED 1: own items kept) => nothing removed (own items kept)
+one line per copy (review LOW 5) => one line per copy
+a slot in this world (review 1) => a slot in this world
+rows on this page (READOUT-b D-2). => rows on this page.
+the move was undone. (HIGH-2: this line holds) => the move was undone. (this line holds)
+the layout prefix (finding F-15863) => the layout prefix (finding)
+kept (owner rule 1579 a) (#3 => kept (#3
+an empty one too (a / 1517 a) => an empty one too
+as asked; b / 1513 a / 1517 a) and => as asked) and
+= 50/100 h on the clock
+= UTF-8 text, slot-1 key, A-1 grid
+= protocol 214 / 215 ok
+# a memory address as the logs print one (16 hex digits in comma groups of 3): its groups D36 / C02 are not step codes
+= record 0,000,000,1F0,D36,6D0 (faction data field 0,000,000,1F0,D36,6D0 = the record)
+= (screen 7, widget 0,000,000,0D9,C02,F80_ExitGameButton) - it fires
+= peer faction created: id='coop-p1' slot=1 name='Nameless'
+kept (T-1587, 0,000,000,1F0,D36,6D0) here => kept (0,000,000,1F0,D36,6D0) here
+probe P351 near 0,000,000,1F0,D36,6D0 => probe near 0,000,000,1F0,D36,6D0
+steps 1F0,D36 held => steps 1F0, held
+at 0,000,1F0,D36,6D0 x => at 0,000,1F0,,6D0 x
+a 10,000,000,1F0,D36,6D0 x => a 10,000,000,1F0,,6D0 x
+id='coop-p1' (P12) set => id='coop-p1' set

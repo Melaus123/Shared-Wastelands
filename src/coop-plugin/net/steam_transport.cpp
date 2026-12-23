@@ -1855,7 +1855,7 @@ private:
         {
             ++lfJoinFault_; ++g_lf.joinFault;
             if (LogThis(lfJoinFault_))
-                ErrorLog("[net] Steam link T-1118: a piece of a big message from the world server was refused - " + std::string(livefirst::JoinWord(v))
+                ErrorLog("[net] Steam link: a piece of a big message from the world server was refused - " + std::string(livefirst::JoinWord(v))
                          + " (" + N((long long)frame->size()) + " bytes; counted liveFirst[joinFault]; the first 5 and every 100th are logged)");
         }
         if (v != livefirst::kJoinDone) return false;
@@ -1864,12 +1864,12 @@ private:
         {
             ++lfJoinFault_; ++g_lf.joinFault;
             if (LogThis(lfJoinFault_))
-                ErrorLog("[net] Steam link T-1118: a big message joined from " + N((long long)whole.size()) + " bytes of pieces has a bad header - dropped (counted liveFirst[joinFault])");
+                ErrorLog("[net] Steam link: a big message joined from " + N((long long)whole.size()) + " bytes of pieces has a bad header - dropped (counted liveFirst[joinFault])");
             return false;
         }
         ++lfJoinedIn_; ++g_lf.joinedIn;
         if (LogThis(lfJoinedIn_))
-            DebugLog("[net] Steam link T-1118: a " + N((long long)whole.size()) + "-byte message (type " + N((long long)t) + ") from the world server was joined from "
+            DebugLog("[net] Steam link: a " + N((long long)whole.size()) + "-byte message (type " + N((long long)t) + ") from the world server was joined from "
                      + N((long long)lfJoin_.LastPieces()) + " pieces (joined message " + N(lfJoinedIn_) + "; the first 5 and every 100th are logged)");
         frame->swap(whole);
         return true;

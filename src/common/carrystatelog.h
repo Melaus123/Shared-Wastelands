@@ -9,8 +9,8 @@
 
 namespace swcarrystate {
 
-const long long kDropLineCap = 20;     /* [K1] carry drop state lines per launch */
-const long long kUncStandLineCap = 20; /* [K1] owner-unconscious STATE lines per launch */
+const long long kDropLineCap = 20;     /* [KOCOPY] carry drop state lines per launch */
+const long long kUncStandLineCap = 20; /* [KOCOPY] owner-unconscious STATE lines per launch */
 
 /* One more line allowed? Counts every call in *seen; *logged only when the line is let through. */
 inline bool Take(long long* seen, long long* logged, long long cap)
@@ -34,8 +34,8 @@ inline std::string Lying(const std::string& lying, int ragdoll)
 inline std::string DropLine(unsigned int carrier, unsigned int body, const std::string& before, const std::string& after,
                             long long n)
 {
-    return "[K1] carry drop state #" + U((unsigned int)n) + " carrier uid=" + U(carrier) + " body uid=" + U(body)
-         + " before(" + before + ") after(" + after + ") (log only, T-1360)";
+    return "[KOCOPY] carry drop state #" + U((unsigned int)n) + " carrier uid=" + U(carrier) + " body uid=" + U(body)
+         + " before(" + before + ") after(" + after + ") (log only)";
 }
 
 /* A STATE for a standing, uncarried copy that its owner says is unconscious: the owner's word, then what the copy reads. */
@@ -44,8 +44,8 @@ inline std::string UncStandLine(unsigned int uid, int ownerProne, bool ownerUnc,
 {
     char b[96];
     std::sprintf(b, "prone=%d unc=%d koT=%.1f carrying=%u", ownerProne, ownerUnc ? 1 : 0, (double)ownerKoT, ownerCarries);
-    return "[K1] owner says unconscious, copy standing #" + U((unsigned int)n) + " uid=" + U(uid) + " owner(" + b
-         + ") copy(" + copyNow + ") (log only, T-1360)";
+    return "[KOCOPY] owner says unconscious, copy standing #" + U((unsigned int)n) + " uid=" + U(uid) + " owner(" + b
+         + ") copy(" + copyNow + ") (log only)";
 }
 
 /* The REPORT token: lines written / cases seen for both lines. */

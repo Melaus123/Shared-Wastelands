@@ -122,7 +122,7 @@ inline std::string RunningLine(bool hasPassword)
 }
 inline std::string HowToStopLine() { return "To stop the world, close this window, or type stop and press Enter."; }
 inline std::string JoinedLine(const std::string& shown) { return shown + " joined the world."; }
-inline std::string LeftLine(const std::string& shown) { return shown + " left the world. The world keeps running."; }
+inline std::string LeftLine(const std::string& shown) { return shown + " left the world."; }
 inline std::string PausedLine() { return "Nobody is in the world. The world is paused."; }
 inline std::string SavingLine() { return "Saving the world..."; }
 inline std::string StoppedLine() { return "The world has stopped."; }
@@ -133,7 +133,7 @@ inline std::string OpenLine() { return "This world has no password: anyone who k
    password until it is started again (words: owner 1514 a (2)) */
 inline std::string KeepsPasswordLine()
 {
-    return "The world password line was emptied. The world keeps its password until it is started again; started with the line empty, it will have no password.";
+    return "The world password line was emptied. The password stays until the world restarts; then it will have none.";
 }
 /* A REFUSED START KEEPS ITS WINDOW (T-1254, owner 1512 a): after a kept world's refusal lines and the rules file's full path, the window
    says this and waits for Enter - only when it can be seen and is this process's own (visibleWindow: the console has a window that
@@ -160,8 +160,8 @@ inline std::string RouterLine(int note, unsigned port)
     {
     case coopupnp::kNoteMapped:     return "The router is now open on " + p + ": players can join from the internet.";
     case coopupnp::kNoteAlready:    return "The router was already open on " + p + ": players can join from the internet.";
-    case coopupnp::kNoteFailed:     return "The router did not open " + p + ". Players from the internet may not get in - open that port on the router by hand.";
-    case coopupnp::kNoteNoRouter:   return "No router answered, so " + p + " was not opened. Players from the internet may not get in - open that port on the router by hand.";
+    case coopupnp::kNoteFailed:     return "The router did not open " + p + ". Internet players may not get in - open it on the router by hand.";
+    case coopupnp::kNoteNoRouter:   return "No router answered, so " + p + " was not opened. Internet players may not get in - open it on the router by hand.";
     case coopupnp::kNoteRemoved:    return "The router's opening on " + p + " is closed.";
     case coopupnp::kNoteGone:       return "The router's opening on " + p + " had already closed.";
     case coopupnp::kNoteNotRemoved: return "The router did not close " + p + ". It closes by itself within an hour, or the next time this world stops.";

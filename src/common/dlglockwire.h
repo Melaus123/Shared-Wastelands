@@ -9,8 +9,8 @@
 // overrides the line's own 'locked' setting (T2755 Confirmed "[8914-Dialogue.mod=0;8912-Dialogue.mod=1]"). Dialogue::_doActions
 // writes it (the line's lock / unlock / unlock-but-keep-me lists and effect 0x24 'lock this dialog'). The table survives the game's
 // own save (F1853 Confirmed) and was lost when control of the NPC moved to another game (T2755 Confirmed). NOT kept here: the
-// world-wide said-time (+0x270 on the line object - reset on every load even in single player, Inferred) and the once-only byte
-// (+0x1E0 - no reader found); both stay plain game behaviour.
+// world-wide said-time (+0x270 on the line object - the game's own save keeps it, F2447; T-1516 design B keeps it in the world
+// server's said table instead: dlgsaidwire.h) and the once-only byte (+0x1E0 - no reader found).
 //
 // A ROW: {npc, conv, val}. npc = the character's KEY (ChooseKey). A NAMED (one-of-a-kind) character's is "U=<stringID>": its
 // game-data template's stringID (Character+0x40 -> +0x58), the same in every language (templatekey.h) and on every game, worked
@@ -50,7 +50,7 @@
 namespace dlglk {
 
 const unsigned int kMsgDlgLock = 107;     // the world-server message number (store_main.cpp MSG_DLG_LOCK, store.cpp kStoreMsgDlgLock)
-const unsigned int kProtocol = 187;       // 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries DLG_LOCK with CHANGE_IF / REFUSED (and whose CONTEXT carries the lasting key)
+const unsigned int kProtocol = 227;       // 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries DLG_LOCK with CHANGE_IF / REFUSED (and whose CONTEXT carries the lasting key)
 const unsigned kMaxRows = 256;            // per message
 const unsigned kMaxNpc = 2 + templatekey::kMaxSid;   // 97: "U=" and a stringID of up to 95 bytes (an "S=<serial>;T=<type>" key is at most 27)
 const unsigned kMaxConv = 128;
@@ -69,6 +69,12 @@ inline std::string NpcKey(int serial, int type)
 {
     char b[48]; _snprintf(b, 47, "S=%d;T=%d", serial, type); b[47] = 0; return std::string(b);
 }
+/* T-1575 F2495: the NPC key with the handle's index, "S=<serial>;T=<type>;I=<index>" (ownrec.h HandIdFull's form) - twins of one serial
+   and type differ by index. The key check (NpcKeyParse) reads it; keys already filed stay as they are */
+inline std::string NpcKeyFull(int serial, int type, int index)
+{
+    char b[64]; _snprintf(b, 63, "S=%d;T=%d;I=%d", serial, type, index); b[63] = 0; return std::string(b);
+}
 /* 1 = an integer with an optional '-' and 1..11 digits, *out its value */
 inline int ParseInt(const std::string& s, long long* out)
 {
@@ -80,16 +86,21 @@ inline int ParseInt(const std::string& s, long long* out)
     *out = (s[0] == '-') ? -v : v;
     return 1;
 }
-/* 1 = a well-formed NPC key; the serial 0 (no handle) is refused: such a character has no row */
-inline int NpcKeyParse(const std::string& k, int* serial, int* type)
+/* 1 = a well-formed NPC key - "S=<serial>;T=<type>" or (T-1575 F2495) "S=<serial>;T=<type>;I=<index>"; the serial 0 (no handle) is
+   refused: such a character has no row. *index (optional) the index, -1 none */
+inline int NpcKeyParse(const std::string& k, int* serial, int* type, long long* index = 0)
 {
+    if (index != 0) *index = -1;
     if (k.size() < 7 || k.size() > kMaxNpc || k.compare(0, 2, "S=") != 0) return 0;
     const size_t t = k.find(";T=");
     if (t == std::string::npos) return 0;
-    long long s = 0, ty = 0;
-    if (ParseInt(k.substr(2, t - 2), &s) == 0 || ParseInt(k.substr(t + 3), &ty) == 0) return 0;
+    const size_t ip = k.find(";I=", t + 3);
+    long long s = 0, ty = 0, ix = -1;
+    if (ParseInt(k.substr(2, t - 2), &s) == 0 || ParseInt(k.substr(t + 3, ip == std::string::npos ? std::string::npos : ip - t - 3), &ty) == 0) return 0;
+    if (ip != std::string::npos && (ParseInt(k.substr(ip + 3), &ix) == 0 || ix < -2147483648LL || ix > 2147483647LL)) return 0;
     if (s < -2147483648LL || s > 2147483647LL || ty < -2147483648LL || ty > 2147483647LL || s == 0) return 0;
-    if (NpcKey((int)s, (int)ty) != k) return 0;   /* one spelling per character */
+    if ((ip == std::string::npos ? NpcKey((int)s, (int)ty) : NpcKeyFull((int)s, (int)ty, (int)ix)) != k) return 0;   /* one spelling per character */
+    if (index != 0) *index = ix;
     if (serial != 0) *serial = (int)s;
     if (type != 0) *type = (int)ty;
     return 1;
@@ -110,6 +121,40 @@ inline std::string TemplateKeyFor(int named, const std::string& sid)
     return TemplateKeyOk(k) ? k : std::string();
 }
 /* THE KEY CHOICE: a named character's template key when it has one, else its lasting key ("" = no key: no row) */
+/* T-1575 F2495: DOES A STORED KEY NAME THE CHARACTER WHOSE KEY IS `have`? 2 the same key; 1 one is an old key "S=<serial>;T=<type>" (no
+   index - filed before keys carried the index) and the other the full key "S=<serial>;T=<type>;I=<index>" of that serial + type: rule 1 -
+   the caller takes the unique such match, or the first in member order (an exact match always first); 0 not (two full keys of two indexes
+   are twins, never one person). A named key ("U=") matches only itself. */
+inline int KeyMatch(const std::string& want, const std::string& have)
+{
+    if (want.empty() || have.empty()) return 0;
+    if (want == have) return 2;
+    int ws = 0, wt = 0, hs = 0, ht = 0; long long wi = -1, hi = -1;
+    if (NpcKeyParse(want, &ws, &wt, &wi) != 1 || NpcKeyParse(have, &hs, &ht, &hi) != 1) return 0;
+    const bool wOld = want.find(";I=") == std::string::npos, hOld = have.find(";I=") == std::string::npos;   /* review L2: the form decides, not the index's sign */
+    if (ws != hs || wt != ht || wOld == hOld) return 0;
+    return 1;
+}
+/* review M2: does the WANTED key name the character whose key is `have`? 2 the same key; 1 the wanted key is an old key "S=;T=" and `have`
+   the full key of its serial + type (rule 1); 0 not - a full wanted key names only itself (another twin's old key is never his) */
+inline int KeyNames(const std::string& want, const std::string& have)
+{
+    const int m = KeyMatch(want, have);
+    return (m == 1 && want.find(";I=") != std::string::npos) ? 0 : m;
+}
+/* the candidate the wanted key names among `keys` (walk or member order): an exact key first; else a rule-1 match (KeyNames 1) - the first
+   such when `ordered` (member order: rule 1's first twin), else only when it is the one such (twins: none). -1 none */
+inline int KeyPick(const std::vector<std::string>& keys, const std::string& want, bool ordered)
+{
+    int first = -1, n = 0;
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const int m = KeyNames(want, keys[i]);
+        if (m == 2) return (int)i;
+        if (m == 1) { if (first < 0) first = (int)i; ++n; }
+    }
+    return (ordered || n == 1) ? first : -1;
+}
 inline std::string ChooseKey(const std::string& templateKey, const std::string& lastingKey) { return templateKey.empty() ? lastingKey : templateKey; }
 /* 1 = a well-formed NPC key of either form */
 inline int NpcKeyOk(const std::string& k) { return (TemplateKeyOk(k) || NpcKeyParse(k, 0, 0) != 0) ? 1 : 0; }
@@ -397,9 +442,12 @@ inline int ApplyStep(int haveRow, int haveVal, int rowVal) { return (haveRow != 
 // A NAMED character's key is its template key (tmpl below), worked out by each game from its own body the first time the uid is
 // looked at; it stands over the lasting key (still held, and sent in CONTEXT). A travelled "none" or a world note never changes it: a uid names one character, and its template never changes.
 const size_t kMaxKeys = 131072;   // uids held at once; a new uid past it gets no key (counted)
+const unsigned int kNoKeyIndex = 0xFFFFFFFFu;   // T-1575 F2495: a key without the index - an old key "S=;T=" (uidkeep.h kNoKeyIndex)
+// T-1575 F2495: a key minted here keys by the handle's serial, type AND index ("S=;T=;I=", NpcKeyFull) - twins of one serial and type
+// differ by index, so each gets his own lock rows. An old key (no index) stays as it is wherever it was listed or carried.
 struct KeyBook
 {
-    struct K { unsigned int serial, type; };
+    struct K { unsigned int serial, type, index; };   /* index: kNoKeyIndex = an old key */
     std::map<unsigned int, K> keys;
     std::string world;            // the world the keys are of (a uid names a character only within one world)
     long long full;
@@ -426,22 +474,22 @@ struct KeyBook
         std::map<unsigned int, std::string>::const_iterator it = tmpl.find(uid);
         return ChooseKey(it != tmpl.end() ? it->second : std::string(), Of(uid));
     }
-    int Put(unsigned int uid, unsigned int serial, unsigned int type)
+    int Put(unsigned int uid, unsigned int serial, unsigned int type, unsigned int index = kNoKeyIndex)
     {
         std::map<unsigned int, K>::iterator it = keys.find(uid);
         if (it == keys.end() && keys.size() >= kMaxKeys) { ++full; return 0; }
-        K k; k.serial = serial; k.type = type;
+        K k; k.serial = serial; k.type = type; k.index = index;
         keys[uid] = k;
         return 1;
     }
     /* 1 noted, 0 not (no uid, no handle, or the book is full) */
-    int NoteWorld(unsigned int uid, unsigned int serial, unsigned int type)
+    int NoteWorld(unsigned int uid, unsigned int serial, unsigned int type, unsigned int index = kNoKeyIndex)
     {
         if (uid == 0 || serial == 0) return 0;
-        return Put(uid, serial, type);
+        return Put(uid, serial, type, index);
     }
     /* the key a CONTEXT carried (serial 0 = the owner has none). 1 noted, 2 a held key removed, 0 nothing changed */
-    int NoteTravelled(unsigned int uid, unsigned int serial, unsigned int type, int mine)
+    int NoteTravelled(unsigned int uid, unsigned int serial, unsigned int type, int mine, unsigned int index = kNoKeyIndex)   /* T-1575 F2495: index - the key's index (kNoKeyIndex: an old key, or an old sender) */
     {
         if (uid == 0) return 0;
         std::map<unsigned int, K>::iterator it = keys.find(uid);
@@ -452,28 +500,45 @@ struct KeyBook
             keys.erase(it);
             return 2;
         }
-        if (it != keys.end() && it->second.serial == serial && it->second.type == type) return 0;
-        return Put(uid, serial, type);
+        if (it != keys.end() && it->second.serial == serial && it->second.type == type && it->second.index == index) return 0;
+        return Put(uid, serial, type, index);
     }
     /* 1 the uid's key (serial / type), 0 none */
-    int Raw(unsigned int uid, unsigned int* serial, unsigned int* type) const
+    int Raw(unsigned int uid, unsigned int* serial, unsigned int* type, unsigned int* index = 0) const   /* *index: the key's index, kNoKeyIndex an old key */
     {
         *serial = 0; *type = 0;
+        if (index != 0) *index = kNoKeyIndex;
         std::map<unsigned int, K>::const_iterator it = keys.find(uid);
         if (it == keys.end()) return 0;
         *serial = it->second.serial; *type = it->second.type;
+        if (index != 0) *index = it->second.index;
         return 1;
     }
-    /* the uid's NPC key, "" none */
+    /* the uid's NPC key, "" none (T-1575 F2495: "S=;T=;I=" when the key has its index, an old key "S=;T=") */
     std::string Of(unsigned int uid) const
     {
-        unsigned int s = 0, t = 0;
-        return Raw(uid, &s, &t) == 1 ? NpcKey((int)s, (int)t) : std::string();
+        unsigned int s = 0, t = 0, i = kNoKeyIndex;
+        if (Raw(uid, &s, &t, &i) != 1) return std::string();
+        return i != kNoKeyIndex ? NpcKeyFull((int)s, (int)t, (int)i) : NpcKey((int)s, (int)t);
     }
     /* the uid's character is destroyed (uids never repeat in a world): its key goes. 1 removed, 0 none held */
     int Forget(unsigned int uid) { const size_t a = keys.erase(uid), b = tmpl.erase(uid); return (a + b) != 0 ? 1 : 0; }
     void Clear() { keys.clear(); tmpl.clear(); world.clear(); }
 };
+/* T-1575 F2495: AN OLD KEY KEEPS THE PERSON'S ROWS (rule 1). A body keyed by its own handle mints "S=;T=;I=". Rows the table already holds
+   under the old key "S=<serial>;T=<type>" stay this person's when the old key names him alone: rows under it are in the table and no other
+   uid in the book holds that old key (the first twin noted takes it - the bodies are noted in the squad's member order on adoption, Inferred;
+   a later twin mints his indexed key). 1 = key this uid by the old key */
+inline int OldKeyHolds(const Table& t, const KeyBook& kb, unsigned int uid, unsigned int serial, unsigned int type)
+{
+    if (uid == 0 || serial == 0) return 0;
+    const std::string pre = NpcKey((int)serial, (int)type) + "|";
+    const Table::const_iterator r = t.lower_bound(pre);
+    if (r == t.end() || r->first.compare(0, pre.size(), pre) != 0) return 0;
+    for (std::map<unsigned int, KeyBook::K>::const_iterator it = kb.keys.begin(); it != kb.keys.end(); ++it)
+        if (it->first != uid && it->second.serial == serial && it->second.type == type && it->second.index == kNoKeyIndex) return 0;
+    return 1;
+}
 
 // THE KEY A WORLD BODY'S ADOPTION NOTES (dlglock.cpp DlgLockNoteWorldBody, from spawn.cpp AdoptExisting). The squad's stored record
 // lists, per member, the key the member's lock rows are filed under (uidkeep.h's key part: the handle of the body the person's first
@@ -484,26 +549,34 @@ struct KeyBook
 // bodySerial / bodyType: the body's own handle (serial 0 = not read); listedSerial / listedType: the key the record lists beside it
 // (serial 0 = none); named: KeyBook::Named. *serial / *type: the key to note (0 / 0 = none).
 enum { kWorldKeyNone = 0, kWorldKeyOwn = 1, kWorldKeyListed = 2, kWorldKeyListedSame = 3, kWorldKeyNamed = 4 };
+// T-1575 F2495: bodyIndex the body's handle index (kNoKeyIndex unread), listedIndex the listed key's index (kNoKeyIndex: an old key);
+// *index the key's index to note - the body's own for its own handle (a key minted "S=;T=;I="), the listed key's as listed.
 inline int WorldBodyKey(unsigned int bodySerial, unsigned int bodyType, unsigned int listedSerial, unsigned int listedType, int named,
-                        unsigned int* serial, unsigned int* type)
+                        unsigned int* serial, unsigned int* type, unsigned int bodyIndex = kNoKeyIndex, unsigned int listedIndex = kNoKeyIndex, unsigned int* index = 0)
 {
     *serial = 0; *type = 0;
+    if (index != 0) *index = kNoKeyIndex;
     if (bodySerial == 0) return kWorldKeyNone;   /* no handle read: nothing to look up or to key by */
-    if (named == 1 || listedSerial == 0) { *serial = bodySerial; *type = bodyType; return named == 1 ? kWorldKeyNamed : kWorldKeyOwn; }
+    if (named == 1 || listedSerial == 0) { *serial = bodySerial; *type = bodyType; if (index != 0) *index = bodyIndex; return named == 1 ? kWorldKeyNamed : kWorldKeyOwn; }
     *serial = listedSerial; *type = listedType;
-    return (listedSerial == bodySerial && listedType == bodyType) ? kWorldKeyListedSame : kWorldKeyListed;
+    if (index != 0) *index = listedIndex;
+    return (listedSerial == bodySerial && listedType == bodyType && (listedIndex == kNoKeyIndex || listedIndex == bodyIndex)) ? kWorldKeyListedSame : kWorldKeyListed;
 }
 
 // The lasting key in a CONTEXT (net/session.cpp OnContext): `off` is where the load age starts (after the platoon id); then the
 // birth flag, the origin, the camp key {u32 kl <= 512, kl bytes} and the key {u32 serial, u32 type}. 1 = read (*serial / *type;
 // 0 / 0 = the owner holds none), 0 = absent - an older sender without the camp key or without the key reads as no key.
-inline int ContextLockKey(const char* p, size_t n, size_t off, unsigned int* serial, unsigned int* type)
+// T-1575 F2495 (game-to-game protocol 259): then {u32 index} - the key's index, kNoKeyIndex = an old key "S=;T="; absent (the old
+// form) reads as kNoKeyIndex.
+inline int ContextLockKey(const char* p, size_t n, size_t off, unsigned int* serial, unsigned int* type, unsigned int* index = 0)
 {
     *serial = 0; *type = 0;
+    if (index != 0) *index = kNoKeyIndex;
     if (p == 0 || n < off + 16) return 0;
     unsigned int kl = 0; std::memcpy(&kl, p + off + 12, 4);
     if (kl > 512u || n < off + 24 + (size_t)kl) return 0;
     std::memcpy(serial, p + off + 16 + kl, 4); std::memcpy(type, p + off + 20 + kl, 4);
+    if (index != 0 && n >= off + 28 + (size_t)kl) std::memcpy(index, p + off + 24 + kl, 4);
     return 1;
 }
 

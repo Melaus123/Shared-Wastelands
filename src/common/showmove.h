@@ -43,6 +43,21 @@ inline int TakeShowKind(int isSplit, int atIsStack, int atIsMoved)
     return kShowNone;
 }
 
+/* T-1611: A TAKE'S YES JOINS OUR MATCHING STACK WHEN THE PLAIN GAME WOULD HAVE JOINED IT. roadMerges: the road that made the move is
+   one the plain game adds onto a matching stack - the player's right-click (InventoryGUI::RClickAutoTrade, one unit per call, rcgive.h)
+   and a character's one-unit take for a job (par1); a drag is not (it files into the square the player chose). sawMerge: this game saw
+   the units land on our own matching stack (owner 212 - a drag dropped onto it included). Decided from the road, not only from what
+   this game saw land: the earlier units of the same clicks are undone here and in flight, so the stack they would join is seldom
+   there (R19: merged=0). TakeJoinsStack 1 = on yes the item is added with the engine's own merge (ItTakerAdd mergeOnto). */
+inline int TakeRoadMerges(int dir, int rightClick, int aiTakeOne)
+{
+    return (dir == 0 && (rightClick != 0 || aiTakeOne != 0)) ? 1 : 0;
+}
+inline int TakeJoinsStack(int sawMerge, int roadMerges)
+{
+    return (sawMerge != 0 || roadMerges != 0) ? 1 : 0;
+}
+
 /* What the answer does with what is held. ok: the other game said yes; ourHalfDone: our own half of the yes succeeded (a GIVE: 1;
    a TAKE: the item was built on our side). */
 /* holderMoved: the holder's own op 1 / op 2 named the held cell during the hold (a TAKE only) - on a refusal / lapse nothing is put

@@ -17,6 +17,7 @@
  *   kind 3 EXHAUSTED notebook -> game: this game's seat is spent and no free seat has counters left
  *   kind 4 FAILED    notebook -> game: nothing granted (uid_seats.txt could not be written or read); the game asks again later
  *   kind 5 NO_SEAT   notebook -> game: every seat is held by a connected game; the game asks again later
+ *   kinds 6-9 (store protocol 192, T-1533 D1): the GROUND ID blocks - their own counters per seat, src/common/groundid.h
  *
  * Pure: no global, no OS call. C++03 (VS2010 v100).
  */
@@ -56,7 +57,9 @@ inline bool DecodeUidBlock(const char* p, size_t n, UidBlockMsg* out)
     if (p == 0 || n != 16) return false;
     unsigned int w[4];
     std::memcpy(w, p, 16);
-    if (w[0] < (unsigned int)kUbAsk || w[0] > (unsigned int)kUbNoSeat) return false;
+    if (w[0] < (unsigned int)kUbAsk || w[0] > 9u) return false;   /* 6-9: the ground id kinds (groundid.h kGb*) */
+    if (w[0] == 7u) { if (w[1] > coopuid::UidSlotMax || w[2] == 0 || w[2] > w[3]) return false; }   /* a ground GRANT: 32-bit counters */
+    if (w[0] == 8u && w[1] > coopuid::UidSlotMax) return false;
     if ((w[0] == (unsigned int)kUbGrant || w[0] == (unsigned int)kUbExhausted) && w[1] > coopuid::UidSlotMax) return false;
     if (w[0] == (unsigned int)kUbGrant && (w[2] == 0 || w[2] > w[3] || w[3] > coopuid::UidCounterMax)) return false;
     out->kind = w[0]; out->slot = w[1]; out->lo = w[2]; out->hi = w[3];

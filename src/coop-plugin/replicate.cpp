@@ -39,10 +39,13 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
-static swlogbudget::Gate s_rlDriveNonFinite;   /* [M2] DRIVE REFUSED uid */
-static swlogbudget::Gate s_rlMoveNonFinite;   /* [M2] MOVE REJECTED uid */
-static swlogbudget::Gate s_rlP303Lines;   /* [PROBE] P303 owner body */
-static swlogbudget::Gate s_rlPathLogLines;   /* [D1] */
+#include "../common/reportlog.h"   /* T-1623: the [PUPPET] gave-up owner line */
+#include "../common/causelines.h"   /* T-1610 f: FloorResultSays - when a placement's result is written in full */
+static swlogbudget::Gate s_rlDriveNonFinite;   /* [PUPPET] DRIVE REFUSED uid */
+static swlogbudget::Gate s_rlMoveNonFinite;   /* [PUPPET] MOVE REJECTED uid */
+static swlogbudget::Gate s_rlP303Lines;   /* [PROBE] COPYBODY owner body */
+static swlogbudget::Gate s_rlFloorResult;   /* [FLOOR] copy result (T-1610 f: per copy) */
+static swlogbudget::Gate s_rlPathLogLines;   /* [PATHDRIVE] */
 namespace { swlogbudget::Gate g_qNcDrop, g_qFloor; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
 #include "game/Character.h"
 #include "game/CharMovement.h"
@@ -74,7 +77,6 @@ static unsigned long long kMig3AiIsEnemy = 0; static coop::AddrReg kMig3AiIsEnem
 #include "../common/runboost.h"   // T-189 runboost (H051): the raise decision and the boost arithmetic
 #include "../common/windowbound.h"   // T-986 (drift bound): the native combat window's distance bound
 #include "../common/followplay.h"   // the follow drive: the owner's stamped route, the playback target, the stop rules
-#include "../common/p124stop.h"   // PROBE P124: the stop reading and the overshoot measure, swept by the offline suite
 #include "../common/getupcrawl.h"   // T-178 crawl1 (H050): MoveDrivesProne - a crawler (prone 2, not a ragdoll) is driven
 #include "../common/uidtable.h"   // mirror1 (crash T487): AdoptDecision / DriveDecision
 #include "../common/insidewire.h"   // P25 fold 2: the owner's INSIDE word - its staleness and send rules
@@ -417,6 +419,7 @@ struct Puppet
     // it rather than fixed, because the send interval is `12 / authorityFPS` and a fixed horizon
     // shorter than that expires on every single cycle.
     double moveIntervalSec;
+    swreportlog::HolderGap hGap;   // T-1633 (d): the holder's report gap on its own clock (the MOVE's stamp) - the far SNAP line's tail
     double lagSampleAt;      // walk1: when WalkLagSample last sampled this copy (wall-clock seconds, 0 = never)
     bool  driving;         // did we CALL steerDirectly this frame? (F184: NOT "is it
                            // moving" - a prone character is pushed and does not move)
@@ -479,7 +482,8 @@ struct Puppet
     bool  snapGaveUp;      // stop correcting this puppet; logged once when set
     float lastDrift;       // HORIZONTAL distance to target at the most recent tick (a follow copy: its replay target - T-1494, owner 1952 a)
     float maxDrift;
-    int driftRoseStep;   // T-1546 g fold: the highest swlogbudget::DriftStep a `[M2] drift max rose` line went on at since the record was made
+    int driftRoseStep;   // T-1546 g fold: the highest swlogbudget::DriftStep a `[PUPPET] drift max rose` line went on at since the record was made
+    bool farStaleOpen;   // a fight-window copy past the drift bound with no fresh owner report, its line written (winbound::FarStaleStep); false when that ends and when a window opens
     float lastLag;         // HORIZONTAL distance to the owner's newest received sample (p.tx) at the most recent tick - the drift before 1952 a
     float maxLag;
     float lastDriftY;      // VERTICAL offset, signed. Measured, never corrected by driving.
@@ -564,7 +568,7 @@ struct Puppet
     bool goalHave; float goalX, goalZ;            // the owner's Move-order goal (ApplyRemoteWalkEnd: its walk end, or the ordered point when no walk-end block came), kept after its INTENT ends until a stop
     bool goalSpent; float goalSpentX, goalSpentZ;  // the goal the last stop used up (its refresh does not bring it back)
     followplay::WalkEndCopy fWalk;  // the owner's order the goal's walk end belongs to (followplay::WalkEndApply)
-    // this frame's replay, written by FollowFrame (DrivePuppet) and read by FollowDriveStep / ApplyDriveSpeed / P123
+    // this frame's replay, written by FollowFrame (DrivePuppet) and read by FollowDriveStep / ApplyDriveSpeed
     double fTPlay; int fMode; float fTX, fTZ; float fE; bool fEOk; bool fMoving;
     bool fHaveN; float fNX, fNZ; bool fHaveH; float fHX, fHZ, fV; int fVum; int fDestKind; bool fHeld; float fPace;
     int fIssuedKind;                // the destination kind of the live path (followplay::kDest*)
@@ -832,6 +836,7 @@ long long g_catchupSkippedRagdoll = 0;
 // there (snapFar), judged by the same did-it-work check as the stuck snap (`catchupSnaps`, which is
 // the stuck snap's count and reads as snapStuck). Declines are counted by cause, once per window.
 long long g_snapFar                = 0;
+long long g_snapFarNoHolderGap     = 0;   // T-1633 (d): far snaps whose holder report gap was not known yet (no two stamped MOVEs)
 std::map<unsigned int, long long> g_snapFarByUid;   // T-191: far snaps per uid (the log names the top 16 by count)
 const size_t kSnapFarByUidMax = 256;   // runboost2 (T-195 R6): at most this many uids kept; a snap of any other is counted
 long long g_snapFarByUidOther = 0;     // here. Both cleared at world teardown.
@@ -1675,7 +1680,7 @@ void LogSetPositionAddress()
 
     std::stringstream ss;
     ss.imbue(std::locale::classic());
-    ss << "[P023] AnimationClass::setPosition resolves to rva 0x" << std::hex << rva
+    ss << "[ANIMPOS] AnimationClass::setPosition resolves to rva 0x" << std::hex << rva
        << " - EXPECTED 0x5b1070 (resolve_stub slot 622). If these differ, the snap is calling"
           " something else and its result means nothing.";
     DebugLog(ss.str());
@@ -1716,7 +1721,7 @@ void LayerProbe(unsigned int uid, Character* ch, const Ogre::Vector3& got, int p
     float dl = fabsf(got.x - logical[0]) + fabsf(got.z - logical[2]);
     const char* agrees = (dl < 0.05f) ? "logical" : "NOT-logical";
 
-    SW_DEVLOG(std::string("[P023] uid=") + N2(uid) + " why=" + why
+    SW_DEVLOG(std::string("[ANIMPOS] uid=") + N2(uid) + " why=" + why
              + " prone=" + N2(prone)
              + " savedPosition=" + F2(got.x) + "," + F2(got.y) + "," + F2(got.z)
              + " logical+0x48=" + F2(logical[0]) + "," + F2(logical[1]) + "," + F2(logical[2])
@@ -2058,9 +2063,9 @@ void DriveTowardAim(unsigned int uid, Puppet& p, CharMovement* mv, const Ogre::V
             mv->steerDirectly(Ogre::Vector3(0.0f, 0.0f, 0.0f), 0.0f);
             p.driving = false;
         }
-        if (const int sw_qd = QuietLogDecide(&s_rlDriveNonFinite, "[M2] DRIVE REFUSED uid", 0, 0))
-            RateLogErr(sw_qd, "[M2] DRIVE REFUSED uid=" + N2(uid) + " - would have written a NON-FINITE"
-                     " vector into the engine (F340/F342)."
+        if (const int sw_qd = QuietLogDecide(&s_rlDriveNonFinite, "[PUPPET] DRIVE REFUSED uid", 0, 0))
+            RateLogErr(sw_qd, "[PUPPET] DRIVE REFUSED uid=" + N2(uid) + " - would have written a NON-FINITE"
+                     " vector into the engine."
                      " target=" + F2(p.tx) + "," + F2(p.ty) + "," + F2(p.tz)
                      + " here=" + F2(cur.x) + "," + F2(cur.y) + "," + F2(cur.z)
                      + " dx=" + F2(dx) + " dz=" + F2(dz)
@@ -2193,9 +2198,9 @@ static bool SafeLeavePath(CharMovement* mv)
 static void PathLog(const std::string& s)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlPathLogLines, "[D1]", 0, 0)) == kLogGateDrop) return;
+    if ((sw_qd = QuietLogDecide(&s_rlPathLogLines, "[PATHDRIVE]", 0, 0)) == kLogGateDrop) return;
     ++g_pathLogLines;
-    RateLogErr(sw_qd, "[D1] " + s + (g_pathLogLines == 16 ? std::string(" (16th path line - counted only from here)") : std::string()));
+    RateLogErr(sw_qd, "[PATHDRIVE] " + s + (g_pathLogLines == 16 ? std::string(" (16th path line - counted only from here)") : std::string()));
 }
 
 // D1 item 3: forget the last destination so the next path frame re-issues (after any snap, and on leaving path mode).
@@ -2719,10 +2724,6 @@ static bool FollowPathGapsNow(const Puppet& p, float cx, float cz, float* replay
 
 const float kFollowPastMovingSpeed = 0.5f;   // u/s along h: the copy is moving forward (the never-past check applies)
 
-// PROBE-START: P123
-static void P123Held(unsigned int uid, const Puppet& p, const Ogre::Vector3& cur, double now);
-// PROBE-END: P123
-
 
 // THE FOLLOW DRIVE for a copy of a character another game owns, in place of PathDriveStep (CopyPathStep). The engine's
 // pathfinder walks the copy; FollowFrame has replayed the owner's route into the aim (aimX, aimZ) and found N, h and the
@@ -2760,7 +2761,6 @@ static bool FollowDriveStep(unsigned int uid, Puppet& p, CharMovement* mv, const
         {
             p.fHeld = true;
             if (p.stopHeld) ++g_followHeldAtStop; else ++g_followHeldAtNewest;
-            P123Held(uid, p, cur, now);   // PROBE P123
             if (p.pathMode) PathLeave(uid, p, mv, distA, p.stopHeld ? "level with the stop point" : "level with the owner's newest point", true);
             else if (p.driving && !SafeLeavePath(mv)) ++g_pathLeaveFaulted;
             p.driving = false;
@@ -3183,8 +3183,8 @@ void NoteSnapPlaced(Puppet& p, int cause)
 // Plan: .modding/investigations/t196-p093-probe.md. P093OnSample fires beside WalkLagSample under ITS trueRunLag test (so
 // trig = trueRunLag's 20-40 + 40+ buckets); P093Frame accumulates a window of per-frame reads between two lag samples and,
 // on a sample, classifies it into one cause (first match wins): UNK, TRANSIENT, F_SKIP, E_CMD, B_OFF, B_LOST, A_CAP,
-// CLOSING, C_HAVOK, C_DETOUR, C_POS; open = SNAP / NET / CREEP. Lines: [M2] RUNPROBE (lag >= 20; the first 400, then
-// counted), [M2] RUNPROBE-CTL (|lag| < 5; every 5th, up to 40), [M2] RUNPROBE-SUM with every REPORT.
+// CLOSING, C_HAVOK, C_DETOUR, C_POS; open = SNAP / NET / CREEP. Lines: [PUPPET] RUNPROBE (lag >= 20; the first 400, then
+// counted), [PUPPET] RUNPROBE-CTL (|lag| < 5; every 5th, up to 40), [PUPPET] RUNPROBE-SUM with every REPORT.
 // P093b (T560's read): what a player sees is the lag of VISIBLE copies, and Kenshi steps a non-visible copy only when it wins
 // one of GameWorld::charsUpdate's 6 per-frame update slots (0x7862F0; build/visible-position-stepping-read.md). So each window
 // also reads the copy's Character +0xE4 isVisibleUpdateMode (non-zero = updated every frame, decomp_7862f0.txt:45/:90/:106),
@@ -3419,7 +3419,7 @@ static void P093Due(unsigned int uid, Puppet& p, P093Acc& a, double now, float l
     ReadCharFrameTimesPod(p.ch, &oft, &ft, &vum);
     const int prone = ReadProneStatePod(p.ch);
     const long long offv[4] = { w.off[0], w.off[1], w.off[2], w.off[3] };
-    SW_DEVLOG(std::string(trig ? "[M2] RUNPROBE P093" : "[M2] RUNPROBE-CTL P093")   /* T-910: the DEV build's only; RUNPROBE-SUM stays */
+    SW_DEVLOG(std::string(trig ? "[PUPPET] RUNPROBE" : "[PUPPET] RUNPROBE-CTL")   /* T-910: the DEV build's only; RUNPROBE-SUM stays */
              + " uid=" + N2(uid) + " t=" + F2((float)now) + " lag=" + F2(lag) + " lagU=" + F2(lagU) + " lagUminW=" + F2(w.lagUmin)
              + " W=" + F3(Wf) + " hold=" + kP093ClassName[cls] + " open=" + kP093OpenName[open]
              + " | run=" + F2(runMean) + " own=" + F2(ownMean) + " R=" + F3(R) + " eqLag=" + F2(eqLag)
@@ -3613,7 +3613,7 @@ std::string P093SummaryLine()
                         : g_p093KState == 3 ? std::string("0:fault")
                         : g_p093KState == -1 ? std::string("0:noRow") : std::string("0:notTried");
     const long long ctl[3] = { g_p093CtlLines, g_p093CtlHvIn, g_p093CtlCpIn };
-    return "[M2] RUNPROBE-SUM P093 trig=" + N2(g_p093Trig) + " lines=" + N2(g_p093Lines) + " capped=" + N2(g_p093Capped)
+    return "[PUPPET] RUNPROBE-SUM trig=" + N2(g_p093Trig) + " lines=" + N2(g_p093Lines) + " capped=" + N2(g_p093Capped)
          + " noRead=" + N2(g_p093NoRead)
          + " hold20[TRANSIENT,F_SKIP,E_CMD,B_OFF,B_LOST,A_CAP,CLOSING,C_HAVOK,C_DETOUR,C_POS,UNK]=" + P093N4(g_p093Hold20, kP093Classes)
          + " hold40[same]=" + P093N4(g_p093Hold40, kP093Classes)
@@ -3662,6 +3662,17 @@ void NoteGaveUp(Puppet& p)
     p.gaveUpOwnSet = p.ownerSampleAt > 0.0;
     p.gaveUpOwnX = p.tx; p.gaveUpOwnY = p.ty; p.gaveUpOwnZ = p.tz;
     if (!copyjudge::RearmLeft(p.rearms)) ++g_catchupGaveUpFinal;
+}
+
+/* T-1623 (LOG ONLY, src/common/reportlog.h GaveUpOwnerLine): a copy whose catch-up gave up - its owner's slot and how long ago that
+   owner's last MOVE / MOVE_STOP was written to it, beside each GIVING UP line; one gate keyed by the copy's uid. MAIN THREAD. */
+static swlogbudget::Gate s_rlGaveUpOwner;
+void NoteGaveUpOwner(unsigned int uid, const Puppet& p)
+{
+    const int gate = QuietLogDecide(&s_rlGaveUpOwner, "[PUPPET] catch-up gave up", (unsigned long long)uid, SW_UIDKEY);
+    if (gate != kLogGateDrop)
+        RateLogOut(gate, swreportlog::GaveUpOwnerLine(uid, net::OwnerSlotOf(uid), (p.ownerSampleAt > 0.0) ? NowSeconds() - p.ownerSampleAt : -1.0));
+    /* log only: no message is sent here (owner decision 2146) */
 }
 
 // T-986 floorplace fold: a give-up made before any owner report stored no point, so no move could lift it; the first owner
@@ -3810,7 +3821,16 @@ bool FloorStep(unsigned int uid, Puppet& p, CharMovement* mv, const Ogre::Vector
         const int got = FloorReadPod(p.ch, mv, &fl, &sf);
         const bool again = !posOk || floorplace::FloorStillApart(p.floorOwnerY - now.y);
         if (again) ++g_floorAgain; else ++g_floorOk;
-        if (p.floorSaid)
+        /* T-1610 f: a placement placed again, or whose height ended more than 50 apart from its owner's, is written in full whether
+           or not its placement line was (its own gate, per copy); the short result line below is for the others */
+        const float floorDY = posOk ? p.floorOwnerY - now.y : 0.0f;
+        const bool floorSays = causelines::FloorResultSays(again, floorDY);
+        if (floorSays)
+            if (const int sw_qd = QuietLogDecide(&s_rlFloorResult, "[FLOOR] copy result", uid, SW_UIDKEY))
+                RateLogOut(sw_qd, "[FLOOR] copy uid=" + N2(uid) + " result ownerY=" + F2(p.floorOwnerY) + " copyY=" + (posOk ? F2(now.y) : std::string("?"))
+                                  + " dY=" + (posOk ? F2(floorDY) : std::string("?")) + " floorAfter=" + FloorNum(got & 1, fl) + " surfaceAfter=" + FloorNum(got & 2, sf)
+                                  + (again ? " again" : " ok") + " judged=" + (due == floorplace::kFloorJudgeLanded ? "landed" : "waited") + " after=" + F2((float)judgeSec) + "s");
+        if (p.floorSaid && !floorSays)
             DebugLog("[FLOOR] copy uid=" + N2(uid) + " result copyY=" + (posOk ? F2(now.y) : std::string("?"))
                      + " floorAfter=" + FloorNum(got & 1, fl) + " surfaceAfter=" + FloorNum(got & 2, sf) + (again ? " again" : " ok")
                      + " judged=" + (due == floorplace::kFloorJudgeLanded ? "landed" : "waited") + " after=" + F2((float)judgeSec) + "s");   // T-986 g: on the landing
@@ -4029,7 +4049,7 @@ void P303CopyLine(unsigned int uid, Puppet& p, const Ogre::Vector3& cur, float d
     const unsigned int here = P303CarrierHere(p.ch, &lc);
     double wordAge = -1.0;
     const unsigned int word = P303OwnerWord(uid, &wordAge);
-    std::string line = "[PROBE] P303 copy body uid=" + N2(uid) + " #" + N2(g_p303Lines) + " why=" + why
+    std::string line = "[PROBE] COPYBODY copy body uid=" + N2(uid) + " #" + N2(g_p303Lines) + " why=" + why
         + " bodyHere=" + P303Pos(cur) + " bodyOwnerTarget=(" + F2(p.tx) + "," + F2(p.ty) + "," + F2(p.tz) + ")"
         + " drift=" + F2(dist)
         + " sampleAge=" + (p.ownerSampleAt > 0.0 ? F2((float)(NowSeconds() - p.ownerSampleAt)) : std::string("none"))
@@ -4045,13 +4065,13 @@ void P303CopyLine(unsigned int uid, Puppet& p, const Ogre::Vector3& cur, float d
 void P303OwnerWatch(unsigned int uid, Character* c, const Ogre::Vector3& at)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP303Lines, "[PROBE] P303 owner body", 0, 0)) == kLogGateDrop || !P303Carried(c) || !P303Due(uid, false)) return;
+    if ((sw_qd = QuietLogDecide(&s_rlP303Lines, "[PROBE] COPYBODY owner body", 0, 0)) == kLogGateDrop || !P303Carried(c) || !P303Due(uid, false)) return;
     ::Character* cc = 0;
     const unsigned int cu = P303CarrierHere(c, &cc);
     Ogre::Vector3 cp;
     const bool got = cc != 0 && SafeReadPosition(cc, &cp);
     const float gx = got ? cp.x - at.x : 0.0f, gz = got ? cp.z - at.z : 0.0f;
-    RateLogErr(sw_qd, "[PROBE] P303 owner body uid=" + N2(uid) + " #" + N2(g_p303Lines) + " bodyAt=" + P303Pos(at)
+    RateLogErr(sw_qd, "[PROBE] COPYBODY owner body uid=" + N2(uid) + " #" + N2(g_p303Lines) + " bodyAt=" + P303Pos(at)
              + " ragdoll=" + N2(SafeIsRagdoll(c) ? 1 : 0)
              + " carrier uid=" + (cu != 0 ? N2(cu) : std::string("none"))
              + " carrierOwn=" + N2(cu != 0 && net::IsUidMine(cu) ? 1 : 0)
@@ -4059,6 +4079,27 @@ void P303OwnerWatch(unsigned int uid, Character* c, const Ogre::Vector3& at)
              + " gap=" + (got ? F2(sqrtf(gx * gx + gz * gz)) : std::string("unread")));
 }
 // PROBE-END: P303
+
+// Release log lines for a fight-window copy far from its owner: the drift close, the close's placement (SnapPuppetToAuthority) and
+// a far copy whose owner's reports have stopped. Each goes through its own gate keyed by the copy's uid (SW_RATELOG: up to 5 full
+// lines a minute a copy, one more back every 12 s, then a count line; held [NC] lines are kept in the recent-lines record). The
+// counts are on the [NC] REPORT line (PuppetFightFarCounts).
+long long g_fightFarStale  = 0;   // stretches begun: a copy in a fight window past the drift bound with no fresh owner report
+long long g_fightSnapFar   = 0;   // close placements from farther than the drift bound (LostDistNow)
+long long g_fightSnapStale = 0;   // close placements onto an owner report that was not fresh (none, or kSnapMaxSampleAgeSec or older)
+
+static std::string FightPos(float x, float y, float z) { return "(" + F2(x) + "," + F2(y) + "," + F2(z) + ")"; }
+
+// Seconds since the owner's last report for this copy landed (the clock the fresh test reads); "none" when no owner report came
+// since the row was made.
+static std::string FightHostAge(const Puppet& p)
+{
+    if (p.ownerSampleAt <= 0.0) return "none";
+    double a = NowSeconds() - p.lastMoveAt;
+    if (a < 0.0) a = 0.0;
+    return F2((float)a) + "s";
+}
+
 
 void DrivePuppet(unsigned int uid, Puppet& p)
 {
@@ -4073,7 +4114,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
     // become a GameData (PlausibleObj passes a GameData), and the prone snap below crashed in
     // setPositionAndTeleport. Asked before any read through p.ch beyond the vtable probe above.
     if (!coopuid::DriveDecision(FindSpawnedUid(p.ch), uid)) { ++g_driveSkippedUnregistered; if (p.nativeWindow) p.rcVisPrimed = false; return; }
-    if (LiveCharacter(p.ch) == 0) { if (p.nativeWindow) p.rcVisPrimed = false; return; }   // the engine still knows it this frame (counted on [M1] REPORT liveCharSkip)
+    if (LiveCharacter(p.ch) == 0) { if (p.nativeWindow) p.rcVisPrimed = false; return; }   // the engine still knows it this frame (counted on [LIFE] REPORT liveCharSkip)
 
     // `Character::getPosition()` itself double-dereferences `Character+0x448` (the
     // AnimationClass) with no null check of its own - the predicate at 0x7D08A0 does
@@ -4117,8 +4158,8 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         static swlogbudget::Gate s_rlDriftRose;
         const int step = swlogbudget::DriftStep(p.maxDrift);
         if (step > p.driftRoseStep) { p.driftRoseStep = step;
-        SW_RATELOG(s_rlDriftRose, "[M2] drift max rose", (unsigned long long)(uid), SW_UIDKEY,
-                   "[M2] drift max rose uid=" + N2(uid) + " to=" + F2(p.maxDrift) + " stopHeld=" + (p.stopHeld ? "1" : "0")
+        SW_RATELOG(s_rlDriftRose, "[PUPPET] drift max rose", (unsigned long long)(uid), SW_UIDKEY,
+                   "[PUPPET] drift max rose uid=" + N2(uid) + " to=" + F2(p.maxDrift) + " stopHeld=" + (p.stopHeld ? "1" : "0")
                    + " replayGap=" + F2(replayGap) + " pathGap=" + F2(driftNow) + " lag=" + F2(dist) + " step=" + N2((long long)step)); }
     }
     if (fabsf(p.lastDriftY) > fabsf(p.maxDriftY)) p.maxDriftY = p.lastDriftY;
@@ -4172,10 +4213,27 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         FloorPendingDrop(uid, p, "a fight window");   // T-986 g3: the fight AI walks the copy itself
         if (dist > p.nativeMaxDrift) p.nativeMaxDrift = dist;
         float freshX = 0.0f, freshZ = 0.0f;   // T-986 fold 1: unused; the call is the far snap's freshness test
-        if (winbound::DriftClosesWindow(true, dist, LostDistNow()) && PuppetFreshAuthorityPos(uid, &freshX, &freshZ))
+        const bool hostFresh = PuppetFreshAuthorityPos(uid, &freshX, &freshZ);
+        if (winbound::DriftClosesWindow(true, dist, LostDistNow()) && hostFresh)
         {
             DriftCloseRow row; row.uid = uid; row.dist = dist;
             g_driftCloseQueue.push_back(row);
+            static swlogbudget::Gate s_rlFightDriftClose;   // per copy (uid key)
+            SW_RATELOG(s_rlFightDriftClose, "[NC] fight drift close", (unsigned long long)uid, SW_UIDKEY,
+                       "[NC] fight drift close uid=" + N2(uid) + " dist=" + F2(dist) + " bound=" + F2(LostDistNow())
+                       + " hostAge=" + FightHostAge(p) + " host=" + FightPos(p.tx, p.ty, p.tz) + " copy=" + FightPos(cur.x, cur.y, cur.z)
+                       + " - queued for the drift close");
+        }
+        // Past the bound with no fresh owner report: the close above waits, the window stays open. One line when such a stretch
+        // starts, per copy (winbound::FarStaleStep; p.farStaleOpen is cleared when a window opens).
+        if (winbound::FarStaleStep(true, dist, LostDistNow(), hostFresh, &p.farStaleOpen))
+        {
+            ++g_fightFarStale;
+            static swlogbudget::Gate s_rlFightFarStale;   // per copy (uid key)
+            SW_RATELOG(s_rlFightFarStale, "[NC] fight copy far", (unsigned long long)uid, SW_UIDKEY,
+                       "[NC] fight copy far uid=" + N2(uid) + " dist=" + F2(dist) + " bound=" + F2(LostDistNow())
+                       + " hostAge=" + FightHostAge(p) + " host=" + FightPos(p.tx, p.ty, p.tz) + " copy=" + FightPos(cur.x, cur.y, cur.z)
+                       + " - no owner report in the last " + F2((float)kSnapMaxSampleAgeSec) + " s; the drift close waits for one");
         }
         if (p.pathMode)   // D1: the AI owns the legs in a native window. D1-b item 5: stopped, so it does not walk the old path
         {
@@ -4291,7 +4349,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                             uintptr_t got  = slotB8;
                             if (!SafeResolveJmpThunk(&got, g_rcImageBase)) got = 0;   // a faulting thunk read is a mismatch
                             g_rcSlotVerified = (want != 0 && got == want) ? 1 : 0;
-                            DebugLog(std::string("[H016] CharMovement vtable slot check: ") + (g_rcSlotVerified ? "OK" : "MISMATCH - reconcile refused")
+                            DebugLog(std::string("[MOVESLOT] CharMovement vtable slot check: ") + (g_rcSlotVerified ? "OK" : "MISMATCH - reconcile refused")
                                      + " slot+0xB8=" + RcHex(got) + " expected=" + RcHex(want));
                         }
                         MvSetPosFn setter = (MvSetPosFn)slotC8;
@@ -4549,15 +4607,16 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             ++g_catchupGaveUp;
             ++g_snapGaveUpBy[cause];
             NoteGaveUp(p);   // T-573
+            NoteGaveUpOwner(uid, p);   // T-1623
             // review-r2 item 5: the old text said "this one reported standing" - nothing re-reads that here. What
             // is known is that the snap gates declined prone and ragdolled copies AT PLACEMENT.
-            ErrorLog("[M2] catch-up GIVING UP on uid=" + N2(uid) + " after "
+            ErrorLog("[PUPPET] catch-up GIVING UP on uid=" + N2(uid) + " after "
                      + N2(kCatchupMaxTries) + " placements (the last a " + SnapCauseName(cause)
                      + " snap) - THE PUPPET ITSELF moved "
                      + F2(movedSinceSnap) + " units against a requested "
                      + F2(p.catchupDriftBefore) + ". The position write is not propagating for"
                      " this character, which is a DIFFERENT result from 'it cannot walk there'"
-                     " and must not be read as one (F314: for a ragdolled character the"
+                     " and must not be read as one (for a ragdolled character the"
                      " write-back is skipped entirely - this one was neither prone nor ragdolled"
                      " when it was placed; its state now is not re-read)." + RearmNote(p));
         }
@@ -4667,7 +4726,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             if (!s_notedNoRestHook)
             {
                 s_notedNoRestHook = true;
-                ErrorLog("[R3] rest hook NOT installed - a ragdolled copy's prone snap is KEPT, as before R3 (first uid="
+                ErrorLog("[REST] rest hook NOT installed - a ragdolled copy's prone snap is KEPT, as in versions without this hook (first uid="
                          + N2(uid) + ")");
             }
         }
@@ -4683,12 +4742,12 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                 if (++p.snapTries > kSnapMaxTries)
                 {
                     p.snapGaveUp = true;
-                    ErrorLog("[M2] prone snap GIVING UP on uid=" + N2(uid)
+                    ErrorLog("[PUPPET] prone snap GIVING UP on uid=" + N2(uid)
                              + " after " + N2(kSnapMaxTries)
                              + " corrections - THE PUPPET ITSELF moved " + F2(moved)
                              + " units (drift " + F2(p.snapLastDrift) + " -> " + F2(dist)
                              + ", which the authority can change on its own and is NOT the"
-                             + " test). The correction is not working; not retrying (F195).");
+                             + " test). The correction is not working; not retrying.");
                     return;
                 }
             }
@@ -4771,9 +4830,9 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         }
 
         ++g_proneSnaps;
-        DebugLog("[M2] prone SNAP uid=" + N2(uid) + " prone=" + N2(prone)
+        DebugLog("[PUPPET] prone SNAP uid=" + N2(uid) + " prone=" + N2(prone)
                  + " by " + F2(dist) + " units, try " + N2(p.snapTries)
-                 + " (walking cannot correct a downed puppet, F184)");
+                 + " (walking cannot correct a downed puppet)");
         p.driving = false;
         p.pronedAt = prone;
         return;
@@ -4849,10 +4908,11 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                     ++g_catchupGaveUp;
                     ++g_snapGaveUpBy[sc];
                     NoteGaveUp(p);   // T-573
-                    ErrorLog("[M2] catch-up GIVING UP on uid=" + N2(uid) + ": " + N2(kSnapMaxStrikes)
+                    NoteGaveUpOwner(uid, p);   // T-1623
+                    ErrorLog("[PUPPET] catch-up GIVING UP on uid=" + N2(uid) + ": " + N2(kSnapMaxStrikes)
                              + " strikes, the last after a " + SnapCauseName(sc) + " snap - each time the copy was "
                              + (stalled ? "stalled" : "lost") + " again within " + N2(kSnapStrikeWindows)
-                             + " windows of being placed, so placing it does not keep it with its owner (review-r2 item 1)."
+                             + " windows of being placed, so placing it does not keep it with its owner."
                              + RearmNote(p));
                 }
             }
@@ -4882,7 +4942,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                 const int waited = p.gaveUpWindows;
                 p.catchupGaveUp = false; p.catchupTries = 0; p.snapStrikes = 0; p.snapWatchWindows = -1; p.gaveUpWindows = 0;
                 p.gaveUpOwnSet = false;
-                ErrorLog("[M2] catch-up LIFTED uid=" + N2(uid) + " reason=owner-moved (its owner moved " + F2(sqrtf(ownerMovedSq))
+                ErrorLog("[PUPPET] catch-up LIFTED uid=" + N2(uid) + " reason=owner-moved (its owner moved " + F2(sqrtf(ownerMovedSq))
                          + " >= liftDist " + F2(liftDist) + ", next " + F2(copyjudge::MoveLiftDist(p.moveLifts, kCatchupEnter)) + ";"
                          + " from " + F2(p.gaveUpOwnX) + "," + F2(p.gaveUpOwnY) + "," + F2(p.gaveUpOwnZ) + " after " + N2(waited)
                          + " judged windows, drift " + F2(dist) + "; timed re-arms used " + N2(p.rearms) + " of "
@@ -4894,7 +4954,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
                 ++g_catchupRearmed;
                 p.catchupGaveUp = false; p.catchupTries = 0; p.snapStrikes = 0; p.snapWatchWindows = -1; p.gaveUpWindows = 0;
                 p.gaveUpOwnSet = false;
-                ErrorLog("[M2] catch-up RE-ARMED uid=" + N2(uid) + " (re-arm " + N2(p.rearms) + " of "
+                ErrorLog("[PUPPET] catch-up RE-ARMED uid=" + N2(uid) + " (re-arm " + N2(p.rearms) + " of "
                          + N2(copyjudge::kMaxRearms) + ", drift " + F2(dist) + ") - the give-up is lifted; the stuck and"
                          " far placements may place this copy again. reason=timer");
             }
@@ -4967,11 +5027,11 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             PathForgetDest(p);   // D1 item 3 (snap 1)
             p.fHeld = false;
 
-            DebugLog("[M2] catch-up SNAP uid=" + N2(uid) + " by " + F2(dist)
+            DebugLog("[PUPPET] catch-up SNAP uid=" + N2(uid) + " by " + F2(dist)
                      + (byUnstick ? std::string(" units (still stalled in the first window after an unstick order ended,")
                                   : " units (pushed for " + N2(kStalledWindows * kProgressWindowTicks) + " ticks,")
                      + " moved " + F2(movedThisWindow) + " in the last window). A large distance here is the"
-                     " SIGNAL the user asked for, not a cost being hidden - F313 is the"
+                     " SIGNAL the user asked for, not a cost being hidden - is the"
                      " investigation behind it.");
             p.driving = false;
             return;
@@ -4999,9 +5059,9 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         }
         const char* whyNot = 0;
         if (!g_catchupOn)           whyNot = "catchup is off - measurement only, nothing is corrected";
-        else if (!moveDrives)       whyNot = "prone - the prone snap owns downed copies (F184)";   // T-178 crawl1: a crawler is placed
-        else if (farRagdolled)      whyNot = "ragdolled - a placement cannot propagate (F314/F324)";
-        else if (p.catchupGaveUp)   whyNot = "gave up - earlier placements did not move or keep this copy (F189, review-r2 1)";
+        else if (!moveDrives)       whyNot = "prone - the prone snap owns downed copies";   // T-178 crawl1: a crawler is placed
+        else if (farRagdolled)      whyNot = "ragdolled - a placement cannot propagate";
+        else if (p.catchupGaveUp)   whyNot = "gave up - earlier placements did not move or keep this copy (1)";
 
         if (windowRolled && moveDrives && g_catchupOn)   // T-178 crawl1
         {
@@ -5016,7 +5076,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             if (targetLoaded != 1)
             {
                 ++g_snapFarSkippedUnloaded;
-                whyNot = "the owner's target is in an area this game has not loaded (review-r2 7)";
+                whyNot = "the owner's target is in an area this game has not loaded (7)";
                 // The copy cannot be placed there, and walking it there leaves this game's characters following a body that
                 // is not where its owner is: it is retired and booked lost at the owner's target (stalecopy.h).
                 CharDbg cd;
@@ -5049,6 +5109,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             p.catchupDriftBefore = dist;
             p.catchupFromX = cur.x; p.catchupFromZ = cur.z;
             ++g_snapFar;
+            if (!(p.hGap.avgMs > 0.0)) ++g_snapFarNoHolderGap;   // T-1633 (d): a far SNAP whose holder gap is not known yet
             if (g_snapFarByUid.size() < kSnapFarByUidMax || g_snapFarByUid.find(uid) != g_snapFarByUid.end())
                 ++g_snapFarByUid[uid];   // T-191
             else ++g_snapFarByUidOther;   // runboost2 (T-195 R6): the map is full
@@ -5070,12 +5131,13 @@ void DrivePuppet(unsigned int uid, Puppet& p)
             p.fHeld = false;
 
             static swlogbudget::Gate s_qSnapFar;   /* each copy's far snap lines: about 5 a minute */
-            const int snapGate = QuietLogDecide(&s_qSnapFar, "[M2] far SNAP", (unsigned long long)uid, SW_UIDKEY);
+            const int snapGate = QuietLogDecide(&s_qSnapFar, "[PUPPET] far SNAP", (unsigned long long)uid, SW_UIDKEY);
             if (snapGate != kLogGateDrop)
             {
-                const std::string snapLine = "[M2] far SNAP #" + N2(g_snapFar) + " uid=" + N2(uid) + " by " + F2(dist)
+                const std::string snapLine = "[PUPPET] far SNAP #" + N2(g_snapFar) + " uid=" + N2(uid) + " by " + F2(dist)
                          + " units (> " + F2(LostDistNow()) + ") to the owner's target ("
-                         + F2(p.tx) + ", " + F2(p.ty) + ", " + F2(p.tz) + ") - decision 60";
+                         + F2(p.tx) + ", " + F2(p.ty) + ", " + F2(p.tz) + ")"
+                         + swreportlog::HolderTail(p.hGap, p.moveIntervalSec);   // T-1633 (d): the holder's side, from what its MOVEs carry
                 if (snapGate == kLogGateWrite) ErrorLog(snapLine); else HeldLineKeep(snapLine);
             }
             p.driving = false;
@@ -5085,7 +5147,7 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         if (whyNot != 0 && g_tick - p.lastLostTick > 600)   // ~5 s at 118 fps, PER PUPPET
         {
             p.lastLostTick = g_tick;
-            ErrorLog("[M2] puppet uid=" + N2(uid) + " LOST: drift " + F2(dist)
+            ErrorLog("[PUPPET] puppet uid=" + N2(uid) + " LOST: drift " + F2(dist)
                      + " exceeds " + F2(LostDistNow()) + " - NOT teleported: " + whyNot);
             // PROBE-START: P303 - the decline of a ragdolled or carried copy: where it and its carrier are (LOG ONLY)
             if (farRagdolled || P303Carried(p.ch) != 0 || P303OwnerWord(uid, 0) != 0)
@@ -5124,6 +5186,15 @@ void DrivePuppet(unsigned int uid, Puppet& p)
 
 } // namespace
 
+// The [NC] REPORT line's far-copy counts (see the drift-close lines above).
+void PuppetFightFarCounts(long long* farStale, long long* snapFar, long long* snapStale)
+{
+    *farStale = g_fightFarStale; *snapFar = g_fightSnapFar; *snapStale = g_fightSnapStale;
+}
+
+// This game's recent game speed m (at least 1; kept once a frame in ReplicateTick). MAIN THREAD.
+float GameSpeedRecentM() { return g_gameSpeedM; }
+
 // See replicate.h. The prone word is read under a guard here: the copy is not being driven this frame, so nothing above has
 // read it already. No C++ object in this function (C2712).
 static int ReadProneWordPod(const void* c, int* out)
@@ -5156,33 +5227,37 @@ int CharCarried(Character* c)
     if (!ReadCharDbgFields(c, &cd)) return -1;
     return cd.carried != 0 ? 1 : 0;
 }
+// See replicate.h. T-1557 F2450 (b) review fold 3: the cage / bed word (+0x2F8: non-zero = attached (cage, bed, seat, building slot),
+// 0 none) the same reader reads; -1 unread.
+int CharInSomething(Character* c)
+{
+    CharDbg cd;
+    if (!ReadCharDbgFields(c, &cd)) return -1;
+    return cd.inSomething;
+}
 
 bool ReplicateStart(unsigned int uid)
 {
     Character* c = GetTarget();
     if (c == 0)
     {
-        ErrorLog("[M2] replicate refused: no captured character - run 'watchplayer' first");
+        ErrorLog("[PUPPET] replicate refused: no captured character - run 'watchplayer' first");
         return false;
     }
     g_ownedUid  = uid;
     g_ownedChar = c;
-    DebugLog("[M2] replicating uid=" + N2(uid) + " at ~10 Hz (unreliable, latest-wins)");
+    DebugLog("[PUPPET] replicating uid=" + N2(uid) + " at ~10 Hz (unreliable, latest-wins)");
     return true;
 }
 
 void ReplicateStop()
 {
     if (g_ownedUid)
-        DebugLog("[M2] stopped replicating uid=" + N2(g_ownedUid));
+        DebugLog("[PUPPET] stopped replicating uid=" + N2(g_ownedUid));
     g_ownedUid  = 0;
     g_ownedChar = 0;
 }
 
-static void P115OnMove(unsigned int uid, float x, float z, float vx, float vz);   // PROBE P115: defined in the P115 block above ReplicateTick
-// PROBE-START: P124
-static void P124OnMove(unsigned int uid, const Puppet& p, float x, float z, float vx, float vz);
-// PROBE-END: P124
 void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, float velZ, float authDesiredSpeed, float faceX, float faceZ,
                      bool stamped, unsigned int stampMs)
 {
@@ -5207,11 +5282,11 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
     if (!Finite(x) || !Finite(y) || !Finite(z) || !Finite(velX) || !Finite(velZ))
     {
         ++g_moveNonFinite;
-        if (const int sw_qd = QuietLogDecide(&s_rlMoveNonFinite, "[M2] MOVE REJECTED uid", 0, 0))
-            RateLogErr(sw_qd, "[M2] MOVE REJECTED uid=" + N2(uid) + " - NON-FINITE over the wire:"
+        if (const int sw_qd = QuietLogDecide(&s_rlMoveNonFinite, "[PUPPET] MOVE REJECTED uid", 0, 0))
+            RateLogErr(sw_qd, "[PUPPET] MOVE REJECTED uid=" + N2(uid) + " - NON-FINITE over the wire:"
                      " x=" + F2(x) + " y=" + F2(y) + " z=" + F2(z)
                      + " velX=" + F2(velX) + " velZ=" + F2(velZ)
-                     + " (F340)");
+);
         return;
     }
 
@@ -5239,7 +5314,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
             // F341 - SPLIT THE TWO CAUSES. "No local puppet" has meant both "we were never told
             // about this character" and "we had it, drove it, and this machine's engine withdrew
             // it" - and T092 showed the second is the one that actually happens: 172 of 173 were a
-            // SINGLE uid that had drifted 609 units behind before `[P034] RETIRED` fired on it.
+            // SINGLE uid that had drifted 609 units behind before `[WITHDRAW] RETIRED` fired on it.
             // It was alive on the authority the whole time. Until now both read as one line.
             // F342 - **COUNT CHARACTERS, NOT MESSAGES.** T092's shape was 172 of 173 for a SINGLE
             // uid, against `moveRecv=1,209,911`: one diverged character streaming at ~10 Hz for ten
@@ -5256,12 +5331,12 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
                 s_lastWarn = g_tick;
                 // F342 - the same value the counter used, not a second call: `RetireOnDestroy` can
                 // fire between two evaluations and produce a line contradicting the counter above it.
-                DebugLog("[M2] MOVE for unknown uid=" + N2(uid) + " - no local puppet (F079),"
+                DebugLog("[PUPPET] MOVE for unknown uid=" + N2(uid) + " - no local puppet"
                          + std::string(wasOurs
                              ? " and WE ONCE HELD IT: this engine put the copy away or retired it"
                                " while the authority still has it - booked in the lost-copy book (unless this"
                                " game refused its SPAWN for good: the lost-copy line then says NOT booked), its"
-                               " owner asked to send it again when its spot is kept here (F341)."
+                               " owner asked to send it again when its spot is kept here."
                              : " and we have never held it."));
             }
             net::LostCopyMove(uid, x, y, z);   /* booked (unless this game's table refused its SPAWN); its owner is asked to send it again while this spot is kept here (its area loaded, away from an unloaded side) */
@@ -5270,7 +5345,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
         Puppet p;
         p.ch = c; p.tx = x; p.ty = y; p.tz = z; p.velX = velX; p.velZ = velZ; p.ownerSampleAt = 0.0;   // set below with the sample
         p.lastMoveAt = NowSeconds(); p.moveIntervalSec = 0.0; p.lagSampleAt = 0.0;
-        p.driving = false; p.everDriven = false; p.lastDrift = 0.0f; p.maxDrift = 0.0f; p.driftRoseStep = 0; p.lastLag = 0.0f; p.maxLag = 0.0f;
+        p.driving = false; p.everDriven = false; p.lastDrift = 0.0f; p.maxDrift = 0.0f; p.driftRoseStep = 0; p.farStaleOpen = false; p.lastLag = 0.0f; p.maxLag = 0.0f;
         p.lastDriftY = 0.0f; p.maxDriftY = 0.0f; p.applied = 0; p.pronedAt = 0;
         p.snapTries = 0; p.snapLastDrift = 0.0f; p.snapGaveUp = false;
         p.snapPending = false; p.snapFromX = 0.0f; p.snapFromZ = 0.0f;
@@ -5298,7 +5373,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
         // PROBE-END: P093
         g_puppets[uid] = p;
         it = g_puppets.find(uid);
-        DebugLog("[M2] puppet registered uid=" + N2(uid) + " (first MOVE received)");
+        DebugLog("[PUPPET] puppet registered uid=" + N2(uid) + " (first MOVE received)");
     }
 
     Puppet& p = it->second;
@@ -5364,8 +5439,6 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
             followStill = !moving;
         }
     }
-    if (!velRejected) P115OnMove(uid, x, z, velX, velZ);   // PROBE P115: the owner's moving / stop point, for the copy's settle line
-    if (!velRejected) P124OnMove(uid, p, x, z, velX, velZ);   // PROBE P124: the same for a non-player character's copy
     {
         // D2-b (review-d2 item 3): the owner's speed and heading, smoothed per sample (EMA). A REJECTED sample - the magnitude
         // gate above, or a zero velocity while the position moved (the authority's MeasureVelocity sends 0 for a sample it
@@ -5431,6 +5504,7 @@ void ApplyRemoteMove(unsigned int uid, float x, float y, float z, float velX, fl
             p.moveIntervalSec = (p.moveIntervalSec <= 0.0)
                                     ? d : (p.moveIntervalSec * 0.8 + d * 0.2);
         p.lastMoveAt = now;
+        if (stamped) swreportlog::HolderGapStep(&p.hGap, stampMs);   // T-1633 (d): log only (the far SNAP line)
     }
     // The follow drive's delay is re-read only while the owner stands, so a copy never speeds up or slows down mid-walk
     // because the delay moved. T-1494 attempt 2: sped up (m > 1), from the moving reports' interval (followplay::DelayInterval).
@@ -5478,7 +5552,7 @@ static int AuthorityEngineMoving(Character* c)
     return b != 0 ? 1 : 0;
 }
 
-// Is this character in THIS game's own player faction (the stops sent are counted by it; P123 lines only these)? 1 / 0,
+// Is this character in THIS game's own player faction (the stops sent are counted by it)? 1 / 0,
 // -1 faulted.
 static int FollowOwnPlayerPod(::Character* c)
 {
@@ -5768,15 +5842,15 @@ static int ReadWalkEnd(::Character* c, int* state, int* status, float* end, floa
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-// One [M2] walk end line: kind sent / recv, the character, the end (x,z; none when the block carries none), its flat distance from
+// One [PUPPET] walk end line: kind sent / recv, the character, the end (x,z; none when the block carries none), its flat distance from
 // the ordered point (ox, oz), the order's number and a tail. About 5 lines a minute per character.
 static void WalkEndSay(const char* kind, unsigned int uid, const aiplan::WalkEnd& w, float ox, float oz, const char* tail)
 {
     static swlogbudget::Gate s_qWalkEnd;   /* each character's walk end lines: about 5 a minute */
-    const int walkGate = QuietLogDecide(&s_qWalkEnd, "[M2] walk end", (unsigned long long)uid, SW_UIDKEY);
+    const int walkGate = QuietLogDecide(&s_qWalkEnd, "[PUPPET] walk end", (unsigned long long)uid, SW_UIDKEY);
     if (walkGate == kLogGateDrop) return;
     const float dx = w.x - ox, dz = w.z - oz;
-    std::string s = std::string("[M2] walk end ") + kind + " uid=" + N2(uid);
+    std::string s = std::string("[PUPPET] walk end ") + kind + " uid=" + N2(uid);
     if (w.have != 0) s += " end=" + F2(w.x) + "," + F2(w.z) + " fromOrder=" + F2(sqrtf(dx * dx + dz * dz));
     else s += " end=none";
     s += " order=" + N2((long long)w.order) + tail;
@@ -6292,7 +6366,7 @@ static void PlanTakeBack(unsigned int uid, ::Character* c)
         {
             SW_RATELOG(g_qPlanRestore, "[PLAN] restore", (unsigned long long)uid, SW_UIDKEY, head + " orders=" + N2(p.nOrders) + " jobs=" + N2(p.nJobs) + " goal=" + (p.hasCur != 0 ? PlanEntryText(p.cur) : std::string("none"))
                      + " source=" + aiplan::SourceWord(p.source) + " -> nothing to put back: "
-                     + (h.takeEmpties != 0 ? "the take emptied the queue itself, as before T-1482; nothing more emptied here" : "the queue left as it was"));
+                     + (h.takeEmpties != 0 ? "the take emptied the queue itself; nothing more emptied here" : "the queue left as it was"));
         }
         return;
     }
@@ -6358,7 +6432,7 @@ static void PlanTakeBack(unsigned int uid, ::Character* c)
              + " -> " + (cv == aiplan::kKeep ? "re-sent as one order" : p.source == aiplan::kSrcOwn ? "not re-sent (the AI re-picks)"
                          : std::string(aiplan::VerdictWord(cv)))
              + why + (failed > 0 ? " - " + N2(failed) + " ENGINE CALL(S) FAILED after the queue was emptied (planJob callFailed " + N2(g_planCallFailed) + ")" : std::string())
-             + " - at the K2 safe point, the queue emptied in this pass, before the goal refill");
+             + " - at the safe point, the queue emptied in this pass, before the goal refill");
 }
 void PoseToolOffForOwnership(unsigned int uid, ::Character* c);   // T-890 review fold 1 (spawn.cpp)
 // T-918 fix attempt 1 (design A, 2026-11-07; fold 1) - THE DEFAULT GOAL SET BACK AFTER THE TAKE. Run T2159 (Confirmed): every
@@ -6379,8 +6453,8 @@ void PoseToolOffForOwnership(unsigned int uid, ::Character* c);   // T-890 revie
 // later safe point than the recruit's own faction change (0x5CB030 resets the set itself; the queued fill then finds 32 and keeps).
 // FOLD 1 (review L2 / L3 / L6): a fill that faults is tried again at the next safe point, at most goalrefill::kMaxTries; a fill that ran
 // and still has no 32 is not run again. A take is asked once and counted once. The decisions are src/common/goalrefill.h (offline suite).
-// Counted on [M2] REPORT goalRefill[asked,refilled,failed] and goalRefillMore[retried,kept,dropped,queueFull,queued]; one
-// `[M2] take uid=.. goalRefill ..` line per refill, failure or first retry (cap below; a keep or a drop is counted only).
+// Counted on [PUPPET] REPORT goalRefill[asked,refilled,failed] and goalRefillMore[retried,kept,dropped,queueFull,queued]; one
+// `[PUPPET] take uid=.. goalRefill ..` line per refill, failure or first retry (cap below; a keep or a drop is counted only).
 static unsigned long long kGoalSetupAI = 0; static coop::AddrReg kGoalSetupAI_reg("Character_setupAI", &kGoalSetupAI);   /* Steam_1.0.65 0x6210E0, 1.0.68 0x621B70 */   /* void (Character*) */
 static unsigned long long kGoalHasTask = 0; static coop::AddrReg kGoalHasTask_reg("OrdersReceiver_hasTaskOfType", &kGoalHasTask);   /* Steam_1.0.65 0x5069B0, 1.0.68 0x507440 */   /* bool (orders, int taskType) */
 typedef bool (*GoalHasTaskFn)(void* orders, int taskType);
@@ -6506,13 +6580,13 @@ void GoalRefillSafePointDrain()
         }
         {
             static swlogbudget::Gate s_qGoalRefill;   /* each character's goal refill lines: about 5 a minute */
-            SW_RATELOG(s_qGoalRefill, "[M2] take goalRefill", (unsigned long long)d.uid, SW_UIDKEY, "[M2] take uid=" + N2(d.uid) + " goalRefill "
+            SW_RATELOG(s_qGoalRefill, "[PUPPET] take goalRefill", (unsigned long long)d.uid, SW_UIDKEY, "[PUPPET] take uid=" + N2(d.uid) + " goalRefill "
                      + (act == goalrefill::kDone ? "refilled" : act == goalrefill::kFail ? "FAILED" : "retry")
                      + ": try=" + N2(d.tries + 1) + " of " + N2(goalrefill::kMaxTries) + " has32=" + N2(has32)
                      + " set[before,after]=" + N2(before) + "," + N2(after) + " has32After=" + N2(has32After)
                      + " setupAI=" + (!filled ? "not run" : ran ? "ran" : "faulted/unbound")
                      + " fac=" + (fac == 1 ? "player" : fac == 0 ? "npc" : "?") + " pc=" + N2(IsUidPlayerCharAnyThread(d.uid))
-                     + " - at the K2 safe point (AI worker paused)");
+                     + " - at the safe point (AI worker paused)");
         }
     }
 }
@@ -6542,6 +6616,75 @@ static void IkOwnerSay(unsigned int uid, ::Character* c, double now);
 /* T-1397: build.cpp (namespace coop) - the [ROOF] line: this game's own character entered (1), is still inside about 5 s later (2) or left (0)
    the building b / key; log only */
 void BdRoofNote(unsigned int uid, void* ch, void* b, const char* key, int entered);
+/* T-1623: build.cpp (namespace coop) - the [WALL] inside line: this game's own character entered a new cell inside a finished wall's
+   box. MAIN THREAD; log only */
+void BdWallInsideNote(unsigned int uid, void* ch, float x, float y, float z);
+/* T-1633: build.cpp (namespace coop) - the loaded building whose box holds the point (1 found, 0 none, -1 no list); combat.cpp - the
+   terrain height at (x, z) (1 read, 0 no terrain there, -1 no row / faulted). MAIN THREAD both */
+int BdBuildingAtPoint(float x, float y, float z, char* name, int nameCap, char* key, int keyCap);
+int GroundTerrainHeightAt(float x, float z, float* out);
+
+/* T-1633 (a) (owner 2162; src/common/reportlog.h section 7): THE [STUCK] LINE - this game's own player character found below the
+   ground or inside a building's box. Called on the 12-frame send pass for every character this game holds; only a player
+   character of this game's own faction is watched (FollowOwnPlayerPod). Checked once kStuckSettleMs after it is first seen in this
+   world and at each stop (swreportlog::StuckCheckDue); a carried, caged or bedded character, or one in a building slot, is not
+   judged (counted 'attached'). The check: the terrain height under it (getTerrainHeightFast, GroundTerrainHeightAt) and its
+   physics body's walking-map piece (body +0x14, NudgeFloorSnapPod: -1 = the engine's walk found no piece here, decomp_147f90:614-615);
+   only on no piece and not ragdolled is the building search made (BdBuildingAtPoint: the smallest loaded building box holding it).
+   One line per character until a check finds it free; only a below-the-ground result is written in full (at most 10 a minute), a
+   box-only result and the rest go to the recent-lines record: swreportlog::StuckLogDecide. LOG ONLY: nothing is moved or changed. Counted on [FLOOR] REPORT stuck[..]. MAIN THREAD. */
+const int kStuckRowCap = 256;
+swreportlog::StuckRow g_stuckRows[kStuckRowCap];
+int g_stuckRowNext = 0;
+swreportlog::StuckCap g_stuckCap;
+long long g_stuckBoxOnly = 0;   /* review fold 2: inside-building-box results kept in the recent-lines record, not written */
+long long g_stuckChecks = 0, g_stuckLines = 0, g_stuckCapped = 0, g_stuckFreed = 0, g_stuckAttached = 0, g_stuckNoList = 0;
+static std::string StuckReportPart()
+{
+    std::string t = " stuck[checks,lines,capped,boxOnly,freed,attached,noList]=" + N2(g_stuckChecks) + "," + N2(g_stuckLines);
+    t += "," + N2(g_stuckCapped) + "," + N2(g_stuckBoxOnly) + "," + N2(g_stuckFreed) + "," + N2(g_stuckAttached) + "," + N2(g_stuckNoList);
+    return t;
+}
+static void StuckWatch(unsigned int uid, ::Character* c)
+{
+    if (uid == 0 || !PlausibleObj(c) || FollowOwnPlayerPod(c) != 1) return;
+    Ogre::Vector3 pos;
+    if (!SafeReadPosition(c, &pos)) return;
+    int at = -1;
+    for (int i = 0; i < kStuckRowCap; ++i) if (g_stuckRows[i].uid == uid) { at = i; break; }
+    if (at < 0) { at = g_stuckRowNext; g_stuckRowNext = (g_stuckRowNext + 1) % kStuckRowCap; g_stuckRows[at].uid = 0; }
+    swreportlog::StuckRow& r = g_stuckRows[at];
+    const unsigned int now = (unsigned int)::GetTickCount();
+    const int moment = swreportlog::StuckCheckDue(&r, uid, c, pos.x, pos.z, now);
+    if (moment == swreportlog::kStuckAtNone) return;
+    CharDbg cd;
+    if (!ReadCharDbgFields(c, &cd) || cd.carried != 0 || cd.inSomething != 0) { ++g_stuckAttached; return; }
+    ++g_stuckChecks;
+    float ground = 0.0f;
+    const int terrainRead = (GroundTerrainHeightAt(pos.x, pos.z, &ground) == 1) ? 1 : 0;
+    NudgeFloorSnap s = { 0 };
+    const int keyRead = (PlausibleObj(c->movement) && NudgeFloorSnapPod(c->movement, &s) == 1) ? 1 : 0;
+    const int walkKey = keyRead ? s.key : 0;
+    const int ragdoll = SafeIsRagdoll(c) ? 1 : 0;
+    char bName[96], bKey[96];
+    bName[0] = 0; bKey[0] = 0;
+    int inBox = 0;
+    if (ragdoll == 0 && swreportlog::StuckNeedsBuildingWalk(keyRead, walkKey) == 1)
+    {
+        const int found = BdBuildingAtPoint(pos.x, pos.y, pos.z, bName, (int)sizeof bName, bKey, (int)sizeof bKey);
+        if (found < 0) ++g_stuckNoList;
+        inBox = (found == 1) ? 1 : 0;
+    }
+    const int kind = swreportlog::StuckKind(terrainRead, pos.y, ground, keyRead, walkKey, inBox);
+    const int d = swreportlog::StuckLogDecide(&r, &g_stuckCap, kind, now);
+    if (d == swreportlog::kStuckLogFreed) { ++g_stuckFreed; return; }
+    if (d == swreportlog::kStuckLogNone) return;
+    const std::string line = swreportlog::StuckLine(uid, kind, moment, pos.x, pos.y, pos.z, terrainRead, ground, keyRead, walkKey,
+                                                    std::string(bName), std::string(bKey), ragdoll);
+    if (d == swreportlog::kStuckLogWrite) { ++g_stuckLines; RateLogOut(kLogGateWrite, line); }
+    else if (d == swreportlog::kStuckLogBoxOnly) { ++g_stuckBoxOnly; RateLogOut(kLogGateRecord, line); }   /* review fold 2: recorded, not written */
+    else { ++g_stuckCapped; RateLogOut(kLogGateRecord, line); }
+}
 
 void ApplyRemoteIntent(unsigned int uid, int taskType, unsigned int subjectUid, float x, float y, float z, int priority, const aiplan::Plan* plan, unsigned int giver)
 {
@@ -6590,10 +6733,6 @@ void ApplyRemoteWalkEnd(unsigned int uid, int taskType, float x, float z, const 
     else if (v == followplay::kWalkTake) { ++g_walkEndRecv; WalkEndSay("recv", uid, *walk, x, z, " goal"); }
 }
 
-// PROBE-START: P123
-namespace { static void P123CopyStopRecv(unsigned int uid, const Puppet& p, double now); }   // the P123 block's namespace
-// PROBE-END: P123
-
 // THE OWNER'S STATED STOP (MSG_MOVESTOP) for a follow copy (any character, NPCs included): its owner's body stopped at
 // (x, y, z) at owner time stampMs.
 // It goes into the recording as a standing report and holds until a moving report stamped after it: the copy walks on to
@@ -6632,7 +6771,6 @@ void ApplyRemoteMoveStop(unsigned int uid, float x, float y, float z, unsigned i
     p.goalHave = false;
     const double d = followplay::PlaybackDelay(followplay::DelayInterval(p.fMovIvlSec, p.moveIntervalSec, g_gameSpeedM));   // the owner stands: the delay may be re-read
     if (d != p.followD) { p.followD = d; ++g_followDRecalc; }
-    P123CopyStopRecv(uid, p, now);   // PROBE P123
 }
 
 /* T-1416 fix attempt 2 review fold 1: the take no longer issues the carried goal, whose issueOrder ran with 'clear old orders' set -
@@ -6845,7 +6983,7 @@ void P071Tick()
         char buf[400];
         if (!P071StillMapped(r.uid, r.ch))
         {
-            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "[P071] place site=%s uid=%u req=(%.1f,%.1f,%.1f) floor0=%d -> GONE (no longer mapped) dropped=%d",
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "[PLACE] place site=%s uid=%u req=(%.1f,%.1f,%.1f) floor0=%d -> GONE (no longer mapped) dropped=%d",
                       P071SiteName(r.site), r.uid, r.x, r.y, r.z, r.floorBefore, g_p071Dropped);
         }
         else
@@ -6853,7 +6991,7 @@ void P071Tick()
             float lg[3] = { 0, 0, 0 }, an[3] = { 0, 0, 0 };
             const int got = P071ReadPos(r.ch, lg, an);
             const int floorAfter = P071ReadFloor(r.ch);
-            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "[P071] place site=%s uid=%u req=(%.1f,%.1f,%.1f) floor0=%d -> pos=(%.1f,%.1f,%.1f) anim=(%.1f,%.1f,%.1f)%s dY=%.1f animdY=%.1f floor1=%d dropped=%d",
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "[PLACE] place site=%s uid=%u req=(%.1f,%.1f,%.1f) floor0=%d -> pos=(%.1f,%.1f,%.1f) anim=(%.1f,%.1f,%.1f)%s dY=%.1f animdY=%.1f floor1=%d dropped=%d",
                       P071SiteName(r.site), r.uid, r.x, r.y, r.z, r.floorBefore,
                       lg[0], lg[1], lg[2], an[0], an[1], an[2],
                       got == 0 ? " READFAULT" : (got == 1 ? " NOANIM" : ""),
@@ -6896,19 +7034,16 @@ static bool MoveSpotAtOrigin(unsigned int uid, const Ogre::Vector3& p, int road)
     if (cooplive::AnnounceSpotAtOrigin(p.x, p.y, p.z) == 0) return false;
     ++g_moveOriginHeld[road == 0 ? 0 : 1];
     static swlogbudget::Gate s_qMoveOrigin;   /* each character's origin lines: about 5 a minute */
-    SW_RATELOG(s_qMoveOrigin, "[M2] own spot at the world origin", (unsigned long long)uid, SW_UIDKEY, "[M2] own spot at the world origin uid=" + N2((long long)uid) + " road=" + (road == 0 ? "move" : "stop")
-             + " - not sent (an unread spot, not a place; F-T2357-ORIGINSPOT)");
+    SW_RATELOG(s_qMoveOrigin, "[PUPPET] own spot at the world origin", (unsigned long long)uid, SW_UIDKEY, "[PUPPET] own spot at the world origin uid=" + N2((long long)uid) + " road=" + (road == 0 ? "move" : "stop")
+             + " - not sent (an unread spot, not a place; F-ORIGINSPOT)");
     return true;
 }
 namespace {
-struct FollowOwnWatch { bool armed; int stillFrames, stillPasses; bool havePos; float lx, lz; long long stillTick; double stillAt; };
+struct FollowOwnWatch { bool armed; int stillFrames, stillPasses; bool havePos; float lx, lz; };
 const size_t kFollowOwnMax = (size_t)kMaxSentSamples;   // the send set: every character this game streams can be watched at once
 std::map<unsigned int, FollowOwnWatch> g_followOwn;
 struct FollowOwnSent { float x, z; };
 std::map<unsigned int, FollowOwnSent> g_followOwnSent;   // the stop point last sent per character, until it moves off it
-// PROBE-START: P123
-static void P123OwnerStop(unsigned int uid, double bodyStopAt, long long frames, double now, int eng, const Ogre::Vector3& at);
-// PROBE-END: P123
 }   // namespace
 
 // The stop point just sent for uid, kept until the character moves off it, is despawned or unloaded (FollowOwnForget), or
@@ -6991,7 +7126,6 @@ static void FollowOwnerStopFrame()
         {
             const float mx = pos.x - w.lx, mz = pos.z - w.lz;
             w.stillFrames = followplay::StillFramesStep(w.stillFrames, sqrtf(mx * mx + mz * mz));
-            if (w.stillFrames == 1) { w.stillTick = g_tick; w.stillAt = now; }   // the first frame the body did not move
         }
         w.havePos = true; w.lx = pos.x; w.lz = pos.z;
         const int eng = AuthorityEngineMoving(c);
@@ -7004,7 +7138,6 @@ static void FollowOwnerStopFrame()
                 const bool ownPlayer = FollowOwnPlayerPod(c) == 1;
                 if (!ownPlayer) ++g_followStopSentNpc;
                 FollowOwnNoteSent(it->first, pos.x, pos.z);
-                if (ownPlayer) P123OwnerStop(it->first, w.stillFrames > 0 ? w.stillAt : now, w.stillFrames > 0 ? g_tick - w.stillTick : -1, now, eng, pos);   // PROBE P123: player-faction characters only
                 g_followOwn.erase(it++);
                 continue;
             }
@@ -7014,600 +7147,6 @@ static void FollowOwnerStopFrame()
     }
 }
 
-// PROBE-START: P115
-// T-416 (report-only, the owner's report: on the OTHER player's screen a character runs PAST the clicked spot after each
-// move order, turns and runs back). Two halves, each game runs both:
-// OWNER (this game owns the character; only this game's player-faction characters, at most kP115MaxUids): the movement
-// destination CharMovement +0xDC (ReadDestination, the field the INTENT stream already sends) changing by >= 2 units is a move
-// order -> one `move order` line; the position sampled every 0.1 s falling under 0.5 u/s for 0.5 s after moving >= 2 u/s is the
-// arrival -> one `arrive` line. COPY (g_puppets rows whose faction is the other player's, PeerFactionPod == 1, at most
-// kP115MaxUids): an episode opens on the first MOVE whose velocity is >= 2 u/s; the first later MOVE under 0.5 u/s is the
-// owner's stop point; the copy's position is sampled every 0.1 s; when the copy has been under 0.5 u/s for 1 s (or 30 s passed,
-// or the owner moved again) one `copy settle` line: the overshoot = the copy's farthest point past the owner's stop along the
-// trip's line (episode start -> owner's stop), back = how far it then came back. Reads only (positions via SafeReadPosition,
-// +0xDC, +0xBC, RunCeilingRead, Puppet::rbActive, the faction); writes no game memory; changes no drive decision. Main thread.
-namespace {
-const int    kP115MaxUids      = 10;     // per side
-const double kP115SampleSec    = 0.1;
-const float  kP115MovingSpd    = 2.0f;   // u/s
-const float  kP115StillSpd     = 0.5f;   // u/s
-const double kP115CopyHoldSec  = 1.0;    // copy settled: still this long
-const double kP115OwnHoldSec   = 0.5;    // owner arrived: still this long
-const double kP115RateSec      = 3.0;    // per uid per line kind
-const double kP115TimeoutSec   = 30.0;   // owner stopped, copy never settled
-const float  kP115OrderMinMove = 2.0f;   // a destination moving less than this is not a new order
-const int    kP115LineCap      = 400;
-const int    kP115MaxTrail     = 900;    // 90 s of 0.1 s samples per episode
-
-struct P115Own
-{
-    bool haveDest; float dx, dz;                         // last destination seen (+0xDC)
-    bool haveOrder; double orderAt; float ox, oz, tx, tz; // the last order: when, from where, to where
-    bool haveSample; double sampAt; float sx, sz;        // the last 0.1 s sample
-    bool moving; double stillSince; float stopX, stopZ, maxSpd;
-    double lastOrderLine, lastArriveLine;
-};
-struct P115Pt { float x, z; };
-struct P115Cp
-{
-    bool epActive; double epStartAt; float startX, startZ, lastVx, lastVz;   // from the owner's MOVE stream
-    bool ownStopped; double stopAt; float stopX, stopZ;
-    std::vector<P115Pt> trail;                                              // the copy, every 0.1 s
-    bool haveSample; double sampAt; float sx, sz, maxSpd; double stillSince;
-    bool boost; double lastLine;
-};
-std::map<unsigned int, P115Own> g_p115Own;
-std::map<unsigned int, P115Cp>  g_p115Cp;
-std::map<unsigned int, double>  g_p115CpRejectAt;   // uids checked and not the other player's - re-checked after 5 s
-std::vector<unsigned int> g_p115Scan; double g_p115OwnScanAt = -1.0;
-long long g_p115Orders = 0, g_p115Arrivals = 0, g_p115Settles = 0, g_p115Over2 = 0, g_p115Backtracks = 0;
-float g_p115MaxOver = 0.0f;
-long long g_p115Timeouts = 0, g_p115Resumed = 0, g_p115RateLimited = 0, g_p115Lines = 0, g_p115Capped = 0;
-} // namespace
-
-static float P115Dist(float ax, float az, float bx, float bz) { const float x = ax - bx, z = az - bz; return sqrtf(x * x + z * z); }
-static void P115Line(const char* buf)
-{
-    if (g_p115Lines >= kP115LineCap) { ++g_p115Capped; return; }
-    ++g_p115Lines;
-    SW_DEVLOG(std::string(buf));   /* T-879 F: P115 is a DEV probe - its lines are the test build's only; the cap and counts are unchanged */
-}
-static int P115OwnPlayerPod(::Character* c)   // 1 = this game's player faction, 0 = not, -1 = the read faulted
-{
-    __try { ::Faction* f = c->getOwnerFactionDirect(); return (f != 0 && IsPlayerFaction(f)) ? 1 : 0; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
-}
-static void P115OwnReset(P115Own& o)
-{
-    std::memset(&o, 0, sizeof(o));
-    o.stillSince = -1.0; o.lastOrderLine = -1.0e9; o.lastArriveLine = -1.0e9;
-}
-static void P115CpOpen(P115Cp& s, float x, float z, double now)
-{
-    s.epActive = true; s.epStartAt = now; s.startX = x; s.startZ = z; s.lastVx = 0.0f; s.lastVz = 0.0f;
-    s.ownStopped = false; s.stopAt = 0.0; s.stopX = 0.0f; s.stopZ = 0.0f;
-    s.trail.clear(); s.haveSample = false; s.sampAt = 0.0; s.sx = 0.0f; s.sz = 0.0f; s.maxSpd = 0.0f; s.stillSince = -1.0;
-    s.boost = false;
-}
-
-// OWNER: one character this game owns, every frame (the work is gated to 0.1 s samples, the destination read is one float x3).
-static void P115OwnStep(unsigned int uid, ::Character* c, P115Own& o, double now)
-{
-    Ogre::Vector3 p;
-    if (!SafeReadPosition(c, &p)) return;
-    CharMovement* mv = c->movement;
-    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
-    if (PlausibleObj(mv) && ReadDestination(mv, &dx, &dy, &dz) && Finite(dx) && Finite(dz))
-    {
-        const bool isNew = !o.haveDest || P115Dist(dx, dz, o.dx, o.dz) >= kP115OrderMinMove;
-        if (isNew && o.haveDest)   // the first read is a baseline, never an order
-        {
-            ++g_p115Orders;
-            o.haveOrder = true; o.orderAt = now; o.ox = p.x; o.oz = p.z; o.tx = dx; o.tz = dz; o.maxSpd = 0.0f;
-            if (now - o.lastOrderLine >= kP115RateSec)
-            {
-                o.lastOrderLine = now;
-                const float des = AuthorityDesiredSpeed(c);
-                float run = 0.0f, animMax = 0.0f;
-                const bool runOk = RunCeilingRead(c, &run, &animMax);
-#ifdef SW_DEV_BUILD   /* T-879 G: P115 is a DEV probe - the line's text and its building are the test build's only; P115Line still counts in both */
-                char buf[320];
-                _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                            "[PROBE] P115 move order uid=%u target=%.1f,%.1f from=%.1f,%.1f dist=%.1f run=%s des=%.1f runSpd=%.1f t=%.2f",
-                            uid, dx, dz, p.x, p.z, P115Dist(dx, dz, p.x, p.z),
-                            runOk ? (cooprunboost::OwnerRuns(des, run) ? "1" : "0") : "?", des, runOk ? run : -1.0f, now);
-                P115Line(buf);
-#else
-                P115Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-            }
-            else ++g_p115RateLimited;
-        }
-        if (isNew) { o.haveDest = true; o.dx = dx; o.dz = dz; }
-    }
-    if (!o.haveSample) { o.haveSample = true; o.sampAt = now; o.sx = p.x; o.sz = p.z; return; }
-    const double dt = now - o.sampAt;
-    if (dt < kP115SampleSec) return;
-    const double prevAt = o.sampAt;
-    const float spd = P115Dist(p.x, p.z, o.sx, o.sz) / (float)dt;
-    o.sampAt = now; o.sx = p.x; o.sz = p.z;
-    if (Finite(spd) && spd > o.maxSpd) o.maxSpd = spd;
-    if (spd >= kP115MovingSpd) { o.moving = true; o.stillSince = -1.0; return; }
-    if (!o.moving) return;
-    if (spd >= kP115StillSpd) { o.stillSince = -1.0; return; }
-    if (o.stillSince < 0.0) { o.stillSince = prevAt; o.stopX = p.x; o.stopZ = p.z; }
-    if (now - o.stillSince < kP115OwnHoldSec) return;
-    o.moving = false;
-    ++g_p115Arrivals;
-    if (now - o.lastArriveLine >= kP115RateSec)
-    {
-        o.lastArriveLine = now;
-#ifdef SW_DEV_BUILD   /* T-879 G: P115 is a DEV probe - the line's text and its building are the test build's only; P115Line still counts in both */
-        char buf[320];
-        _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                    "[PROBE] P115 arrive uid=%u at=%.1f,%.1f after=%.2f target=%.1f,%.1f miss=%.1f maxSpd=%.1f t=%.2f",
-                    uid, o.stopX, o.stopZ, o.haveOrder ? o.stillSince - o.orderAt : -1.0,
-                    o.haveOrder ? o.tx : 0.0f, o.haveOrder ? o.tz : 0.0f,
-                    o.haveOrder ? P115Dist(o.stopX, o.stopZ, o.tx, o.tz) : -1.0f, o.maxSpd, o.stillSince);
-        P115Line(buf);
-#else
-        P115Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-    }
-    else ++g_p115RateLimited;
-    o.haveOrder = false; o.maxSpd = 0.0f;
-}
-
-// COPY: the episode ends - settled, timeout (owner stopped 30 s ago, copy still moving) or resumed (the owner moved again first).
-static void P115CpFinish(unsigned int uid, P115Cp& s, double now, const char* why)
-{
-    s.epActive = false;
-    if (s.trail.empty()) return;
-    float ux = s.stopX - s.startX, uz = s.stopZ - s.startZ;
-    float n = sqrtf(ux * ux + uz * uz);
-    if (n < 2.0f) { ux = s.lastVx; uz = s.lastVz; n = sqrtf(ux * ux + uz * uz); }   // a short trip: the owner's last heading
-    if (!(n > 0.001f)) { ux = 0.0f; uz = 0.0f; } else { ux /= n; uz /= n; }
-    float maxAlong = -1.0e9f; size_t farI = 0;
-    for (size_t i = 0; i < s.trail.size(); ++i)
-    {
-        const float a = (s.trail[i].x - s.stopX) * ux + (s.trail[i].z - s.stopZ) * uz;
-        if (a > maxAlong) { maxAlong = a; farI = i; }
-    }
-    const P115Pt& e = s.trail.back();
-    const float endAlong = (e.x - s.stopX) * ux + (e.z - s.stopZ) * uz;
-    const float over = maxAlong > 0.0f ? maxAlong : 0.0f;
-    const float back = maxAlong - endAlong;
-    const int backtrack = (maxAlong > 0.5f && back >= 1.0f) ? 1 : 0;
-    const bool settled = std::strcmp(why, "settled") == 0;
-    if (settled)
-    {
-        ++g_p115Settles;
-        if (over > 2.0f) ++g_p115Over2;
-        if (over > g_p115MaxOver) g_p115MaxOver = over;
-        if (backtrack) ++g_p115Backtracks;
-    }
-    else if (std::strcmp(why, "timeout") == 0) ++g_p115Timeouts;
-    else ++g_p115Resumed;
-    if (now - s.lastLine < kP115RateSec) { ++g_p115RateLimited; return; }
-    s.lastLine = now;
-#ifdef SW_DEV_BUILD   /* T-879 G: P115 is a DEV probe - the line's text and its building are the test build's only; P115Line still counts in both */
-    char buf[480];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "[PROBE] P115 copy settle uid=%u end=%s ownerStop=%.1f,%.1f copyFarthest=%.1f,%.1f overshoot=%.1f backtrack=%d back=%.1f"
-                " settleDelay=%.2f maxCopySpeed=%.1f boostActive=%d copyEnd=%.1f,%.1f endDist=%.1f farAlong=%.1f trip=%.1f dirOk=%d samples=%d t=%.2f",
-                uid, why, s.stopX, s.stopZ, s.trail[farI].x, s.trail[farI].z, over, backtrack, back,
-                settled ? s.stillSince - s.stopAt : -1.0, s.maxSpd, s.boost ? 1 : 0, e.x, e.z, P115Dist(e.x, e.z, s.stopX, s.stopZ),
-                maxAlong, P115Dist(s.stopX, s.stopZ, s.startX, s.startZ), (ux != 0.0f || uz != 0.0f) ? 1 : 0, (int)s.trail.size(), now);
-    P115Line(buf);
-#else
-    P115Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-}
-
-// COPY: every MOVE that passed ApplyRemoteMove's gates (main thread, the drain).
-static void P115OnMove(unsigned int uid, float x, float z, float vx, float vz)
-{
-    const double now = NowSeconds();
-    std::map<unsigned int, P115Cp>::iterator it = g_p115Cp.find(uid);
-    if (it == g_p115Cp.end())
-    {
-        if ((int)g_p115Cp.size() >= kP115MaxUids) return;
-        std::map<unsigned int, double>::iterator r = g_p115CpRejectAt.find(uid);
-        if (r != g_p115CpRejectAt.end() && now - r->second < 5.0) return;
-        std::map<unsigned int, Puppet>::iterator pi = g_puppets.find(uid);
-        if (pi == g_puppets.end() || !PlausibleObj(pi->second.ch) || IsRetiredObject(pi->second.ch) || PeerFactionPod(pi->second.ch) != 1)
-        { g_p115CpRejectAt[uid] = now; return; }
-        g_p115CpRejectAt.erase(uid);
-        P115Cp fresh; fresh.lastLine = -1.0e9; fresh.epActive = false;
-        it = g_p115Cp.insert(std::make_pair(uid, fresh)).first;
-        P115CpOpen(it->second, x, z, now); it->second.epActive = false;
-    }
-    P115Cp& s = it->second;
-    const float spd = sqrtf(vx * vx + vz * vz);
-    if (spd >= kP115MovingSpd)
-    {
-        if (s.epActive && s.ownStopped) P115CpFinish(uid, s, now, "resumed");
-        if (!s.epActive) P115CpOpen(s, x, z, now);
-        s.lastVx = vx; s.lastVz = vz;
-        return;
-    }
-    if (s.epActive && !s.ownStopped && spd < kP115StillSpd) { s.ownStopped = true; s.stopX = x; s.stopZ = z; s.stopAt = now; }
-}
-
-static void P115CpStep(P115Cp& s, const Puppet& p, unsigned int uid, double now)
-{
-    if (!s.epActive) return;
-    if (p.rbActive) s.boost = true;
-    Ogre::Vector3 v;
-    if (!SafeReadPosition(p.ch, &v)) return;
-    if (!s.haveSample)
-    {
-        s.haveSample = true; s.sampAt = now; s.sx = v.x; s.sz = v.z;
-        P115Pt q; q.x = v.x; q.z = v.z; s.trail.push_back(q);
-        return;
-    }
-    const double dt = now - s.sampAt;
-    if (dt < kP115SampleSec) return;
-    const double prevAt = s.sampAt;
-    const float spd = P115Dist(v.x, v.z, s.sx, s.sz) / (float)dt;
-    s.sampAt = now; s.sx = v.x; s.sz = v.z;
-    if (Finite(spd) && spd > s.maxSpd) s.maxSpd = spd;
-    if ((int)s.trail.size() < kP115MaxTrail) { P115Pt q; q.x = v.x; q.z = v.z; s.trail.push_back(q); }
-    else s.trail.back().x = v.x, s.trail.back().z = v.z;   // full: keep the latest as the end point
-    if (spd >= kP115StillSpd) s.stillSince = -1.0;
-    else if (s.stillSince < 0.0) s.stillSince = prevAt;
-    if (!s.ownStopped) return;
-    if (s.stillSince >= 0.0 && now - s.stillSince >= kP115CopyHoldSec) { P115CpFinish(uid, s, now, "settled"); return; }
-    if (now - s.stopAt >= kP115TimeoutSec) P115CpFinish(uid, s, now, "timeout");
-}
-
-static void P115Frame()
-{
-    const double now = NowSeconds();
-    if (g_p115OwnScanAt < 0.0 || now - g_p115OwnScanAt >= 1.0)   // refill the owner list once a second (cap kP115MaxUids)
-    {
-        g_p115OwnScanAt = now;
-        if ((int)g_p115Own.size() < kP115MaxUids)
-        {
-            net::OwnedUidsSnapshot(&g_p115Scan);
-            for (size_t i = 0; i < g_p115Scan.size() && (int)g_p115Own.size() < kP115MaxUids; ++i)
-            {
-                const unsigned int u = g_p115Scan[i];
-                if (g_p115Own.count(u) != 0) continue;
-                ::Character* c = FindSpawned(u);
-                if (!PlausibleObj(c) || IsRetiredObject(c) || P115OwnPlayerPod(c) != 1) continue;
-                P115Own o; P115OwnReset(o); g_p115Own[u] = o;
-            }
-        }
-    }
-    for (std::map<unsigned int, P115Own>::iterator it = g_p115Own.begin(); it != g_p115Own.end(); )
-    {
-        ::Character* c = FindSpawned(it->first);
-        if (!PlausibleObj(c) || IsRetiredObject(c) || !net::IsUidMine(it->first)) { g_p115Own.erase(it++); continue; }
-        P115OwnStep(it->first, c, it->second, now);
-        ++it;
-    }
-    for (std::map<unsigned int, P115Cp>::iterator it = g_p115Cp.begin(); it != g_p115Cp.end(); )
-    {
-        std::map<unsigned int, Puppet>::const_iterator pi = g_puppets.find(it->first);
-        if (pi == g_puppets.end() || !PlausibleObj(pi->second.ch) || IsRetiredObject(pi->second.ch)) { g_p115Cp.erase(it++); continue; }
-        P115CpStep(it->second, pi->second, it->first, now);
-        ++it;
-    }
-}
-
-static std::string P115ReportFields()
-{
-    char b[400];
-    _snprintf_s(b, sizeof(b), _TRUNCATE,
-                " p115[orders,arrivals,settles,overshoots>2u,maxOvershoot,backtracks]=%lld,%lld,%lld,%lld,%.1f,%lld"
-                " p115more[timeouts,resumed,rateLimited,lines,capped,ownTracked,copyTracked]=%lld,%lld,%lld,%lld,%lld,%d,%d",
-                g_p115Orders, g_p115Arrivals, g_p115Settles, g_p115Over2, g_p115MaxOver, g_p115Backtracks,
-                g_p115Timeouts, g_p115Resumed, g_p115RateLimited, g_p115Lines, g_p115Capped, (int)g_p115Own.size(), (int)g_p115Cp.size());
-    return std::string(b);
-}
-// PROBE-END: P115
-
-// PROBE-START: P124
-// T-416 (report-only): does a copy of a NON-PLAYER character run past the point where its owner's character stopped. P115
-// and P123 cover the other players' own characters; this measures the copies of every other character (g_puppets rows
-// whose faction is not a player stand-in, PeerFactionPod == 0, at most kP124MaxUids at once) by the same rule whatever
-// drives them, so its counts compare across builds. The owner's reports are
-// read by p124::OnReport (src/common/p124stop.h): a moving report (>= 2 u/s) restarts the copy's 0.1 s samples and is kept
-// as the last moving report; the first still report after it (< 0.5 u/s) is the stop; 3 s later one `npc stop` line:
-// the last moving and still positions, the copy's farthest point along the owner's last heading past the still position
-// (overshoot), whether it then came back (backtrack, back) and its distance to the still position (endDist). A moving report
-// inside the 3 s drops the stop (counted resumed, no line). Reads only (SafeReadPosition, the faction); writes no game memory;
-// changes no drive decision. Main thread. At most kP124LineCap lines per game, then counted.
-namespace {
-const int    kP124MaxUids    = 64;
-const int    kP124LineCap    = 400;
-const double kP124SampleSec  = 0.1;
-const double kP124MeasureSec = 3.0;    // the copy's end distance is read this long after the owner's stop
-const int    kP124MaxTrail   = 600;    // 60 s of 0.1 s samples
-struct P124Cp
-{
-    int phase;
-    float lastX, lastZ, lastVx, lastVz;          // the owner's last moving report
-    double stopAt; float stillX, stillZ;         // the owner's stop
-    std::vector<p124::Pt> trail;                 // the copy, every 0.1 s since the last moving report
-    bool haveSample; double sampAt;
-};
-std::map<unsigned int, P124Cp> g_p124Cp;
-std::map<unsigned int, double>  g_p124RejectAt;   // uids checked and not a non-player copy - re-checked after 5 s
-long long g_p124Stops = 0, g_p124Over2 = 0, g_p124Backtracks = 0, g_p124Resumed = 0, g_p124Lines = 0, g_p124Capped = 0;
-float g_p124MaxOver = 0.0f;
-} // namespace
-
-static void P124Line(const char* buf)
-{
-    if (g_p124Lines >= kP124LineCap) { ++g_p124Capped; return; }
-    ++g_p124Lines;
-    SW_DEVLOG(std::string(buf));   /* T-879 F: P124 is a DEV probe - its lines are the test build's only; the cap and counts are unchanged */
-}
-
-// COPY: every MOVE that passed ApplyRemoteMove's gates (main thread, the drain); `p` is the report's copy row.
-static void P124OnMove(unsigned int uid, const Puppet& p, float x, float z, float vx, float vz)
-{
-    const double now = NowSeconds();
-    std::map<unsigned int, P124Cp>::iterator it = g_p124Cp.find(uid);
-    if (it != g_p124Cp.end() && p.followPlayer) { g_p124Cp.erase(it); return; }   // became a player's character (recruited)
-    if (it == g_p124Cp.end())
-    {
-        if (p.followPlayer || (int)g_p124Cp.size() >= kP124MaxUids) return;
-        std::map<unsigned int, double>::iterator r = g_p124RejectAt.find(uid);
-        if (r != g_p124RejectAt.end() && now - r->second < 5.0) return;
-        if (!PlausibleObj(p.ch) || IsRetiredObject(p.ch) || PeerFactionPod(p.ch) != 0) { g_p124RejectAt[uid] = now; return; }
-        g_p124RejectAt.erase(uid);
-        P124Cp fresh;
-        fresh.phase = p124::kPhaseIdle; fresh.lastX = fresh.lastZ = fresh.lastVx = fresh.lastVz = 0.0f;
-        fresh.stopAt = 0.0; fresh.stillX = fresh.stillZ = 0.0f; fresh.haveSample = false; fresh.sampAt = 0.0;
-        it = g_p124Cp.insert(std::make_pair(uid, fresh)).first;
-    }
-    P124Cp& s = it->second;
-    const int rep = p124::OnReport(&s.phase, sqrtf(vx * vx + vz * vz));
-    if (rep == p124::kRepResumed) ++g_p124Resumed;
-    if (rep == p124::kRepMoving || rep == p124::kRepResumed)
-    {
-        s.lastX = x; s.lastZ = z; s.lastVx = vx; s.lastVz = vz;
-        s.trail.clear(); s.haveSample = false;
-    }
-    else if (rep == p124::kRepStop) { s.stopAt = now; s.stillX = x; s.stillZ = z; }
-}
-
-static void P124Finish(unsigned int uid, P124Cp& s, double now)
-{
-    s.phase = p124::kPhaseIdle;
-    const int n = (int)s.trail.size();
-    if (n == 0) return;
-    const p124::Measure m = p124::MeasureStop(&s.trail[0], n, s.lastX, s.lastZ, s.lastVx, s.lastVz, s.stillX, s.stillZ);
-    ++g_p124Stops;
-    if (p124::CountsAsOvershoot(m.overshoot)) ++g_p124Over2;
-    if (m.overshoot > g_p124MaxOver) g_p124MaxOver = m.overshoot;
-    if (m.backtrack) ++g_p124Backtracks;
-    const p124::Pt& f = s.trail[m.farIndex >= 0 ? m.farIndex : n - 1];
-#ifdef SW_DEV_BUILD   /* T-879 G: P124 is a DEV probe - the line's text and its building are the test build's only; P124Line still counts in both */
-    char buf[480];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "[PROBE] P124 npc stop uid=%u lastMoving=%.1f,%.1f ownerSpd=%.1f still=%.1f,%.1f copyFarthest=%.1f,%.1f overshoot=%.1f"
-                " backtrack=%d back=%.1f endDist=%.1f copyEnd=%.1f,%.1f heading=%d samples=%d t=%.2f",
-                uid, s.lastX, s.lastZ, sqrtf(s.lastVx * s.lastVx + s.lastVz * s.lastVz), s.stillX, s.stillZ, f.x, f.z, m.overshoot,
-                m.backtrack, m.back, m.endDist, s.trail[n - 1].x, s.trail[n - 1].z, m.headingOk, n, now);
-    P124Line(buf);
-#else
-    P124Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-}
-
-static void P124Frame()
-{
-    const double now = NowSeconds();
-    for (std::map<unsigned int, P124Cp>::iterator it = g_p124Cp.begin(); it != g_p124Cp.end(); )
-    {
-        std::map<unsigned int, Puppet>::const_iterator pi = g_puppets.find(it->first);
-        if (pi == g_puppets.end() || !PlausibleObj(pi->second.ch) || IsRetiredObject(pi->second.ch)) { g_p124Cp.erase(it++); continue; }
-        P124Cp& s = it->second;
-        if (s.phase != p124::kPhaseIdle && (!s.haveSample || now - s.sampAt >= kP124SampleSec))
-        {
-            Ogre::Vector3 v;
-            if (SafeReadPosition(pi->second.ch, &v))
-            {
-                s.haveSample = true; s.sampAt = now;
-                p124::Pt q; q.x = v.x; q.z = v.z;
-                if ((int)s.trail.size() < kP124MaxTrail) s.trail.push_back(q);
-                else s.trail.back() = q;   // full: keep the latest as the end point
-            }
-        }
-        if (s.phase == p124::kPhaseStopped && now - s.stopAt >= kP124MeasureSec) P124Finish(it->first, s, now);
-        ++it;
-    }
-}
-
-static std::string P124ReportFields()
-{
-    char b[300];
-    _snprintf_s(b, sizeof(b), _TRUNCATE,
-                " p124[npcStops,overshoot2u,backtracks,lines,capped]=%lld,%lld,%lld,%lld,%lld p124more[resumed,maxOvershoot,tracked]=%lld,%.1f,%d",
-                g_p124Stops, g_p124Over2, g_p124Backtracks, g_p124Lines, g_p124Capped, g_p124Resumed, g_p124MaxOver, (int)g_p124Cp.size());
-    return std::string(b);
-}
-// PROBE-END: P124
-
-// PROBE-START: P123
-// T-416 follow drive (report-only): what the follow copies replay and how they stop. COPY (follow copies of player stand-ins'
-// characters, p.followPlayer, at most kP123MaxCopies - NPC copies are P124's): every 0.1 s while the owner moved within 3 s, one `f` line - owner time now and replayed (tPlay), the delay,
-// the target's mode, T, N, e, the copy's position and speed, the owner's reported speed, lagT (owner time now minus the owner
-// time at which the recorded route passes nearest the copy), lagU (the copy's distance to N along h), vum (the copy's +0xE4
-// update mode: 1 every frame, 0 in turns), the live path destination and its kind, the pace factor, held, stop, path; a
-// `jump` line for a step over 10 u in one 0.1 s sample (with vum); a `stop side=copy recv` line at a stop's receipt (the copy's
-// distance short of the stop point along h) and a `stop side=copy settle` line when the copy then stands; a `held` line per
-// never-past halt. OWNER: a `stop side=owner` line per stop sent (the first still frame, the send, the frames between, the
-// engine flag; this game's player-faction characters only). Reads only; changes no decision; main thread. At most
-// kP123LineCap lines per game, then counted.
-namespace {
-const int    kP123LineCap      = 1500;
-const int    kP123MaxCopies    = 10;
-const double kP123SampleSec    = 0.1;
-const double kP123ActiveSec    = 3.0;
-const float  kP123JumpDist     = 10.0f;
-const float  kP123SettleSpd    = 0.5f;
-const double kP123SettleMaxSec = 10.0;
-struct P123Cp { bool have; double sampAt; float sx, sz; bool stopOpen; double stopRecvAt; };
-std::map<unsigned int, P123Cp> g_p123;
-long long g_p123Lines = 0, g_p123Capped = 0;
-
-static void P123Line(const char* buf)
-{
-    if (g_p123Lines >= kP123LineCap) { ++g_p123Capped; return; }
-    ++g_p123Lines;
-    SW_DEVLOG(std::string(buf));   /* T-879 F: P123 is a DEV probe - its lines are the test build's only; the cap and counts are unchanged */
-}
-static const char* P123ModeName(int m)
-{
-    return m == followplay::kModeInterp ? "interp" : m == followplay::kModeExtrap ? "extrap" : m == followplay::kModeHeld ? "held" : "empty";
-}
-static const char* P123KindName(int k)
-{
-    return k == followplay::kDestStop ? "stop" : k == followplay::kDestGoal ? "goal" : k == followplay::kDestKeep ? "keep"
-         : k == followplay::kDestNewest ? "newest" : "none";
-}
-static P123Cp* P123Slot(unsigned int uid)
-{
-    std::map<unsigned int, P123Cp>::iterator it = g_p123.find(uid);
-    if (it != g_p123.end()) return &it->second;
-    if ((int)g_p123.size() >= kP123MaxCopies) return 0;
-    P123Cp z; std::memset(&z, 0, sizeof(z));
-    return &g_p123.insert(std::make_pair(uid, z)).first->second;
-}
-static void P123OwnerStop(unsigned int uid, double bodyStopAt, long long frames, double now, int eng, const Ogre::Vector3& at)
-{
-#ifdef SW_DEV_BUILD   /* T-879 G: P123 is a DEV probe - the line's text and its building are the test build's only; P123Line still counts in both */
-    char buf[256];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "[PROBE] P123 stop side=owner uid=%u at=%.1f,%.1f bodyStopAt=%.3f sentAt=%.3f frames=%lld eng=%d t=%.3f",
-                uid, at.x, at.z, bodyStopAt, now, frames, eng, now);
-    P123Line(buf);
-#else
-    P123Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-}
-static void P123CopyStopRecv(unsigned int uid, const Puppet& p, double now)
-{
-    if (!p.followPlayer) return;
-    P123Cp* st = P123Slot(uid);
-    if (st == 0) return;
-    st->stopOpen = true; st->stopRecvAt = now;
-    Ogre::Vector3 v(0.0f, 0.0f, 0.0f);
-    const bool ok = SafeReadPosition(p.ch, &v);
-    const float dx = p.stopX - v.x, dz = p.stopZ - v.z;
-    const float shortAlong = (ok && p.fHaveH) ? dx * p.fHX + dz * p.fHZ : -999.0f;
-#ifdef SW_DEV_BUILD   /* T-879 G: P123 is a DEV probe - the line's text and its building are the test build's only; P123Line still counts in both */
-    char buf[320];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "[PROBE] P123 stop side=copy recv uid=%u at=%.1f,%.1f copy=%.1f,%.1f shortAlong=%.2f dist=%.2f vum=%d path=%d t=%.3f",
-                uid, p.stopX, p.stopZ, v.x, v.z, shortAlong, ok ? sqrtf(dx * dx + dz * dz) : -1.0f, p.fVum, p.pathMode ? 1 : 0, now);
-    P123Line(buf);
-#else
-    P123Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-}
-static void P123Held(unsigned int uid, const Puppet& p, const Ogre::Vector3& cur, double now)
-{
-    if (!p.followPlayer || P123Slot(uid) == 0) return;
-    const float lx = p.stopHeld ? p.stopX : p.fNX, lz = p.stopHeld ? p.stopZ : p.fNZ;
-#ifdef SW_DEV_BUILD   /* T-879 G: P123 is a DEV probe - the line's text and its building are the test build's only; P123Line still counts in both */
-    char buf[288];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "[PROBE] P123 held uid=%u at=%s limit=%.1f,%.1f copy=%.1f,%.1f along=%.2f ownerMoving=%d vum=%d t=%.3f",
-                uid, p.stopHeld ? "stop" : "newest", lx, lz, cur.x, cur.z, (cur.x - lx) * p.fHX + (cur.z - lz) * p.fHZ,
-                p.fMoving ? 1 : 0, p.fVum, now);
-    P123Line(buf);
-#else
-    P123Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-}
-static void P123Frame()
-{
-    const double now = NowSeconds();
-    for (std::map<unsigned int, Puppet>::const_iterator it = g_puppets.begin(); it != g_puppets.end(); ++it)
-    {
-        const Puppet& p = it->second;
-        if (!p.follow || !p.followPlayer || !PlausibleObj(p.ch) || IsRetiredObject(p.ch)) continue;
-        P123Cp* st = P123Slot(it->first);
-        if (st == 0) continue;
-        Ogre::Vector3 v;
-        if (!SafeReadPosition(p.ch, &v)) continue;
-        if (!st->have) { st->have = true; st->sampAt = now; st->sx = v.x; st->sz = v.z; continue; }
-        const double dt = now - st->sampAt;
-        if (dt < kP123SampleSec) continue;
-        const float mx = v.x - st->sx, mz = v.z - st->sz;
-        const float step = sqrtf(mx * mx + mz * mz);
-        const float spd = step / (float)dt;
-        const float fromX = st->sx, fromZ = st->sz;
-        st->sampAt = now; st->sx = v.x; st->sz = v.z;
-        const bool active = p.fLastMovingAt > 0.0 && now - p.fLastMovingAt <= kP123ActiveSec;
-        if (active && step > kP123JumpDist)
-        {
-#ifdef SW_DEV_BUILD   /* T-879 G: P123 is a DEV probe - the line's text and its building are the test build's only; P123Line still counts in both */
-            char jb[288];
-            _snprintf_s(jb, sizeof(jb), _TRUNCATE,
-                        "[PROBE] P123 jump uid=%u step=%.1f dt=%.3f from=%.1f,%.1f to=%.1f,%.1f vum=%d path=%d mode=%s t=%.3f",
-                        it->first, step, dt, fromX, fromZ, v.x, v.z, p.fVum, p.pathMode ? 1 : 0, P123ModeName(p.fMode), now);
-            P123Line(jb);
-#else
-            P123Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-        }
-#ifdef SW_DEV_BUILD   /* T-879 A: the P123 f line is the test build's only (a DEV probe kept for T-484); its reads feed only this line */
-        if (active)
-        {
-            double tc = 0.0;
-            const bool haveTc = followplay::TrackTimeNear(p.trk, v.x, v.z, &tc);
-            const double ownNow = now - p.fClkOff;
-            float lagU = -1.0f;
-            if (p.fHaveN && p.fHaveH) lagU = (p.fNX - v.x) * p.fHX + (p.fNZ - v.z) * p.fHZ;
-            else if (p.fHaveN) { const float nx = p.fNX - v.x, nz = p.fNZ - v.z; lagU = sqrtf(nx * nx + nz * nz); }
-            char fb[640];
-            _snprintf_s(fb, sizeof(fb), _TRUNCATE,
-                        "[PROBE] P123 f uid=%u own=%.3f tPlay=%.3f D=%.3f mode=%s T=%.1f,%.1f N=%.1f,%.1f e=%.2f copy=%.1f,%.1f copyV=%.1f"
-                        " ownV=%.1f lagT=%.3f lagU=%.2f vum=%d dest=%.1f,%.1f kind=%s pace=%.2f held=%d stop=%d path=%d m=%.2f t=%.3f",
-                        it->first, ownNow, p.fTPlay, p.followD, P123ModeName(p.fMode), p.fTX, p.fTZ, p.fNX, p.fNZ, p.fE, v.x, v.z, spd,
-                        p.fV, haveTc ? ownNow - tc : -1.0, lagU, p.fVum, p.pathHaveDest ? p.pathDestX : 0.0f, p.pathHaveDest ? p.pathDestZ : 0.0f,
-                        P123KindName(p.pathHaveDest ? p.fIssuedKind : followplay::kDestNone), p.fPace, p.fHeld ? 1 : 0, p.stopHeld ? 1 : 0,
-                        p.pathMode ? 1 : 0, g_gameSpeedM, now);
-            P123Line(fb);
-        }
-#endif   /* T-879 A */
-        if (st->stopOpen && (spd < kP123SettleSpd || !p.stopHeld || now - st->stopRecvAt > kP123SettleMaxSec))
-        {
-            const float sx = p.stopX - v.x, sz = p.stopZ - v.z;
-#ifdef SW_DEV_BUILD   /* T-879 G: P123 is a DEV probe - the line's text and its building are the test build's only; P123Line still counts in both */
-            char sb[288];
-            _snprintf_s(sb, sizeof(sb), _TRUNCATE,
-                        "[PROBE] P123 stop side=copy settle uid=%u after=%.3f endDist=%.2f shortAlong=%.2f end=%s t=%.3f",
-                        it->first, now - st->stopRecvAt, sqrtf(sx * sx + sz * sz), p.fHaveH ? sx * p.fHX + sz * p.fHZ : -999.0f,
-                        spd < kP123SettleSpd ? "still" : (!p.stopHeld ? "cleared" : "timeout"), now);
-            P123Line(sb);
-#else
-            P123Line(0);   /* counts only - the release build has no line */
-#endif   /* SW_DEV_BUILD - T-879 G */
-            st->stopOpen = false;
-        }
-    }
-    for (std::map<unsigned int, P123Cp>::iterator it = g_p123.begin(); it != g_p123.end(); )
-    {
-        if (g_puppets.find(it->first) == g_puppets.end()) g_p123.erase(it++);
-        else ++it;
-    }
-}
-static std::string P123ReportFields()
-{
-    char b[96];
-    _snprintf_s(b, sizeof(b), _TRUNCATE, " p123[lines,capped]=%lld,%lld", g_p123Lines, g_p123Capped);
-    return std::string(b);
-}
-}  // namespace
-// PROBE-END: P123
 void ReplicateTick()
 {
     ++g_tick;
@@ -7666,9 +7205,6 @@ void ReplicateTick()
     }
     ProcessPendingHandoffs();   // H019: score handoffs whose pass has had time to run
     FollowOwnerStopFrame();   // every frame: the stated stop of this game's armed (walking) characters
-    P115Frame();   // PROBE P115: owner move order / arrival lines, copy settle / overshoot lines (reads only)
-    P124Frame();   // PROBE P124: non-player copies' stop / overshoot lines (reads only)
-    P123Frame();   // PROBE P123: the follow copies' replay lines (reads only)
 
     // T-1494 attempt 2 (owner decision 1950 a): while this game runs sped up (the live speed g_gcRate above 1), a MOVING
     // character's report goes out every followplay::MovingSendEveryTicks frames (12 / speed, rounded, at least 1), so each one
@@ -7683,7 +7219,7 @@ void ReplicateTick()
     //
     // This used to send a single `g_ownedUid` picked by the `replicate` command, which was
     // right for the M2a spike that proved the mechanism (0.0 drift, T021) and wrong for
-    // everything after it. `[M2] REPORT streaming=none puppets=0` then sat in every log for
+    // everything after it. `[PUPPET] REPORT streaming=none puppets=0` then sat in every log for
     // weeks and was read as "P-3, a known gap" - a LABEL where a question belonged (F155).
     // What it actually meant: every spawn-replicated character was running its own AI,
     // locomotion and medicine on the peer, so the two players watched different events
@@ -7700,6 +7236,7 @@ void ReplicateTick()
         Character* c = 0;
         if (!MirrorSlot(i, &uid, &c)) continue;
         if (!net::IsUidMine(uid)) continue;      // commitment 3: never stream what we do not own
+        if (fullPass) StuckWatch(uid, c);       // T-1633 (a): the [STUCK] line - this game's own player characters, announced or not
         if (!AnnouncedToPeer(uid)) continue;    // H030: never announced into the peer's world (M-A step 2) - nothing there to drive
         if (!fullPass)   // T-1494 attempt 2: a sped-up pass carries only a character moving at its last report, or whose stop is still owed
         {
@@ -7736,6 +7273,7 @@ void ReplicateTick()
         MeasureVelocity(c, uid, p, s, nowSec, GameClockAt(nowSec), &vx, &vz);
 
         if (net::SendMove(uid, p.x, p.y, p.z, vx, vz, AuthorityDesiredSpeed(c), fx0, fz0, FollowStampMs(nowSec))) { ++g_sent; ++streamed; }
+        BdWallInsideNote(uid, c, p.x, p.y, p.z);   /* T-1623: the [WALL] inside line, tested only when this character entered a new cell */
         if (fullPass) P303OwnerWatch(uid, c, p);   // PROBE P303 (LOG ONLY): an owned carried body and its carrier, every 6 s
         FollowOwnerNoteSample(uid, s.sampleVerdict, p.x, p.z, fullPass);   // a moving report arms this character's stated stop
         if (!fullPass) continue;   // T-1494 attempt 2: INTENT and the building line keep the full pass
@@ -7844,7 +7382,7 @@ void AdoptRemotePuppet(unsigned int uid)
         {
             if (verdict == coopuid::kAdoptRefusedUnregistered) ++g_adoptRefusedFull; else ++g_adoptRefusedOtherUid;
             if (g_adoptRefusedUids.insert(uid).second)
-                ErrorLog("[M2] puppet NOT adopted uid=" + N2(uid) + " - the uid table does not hold its"
+                ErrorLog("[PUPPET] puppet NOT adopted uid=" + N2(uid) + " - the uid table does not hold its"
                          + std::string(verdict == coopuid::kAdoptRefusedUnregistered
                              ? " character (not registered - table full - or retired/released)"
                              : " character under this uid (the row belongs to another uid)")
@@ -7856,7 +7394,7 @@ void AdoptRemotePuppet(unsigned int uid)
     Character* c = FindSpawned(uid);
     if (c == 0 || !PlausibleObj(c))
     {
-        ErrorLog("[M2] adopt refused: no local character for uid " + N2(uid));
+        ErrorLog("[PUPPET] adopt refused: no local character for uid " + N2(uid));
         return;
     }
 
@@ -7874,9 +7412,9 @@ void AdoptRemotePuppet(unsigned int uid)
         Ogre::Vector3 here;
         if (!SafeReadPosition(c, &here))
         {
-            ErrorLog("[M2] puppet NOT adopted uid=" + N2(uid) + " - its position cannot be read"
+            ErrorLog("[PUPPET] puppet NOT adopted uid=" + N2(uid) + " - its position cannot be read"
                      " safely (retired, or the animation object is gone). Registering it would"
-                     " have given the drive a target of 0,0,0 (F316).");
+                     " have given the drive a target of 0,0,0.");
             return;
         }
         Puppet p;
@@ -7886,7 +7424,7 @@ void AdoptRemotePuppet(unsigned int uid)
         // make the first frames compute a nonsense lead age against stack garbage, and although
         // a zero velocity means the lead is not applied, the age is still measured and counted.
         p.velX = 0.0f; p.velZ = 0.0f; p.lastMoveAt = NowSeconds(); p.moveIntervalSec = 0.0; p.lagSampleAt = 0.0;
-        p.driving = false; p.everDriven = false; p.lastDrift = 0.0f; p.maxDrift = 0.0f; p.driftRoseStep = 0; p.lastLag = 0.0f; p.maxLag = 0.0f;
+        p.driving = false; p.everDriven = false; p.lastDrift = 0.0f; p.maxDrift = 0.0f; p.driftRoseStep = 0; p.farStaleOpen = false; p.lastLag = 0.0f; p.maxLag = 0.0f;
         p.lastDriftY = 0.0f; p.maxDriftY = 0.0f; p.applied = 0; p.pronedAt = 0;
         p.snapTries = 0; p.snapLastDrift = 0.0f; p.snapGaveUp = false;
         p.snapPending = false; p.snapFromX = 0.0f; p.snapFromZ = 0.0f;
@@ -7913,7 +7451,7 @@ void AdoptRemotePuppet(unsigned int uid)
         std::memset(&p.p093, 0, sizeof(p.p093));
         // PROBE-END: P093
         g_puppets[uid] = p;
-        DebugLog("[M2] puppet ADOPTED uid=" + N2(uid)
+        DebugLog("[PUPPET] puppet ADOPTED uid=" + N2(uid)
                  + " (spawn-replicated; suppressed and driven from here)");
     }
 }
@@ -7924,16 +7462,16 @@ bool AttackLocal(unsigned int attackerUid, unsigned int victimUid, int taskType)
     Character* victim   = FindSpawned(victimUid);
     if (attacker == 0 || victim == 0)
     {
-        ErrorLog("[M3] attack refused: attacker=" + N2(attackerUid)
+        ErrorLog("[ATTACK] attack refused: attacker=" + N2(attackerUid)
                  + " victim=" + N2(victimUid) + " - one of them is not a local spawn");
         return false;
     }
     if (!PlausibleObj(attacker) || !PlausibleObj(victim)) return false;
 
     void* ai = GetCharacterAI(attacker);
-    if (!PlausibleObj(ai)) { ErrorLog("[M3] attack refused: attacker AI unreadable"); return false; }
+    if (!PlausibleObj(ai)) { ErrorLog("[ATTACK] attack refused: attacker AI unreadable"); return false; }
     AITaskSytem* orders = *(AITaskSytem**)((char*)ai + 0x20);
-    if (!PlausibleObj(orders)) { ErrorLog("[M3] attack refused: task system unreadable"); return false; }
+    if (!PlausibleObj(orders)) { ErrorLog("[ATTACK] attack refused: task system unreadable"); return false; }
 
     // Unlike a move order, an attack needs a SUBJECT: the engine identifies targets by
     // `hand`, not by pointer, so the order carries the victim's handle.
@@ -7961,22 +7499,22 @@ bool AttackLocal(unsigned int attackerUid, unsigned int victimUid, int taskType)
         if (treatsAsEnemy != 0)
         {
             bool enemy = treatsAsEnemy(ai, victim);
-            SW_DEVLOG(std::string("[P010] attacker uid=") + N2(attackerUid)
+            SW_DEVLOG(std::string("[ATTACKER] attacker uid=") + N2(attackerUid)
                      + " considers victim uid=" + N2(victimUid)
                      + (enemy ? " an ENEMY (attack is plannable)"
-                              : " NOT an enemy (H007: GOAP requirement would fail)")
-                     + " (peace may answer: T-1194, this call goes through the peace lever's planner hook, which says"
+                              : " NOT an enemy (GOAP requirement would fail)")
+                     + " (peace may answer: this call goes through the peace lever's planner hook, which says"
                        " NOT an enemy for a covered player pair while peace is on)");
         }
         else
         {
-            SW_DEVLOG("[P010] treatsAsEnemy unresolved - relationship not measured");
+            SW_DEVLOG("[ATTACKER] treatsAsEnemy unresolved - relationship not measured");
         }
     }
 
     orders->issueOrder((TaskType)taskType, target, loc, true, false);
 
-    DebugLog("[M3] attack ordered: uid " + N2(attackerUid) + " -> uid " + N2(victimUid)
+    DebugLog("[ATTACK] attack ordered: uid " + N2(attackerUid) + " -> uid " + N2(victimUid)
              + " taskType=" + N2(taskType) + " (attacker left UNSUPPRESSED - it must keep"
              + " deciding to actually fight)");
     return true;
@@ -8073,10 +7611,10 @@ bool SendTask(unsigned int uid, int taskType, float x, float y, float z)
 {
     if (!net::SendTaskMsg(uid, taskType, x, y, z))
     {
-        DebugLog("[M2b] task not sent: no live link");
+        DebugLog("[DECIDE] task not sent: no live link");
         return false;
     }
-    DebugLog("[M2b] -> TASK uid=" + N2(uid) + " type=" + N2(taskType)
+    DebugLog("[DECIDE] -> TASK uid=" + N2(uid) + " type=" + N2(taskType)
              + " at " + F2(x) + "," + F2(z));
     return true;
 }
@@ -8086,7 +7624,7 @@ void ApplyRemoteTask(unsigned int uid, int taskType, float x, float y, float z)
     Character* c = FindSpawned(uid);
     if (c == 0)
     {
-        DebugLog("[M2b] TASK for unknown uid=" + N2(uid) + " - no local counterpart (F079)");
+        DebugLog("[DECIDE] TASK for unknown uid=" + N2(uid) + " - no local counterpart");
         return;
     }
     if (!PlausibleObj(c)) return;
@@ -8108,13 +7646,13 @@ void ApplyRemoteTask(unsigned int uid, int taskType, float x, float y, float z)
     void* ai = GetCharacterAI(c);
     if (!PlausibleObj(ai))
     {
-        ErrorLog("[M2b] TASK refused: AI pointer failed validation for uid=" + N2(uid));
+        ErrorLog("[DECIDE] TASK refused: AI pointer failed validation for uid=" + N2(uid));
         return;
     }
     AITaskSytem* orders = *(AITaskSytem**)((char*)ai + 0x20);
     if (!PlausibleObj(orders))
     {
-        ErrorLog("[M2b] TASK refused: taskSystemAI failed validation for uid=" + N2(uid));
+        ErrorLog("[DECIDE] TASK refused: taskSystemAI failed validation for uid=" + N2(uid));
         return;
     }
     orders->issueOrder((TaskType)taskType, subject, loc, true, false);
@@ -8124,7 +7662,7 @@ void ApplyRemoteTask(unsigned int uid, int taskType, float x, float y, float z)
     // short-circuits goal selection, so it adopts THIS order rather than choosing freely.
     PulseCharacter(c);
 
-    DebugLog("[M2b] <- TASK uid=" + N2(uid) + " type=" + N2(taskType)
+    DebugLog("[DECIDE] <- TASK uid=" + N2(uid) + " type=" + N2(taskType)
              + " injected at " + F2(x) + "," + F2(z) + ", pulse armed");
 }
 
@@ -8272,6 +7810,7 @@ bool SetPuppetNativeWindow(unsigned int uid, bool on)
     if (on && !p.nativeWindow)
     {
         p.nativeMaxDrift = 0.0f;   // window-scoped: reset on OPEN only
+        p.farStaleOpen = false;    // a new window starts with no far-and-stale stretch
         p.rcSteps = 0; p.rcMaxStep = 0.0f; p.rcSumStep = 0.0f; p.rcLastTickAt = 0.0; p.rcReqMax = 0.0f; p.rcVisMaxStep = 0.0f; p.rcVisMaxRate = 0.0f; p.rcVisMaxRateDowned = 0.0f; p.rcVisMaxRateAny = 0.0f; p.rcVisLastX = p.rcVisLastY = p.rcVisLastZ = 0.0f; p.rcVisPrimed = false; p.rcLayerGapMax = 0.0f; p.rcLayerGapLast = 0.0f; p.rcDriftSum = 0.0; p.rcDriftN = 0; p.rcSatSteps = 0; p.rcBoostedSteps = 0;   // review 4 item 9: authDesired is NOT reset here - it is protocol state
         // F062/F353: ceasing to push does not stop a driven character. Zero the last vector so the
         // AI starts from a standing body rather than one still walking our stale push.
@@ -8320,7 +7859,7 @@ void SetReconcile(bool on)
             p.rcLayerGapMax = 0.0f; p.rcLayerGapLast = 0.0f; p.rcDriftSum = 0.0; p.rcDriftN = 0; p.rcSatSteps = 0; p.rcBoostedSteps = 0;   // review 4 item 9: authDesired stays
         }
     }
-    DebugLog(std::string("[H016] reconcile ") + (on ? "ON" : "OFF") + " - tau=" + F3(kReconcileTau)
+    DebugLog(std::string("[MOVESLOT] reconcile ") + (on ? "ON" : "OFF") + " - tau=" + F3(kReconcileTau)
              + " maxRatePerSec=" + F3(kReconcileMaxRate) + " maxStepAbs=" + F3(kReconcileMaxStepAbs) + " deadband=" + F3(kReconcileDeadband));
 }
 
@@ -8587,7 +8126,7 @@ static void IkOwnerSay(unsigned int uid, ::Character* c, double now)
     if (!net::SendInside(uid, inside, key)) { ++g_ikSaySendFailed; return; }   /* sent again at the next refresh */
     ++g_ikSaySent;
     if (changed)
-        IkLog("[P25] interior told the other games: own uid=" + N2((long long)uid)
+        IkLog("[INTERIOR] interior told the other games: own uid=" + N2((long long)uid)
               + (inside ? (key[0] != 0 ? " is INSIDE building key=" + std::string(key) : std::string(" is inside a building whose key this game could not build (keyFail)"))
                         : std::string(" is OUTSIDE")), now);
 }
@@ -8614,6 +8153,13 @@ int PlayersInsideKeys(std::vector<std::string>* keys)
         if (p25inside::InsideVerdict(it->second.insideSaid, std::strlen(it->second.insideKey), it->second.insideAt, now) == p25inside::kSaidIn)
         { keys->push_back(std::string(it->second.insideKey)); ++n; }
     return n;
+}
+std::string OwnInsideSaid(unsigned int uid)
+{
+    const std::map<unsigned int, IkSaid>::const_iterator f = g_ikSaid.find(uid);
+    if (f == g_ikSaid.end()) return "not said";
+    if (f->second.inside == 0) return "outside";
+    return f->second.key[0] != 0 ? std::string(f->second.key) : std::string("inside, no key");
 }
 void InteriorKeepTick()
 {
@@ -8655,7 +8201,7 @@ void InteriorKeepTick()
         if (cw == kIkWhereFault)
         {
             if (++g_ikWhereFaults == 1)
-                ErrorLog("[P25] interior keep: the copy's 'where am I' read faulted (copy uid=" + N2((long long)it->first) + ") - diagnostic only; the count is whereFaults");
+                ErrorLog("[INTERIOR] interior keep: the copy's 'where am I' read faulted (copy uid=" + N2((long long)it->first) + ") - diagnostic only; the count is whereFaults");
         }
         else
         {
@@ -8671,7 +8217,7 @@ void InteriorKeepTick()
             if (w == kIkWhereFault)
             {
                 if (++g_ikWhereFaults == 1)
-                    ErrorLog("[P25] interior keep: the building's inside read faulted (copy uid=" + N2((long long)it->first) + ") - skipped; the count is whereFaults");
+                    ErrorLog("[INTERIOR] interior keep: the building's inside read faulted (copy uid=" + N2((long long)it->first) + ") - skipped; the count is whereFaults");
             }
             else if (w == kIkNoBld) ++g_ikNoBld;
             else if (w == kIkVt330) ++g_ikVt330;
@@ -8687,7 +8233,7 @@ void InteriorKeepTick()
         {
             ++g_ikKeepFaults; g_ikOff = 1;
             g_ikKept.clear();   /* review fold 1: nothing is kept any more - the engine's own timer decides from here */
-            ErrorLog("[P25] interior keep: BuildingInteriorKeep faulted (building=" + IkPtr(bld) + " copy uid=" + N2((long long)it->first)
+            ErrorLog("[INTERIOR] interior keep: BuildingInteriorKeep faulted (building=" + IkPtr(bld) + " copy uid=" + N2((long long)it->first)
                      + ") - turned off for this process");
             return;
         }
@@ -8698,7 +8244,7 @@ void InteriorKeepTick()
             IkKept e; e.uid = it->first; e.frame = g_ikFrame; e.since = now; e.rec = rec;
             g_ikKept[bld] = e;
             ++g_ikStarted;
-            IkLog("[P25] interior kept for the other player: building=" + IkPtr(bld) + " copy uid=" + N2((long long)it->first)
+            IkLog("[INTERIOR] interior kept for the other player: building=" + IkPtr(bld) + " copy uid=" + N2((long long)it->first)
                   + " key=" + std::string(pw.insideKey) + " copy +0x69C=" + N2((long long)rec)
                   + (wasLoaded ? " (inside already loaded)" : " (inside was not loaded - the engine loads it now)"), now);
         }
@@ -8708,7 +8254,7 @@ void InteriorKeepTick()
     {
         if (k->second.frame == g_ikFrame) { ++k; continue; }
         ++g_ikReleased;
-        IkLog("[P25] interior released for the other player: building=" + IkPtr(k->first) + " copy uid=" + N2((long long)k->second.uid)
+        IkLog("[INTERIOR] interior released for the other player: building=" + IkPtr(k->first) + " copy uid=" + N2((long long)k->second.uid)
               + " after " + F3((float)(now - k->second.since)) + " s, copy +0x69C=" + N2((long long)k->second.rec) + " (no longer kept by the mod; the engine's own timer frees the inside about 10 game-s later unless its own rules keep it)", now);
         g_ikKept.erase(k++);
     }
@@ -8733,7 +8279,7 @@ void ApplyRemoteInside(unsigned int uid, int inside, const std::string& key)
     p.insideSaid = said; p.insideAt = NowSeconds();
     ++g_ikSaidRecv;
     if (changed)
-        IkLog("[P25] interior owner says: copy uid=" + N2((long long)uid)
+        IkLog("[INTERIOR] interior owner says: copy uid=" + N2((long long)uid)
               + (said ? (n != 0 ? " is INSIDE building key=" + std::string(p.insideKey) : std::string(" is inside a building whose key its game could not build (keyMiss)"))
                       : std::string(" is OUTSIDE")), p.insideAt);
 }
@@ -8849,7 +8395,8 @@ int SnapPuppetToAuthority(unsigned int uid, float* driftBefore, float* driftSame
 
     Ogre::Vector3 cur = p.ch->worldPosition();
     float dx = p.tx - cur.x, dz = p.tz - cur.z;
-    if (driftBefore) *driftBefore = sqrtf(dx * dx + dz * dz);
+    const float distBefore = sqrtf(dx * dx + dz * dz);
+    if (driftBefore) *driftBefore = distBefore;
     P071NotePlacement(uid, p.ch, 3, p.tx, p.ty, p.tz);   // PROBE P071
     TeleportOnOwnerFloor(uid, 4, mv, Ogre::Vector3(p.tx, p.ty, p.tz));   // T-1422: re-placed on the owner's floor (+-20)
     PlaceHoldStart(p, cur);   // T-986 s: the ordinary drive takes the copy back next frame - held until the placement shows
@@ -8857,6 +8404,19 @@ int SnapPuppetToAuthority(unsigned int uid, float* driftBefore, float* driftSame
     Ogre::Vector3 now = p.ch->worldPosition();
     dx = p.tx - now.x; dz = p.tz - now.z;
     if (driftAfter) *driftAfter = sqrtf(dx * dx + dz * dz);
+    {
+        // Log only: the placement just made - from where (`cur`, read before it) to the owner's last report, and that report's age.
+        float freshX = 0.0f, freshZ = 0.0f;   // unused; the call is the fresh-report test
+        const bool hostFresh = PuppetFreshAuthorityPos(uid, &freshX, &freshZ);
+        if (distBefore > LostDistNow()) ++g_fightSnapFar;
+        if (!hostFresh) ++g_fightSnapStale;
+        static swlogbudget::Gate s_rlFightSnap;   // per copy (uid key)
+        SW_RATELOG(s_rlFightSnap, "[NC] fight snap", (unsigned long long)uid, SW_UIDKEY,
+                   "[NC] fight snap uid=" + N2(uid) + " dist=" + F2(distBefore) + " bound=" + F2(LostDistNow())
+                   + " hostAge=" + FightHostAge(p) + " hostFresh=" + (hostFresh ? "1" : "0")
+                   + " host=" + FightPos(p.tx, p.ty, p.tz) + " copy=" + FightPos(cur.x, cur.y, cur.z)
+                   + " - placed on the owner's last report as its window closed");
+    }
     p.driving = false;
     p.nativeSnapScorePending = true;
     p.nativeSnapTick = g_tick;
@@ -8924,7 +8484,7 @@ void SetDriveSpeed(float v)
     g_driveSpeed = v;
     if (v == 0.0f) { g_speedWrites = 0; g_speedRefused = 0; g_speedAuthWrites = 0; g_speedAuthFloored = 0; g_speedArriveSynced = 0; g_speedCatchupFrames = 0; g_speedGaitFrames = 0; g_speedCatchupEnters = 0; }
 
-    DebugLog("[M2] driveSpeed = " + F2(v)
+    DebugLog("[PUPPET] driveSpeed = " + F2(v)
              + (v == 0.0f ? "  (OFF - desiredSpeed left exactly as the engine leaves it;"
                             " mvWant= readings are the engine's own)"
                           : (v < 0.0f ? "  (each puppet uses its OWN maxSpeed; a puppet whose"
@@ -8953,8 +8513,9 @@ int ForceCatchupGiveUp(unsigned int uid)
         ++g_catchupGaveUp;
         ++g_snapGaveUpByTest;
         NoteGaveUp(p);
+        NoteGaveUpOwner(it->first, p);   // T-1623
         ++n;
-        ErrorLog("[M2] TEST giveup uid=" + N2(it->first) + " - marked given up as a failed placement would." + RearmNote(p));
+        ErrorLog("[PUPPET] TEST giveup uid=" + N2(it->first) + " - marked given up as a failed placement would." + RearmNote(p));
     }
     return n;
 }
@@ -8978,7 +8539,7 @@ std::string FloorPlaceLever(unsigned int uid, int floorArg, float dx, float dz)
         return "error floorplace: the copy is not live on this game";
     CharMovement* mv = p.ch->movement;
     if (!PlausibleObj(mv)) return "error floorplace: the copy has no movement object";
-    if (SafeIsRagdoll(p.ch)) return "error floorplace: the copy is ragdolled (a placement cannot take, F324)";
+    if (SafeIsRagdoll(p.ch)) return "error floorplace: the copy is ragdolled (a placement cannot take)";
     if (ReadProneStatePod(p.ch) != 0) return "error floorplace: the copy is not standing";
 
     FloorPlaceTest t;
@@ -9007,7 +8568,7 @@ std::string FloorPlaceLever(unsigned int uid, int floorArg, float dx, float dz)
 void SetCatchup(bool on)
 {
     g_catchupOn = on;
-    DebugLog(std::string("[M2] catchup = ") + (on ? "ON" : "OFF")
+    DebugLog(std::string("[PUPPET] catchup = ") + (on ? "ON" : "OFF")
              + (on ? "  (a puppet that is pushed for two full windows and goes nowhere - or is still stalled after"
                      " an unstick order - and a puppet more than 250 units from its owner are PLACED at"
                      " the target; a placement that does not move the puppet gives up after 3 tries, and"
@@ -9020,7 +8581,7 @@ void SetOrderDrive(bool on)
 {
     g_orderDrive = on;
     if (!on) { g_orderIssued = 0; g_orderIssueFailed = 0; g_orderHeldFrames = 0; g_orderDoneFrames = 0; g_orderFallbackPush = 0; }
-    DebugLog(std::string("[H021] orderdrive ") + (on ? "ON" : "OFF") + " - move orders re-issued beyond " + F2(kOrderReissueDist)
+    DebugLog(std::string("[ORDERDRIVE] orderdrive ") + (on ? "ON" : "OFF") + " - move orders re-issued beyond " + F2(kOrderReissueDist)
              + " units or every " + N2(kOrderReissueTicks) + " ticks; done within " + F2(kOrderDoneDist));
 }
 
@@ -9038,7 +8599,7 @@ void SetPathDrive(bool on)
                 q.pathMode = false; PathForgetDest(q); q.pathWantIssue = false; q.pathGrant = false; ++released;
                 if (LiveCharacter(q.ch) != 0 && PlausibleObj(q.ch->movement) && !SafeLeavePath(q.ch->movement)) ++g_pathLeaveFaulted;
             }
-    DebugLog(std::string("[D1] pathdrive ") + (on ? "ON" : "OFF") + " - path beyond " + F2(kPathEnter) + " (or stalled), push within "
+    DebugLog(std::string("[PATHDRIVE] pathdrive ") + (on ? "ON" : "OFF") + " - path beyond " + F2(kPathEnter) + " (or stalled), push within "
              + F2(kPathLeave) + " once the owner stopped " + F2((float)kPathOwnerStillSec) + " s; owner moving: destination max(owner, copy speed) x " + F2(kPathLeadSec) + " s + " + F2(cooppath::kLeadPad) + " ahead of it (" + F2(kPathLeadMin) + "-" + F2(kPathLeadMax) + "), re-planned within max(" + F2(kPathNearEndMin) + ", copy speed x " + F2(kPathNearEndSec) + " s) of its end / on a > 30 deg turn / aim > " + F2(kPathOffLineMax) + " off its line, a too-close aim pushed forward, exact aim once when the owner stops; owner still: re-issue when the aim moved " + F2(kPathReissueDist) + " (next issue once this copy's last request is no longer pending, at least " + F2((float)cooppath::kMinIssueGapSec) + " s apart, held at most " + F2((float)kPathPendingSec) + " s, floor " + F2((float)kPathIssueFloorSec) + " s after a faulted status read; " + N2((long long)kPathBudgetPerFrame) + " per frame)"
              + (on ? std::string() : " - released " + N2(released) + " copies from path mode"));
 }
@@ -9046,8 +8607,8 @@ void SetPathDrive(bool on)
 void SetLead(bool on)
 {
     g_leadOn = on;
-    DebugLog(std::string("[M2] lead = ") + (on ? "ON" : "OFF")
-             + (on ? "  (F350: the peer aims at the authority's last position carried forward by"
+    DebugLog(std::string("[PUPPET] lead = ") + (on ? "ON" : "OFF")
+             + (on ? " (the peer aims at the authority's last position carried forward by"
                      " its own measured velocity, and stops only when the AUTHORITY has stopped -"
                      " so a correctly-tracking puppet is no longer halted five times a second by a"
                      " deadband wider than the step between updates)"
@@ -9058,7 +8619,7 @@ void SetLead(bool on)
 void ReportReplication()
 {
     std::stringstream ss;
-    ss << "[M2] REPORT streamedLastTick=" << N2(g_streamedLastTick)
+    ss << "[PUPPET] REPORT streamedLastTick=" << N2(g_streamedLastTick)
        << " explicitTarget=" << (g_ownedUid ? N2(g_ownedUid) : "none")
        << " moveSent=" << N2(g_sent) << " moveSentFast=" << N2(g_moveSentFast)
        << " moveRecv=" << N2(g_moveRecv)
@@ -9141,7 +8702,7 @@ void ReportReplication()
        // Decision 60 - placements by cause. snapStuck is catchupSnaps under its cause name (both
        // kept: readouts grep catchupSnaps). stalledNotClosing: item 5's added stall cause.
        << " snapStuck=" << N2(g_catchupSnaps)
-       << " snapFar=" << N2(g_snapFar) << " snapFarByUid=" << SnapFarByUidString()   // T-191
+       << " snapFar=" << N2(g_snapFar) << " snapFarNoHolderGap=" << N2(g_snapFarNoHolderGap) << " snapFarByUid=" << SnapFarByUidString()   // T-191
        << " snapFarSkippedRagdoll=" << N2(g_snapFarSkippedRagdoll)
        << " snapFarSkippedGaveUp=" << N2(g_snapFarSkippedGaveUp)
        << " stalledNotClosing=" << N2(g_stalledNotClosing)
@@ -9200,7 +8761,7 @@ void ReportReplication()
        << " arriveStoppedFrames=" << N2(g_arriveStoppedFrames)
        << " arriveHeldFrames=" << N2(g_arriveHeldFrames)
        << " aimDegenerateFrames=" << N2(g_aimDegenerateFrames)
-       << " | H016 reconcile=" << (g_reconcileOn ? 1 : 0) << " rcSteps=" << N2(g_rcSteps)
+       << " | reconcile=" << (g_reconcileOn ? 1 : 0) << " rcSteps=" << N2(g_rcSteps)
        << " rcMaxStep=" << F2(g_rcMaxStep) << " rcSum=" << F2((float)g_rcSumStep)
        << " rcSaturated=" << N2(g_rcSaturated) << " rcReqMax=" << F3(g_rcReqMax) << " rcVisMaxStep3D=" << F3(g_rcVisMaxStep)
        << " rcVisMaxRate=" << F2(g_rcVisMaxRate) << " rcLayerGapXZ[frames,max]=" << N2(g_rcLayerGapFrames) << "," << F3(g_rcLayerGapMax) << " visPeakLines=" << N2(g_visPeakLines)
@@ -9212,7 +8773,7 @@ void ReportReplication()
        << "," << N2(g_rcSkippedRetired) << "," << N2(g_rcSkippedBadTarget) << "," << N2(g_rcSkippedZeroStep) << "," << N2(g_rcSkippedVtImplausible)
        << "," << N2(g_rcSkippedNoChar) << "," << N2(g_rcSkippedNoAnimEarly) << "," << N2(g_rcSlotRefused)
        << " puppets=" << N2((long long)g_puppets.size());
-    // the follow drive and its probes, in a statement of their own (the chain above is long)
+    // the follow drive's counters, in a statement of their own (the chain above is long)
     ss << " follow[interp,extrap,held,heldAtNewest,stopSent,stopRecv,staleMoveDropped,dRecalc]=" << N2(g_followInterp) << "," << N2(g_followExtrap)
        << "," << N2(g_followHeld) << "," << N2(g_followHeldAtNewest) << "," << N2(g_followStopSent) << "," << N2(g_followStopRecv)
        << "," << N2(g_followStaleMoveDropped) << "," << N2(g_followDRecalc)
@@ -9227,10 +8788,7 @@ void ReportReplication()
        << "," << N2((long long)g_followOwnSent.size()) << "," << N2(g_followOwnSentEvicted)
        << " followSchedule[behindFrames,behindEnters,snapStuckOwnerPt,snapFarOwnerPt,snapBehind,unrecorded]=" << N2(g_followBehindFrames)
        << "," << N2(g_followBehindEnters) << "," << N2(g_followSnapOwnerPt[0]) << "," << N2(g_followSnapOwnerPt[1])
-       << "," << N2(g_followSnapBehind) << "," << N2(g_followUnrecorded)
-       << P115ReportFields()   // PROBE P115
-       << P124ReportFields()   // PROBE P124
-       << P123ReportFields();   // PROBE P123
+       << "," << N2(g_followSnapBehind) << "," << N2(g_followUnrecorded);
 
     for (std::map<unsigned int, Puppet>::const_iterator it = g_puppets.begin();
          it != g_puppets.end(); ++it)
@@ -9287,8 +8845,8 @@ void ReportReplication()
            //   currentlyMoving / officiallyStopped      -> what the engine believes it is doing
            << (LiveCharacter(p.ch) != 0 ? MovementDebug(p.ch) : std::string(" engine=notKnownThisFrame"))
            // F257 - RENAMED. This is `pronedAt`: the PoseState recorded at the last DRIVE, not
-           // the character's state now. T077 caught the two disagreeing - `[M2] REPORT` said
-           // `prone=4` for a character that `[M5]` had already recorded standing up, and the
+           // the character's state now. T077 caught the two disagreeing - `[PUPPET] REPORT` said
+           // `prone=4` for a character that `[DRIFT]` had already recorded standing up, and the
            // executor had to reconcile two of our own instruments against each other to see it.
            // The field was doing exactly what it was written to do; the NAME claimed something
            // else. Second time this session a label has cost a reader time (F206), so it now
@@ -9313,7 +8871,8 @@ void ReportReplication()
     DebugLog("[FLOOR] REPORT floorPlace[checked,placed,ok,again,gaveUp,gated,faults]=" + N2(g_floorChecked) + "," + N2(g_floorPlaced)
              + "," + N2(g_floorOk) + "," + N2(g_floorAgain) + "," + N2(g_floorGaveUp) + "," + N2(g_floorGated) + "," + N2(g_floorFaults)
              + " judged[landed,waited]=" + N2(g_floorJudgedLanded) + "," + N2(g_floorJudgedWaited)
-             + " pendingDropped=" + N2(g_floorPendingDropped));   // T-986 g3: results dropped by the pose hold or a fight window
+             + " pendingDropped=" + N2(g_floorPendingDropped)   // T-986 g3: results dropped by the pose hold or a fight window
+             + StuckReportPart());   // T-1633 (a): the [STUCK] line's counters (built apart: VC2010 c2.dll and long joins, F1746)
     {   // T-1422: the nudge's floor - built in parts (VC2010 c2.dll and long joins, F1746)
         std::string nf = "[FLOOR] REPORT nudgeFloor[floorSteps,floorPlaced,floorBigDy,floorBodyFaults,floorLines,floorPlainLines]=";
         nf += N2(g_nflSteps) + "," + N2(g_nflPlaced) + "," + N2(g_nflBigDy) + "," + N2(g_nflBodyFaults) + "," + N2(g_nflLines) + "," + N2(g_nflPlainLines);
@@ -9373,7 +8932,7 @@ void ReplicateWorldTeardown()
     g_ownedUid  = 0;
     g_ownedChar = 0;
 
-    DebugLog("[M2] world teardown: forgot " + N2((long long)puppets) + " puppets ("
+    DebugLog("[PUPPET] world teardown: forgot " + N2((long long)puppets) + " puppets ("
              + N2(windows) + " with a native window open) and the streamed character"
              + (owned ? " uid=" + N2((long long)owned) : std::string(" (none)")));
 }

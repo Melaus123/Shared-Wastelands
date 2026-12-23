@@ -180,7 +180,7 @@ inline bool LastAddrRecordable(int role, const std::string& addr)
    by coopcfg::CfgParseText (the same keys), so a name the parser would refuse is the caller's to drop first. */
 inline std::string PlayerCfgText(const std::string& id, const std::string& name, const std::string& lastAddr, unsigned short lastPort)
 {
-    std::string o = "# player.cfg - this install's identity for " SW_NAME " (PP3). Do not copy it to another machine.\r\n";
+    std::string o = "# player.cfg - this install's identity for " SW_NAME ". Do not copy it to another machine.\r\n";
     o += "playerid=" + id + "\r\n";
     if (!name.empty()) o += "playername=" + name + "\r\n";
     if (lastPort != 0)
@@ -191,6 +191,68 @@ inline std::string PlayerCfgText(const std::string& id, const std::string& name,
         o += "host=" + (lastAddr.empty() ? std::string("0.0.0.0") : lastAddr) + ":" + port + "\r\n";
     }
     return o;
+}
+
+/* A file's LEADING '#' lines, exactly as they are (line endings included) - the header a writer puts first. */
+inline std::string CfgLeadingComments(const std::string& text)
+{
+    size_t at = 0;
+    while (at < text.size() && text[at] == '#')
+    {
+        const size_t e = text.find('\n', at);
+        at = e == std::string::npos ? text.size() : e + 1;
+    }
+    return text.substr(0, at);
+}
+/* TODAY'S player.cfg HEADER: the '#' line PlayerCfgText writes first, taken from it so the text lives in one place. */
+inline std::string PlayerCfgHeader() { return CfgLeadingComments(PlayerCfgText("0", "", "", 0)); }
+
+/* AN EXISTING FILE'S HEADER BROUGHT UP TO TODAY'S. text = the file's bytes as they are on disk; header = today's header
+   (PlayerCfgHeader / SessionCfgHeader). The result is today's header first, then every line of the file that is not a '#'
+   line (keys, blank lines, anything else), each byte-for-byte with its own line ending and in its own order; a UTF-8 mark at
+   the start stays at the start. The header's lines end CRLF when the file holds a CRLF anywhere, else LF. false = the result
+   equals the text (the header is already today's): nothing to write, and *out is left empty. */
+inline bool CfgHeaderRefresh(const std::string& text, const std::string& header, std::string* out)
+{
+    out->clear();
+    size_t at = 0;
+    std::string mark;
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+    { mark = text.substr(0, 3); at = 3; }
+    std::string head = header;
+    if (text.find("\r\n") == std::string::npos)
+        for (size_t p = head.find("\r\n"); p != std::string::npos; p = head.find("\r\n", p)) head.erase(p, 1);
+    std::string body;
+    while (at < text.size())
+    {
+        size_t e = text.find('\n', at);
+        e = e == std::string::npos ? text.size() : e + 1;
+        size_t c = at;
+        while (c < e && (text[c] == ' ' || text[c] == '\t')) ++c;
+        if (c >= e || text[c] != '#') body.append(text, at, e - at);
+        at = e;
+    }
+    const std::string r = mark + head + body;
+    if (r == text) return false;
+    *out = r;
+    return true;
+}
+
+/* Do two player.cfg texts read back the same id, name and last address? (the header refresh's after-rewrite check) */
+inline bool PlayerCfgSameKeys(const std::string& a, const std::string& b)
+{
+    coopcfg::CfgFields x, y;
+    coopcfg::CfgParseText(a, &x, 0, 0, 0, 0);
+    coopcfg::CfgParseText(b, &y, 0, 0, 0, 0);
+    return !x.playerId.empty() && x.playerId == y.playerId && x.playerName == y.playerName && x.hostAddr == y.hostAddr && x.hostPort == y.hostPort;
+}
+
+/* MAY player.cfg's HEADER BE REFRESHED AT START? Only a VALID file whose id this start reads and keeps (kIdRead), and only when
+   the start's rules allow writing player.cfg - never an invalid, locked or session-only file, never a .bak or old-file restore
+   (those rewrite the whole file with today's text anyway). */
+inline bool PlayerCfgHeaderMayRefresh(int state, int decision)
+{
+    return state == kPcValid && decision == kIdRead && IdentityMayWrite(state, decision);
 }
 
 /* THE SETTINGS THE GAME ARMS FROM: session.cfg first, then the TEST file, parsed as ONE text so the last line of a key wins -
@@ -228,6 +290,9 @@ inline std::string ArmSettingsText(bool atStart, const std::string& sessionText,
     return atStart ? t : LayeredSettingsText(sessionText, t);
 }
 
+/* session.cfg's first line starts with this (the rest names the panel). */
+const char* const kSessionCfgHeaderStart = "# session.cfg - written by";
+
 /* PP3b - session.cfg's text: the panel's own fields only. The identity (playerid, playername) is player.cfg's; the folder
    overrides and the TEST-only keys (modfingerprint_salt, profile) live only in the DLL-side test file. */
 inline std::string SessionCfgText(const coopcfg::CfgFields& fields)
@@ -237,8 +302,21 @@ inline std::string SessionCfgText(const coopcfg::CfgFields& fields)
     s.modSalt = 0; s.profileTest = 0;
     std::string body = coopcfg::CfgFormat(s);
     const std::string was = SW_TEST_CFG_HEADER;
-    if (body.compare(0, was.size(), was) == 0) body.replace(0, was.size(), "# session.cfg - written by");
+    if (body.compare(0, was.size(), was) == 0) body.replace(0, was.size(), kSessionCfgHeaderStart);
     return body;
+}
+
+/* TODAY'S session.cfg HEADER: the '#' lines SessionCfgText writes first. */
+inline std::string SessionCfgHeader() { return CfgLeadingComments(SessionCfgText(coopcfg::CfgFields())); }
+
+/* Is this session.cfg one the panel wrote (so its header may be refreshed at start)? Its first line, after a UTF-8 mark, starts
+   with today's "# session.cfg - written by" or the older SW_TEST_CFG_HEADER. A file made by hand is left as it is. */
+inline bool SessionCfgHeaderOurs(const std::string& text)
+{
+    size_t i = 0;
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) i = 3;
+    const std::string now = kSessionCfgHeaderStart, old = SW_TEST_CFG_HEADER;
+    return text.compare(i, now.size(), now) == 0 || text.compare(i, old.size(), old) == 0;
 }
 
 }   /* namespace coopdata */

@@ -17,6 +17,7 @@
 // (HireForgetPeer: the requests this game made of it, the promises this game made to it, its messages not yet drained).
 #include "hire.h"
 #include "dlglock.h"        // T-1429 s14: the dialogue lock rows a line changes
+#include "dlgsaid.h"        // T-1516 design B: a limited line said is recorded in the world's said table
 #include "addresses.h"
 #include "spawn.h"          // FindSpawned, FindSpawnedUid, MirrorSlot, SafeReadPosition, ForgetContextPlatoon, CopySquadIdCheckHired
 #include "tags.h"           // TagsNoteCopy - a recruit of another player gets that player's name tag
@@ -26,7 +27,9 @@
 #include "replicate.h"      // UnpuppetForOwnership, AdoptRemotePuppet, IsDownedCharacter
 #include "worldstate.h"     // WorldStateOnOwnershipReleased
 #include "../common/squadtest.h"   /* squadtest: the lever's argument shape */
+#include "../common/squadsplit.h"  /* T-1552: CopyPrisonerPackage - the split's prisoner package choice */
 #include "speech.h"         // SayOnCopy (the refusal line)
+#include "relations.h"      // T-1580: RelationsRankOfDlgPod / RelationsRankMoved (the rank a line's action 35 raises)
 #include "handoff.h"        // SquadActivePlatoonOf - reads a character's squad without making one
 #include "coop_log.h"
 #include "../common/peergone.h"   // PlayerGoneTakesRow: a player who leaves takes only its own rows
@@ -50,6 +53,9 @@
 #include "../common/editorstate.h"
 #include "peace.h"          // T-1194 (T2029): the peace lever's flag, gate and talk counters
 #include "../common/peacegate.h"   // T-1194 (T2029): TalkAttackMask / TalkAttackDrop - a talk line's attack results under peace
+#include "identity.h"       // T-1575 twinsquad: ObjId, CaptureObjId - a mover's handle before and after
+#include "../common/twinsquad.h"   // T-1575 twinsquad: the twins-made decision and the NO TWINS reason
+#include "../common/sbstagehold.h"   // T-1575 sbstage sweephold gone | after <s>: the words
 #include <mygui/MyGUI_Widget.h>
 #include <float.h>   /* _finite: a non-finite speed prints ? */
 #include <Windows.h>
@@ -64,6 +70,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/ownrec.h"      /* DEV lever squadrec damage id: ParseSquadRecDamageId */
 static swlogbudget::Gate s_rlLinesLogged;   /* [HIRE] line person */
 
 namespace coop {
@@ -754,7 +761,7 @@ void BuyAbandon(const std::string& why)
         }
     }
     ++g_buyAbandoned;
-    ErrorLog("[HIRE] T478 buy " + std::string(BuyWord(g_buy.joinType)) + " confirm rows=[" + BuyUids(g_buy) + "] buyer uid=" + N(g_buy.hirerUid)
+    ErrorLog("[HIRE] buy " + std::string(BuyWord(g_buy.joinType)) + " confirm rows=[" + BuyUids(g_buy) + "] buyer uid=" + N(g_buy.hirerUid)
              + " REFUSED: " + why + " - no money, nobody moved (each owner's promise cleared)");
     g_buy.Reset();
 }
@@ -783,7 +790,7 @@ unsigned long long BuyConfirm(int joinType, void* self)
     /* a session: the road or a dial is up, or a ticked row has a uid - a missing row is then refused, never charged for nobody */
     const int session = (linked || net::SessionUpOrDialing() || s.nOwn + s.nOther + s.nReserved > 0) ? 1 : 0;
     const int g = cooptalk::TalkBuyConfirmGate(spent, asking, s.read, s.nOther, s.nReserved, s.nNoUid, s.nGone, linked, tied, hirer != 0 ? 1 : 0, room, session);
-    const std::string head = "[HIRE] T478 buy " + std::string(BuyWord(joinType)) + " confirm ";
+    const std::string head = "[HIRE] buy " + std::string(BuyWord(joinType)) + " confirm ";
     if (g == cooptalk::kTalkBuyEngine)
     {
         ++g_buyEngine;
@@ -810,7 +817,7 @@ unsigned long long BuyConfirm(int joinType, void* self)
             }
             DebugLog(head + "BUY-BACK rows=[" + rows + "] (uid:price) buyer uid=" + N(hirerUid) + " price=" + N(price) + " purse " + N(pBefore) + " -> " + N(pAfter)
                      + " engineConfirm=" + N((long long)(res & 0xFF)) + " trader uid=" + N(traderUid) + " run by slot " + N(net::OwnerSlotOf(traderUid))
-                     + " - this game's own character(s) bought back, decided on this game (owner 1496 a); the trader is not paid (single player pays no one)");
+                     + " - this game's own character(s) bought back, decided on this game; the trader is not paid (single player pays no one)");
         }
         return res;
     }
@@ -870,7 +877,7 @@ int BuyOkSeen(const coophire::HireMsg& m, unsigned int peer)
         BuyRow& r = g_buy.rows[i];
         if (r.uid != m.uid || r.reqId != m.reqId || r.state != 0) continue;
         r.state = 1; r.gen = m.gen; r.peer = peer;
-        DebugLog("[HIRE] T478 buy uid=" + N(m.uid) + " req=" + N(m.reqId) + " OK from its owner (promised to this game)");
+        DebugLog("[HIRE] buy uid=" + N(m.uid) + " req=" + N(m.reqId) + " OK from its owner (promised to this game)");
         return 1;
     }
     return 0;
@@ -927,7 +934,7 @@ void BuyRun()
     }
     for (size_t i = 0; i < b.rows.size(); ++i)
     {
-        net::TakeLocalOwner(b.rows[i].uid, net::GenForTake(b.rows[i].uid, b.rows[i].gen));   /* as TakeAndHire: above the OK's gen */
+        net::TakeLocalOwner(b.rows[i].uid, net::GenForTake(b.rows[i].uid, b.rows[i].gen), "buy");   /* as TakeAndHire: above the OK's gen */
         UnpuppetForOwnership(b.rows[i].uid);
         ++g_taken;
     }
@@ -972,7 +979,7 @@ void BuyRun()
         else { closed = 2; ++g_buyCloseSkipped; }
     }
     else ++g_buyEngineRefusedAfterTake;
-    const std::string line = "[HIRE] T478 buy " + std::string(BuyWord(b.joinType)) + " confirm rows=[" + BuyUids(b) + "] buyer uid=" + N(b.hirerUid)
+    const std::string line = "[HIRE] buy " + std::string(BuyWord(b.joinType)) + " confirm rows=[" + BuyUids(b) + "] buyer uid=" + N(b.hirerUid)
         + " every owner said yes: taken=" + N((long long)b.rows.size()) + " engineConfirm=" + N((long long)(res & 0xFF)) + (fault ? " (FAULTED)" : "")
         + " purse " + N(before) + " -> " + N(after) + " joined=[" + joinedWords + "] ownRows=[" + ownWords + "] windowClosed=" + N(closed)
         + (closed == 2 ? std::string(" (not closed here: the window had already ended or changed)") : std::string())
@@ -1034,7 +1041,7 @@ void TakeAndHire(const coophire::HireMsg& m, unsigned int peer)   // peer: the g
     g_pending.erase(it);
     if (p.joinType == 42 || p.joinType == 48)   /* T-478 step 6: the buying road's OK - recorded; BuyDrain takes every row at once */
     {
-        if (!BuyOkSeen(m, peer)) { ++g_buyLateOk; SendDone(peer, m.reqId, m.uid, p.hirerUid, 0, 0); DebugLog("[HIRE] T478 buy uid=" + N(m.uid) + " late OK req=" + N(m.reqId) + " - the purchase ended, answered DONE taken=0"); }
+        if (!BuyOkSeen(m, peer)) { ++g_buyLateOk; SendDone(peer, m.reqId, m.uid, p.hirerUid, 0, 0); DebugLog("[HIRE] buy uid=" + N(m.uid) + " late OK req=" + N(m.reqId) + " - the purchase ended, answered DONE taken=0"); }
         return;
     }
     ::Character* person = FindSpawned(m.uid);
@@ -1078,7 +1085,7 @@ void TakeAndHire(const coophire::HireMsg& m, unsigned int peer)   // peer: the g
         return;
     }
     void* oldPlatoon = PlatoonOfPod(person);
-    net::TakeLocalOwner(m.uid, net::GenForTake(m.uid, m.gen));   /* M7a A1 build 1 [a1b1-hi2]: above the OK's gen and this game's copy record */
+    net::TakeLocalOwner(m.uid, net::GenForTake(m.uid, m.gen), "hire");   /* M7a A1 build 1 [a1b1-hi2]: above the OK's gen and this game's copy record */
     UnpuppetForOwnership(m.uid);
     ++g_taken;
     const int rec = RecruitPod(pi, person, p.joinType == 3);
@@ -1157,7 +1164,7 @@ void Finish(const coophire::HireMsg& m, unsigned int peer)
     }
     if (m.taken == 1 && net::IsUidMine(m.uid))
     {
-        net::ReleaseLocalOwner(m.uid, peer, m.gen);   /* M7a A1 build 1 [a1b1-hi4]: the gen the hirer holds (0 = this game's + 1) */
+        net::ReleaseLocalOwner(m.uid, peer, m.gen, "hire");   /* M7a A1 build 1 [a1b1-hi4]: the gen the hirer holds (0 = this game's + 1) */
         WorldStateOnOwnershipReleased(m.uid, c);
         AdoptRemotePuppet(m.uid);
         released = 1; ++g_released;
@@ -1249,7 +1256,7 @@ void RunSquadTest(const SquadTest& t)
             else c = SpawnPlainNear(t.templateSid, name, leader, dx, dz, kSquadMadeIn);
             if (!Plaus(c))
             {
-                DebugLog(tag + " alreadyMade=" + N(madeBefore) + " not made (the [M1] line says why)");
+                DebugLog(tag + " alreadyMade=" + N(madeBefore) + " not made (the [LIFE] line says why)");
                 continue;
             }
         }
@@ -1465,15 +1472,32 @@ int DoActionsWithLocks(void* dlg, void* line, void* a3, void* a4, int guard)
     const bool dlOnMain = (mt != 0 && ::GetCurrentThreadId() == mt);
     coop::DlgLockSnap dlSnap; dlSnap.dlg = 0; dlSnap.ok = 0; dlSnap.n = 0;
     if (dlOnMain) coop::DlgLockBefore(dlg, &dlSnap);   /* the NPC's lock table before the line's lock lists / effect 0x24 run */
+    void* rkFac = 0; int rkBefore = -1;
+    const int rkRead = coop::RelationsRankOfDlgPod(dlg, &rkFac, &rkBefore);   /* T-1580 (F2548 a): this player's rank in the speaker's faction before the line (action 35 raises it) */
     int ran = 1;
     if (guard != 0) ran = DoActionsOrigGuardedPod(dlg, line, a3, a4);
     else g_doActionsOrig(dlg, line, a3, a4);
     if (dlOnMain) coop::DlgLockAfter(&dlSnap); else coop::DlgLockOffMain(dlg);   /* the rows the line changed go to the world server (its NPC's own game only) */
+    int rkAfter = -1;
+    if (rkRead == 1 && coop::RelationsRankOfFactionPod(rkFac, &rkAfter) == 1 && rkAfter != rkBefore) coop::RelationsRankMoved(rkFac, rkBefore, rkAfter);   /* T-1580: the pp.faction record due now */
     return ran;
+}
+
+/* T-1516 design B review 2 (M1-M3): THE MARK. The engine stamps a limited line said (+0x270) in the line-text routine 0x674890 - which is
+   given only the line (Read decomp_682f10:42) - and inline in replyClicked 0x683170 (Read decomp_683170:27-28); both then call
+   _doActions with THAT conversation and line (Read decomp_682f10:67, decomp_683170:29). So at this detour's entry, before any line
+   action or skip road, the conversation's own speaker (+0x150) and target (+0x158, a character when its type is 1) are the line's
+   speaker and hearer, read live. ANY THREAD. */
+void DlgSaidAtMarkRead(void* dlg, void* line)
+{
+    int t[1], v[1], total = 0; ::Character* person = 0; ::Character* target = 0;
+    const int read = ReadLinePod(dlg, line, t, v, 0, &total, &person, &target) >= 0 ? 1 : 0;
+    coop::DlgSaidAtMark(line, read != 0 ? (void*)person : 0, read != 0 ? (void*)target : 0, read);
 }
 
 void detour_doActions(void* dlg, void* line, void* a3, void* a4)
 {
+    if (coop::DlgSaidMarked(line)) DlgSaidAtMarkRead(dlg, line);   /* T-1516 review 2: a limited line the engine just marked - recorded with this conversation's hearer */
     const unsigned long mt = StoreMainThreadId();
     if (mt != 0 && ::GetCurrentThreadId() == mt)
     {
@@ -1646,7 +1670,8 @@ void EngineRecruitDrain()   // MAIN THREAD, at the safe point
 // (GiveOfferArm) and the safe point sends it (OFFER) after the same live checks. At the receiver's ACCEPT every character is checked
 // live at one instant - any one that no longer qualifies ends the whole offer (RESULT failed) - else each is promised to the receiver
 // (g_reserved with request id 0, as the hire owner's OK promises a person) and RESULT go carries each one's generation.
-// The receiver's game: the offer waits for its box (60 s, then ANSWER timeout); ACCEPT records the accepted offer (g_giveAccepted, the
+// The receiver's game: an offer naming a character it holds no live copy of is answered "failed" (too far away) on arrival, with no
+// box; any other offer waits for its box (60 s, then ANSWER timeout); ACCEPT records the accepted offer (g_giveAccepted, the
 // guard exception's list) and answers; at RESULT go every copy is checked at one instant, then each person is taken over and recruited
 // through the engine's own PlayerInterface::recruit at no price (the hire road's take) and the hire DONE {taken 1, joined, giveId} goes
 // to every game: the giver releases the person and moves its copy into the receiver's stand-in, every other game moves its copy too
@@ -1900,10 +1925,34 @@ void GiveSendOffer(const GiveArmed& a)
     DebugLog("[GIVE] offer=" + N(m.offerId) + " sent to " + who + " names='" + swgive::NamesList(names) + "' - waiting for the answer");
 }
 
-/* The receiver: a box answer (or the lever's) on the offer at index i. */
+/* The receiver: the first of these uids this game holds no live copy of (no spawned, plausible character for it), -1 when it holds
+   every one - read live (swgive::FirstNoCopy). */
+static int GiveFirstNoCopy(const std::vector<unsigned int>& uids)
+{
+    std::vector<int> present;
+    for (size_t i = 0; i < uids.size(); ++i) present.push_back(Plaus(FindSpawned(uids[i])) ? 1 : 0);
+    return swgive::FirstNoCopy(present);
+}
+
+/* The receiver: a box answer (or the lever's) on the offer at index i. An offer with no live copy here is turned down on arrival
+   (GiveDrain) and never gets a box; the copy can still be lost while the box waits, so an ACCEPT while this game holds no live copy
+   of an offered character is turned into a "failed" answer naming that character as too far away (swgive::TooFarAnswer): nothing is accepted or
+   promised, the offer ends here and on the giver's game, and both players see the too-far line. */
 int GiveAnswerAt(size_t i, bool accept, const std::string& from)
 {
     const GiveIn g = g_giveIn[i];
+    const int noCopy = accept ? GiveFirstNoCopy(g.offer.uids) : -1;
+    if (noCopy >= 0)
+    {
+        const swgive::GiveMsg f = swgive::TooFarAnswer(g.offer, g.offer.receiverSlot, noCopy);
+        const bool sentF = GiveSend(f, g.offer.giverSlot);
+        g_giveIn.erase(g_giveIn.begin() + (std::ptrdiff_t)i);
+        ++g_giveFailed;
+        GiveLine(g.offer.giverSlot, swgive::TooFarGivenLine(swgive::NameAt(g.offer.names, noCopy), GiveMyName()));
+        DebugLog("[GIVE] ACCEPT turned down for offer=" + N(g.offer.offerId) + " from slot " + N(g.offer.giverSlot) + " (" + from + "): uid "
+                 + N(g.offer.uids[(size_t)noCopy]) + " has no live copy here - answered failed (too far away)" + (sentF ? std::string() : std::string(", NOT sent")) + "; nothing taken");
+        return sentF ? 1 : 0;
+    }
     swgive::GiveMsg a;
     a.kind = swgive::kGiveAnswer; a.offerId = g.offer.offerId; a.giverSlot = g.offer.giverSlot; a.receiverSlot = g.offer.receiverSlot;
     a.word = accept ? swgive::kAnsAccept : swgive::kAnsRefuse;
@@ -1941,16 +1990,22 @@ void GiveTakeAll(const swgive::GiveMsg& offer, const std::vector<unsigned int>& 
     const std::string who = "offer=" + N(offer.offerId) + " from slot " + N(offer.giverSlot);
     void* pi = PlayerInterfacePod();
     int fail = -1;
+    bool tooFar = false;   /* the failing character has no live copy here: the "failed" answer says too far away */
     std::string why;
     for (size_t i = 0; i < offer.uids.size() && fail < 0; ++i)
     {
         const unsigned int uid = offer.uids[i];
         ::Character* c = FindSpawned(uid);
-        if (!Plaus(c) || !PersonUp(c) || net::IsUidMine(uid) || net::OwnerSlotOf(uid) != offer.giverSlot
+        if (!Plaus(c))
+        {
+            fail = (int)i; tooFar = true;
+            why = "uid " + N(uid) + " has no live copy here (too far away)";
+        }
+        else if (!PersonUp(c) || net::IsUidMine(uid) || net::OwnerSlotOf(uid) != offer.giverSlot
             || !swgive::GiveGuardPass(g_giveAccepted, offer.offerId, offer.giverSlot, me, uid))
         {
             fail = (int)i;
-            why = "uid " + N(uid) + " is not here, down, or no longer the giver's";
+            why = "uid " + N(uid) + " is down, or no longer the giver's";
         }
     }
     if (fail < 0 && (pi == 0 || kRecruitRva == 0 || !net::SideRoadOpen()))
@@ -1974,8 +2029,16 @@ void GiveTakeAll(const swgive::GiveMsg& offer, const std::vector<unsigned int>& 
     {
         ++g_giveFailed;
         GiveForgetAccepted(offer.offerId, offer.giverSlot);
-        GiveSendWord(swgive::kGiveAnswer, offer.offerId, offer.giverSlot, me, swgive::kAnsFailed, fail, offer.giverSlot);
-        GiveLine(offer.giverSlot, swgive::FailedLine(swgive::NameAt(offer.names, fail)));
+        if (tooFar)
+        {
+            GiveSend(swgive::TooFarAnswer(offer, me, fail), offer.giverSlot);
+            GiveLine(offer.giverSlot, swgive::TooFarGivenLine(swgive::NameAt(offer.names, fail), GiveMyName()));
+        }
+        else
+        {
+            GiveSendWord(swgive::kGiveAnswer, offer.offerId, offer.giverSlot, me, swgive::kAnsFailed, fail, offer.giverSlot);
+            GiveLine(offer.giverSlot, swgive::FailedLine(swgive::NameAt(offer.names, fail)));
+        }
         DebugLog("[GIVE] take " + who + " NOT done: " + why + " - nothing taken");
         return;
     }
@@ -2000,7 +2063,7 @@ void GiveTakeAll(const swgive::GiveMsg& offer, const std::vector<unsigned int>& 
         }
         ::Character* c = FindSpawned(uid);
         void* oldPlatoon = PlatoonOfPod(c);
-        net::TakeLocalOwner(uid, net::GenForTake(uid, i < gens.size() ? gens[i] : 0u));
+        net::TakeLocalOwner(uid, net::GenForTake(uid, i < gens.size() ? gens[i] : 0u), "give");
         UnpuppetForOwnership(uid);
         ++g_taken; ++g_giveTakenN;
         g_giveTakeOffer = offer.offerId; g_giveTakeGiver = offer.giverSlot; g_giveTakeReceiver = me; g_giveTakeUid = uid;
@@ -2011,7 +2074,7 @@ void GiveTakeAll(const swgive::GiveMsg& offer, const std::vector<unsigned int>& 
         {   /* the engine refused: handed straight back - this game stops running it; the giver's game holds it at the gen in the DONE */
             ++g_recruitRefused; ++g_giveHandedBack;
             refusedAt = (int)i;
-            net::ReleaseLocalOwner(uid, giverPeer, 0);
+            net::ReleaseLocalOwner(uid, giverPeer, 0, "give");
             WorldStateOnOwnershipReleased(uid, c);
             AdoptRemotePuppet(uid);
             d.taken = 0; d.joined = 0; d.gen = net::CopyGenOf(uid);
@@ -2100,17 +2163,18 @@ void GiveOnAnswer(const swgive::GiveMsg& m, int fromSlot)
         DebugLog("[GIVE] ACCEPT for " + who + " - every character passed; promised and GO sent (gens " + GiveUids(go.gens) + ")");
         return;
     }
-    if (m.word == swgive::kAnsRefuse) { ++g_giveRefusals; GiveLine(to, swgive::RefusedLine(recv, g_giveOut.names)); DebugLog("[GIVE] REFUSED " + who); GiveOutClear(); return; }
-    if (m.word == swgive::kAnsTimeout) { ++g_giveTimeouts; GiveLine(to, swgive::RanOutLine(g_giveOut.names)); DebugLog("[GIVE] the receiver's box ran out for " + who); GiveOutClear(); return; }
-    if (m.word == swgive::kAnsFailed)
-    {
+    if (m.word == swgive::kAnsRefuse) { ++g_giveRefusals; GiveLine(to, swgive::RefusedLine(recv, g_giveOut.names)); DebugLog("[GIVE] REFUSED " + who); }
+    else if (m.word == swgive::kAnsTimeout) { ++g_giveTimeouts; GiveLine(to, swgive::RanOutLine(g_giveOut.names)); DebugLog("[GIVE] the receiver's box ran out for " + who); }
+    else if (m.word == swgive::kAnsFailed)
+    {   /* while offered (the receiver turned it down on arrival or at its ACCEPT) or after GO: nothing was given */
         ++g_giveFailed;
         GiveReleaseReserved();
-        GiveLine(to, swgive::FailedLine(swgive::NameAt(g_giveOut.names, m.index)));
-        DebugLog("[GIVE] the receiver's game could not take " + who + " (index " + N(m.index) + ") - promises released, nothing given");
-        GiveOutClear();
-        return;
+        const bool tooFar = swgive::FailedWhy(m, g_giveOut.uids) == swgive::kWhyTooFar;
+        GiveLine(to, swgive::FailedAnswerLine(g_giveOut.names, g_giveOut.uids, m, recv));
+        DebugLog("[GIVE] the receiver's game could not take " + who + " (index " + N(m.index) + (tooFar ? std::string(", no live copy there: too far away") : std::string())
+                 + ") - promises released, nothing given; the GIVE button is free");
     }
+    if (swgive::AnswerEndsOffer(g_giveOut.state, m.word)) { GiveOutClear(); return; }
     /* kAnsDone: the uids that joined; the rest could not be given (each one's hire DONE taken 0 keeps it here) */
     std::vector<std::string> joined, rest;
     for (size_t i = 0; i < g_giveOut.uids.size(); ++i)
@@ -2182,7 +2246,7 @@ void GiveDoneSeen(unsigned int uid, unsigned int giveId)
 void GiveHandBackSeen(unsigned int uid, unsigned int gen)
 {
     ++g_giveHandBackSeen;
-    net::TakeLocalOwner(uid, gen);
+    net::TakeLocalOwner(uid, gen, "give-back");
     DebugLog("[GIVE] uid=" + N(uid) + " handed back by the receiver's game (its recruit was refused) - this game keeps it, now at gen " + N(gen));
 }
 
@@ -2357,7 +2421,22 @@ void GiveDrain(bool blocked, DWORD now)
             bool dup = false;
             for (size_t k = 0; k < g_giveIn.size(); ++k) if (g_giveIn[k].offer.offerId == m.offerId && g_giveIn[k].offer.giverSlot == m.giverSlot) dup = true;
             if (dup) { ++g_giveStale; continue; }
-            if (g_giveIn.size() >= kGiveInMax)
+            /* an offer this game cannot take is turned down the moment it arrives: no box shows, the giver's offer ends on the "failed"
+               answer (its GIVE button is free again), and both players see the too-far line. The ACCEPT and the GO check again: a
+               copy can be lost after this. */
+            const int noCopy = GiveFirstNoCopy(m.uids);
+            const int arrival = swgive::OfferArrival(noCopy, g_giveIn.size(), kGiveInMax);
+            if (arrival == swgive::kArriveTooFar)
+            {
+                const bool sentF = GiveSend(swgive::TooFarAnswer(m, me, noCopy), m.giverSlot);
+                ++g_giveFailed;
+                GiveLine(m.giverSlot, swgive::TooFarGivenLine(swgive::NameAt(m.names, noCopy), GiveMyName()));
+                DebugLog("[GIVE] offer=" + N(m.offerId) + " from slot " + N(from) + " uids=[" + GiveUids(m.uids) + "] turned down on arrival: uid "
+                         + N(m.uids[(size_t)noCopy]) + " has no live copy here - answered failed (too far away)" + (sentF ? std::string() : std::string(", NOT sent"))
+                         + "; no box shown, nothing taken");
+                continue;
+            }
+            if (arrival == swgive::kArriveFull)
             {
                 GiveSendWord(swgive::kGiveAnswer, m.offerId, m.giverSlot, me, swgive::kAnsFailed, swgive::kNoIndex, from);
                 DebugLog("[GIVE] offer=" + N(m.offerId) + " from slot " + N(from) + " answered failed: " + N((long long)kGiveInMax) + " offers already wait here");
@@ -2514,7 +2593,7 @@ int HireForTalk(unsigned int npcUid, unsigned int hirerUid, int price, int joinT
     if (g_pending.find(npcUid) != g_pending.end()) { *why = "a hire of that NPC is already pending"; return 0; }
     if (OwnedVerdict(person) != recruitguard::kRecruitAllow) { ++g_ownedLocal; NoticeOwned(person); *why = "another player's character (recruitguard.h)"; return 0; }
     DebugLog("[HIRE] talk hire uid=" + N(npcUid) + " hirer=" + N(hirerUid) + " price=" + N(price) + " type=" + N(joinType)
-             + " - the other game's NPC joins this game's squad through the owner's REQ (P26 stage 5)");
+             + " - the other game's NPC joins this game's squad through the owner's REQ");
     Hold(npcUid, person, hirerUid, price, joinType);
     if (g_pending.find(npcUid) == g_pending.end()) { *why = "the request did not go out (link down)"; return 0; }
     return 1;
@@ -2560,11 +2639,12 @@ void InstallHire()
     else g_doActionsHook = (coop::AddHook((void*)(Base() + (uintptr_t)kDoActionsRva), (void*)&detour_doActions, (void**)&g_doActionsOrig) == coop::SUCCESS) ? 1 : -1;
     if (kRecruitRva == 0) g_recruitHook = -2;
     else g_recruitHook = (coop::AddHook((void*)(Base() + (uintptr_t)kRecruitRva), (void*)&detour_recruit, (void**)&g_recruitOrig) == coop::SUCCESS) ? 1 : -1;
+    coop::DlgSaidMarkHookState(g_doActionsHook == 1 ? 1 : 0);   /* T-1516 review 2: no _doActions hook - limited lines keep single-player behaviour */
     if (kBuySlaveRva == 0) g_buySlaveHook = -2;   /* T-478 step 6 */
     else g_buySlaveHook = (coop::AddHook((void*)(Base() + (uintptr_t)kBuySlaveRva), (void*)&detour_buySlaveConfirm, (void**)&g_buySlaveOrig) == coop::SUCCESS) ? 1 : -1;
     if (kBuyAnimalRva == 0) g_buyAnimalHook = -2;
     else g_buyAnimalHook = (coop::AddHook((void*)(Base() + (uintptr_t)kBuyAnimalRva), (void*)&detour_buyAnimalConfirm, (void**)&g_buyAnimalOrig) == coop::SUCCESS) ? 1 : -1;
-    const std::string line = "[HIRE] hooks: Dialogue::_doActions 0x67FAD0=" + N(g_doActionsHook) + " (R0-b hold; 1 armed, -1 AddHook failed, -2 no table address)"
+    const std::string line = "[HIRE] hooks: Dialogue::_doActions 0x67FAD0=" + N(g_doActionsHook) + " (hold; 1 armed, -1 AddHook failed, -2 no table address)"
         + " recruit 0x693010=" + N(kRecruitRva != 0 ? 1 : 0) + " recruitGuard=" + N(g_recruitHook) + " PlayerInterface=" + N(kPlayerIfaceRva != 0 ? 1 : 0) + " endDialogue 0x673DA0=" + N(kEndDialogueRva != 0 ? 1 : 0)
         + " buyConfirm slave 0x6AE510=" + N(g_buySlaveHook) + " animal 0x6AB410=" + N(g_buyAnimalHook);
     if (g_doActionsHook == 1 && g_recruitHook == 1 && kRecruitRva != 0 && kPlayerIfaceRva != 0 && kEndDialogueRva != 0 && g_buySlaveHook == 1 && g_buyAnimalHook == 1) DebugLog(line); else ErrorLog(line);
@@ -3134,7 +3214,11 @@ int HireSetFaction(::Character* c, ::Faction* f, void* platoon) { return SetFact
 /* TEST-ONLY lever `copysquad <uid>`, MAIN THREAD: a copy of another game's world character (this game does not run it) is moved by this
    game's engine into a NEW squad of the copy's own faction - Character vt+0xA0 setFaction(its faction, no platoon): the faction's
    addMember makes the squad, numbered by this game's engine in this game's block. The sleep write and the heartbeat publish then meet a
-   squad numbered here whose known members are all another game's (store.cpp, BlockSquadWrite). [CMD] copysquad line. */
+   squad numbered here whose known members are all another game's (store.cpp, BlockSquadWrite). [CMD] copysquad line.
+   The id of the squad the copy was moved OUT of is kept for `platoonwipe from:copysquad` (T-1575 F2456 staging: that squad's copy is
+   then removed while the moved person lives on here in the new squad). */
+static std::string g_copySquadFromId;
+std::string CopySquadLastFromId() { return g_copySquadFromId; }
 std::string CopySquadLever(unsigned int uid)
 {
     ::Character* c = FindSpawned(uid);
@@ -3157,6 +3241,9 @@ std::string CopySquadLever(unsigned int uid)
         return "error " + head + " refused: " + why;
     }
     void* before = PlatoonOfPod(c);
+    /* T3392: getSquad answers the ActivePlatoon, not the Platoon StoreWorldIdOf reads; the from id is the WORLD id the mod keeps for the
+       copy group (its context map key, the id the store bound it under - what platoonwipe finds it by), read before the move */
+    const std::string fromId = ContextWorldIdOfCopy(uid);
     if (SetFactionPod(c, f, 0) == 0)
     {
         ++g_setFactionFault;
@@ -3164,26 +3251,95 @@ std::string CopySquadLever(unsigned int uid)
         return "error " + head + " setFaction faulted";
     }
     void* after = PlatoonOfPod(c);
+    if (after != 0 && after != before) g_copySquadFromId = fromId;
     char b[200];
     _snprintf(b, 199, " squad %p -> %p (new=%d, context=%d)", before, after, (after != 0 && after != before) ? 1 : 0, ContextPlatoonForActive(after) != 0 ? 1 : 0); b[199] = 0;
-    DebugLog("[CMD] " + head + " -> moved by this game's engine into a squad of its own faction:" + std::string(b));
-    return "ok " + head + std::string(b);
+    const std::string from = " from='" + fromId + "'";
+    DebugLog("[CMD] " + head + " -> moved by this game's engine into a squad of its own faction:" + std::string(b) + from);
+    return "ok " + head + std::string(b) + from;
 }
-/* TEST-ONLY lever `copysquad nearest`, MAIN THREAD: the living copy of another game's world character (not run here, not a player's or
-   another player's faction) nearest to this game's first living player-faction character, within 2000 units (a tie goes to the lower
-   uid), is moved exactly as `copysquad <uid>` moves it. [CMD] copysquad nearest line names the uid picked and its distance. */
-std::string CopySquadNearestLever()
+/* TEST-ONLY lever `copysquad nearest [otherblock]`, MAIN THREAD: the living copy of another game's world character (not run here, not a
+   player's or another player's faction) nearest to this game's first living player-faction character, within 2000 units (a tie goes to
+   the lower uid), is moved exactly as `copysquad <uid>` moves it. otherBlockOnly (`otherblock`, the DEV build's form - T3385: plain
+   `nearest` picked a copy in a squad with no id, so `platoonwipe from:copysquad` had no squad to end): only a copy whose copy group's WORLD
+   id (ContextWorldIdOfCopy - the id CopySquadLever keeps as from; T3392: not the engine's own number, which is this game's) is numbered in
+   another game's block is a candidate (swsquad::CopySquadOtherBlock). [CMD] copysquad nearest line names the uid picked, its distance and,
+   with otherblock, its squad's world id and engine id. */
+/* DEV lever `squadrec damage nearest-town local|server|both` (server 0 / 1 / 2): the squad of the nearest living character within 2000 u of this game's first own
+   player-faction character that is neither a player's nor a peer's and whose squad is a town squad (townspeople: its record names its
+   town) with a record here; its record damaged by
+   StoreSquadRecDamage. MAIN THREAD */
+std::string SquadRecDamageLever(int server)
 {
     unsigned int anchorUid = 0;
     ::Character* anchorC = MyHirer(&anchorUid);
     Ogre::Vector3 ap;
     if (anchorC == 0 || !SafeReadPosition(anchorC, &ap))
     {
-        DebugLog("[CMD] copysquad nearest -> REFUSED - no own living player-faction character with a readable position");
-        return "error copysquad nearest refused: no own living player-faction character with a readable position";
+        DebugLog("[CMD] squadrec damage nearest-town REFUSED: no own living player-faction character with a readable position");
+        return "error squadrec damage: no own living player-faction character with a readable position";
+    }
+    float best = 2000.0f; std::string pick; int candidates = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0; Ogre::Vector3 q;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || !Plaus(c)) continue;
+        ::Faction* f = FactionOfPod(c);
+        if (!Plaus(f) || IsPlayerFaction(f) || IsPeerFaction(f) || !Alive(c) || !SafeReadPosition(c, &q)) continue;
+        const float dx = q.x - ap.x, dz = q.z - ap.z, d = sqrtf(dx * dx + dz * dz);
+        if (d > best) continue;
+        void* pp = ContextPlatoonForActive(PlatoonOfPod(c));
+        const std::string wid = pp != 0 ? StoreWorldIdOf(pp) : std::string();
+        if (wid.empty() || StoreSquadRecHere(wid) == 0) continue;
+        ++candidates; best = d; pick = wid;
+    }
+    if (pick.empty())
+    {
+        DebugLog("[CMD] squadrec damage nearest-town REFUSED: no living townsperson of a town squad with a record here within 2000 units of the first own character at " + N((long long)ap.x) + "," + N((long long)ap.z) + " (the lever counts awake squads only - squadrec damage id <worldId> reaches a sleeping one)");
+        return "error squadrec damage: no living townsperson of a town squad with a record here within 2000 units";
+    }
+    DebugLog("[CMD] squadrec damage picked squad='" + pick + "' dist=" + N((long long)best) + " candidates=" + N((long long)candidates));
+    if (server != 2) return StoreSquadRecDamage(pick, server);
+    const std::string a = StoreSquadRecDamage(pick, 1), b = StoreSquadRecDamage(pick, 0);   /* both: the same squad's server copy, then the copy here (refused when it is the server's own file) */
+    return a + " | " + b;
+}
+/* DEV lever `squadrec damage id <worldId> local|server|both` (rest: the text after `id`, coopown::ParseSquadRecDamageId): the named squad's
+   record damaged by StoreSquadRecDamage with no nearest pick - awake or asleep, any squad with a record here (local) or in the world
+   server's folder on this computer (server); both = the server copy, then the copy here. One [CMD] line names the squad and the outcome
+   (each damaged file also has StoreSquadRecDamage's own [SQUADREC] line); a refusal is logged too. MAIN THREAD */
+std::string SquadRecDamageIdLever(const std::string& rest)
+{
+    std::string wid; int server = 0;
+    if (!coopown::ParseSquadRecDamageId(rest, &wid, &server))
+    {
+        DebugLog("[CMD] squadrec damage id REFUSED: usage squadrec damage id <worldId> local|server|both (got '" + rest + "')");
+        return "error squadrec: usage squadrec damage id <worldId> local|server|both";
+    }
+    const std::string r = server != 2 ? StoreSquadRecDamage(wid, server) : StoreSquadRecDamage(wid, 1) + " | " + StoreSquadRecDamage(wid, 0);
+    DebugLog("[CMD] squadrec damage id squad='" + wid + "' side=" + std::string(server == 0 ? "local" : server == 1 ? "server" : "both") + " -> " + r);
+    return r;
+}
+std::string CopySquadNearestLever(int otherBlockOnly)
+{
+    const std::string form = otherBlockOnly != 0 ? "copysquad nearest otherblock" : "copysquad nearest";
+    unsigned int anchorUid = 0;
+    ::Character* anchorC = MyHirer(&anchorUid);
+    Ogre::Vector3 ap;
+    if (anchorC == 0 || !SafeReadPosition(anchorC, &ap))
+    {
+        DebugLog("[CMD] " + form + " -> REFUSED - no own living player-faction character with a readable position");
+        return "error " + form + " refused: no own living player-faction character with a readable position";
+    }
+    const int mySlot = StoreMySlot();
+    if (otherBlockOnly != 0 && mySlot < 0)
+    {
+        DebugLog("[CMD] " + form + " -> REFUSED - this game's number block is not known yet");
+        return "error " + form + " refused: this game's number block is not known yet";
     }
     const float kMax = 2000.0f;
     float best = kMax; unsigned int uid = 0; int candidates = 0;
+    std::string pickWid;
     const int cap = MirrorCapacity();
     for (int i = 0; i < cap; ++i)
     {
@@ -3194,17 +3350,31 @@ std::string CopySquadNearestLever()
         if (!Alive(c) || !SafeReadPosition(c, &q)) continue;
         const float dx = q.x - ap.x, dz = q.z - ap.z, d = sqrtf(dx * dx + dz * dz);
         if (d > kMax) continue;
+        std::string wid;
+        if (otherBlockOnly != 0)
+        {
+            wid = ContextWorldIdOfCopy(u);
+            if (!swsquad::CopySquadOtherBlock(wid, mySlot)) continue;
+        }
         ++candidates;
-        if (d < best || (d == best && uid != 0 && u < uid)) { best = d; uid = u; }
+        if (d < best || (d == best && uid != 0 && u < uid)) { best = d; uid = u; pickWid = wid; }
     }
     if (uid == 0)
     {
-        DebugLog("[CMD] copysquad nearest -> REFUSED - no living copy of another game's world character within 2000 units of uid=" + N(anchorUid));
-        return "error copysquad nearest refused: no copy within 2000 units";
+        const std::string inBlock = otherBlockOnly != 0 ? " in a squad numbered by another game" : "";
+        DebugLog("[CMD] " + form + " -> REFUSED - no living copy of another game's world character" + inBlock + " within 2000 units of uid=" + N(anchorUid));
+        return "error " + form + " refused: no copy" + inBlock + " within 2000 units";
     }
     char b[200];
-    _snprintf(b, 199, "[CMD] copysquad nearest picked uid=%u dist=%.1f anchor=%u candidates=%d", uid, best, anchorUid, candidates); b[199] = 0;
-    DebugLog(std::string(b));
+    _snprintf(b, 199, "[CMD] %s picked uid=%u dist=%.1f anchor=%u candidates=%d", form.c_str(), uid, best, anchorUid, candidates); b[199] = 0;
+    std::string pickEng;
+    if (otherBlockOnly != 0)
+    {
+        ::Character* pc = FindSpawned(uid);
+        void* pp = Plaus(pc) ? ContextPlatoonForActive(PlatoonOfPod(pc)) : 0;
+        pickEng = pp != 0 ? StoreWorldIdOf(pp) : std::string();
+    }
+    DebugLog(std::string(b) + (otherBlockOnly != 0 ? " squad='" + pickWid + "' engineId='" + pickEng + "'" : std::string()));
     return CopySquadLever(uid);
 }
 
@@ -3228,6 +3398,7 @@ const size_t kSsActivePlatoonOff = 0x1D8;   /* Platoon -> ActivePlatoon (handoff
 const int kSsMaxN = kSquadViewCap - 1;
 const int kSsWaitMax = 600;                 /* safe points to wait while engine writes are blocked */
 int g_ssArmed = 0, g_ssN = 1, g_ssWaits = 0;
+std::vector<std::string> g_ssMadeSids;   /* the squads splitsquad made in this life, in order (joinsquad's sources) */
 int g_ssAt = 0; float g_ssAtX = 0.0f, g_ssAtZ = 0.0f;   /* `at <x> <z>`: the new squad is made there and its members are put on the ground there */
 long long g_ssRuns = 0, g_ssRefused = 0;
 
@@ -3313,6 +3484,7 @@ std::string SsRun(int n)
     const int oldCount = ReadSquadAt(sv.ap, &ov) == 1 ? ov.count : -1;
     const std::string newSid = SsSid(newPlatoon);
     ++g_ssRuns;
+    if (moved == n) g_ssMadeSids.push_back(newSid);
     char b[160];
     _snprintf(b, 159, " moved=%d/%d members=%d left=%d pos=%.0f,%.0f,%.0f runs=%lld", moved, n, newCount, oldCount, pos.x, pos.y, pos.z, g_ssRuns); b[159] = 0;
     std::string body = "from=" + fromSid + " squad=" + newSid + " uids=" + uidList + std::string(b);
@@ -3379,6 +3551,557 @@ void SplitSquadDrain()
     }
     g_ssArmed = 0;
     CommandStatusLate(SsRun(g_ssN));
+}
+
+/* TEST-ONLY lever `twinsquad nearest` (T-1575, F2495 / F2502), MAIN THREAD: makes twins on purpose - two people of one squad file
+   with one engine serial and type and different indices. The verb only ARMS it (the command channel); TwinSquadDrain runs it at the
+   K2 safe point, as splitsquad runs. TARGET: the nearest squad (its nearest living member to this game's first living player-faction
+   character) of another game's world characters - not run here, not a player's or another player's faction (CopySquadLever's
+   guards), no member run here - with at least 2 living members. MOVERS: two living members of a DIFFERENT squad of the same faction
+   whose old handle indices the target's members already hold. A target at least as big as the source is preferred (pass 0), then
+   any (pass 1). F2509 (Read, 1.0.68): the add-person routine 0x797240 draws a fresh serial (rand, via 0xD1C20) only when the
+   person is still listed in another squad at the add (person+0x658 set and not the target); setFaction removes first, so it keeps
+   the serial (T3373: NO TWINS). So, before EACH move: the mover must be listed in a squad that is not the target (refused
+   otherwise), MSVCR100.dll's own srand(0x645DB95C) on this thread (F2502: the next rand gives serial 3136352512), then the
+   TARGET's own add through its vtable slot +0x10 (as the faction add 0x6BA920 calls it, dec68_6ba920.txt:23) with the mover
+   still in its source - the routine removes it from the source itself (the old squad's slot +0x18), as the refugee step 0x28D190
+   does. Both squads are of one faction, so no faction changes. The mod's add / remove hooks (store.cpp detour_ownApAdd /
+   detour_ownApRemove) only note this game's player faction: for these movers they count the call and return. [CMD] twinsquad
+   lines; the result replaces `ok twinsquad armed` in the status file. */
+namespace {
+typedef void (__cdecl *TsSrandFn)(unsigned int);
+TsSrandFn g_tsSrand = 0;
+int g_tsSrandLooked = 0;
+int g_tsArmed = 0, g_tsWaits = 0;
+long long g_tsRuns = 0;
+struct TsSquad
+{
+    void* ap; void* platoon; ::Faction* f;
+    float dist;                          /* its nearest living member to the anchor; -1 none readable */
+    int count, living;
+    std::vector<unsigned int> indices;   /* every member's handle index: the taken set */
+    std::vector< ::Character*> live;     /* living members not run here, of the squad's faction, with a uid and a readable handle */
+    std::vector<unsigned int> liveUids;
+    std::vector<ObjId> liveIds;
+};
+/* MSVCR100.dll's own srand, fetched once; 0 = not found */
+TsSrandFn TsSrand()
+{
+    if (g_tsSrandLooked == 0)
+    {
+        g_tsSrandLooked = 1;
+        HMODULE m = ::GetModuleHandleA("MSVCR100.dll");
+        g_tsSrand = m != 0 ? (TsSrandFn)::GetProcAddress(m, "srand") : 0;
+    }
+    return g_tsSrand;
+}
+/* POD only: 1 called, 0 faulted */
+int TsSrandPod(TsSrandFn fn, unsigned int seed)
+{
+    __try { fn(seed); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the squad add-person routine: ActivePlatoon vtable slot +0x10 (1.0.68 0x797240), called (activePlatoon, person) */
+typedef void* (*TsApAddFn)(void* ap, ::Character* c);
+/* POD only: the target's own add of c; 1 called, 0 faulted */
+int TsApAddPod(void* ap, ::Character* c)
+{
+    __try { TsApAddFn fn = (TsApAddFn)(*(void**)(*(char**)ap + 0x10)); fn(ap, c); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* person+0x658 (gamelayout.h Character_platoon): the ActivePlatoon the person is listed in; 0 none or unreadable */
+void* TsListedPod(::Character* c)
+{
+    __try { return *(void**)((char*)c + 0x658); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* ActivePlatoon+0x58 (handoff.h): the engine's member count; -1 unreadable */
+int TsCountPod(void* ap)
+{
+    __try { return *(int*)((char*)ap + 0x58); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+std::string TsPtr(const void* p)
+{
+    char b[32];
+    _snprintf(b, 31, "%p", p); b[31] = 0;
+    return std::string(b);
+}
+std::string TsRefuse(const std::string& why)
+{
+    DebugLog("[CMD] twinsquad -> REFUSED - " + why);
+    return "error twinsquad refused: " + why;
+}
+/* (type,serial,index,container) */
+std::string TsHand(const ObjId& id)
+{
+    char b[96];
+    _snprintf(b, 95, "(%u,%u,%u,%u)", id.type, id.serial, id.index, id.container); b[95] = 0;
+    return std::string(b);
+}
+/* s's movers into t: its first two live members whose old index t's members hold; the count found (0..2) */
+int TsMovers(const TsSquad& t, const TsSquad& s, int* m)
+{
+    int k = 0;
+    for (size_t i = 0; i < s.live.size() && k < 2; ++i)
+        if (twinsquad::IndexTaken(s.liveIds[i].index, t.indices.empty() ? 0 : &t.indices[0], (int)t.indices.size())) m[k++] = (int)i;
+    return k;
+}
+/* MAIN THREAD (the K2 safe point, the AI worker paused). The status text. */
+std::string TsRun()
+{
+    if (StoreMainThreadId() == 0 || StoreMainThreadId() != ::GetCurrentThreadId()) return TsRefuse("not on the main thread");
+    TsSrandFn sr = TsSrand();
+    if (sr == 0) return TsRefuse("MSVCR100.dll's srand was not found");
+    unsigned int anchorUid = 0;
+    ::Character* anchorC = MyHirer(&anchorUid);
+    Ogre::Vector3 ap;
+    if (anchorC == 0 || !SafeReadPosition(anchorC, &ap)) return TsRefuse("no own living player-faction character with a readable position");
+    std::vector<TsSquad> sq;
+    std::map<void*, int> seen;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || !Plaus(c) || net::IsUidMine(u)) continue;
+        ::Faction* f = FactionOfPod(c);
+        if (!Plaus(f) || IsPlayerFaction(f) || IsPeerFaction(f)) continue;
+        void* a = SquadActivePlatoonOf(c);
+        if (a == 0 || seen.count(a) != 0) continue;
+        seen[a] = 1;
+        SquadView sv;
+        if (ReadSquadAt(a, &sv) != 1 || !Plaus(sv.platoon) || sv.count > sv.stored) continue;
+        TsSquad s;
+        s.ap = a; s.platoon = sv.platoon; s.f = f; s.dist = -1.0f; s.count = sv.count; s.living = 0;
+        bool foreign = true;
+        for (int k = 0; k < sv.count; ++k)
+        {
+            ::Character* m = sv.members[k];
+            if (!Plaus(m)) continue;
+            const unsigned int mu = FindSpawnedUid(m);
+            if (mu != 0 && net::IsUidMine(mu)) { foreign = false; break; }
+            ObjId id;
+            const bool hand = CaptureObjId(m, &id);
+            if (hand) s.indices.push_back(id.index);
+            if (!Alive(m)) continue;
+            ++s.living;
+            Ogre::Vector3 q;
+            if (SafeReadPosition(m, &q))
+            {
+                const float dx = q.x - ap.x, dz = q.z - ap.z, d = sqrtf(dx * dx + dz * dz);
+                if (s.dist < 0.0f || d < s.dist) s.dist = d;
+            }
+            if (mu != 0 && hand && FactionOfPod(m) == f) { s.live.push_back(m); s.liveUids.push_back(mu); s.liveIds.push_back(id); }
+        }
+        if (foreign) sq.push_back(s);
+    }
+    int bt = -1, bs = -1, bm[2] = { -1, -1 }, pass = 0, targets = 0;
+    for (size_t t = 0; t < sq.size(); ++t) if (sq[t].living >= 2 && sq[t].dist >= 0.0f) ++targets;
+    for (pass = 0; pass < 2 && bt < 0; ++pass)
+        for (size_t t = 0; t < sq.size(); ++t)
+        {
+            if (sq[t].living < 2 || sq[t].dist < 0.0f) continue;
+            if (bt >= 0 && !(sq[t].dist < sq[bt].dist)) continue;
+            int sBest = -1, mBest[2] = { -1, -1 };
+            for (size_t s = 0; s < sq.size(); ++s)
+            {
+                if (s == t || sq[s].f != sq[t].f) continue;
+                if (pass == 0 && sq[s].count > sq[t].count) continue;
+                int m[2] = { -1, -1 };
+                if (TsMovers(sq[t], sq[s], m) < 2) continue;
+                if (sBest >= 0 && !(sq[s].dist >= 0.0f && (sq[sBest].dist < 0.0f || sq[s].dist < sq[sBest].dist))) continue;
+                sBest = (int)s; mBest[0] = m[0]; mBest[1] = m[1];
+            }
+            if (sBest >= 0) { bt = (int)t; bs = sBest; bm[0] = mBest[0]; bm[1] = mBest[1]; }
+        }
+    if (bt < 0)
+        return TsRefuse("no squad pair: squads=" + N((int)sq.size()) + " targets(2+ living)=" + N(targets) + " - no other squad of a target's faction has 2 living members whose old indices the target holds");
+    const TsSquad& T = sq[bt];
+    const TsSquad& S = sq[bs];
+    const std::string tSid = SsSid(T.platoon), sSid = SsSid(S.platoon);
+    char pb[300];
+    _snprintf(pb, 299, "[CMD] twinsquad picked target=%s (members=%d living=%d dist=%.1f) source=%s (members=%d living=%d dist=%.1f) anchor=%u squads=%d targets=%d pass=%d",
+              tSid.c_str(), T.count, T.living, T.dist, sSid.c_str(), S.count, S.living, S.dist, anchorUid, (int)sq.size(), targets, pass - 1); pb[299] = 0;
+    DebugLog(std::string(pb));
+    ObjId oldId[2], newId[2];
+    unsigned int mu[2] = { 0, 0 };
+    int joined[2] = { 0, 0 };
+    for (int k = 0; k < 2; ++k)
+    {
+        ::Character* c = S.live[bm[k]];
+        mu[k] = S.liveUids[bm[k]];
+        oldId[k] = S.liveIds[bm[k]];
+        void* const listed = TsListedPod(c);
+        const int tBefore = TsCountPod(T.ap), sBefore = TsCountPod(S.ap);
+        DebugLog("[CMD] twinsquad before uid=" + N(mu[k]) + " listed=" + TsPtr(listed) + " target=" + TsPtr(T.ap) + " source=" + TsPtr(S.ap) + " old=" + TsHand(oldId[k]) + " counts target=" + N(tBefore) + " source=" + N(sBefore));
+        if (!twinsquad::AddDrawsFresh(listed, T.ap))
+            return TsRefuse("mover " + N(k + 1) + " uid=" + N(mu[k]) + " is listed in " + TsPtr(listed) + " (none, or the target " + TsPtr(T.ap) + ") - the add would keep its serial");
+        if (TsSrandPod(sr, twinsquad::kTwinSeed) == 0) return TsRefuse("srand faulted before mover " + N(k + 1) + " uid=" + N(mu[k]));
+        if (TsApAddPod(T.ap, c) == 0) return TsRefuse("the target's add (vtable slot +0x10) FAULTED on mover " + N(k + 1) + " uid=" + N(mu[k]) + " into " + tSid);
+        void* const listedNow = TsListedPod(c);
+        joined[k] = listedNow == T.ap ? 1 : 0;
+        const int tAfter = TsCountPod(T.ap), sAfter = TsCountPod(S.ap);
+        if (!CaptureObjId(c, &newId[k])) DebugLog("[CMD] twinsquad mover uid=" + N(mu[k]) + " new handle unreadable (zeroed)");
+        DebugLog("[CMD] twinsquad mover uid=" + N(mu[k]) + " old=" + TsHand(oldId[k]) + " new=" + TsHand(newId[k]) + " joined=" + N(joined[k]));
+        DebugLog("[CMD] twinsquad after uid=" + N(mu[k]) + " listed=" + TsPtr(listedNow) + " inTarget=" + N(joined[k]) + " new=" + TsHand(newId[k]) + " counts target=" + N(tAfter) + " source=" + N(sAfter) + " countsOk=" + N(tAfter == tBefore + 1 && sAfter == sBefore - 1 ? 1 : 0));
+    }
+    ++g_tsRuns;
+    const std::string tail = " target=" + tSid + " from=" + sSid + " uids=" + N(mu[0]) + "," + N(mu[1]) + " runs=" + N(g_tsRuns);
+    if (joined[0] == 1 && joined[1] == 1
+        && twinsquad::TwinsMade(oldId[0].serial, newId[0].serial, newId[0].type, newId[0].index, oldId[1].serial, newId[1].serial, newId[1].type, newId[1].index))
+    {
+        const std::string body = "TWINS MADE squad=" + tSid + " serial=" + N(newId[0].serial) + " idx=" + N(newId[0].index) + "," + N(newId[1].index);
+        DebugLog("[CMD] twinsquad -> " + body + tail);
+        return "ok twinsquad " + body + tail;
+    }
+    std::string why;
+    if (joined[0] != 1 || joined[1] != 1) why = "mover1 joined=" + N(joined[0]) + " mover2 joined=" + N(joined[1]) + " (not both in the target); ";
+    why += twinsquad::NoTwinsReason(oldId[0].serial, newId[0].serial, oldId[1].serial, newId[1].serial,
+                                    newId[0].type == newId[1].type, newId[0].index == newId[1].index);
+    DebugLog("[CMD] twinsquad -> NO TWINS - " + why + tail);
+    return "error twinsquad NO TWINS - " + why + tail;
+}
+} // namespace
+
+std::string TwinSquadArm(const std::string& arg)
+{
+    if (arg != "nearest") return TsRefuse("usage twinsquad nearest");
+    if (TsSrand() == 0) return TsRefuse("MSVCR100.dll's srand was not found");
+    g_tsArmed = 1; g_tsWaits = 0;
+    return "ok twinsquad armed (runs at the next safe point; the result replaces this line)";
+}
+
+void TwinSquadDrain()
+{
+    if (g_tsArmed == 0) return;
+    if (EngineWritesBlocked())
+    {
+        if (++g_tsWaits > kSsWaitMax) { g_tsArmed = 0; CommandStatusLate(TsRefuse("engine writes stayed blocked for " + N(kSsWaitMax) + " safe points")); }
+        return;
+    }
+    g_tsArmed = 0;
+    CommandStatusLate(TsRun());
+}
+
+/* TEST-ONLY lever `joinsquad fresh|keep first|last` (T-1609, F2604 R39): ONE living member this game runs, of a squad an earlier
+   `splitsquad` of this life made (first = the first such squad that still has one, last = the last such), is moved into this game's
+   first player squad (MyHirer's squad) - as a player moves people from one of their squads into another. keep: setFaction (Character
+   vt+0xA0, SetFactionPod, splitsquad's road) - the engine takes him out of the old squad first, so the add keeps his serial and draws a
+   new handle index only when a member of the first squad holds his (F2509, T3373). fresh: the first squad's own add (ActivePlatoon
+   vtable slot +0x10, TsApAddPod) while he is still listed in the old squad - the add routine takes him out of it itself and draws a NEW
+   handle (a rand serial, the next free index; F2509, T3378 / T3382). No srand. The mod's member add / remove hooks see both moves (the
+   player faction). The verb only ARMS it; JoinSquadDrain runs it at the K2 safe point (combat.cpp, the AI worker paused). One
+   `[SQUAD] joinsquad` line per move (the old and new handle, counts); the result replaces `ok joinsquad armed` in the status file. */
+namespace {
+int g_jsArmed = 0, g_jsWaits = 0, g_jsFresh = 0, g_jsLast = 1;
+long long g_jsRuns = 0;
+std::string JsRefuse(const std::string& why)
+{
+    DebugLog("[SQUAD] joinsquad REFUSED - " + why);
+    return "error joinsquad: " + why;
+}
+/* MAIN THREAD (the K2 safe point, the AI worker paused). The status text. */
+std::string JsRun()
+{
+    if (StoreMainThreadId() == 0 || StoreMainThreadId() != ::GetCurrentThreadId()) return JsRefuse("not on the main thread");
+    unsigned int firstUid = 0;
+    ::Character* first = MyHirer(&firstUid);
+    if (first == 0) return JsRefuse("no own living player-faction character");
+    ::Faction* f = FactionOfPod(first);
+    SquadView tv;
+    if (!Plaus(f) || ReadSquadOf(first, &tv) != 1 || !Plaus(tv.ap) || !Plaus(tv.platoon)) return JsRefuse("no first player squad (uid " + N(firstUid) + " has no readable squad)");
+    const std::string toSid = SsSid(tv.platoon);
+    if (g_ssMadeSids.empty()) return JsRefuse("no squad made by splitsquad in this life");
+    ::Character* mover = 0;
+    unsigned int moverUid = 0;
+    void* fromAp = 0;
+    std::string fromSid;
+    const int cap = MirrorCapacity();
+    for (size_t k = 0; k < g_ssMadeSids.size() && mover == 0; ++k)
+    {
+        const std::string& want = g_ssMadeSids[g_jsLast != 0 ? g_ssMadeSids.size() - 1 - k : k];
+        if (want.empty() || want == "?" || want == toSid) continue;
+        for (int i = 0; i < cap && mover == 0; ++i)
+        {
+            unsigned int u = 0; ::Character* c = 0;
+            if (!MirrorSlot(i, &u, &c) || u == 0 || !Plaus(c) || !net::IsUidMine(u) || !Alive(c) || FactionOfPod(c) != f) continue;
+            SquadView sv;
+            if (ReadSquadOf(c, &sv) != 1 || !Plaus(sv.ap) || !Plaus(sv.platoon) || sv.ap == tv.ap || SsSid(sv.platoon) != want) continue;
+            mover = c; moverUid = u; fromAp = sv.ap; fromSid = want;
+        }
+    }
+    if (mover == 0) return JsRefuse("no living member this game runs in any of the " + N((long long)g_ssMadeSids.size()) + " squad(s) splitsquad made");
+    ObjId oldId, newId;
+    const bool oldRead = CaptureObjId(mover, &oldId);
+    void* const listed = TsListedPod(mover);
+    const int toBefore = TsCountPod(tv.ap), fromBefore = TsCountPod(fromAp);
+    if (g_jsFresh != 0)
+    {
+        if (!twinsquad::AddDrawsFresh(listed, tv.ap))
+            return JsRefuse("uid=" + N(moverUid) + " is listed in " + TsPtr(listed) + " (none, or the first squad " + TsPtr(tv.ap) + ") - the add would keep his serial");
+        if (TsApAddPod(tv.ap, mover) == 0) return JsRefuse("the first squad's add (vtable slot +0x10) FAULTED on uid=" + N(moverUid) + " into " + toSid);
+    }
+    else if (SetFactionPod(mover, f, tv.ap) == 0)
+    {
+        ++g_setFactionFault;
+        return JsRefuse("setFaction FAULTED on uid=" + N(moverUid) + " into " + toSid);
+    }
+    const int joined = TsListedPod(mover) == tv.ap ? 1 : 0;
+    const bool newRead = CaptureObjId(mover, &newId);
+    const int toAfter = TsCountPod(tv.ap), fromAfter = TsCountPod(fromAp);
+    ++g_jsRuns;
+    const int serialKept = oldRead && newRead && oldId.serial == newId.serial && oldId.type == newId.type ? 1 : 0;
+    const int indexKept = oldRead && newRead && oldId.index == newId.index ? 1 : 0;
+    const std::string body = std::string(g_jsFresh != 0 ? "fresh" : "keep") + " from=" + fromSid + " into=" + toSid + " uid=" + N(moverUid)
+                             + " old=" + (oldRead ? TsHand(oldId) : std::string("unread")) + " new=" + (newRead ? TsHand(newId) : std::string("unread"))
+                             + " serialKept=" + N(serialKept) + " indexKept=" + N(indexKept) + " joined=" + N(joined)
+                             + " counts into=" + N(toBefore) + "->" + N(toAfter) + " from=" + N(fromBefore) + "->" + N(fromAfter) + " runs=" + N(g_jsRuns);
+    if (joined != 1) return JsRefuse("not in the first squad after the move: " + body);
+    DebugLog("[SQUAD] joinsquad " + body);
+    return "ok joinsquad " + body;
+}
+} // namespace
+
+std::string JoinSquadArm(const std::string& arg)
+{
+    std::istringstream is(arg);
+    std::string mode, which, extra;
+    is >> mode >> which >> extra;
+    if ((mode != "fresh" && mode != "keep") || (which != "first" && which != "last") || !extra.empty())
+        return JsRefuse("usage joinsquad fresh|keep first|last (one member of the first / last squad splitsquad made moved into the first player squad)");
+    if (kSsPlatoonSidRva == 0) return JsRefuse("PlatoonSid not in the address table");
+    g_jsArmed = 1; g_jsWaits = 0; g_jsFresh = mode == "fresh" ? 1 : 0; g_jsLast = which == "last" ? 1 : 0;
+    return "ok joinsquad armed " + mode + " " + which + " (runs at the next safe point; the result replaces this line)";
+}
+
+void JoinSquadDrain()
+{
+    if (g_jsArmed == 0) return;
+    if (EngineWritesBlocked())
+    {
+        if (++g_jsWaits > kSsWaitMax) { g_jsArmed = 0; CommandStatusLate(JsRefuse("engine writes stayed blocked for " + N(kSsWaitMax) + " safe points")); }
+        return;
+    }
+    g_jsArmed = 0;
+    CommandStatusLate(JsRun());
+}
+
+/* TEST-ONLY lever `sbstage` (the verb is the DEV build's only: command_channel.cpp). It calls and changes no decision - each part only
+   stretches a window real play has. `sbstage echohold <s>` and `sbstage sweephold gone | after <s>` are store.cpp's (SbStageEchoArm /
+   SbStageSweepArm, beside CreateUnknownSquad). `sbstage move nearest` is armed here and run by SbStageMoveDrain at the K2 safe point
+   (combat.cpp, the AI worker paused), as twinsquad runs: one living person this game runs, of a world (non-player) faction, listed in a
+   squad X whose record here is the world server's stored copy (SbCopyStoredHere) - the nearest such person to this game's first living
+   player-faction character - is added to a NEW squad of his faction (Faction::spawnEmptySquad, SpawnEmptySquadFor) through that squad's
+   own add (ActivePlatoon vtable slot +0x10, TsApAddPod) while still listed in X: the routine removes him from X itself, as the engine's
+   refugee step does. [SBSTAGE] move lines; the result replaces `ok sbstage move armed` in the status file. */
+std::string SbStageEchoArm(int sec);            /* store.cpp */
+std::string SbStageSweepArm(int afterS);        /* store.cpp: 0 = `gone`, 1..120 = `after <s>` */
+int SbCopyStoredHere(const std::string& wid);   /* store.cpp: 1 = the copy of record wid here is the world server's stored copy */
+namespace {
+int g_sbsMoveArmed = 0, g_sbsMoveWaits = 0;
+long long g_sbsMoveRuns = 0;
+std::string SbsMoveRefuse(const std::string& why)
+{
+    DebugLog("[SBSTAGE] move -> REFUSED - " + why);
+    return "error sbstage move: " + why;
+}
+/* MAIN THREAD (the K2 safe point, the AI worker paused). The status text. */
+std::string SbsMoveRun()
+{
+    if (StoreMainThreadId() == 0 || StoreMainThreadId() != ::GetCurrentThreadId()) return SbsMoveRefuse("not on the main thread");
+    unsigned int anchorUid = 0;
+    ::Character* anchorC = MyHirer(&anchorUid);
+    Ogre::Vector3 ap;
+    if (anchorC == 0 || !SafeReadPosition(anchorC, &ap)) return SbsMoveRefuse("no own living player-faction character with a readable position");
+    ::Character* mover = 0; ::Faction* moverF = 0; void* fromAp = 0;
+    unsigned int moverUid = 0; float moverD = -1.0f; int candidates = 0;
+    std::string fromWid; Ogre::Vector3 moverPos;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || !Plaus(c) || !net::IsUidMine(u) || !Alive(c)) continue;
+        ::Faction* f = FactionOfPod(c);
+        if (!Plaus(f) || IsPlayerFaction(f) || IsPeerFaction(f)) continue;
+        void* a = SquadActivePlatoonOf(c);
+        if (a == 0 || TsListedPod(c) != a) continue;
+        SquadView sv;
+        if (ReadSquadAt(a, &sv) != 1 || !Plaus(sv.platoon)) continue;
+        const std::string wid = StoreWorldIdOf(sv.platoon);
+        if (wid.empty() || SbCopyStoredHere(wid) != 1) continue;
+        Ogre::Vector3 q;
+        if (!SafeReadPosition(c, &q)) continue;
+        ++candidates;
+        const float dx = q.x - ap.x, dz = q.z - ap.z, dist = sqrtf(dx * dx + dz * dz);
+        if (moverD >= 0.0f && !(dist < moverD || (dist == moverD && u < moverUid))) continue;
+        mover = c; moverF = f; fromAp = a; moverUid = u; moverD = dist; fromWid = wid; moverPos = q;
+    }
+    if (mover == 0) return SbsMoveRefuse("no living person this game runs in a world squad whose record here is stored (candidates=0)");
+    void* newAp = 0; std::string newSid, why;
+    if (SpawnEmptySquadFor(moverF, moverPos, &newAp, &newSid, &why) != 1) return SbsMoveRefuse("no new squad: " + why);
+    const int fromBefore = TsCountPod(fromAp);
+    char pb[200];
+    _snprintf(pb, 199, "[SBSTAGE] move picked uid=%u dist=%.1f from=%s (members=%d) to=%s anchor=%u candidates=%d", moverUid, moverD, fromWid.c_str(), fromBefore, newSid.c_str(), anchorUid, candidates); pb[199] = 0;
+    DebugLog(std::string(pb));
+    if (TsApAddPod(newAp, mover) == 0) return SbsMoveRefuse("the new squad's add (vtable slot +0x10) FAULTED on uid=" + N(moverUid) + " into " + newSid);
+    const int joined = TsListedPod(mover) == newAp ? 1 : 0;
+    const int fromAfter = TsCountPod(fromAp), toAfter = TsCountPod(newAp);
+    ++g_sbsMoveRuns;
+    const std::string tail = " counts from=" + N(fromBefore) + "->" + N(fromAfter) + " to=" + N(toAfter) + " runs=" + N(g_sbsMoveRuns);
+    if (joined != 1) return SbsMoveRefuse("uid=" + N(moverUid) + " is not listed in the new squad " + newSid + " after the add" + tail);
+    DebugLog("[SBSTAGE] moved uid=" + N(moverUid) + " from=" + fromWid + " to=" + newSid + tail);
+    return "ok sbstage move moved uid=" + N(moverUid) + " from=" + fromWid + " to=" + newSid + tail;
+}
+} // namespace
+
+std::string SbStageCommand(const std::string& arg)
+{
+    std::istringstream is(arg);
+    std::string part, a1, extra, more;
+    is >> part >> a1 >> extra >> more;
+    if (part == "echohold")
+    {
+        char* end = 0;
+        const long sec = a1.empty() ? -1 : strtol(a1.c_str(), &end, 10);
+        if (a1.empty() || end == 0 || *end != 0 || !extra.empty() || sec < 0 || sec > 120) return "error sbstage echohold: usage sbstage echohold <seconds 0..120> (0 = off)";
+        return SbStageEchoArm((int)sec);
+    }
+    if (part == "sweephold")
+    {
+        int afterS = -1;
+        if (!sbshold::ParseSweepHold(a1, extra, more, &afterS)) return "error sbstage sweephold: usage sbstage sweephold gone | sweephold after <seconds 1..120>";
+        return SbStageSweepArm(afterS);
+    }
+    if (part == "move")
+    {
+        if (a1 != "nearest" || !extra.empty()) return "error sbstage move: usage sbstage move nearest";
+        g_sbsMoveArmed = 1; g_sbsMoveWaits = 0;
+        return "ok sbstage move armed (runs at the next safe point; the result replaces this line)";
+    }
+    return "error sbstage: usage sbstage echohold <seconds 0..120> | sweephold gone | sweephold after <seconds 1..120> | move nearest";
+}
+
+void SbStageMoveDrain()
+{
+    if (g_sbsMoveArmed == 0) return;
+    if (EngineWritesBlocked())
+    {
+        if (++g_sbsMoveWaits > kSsWaitMax) { g_sbsMoveArmed = 0; CommandStatusLate(SbsMoveRefuse("engine writes stayed blocked for " + N(kSsWaitMax) + " safe points")); }
+        return;
+    }
+    g_sbsMoveArmed = 0;
+    CommandStatusLate(SbsMoveRun());
+}
+
+/* T-1552 F2590 (spawn.h): store.cpp CopyApplyOwnerMoves' engine half - the squad made for an owner's split, and the squad's own add */
+int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void** platoonOut, void** apOut, std::string* why)
+{
+    *platoonOut = 0; *apOut = 0; why->clear();
+    if (kSsSpawnEmptySquadRva == 0) { *why = "Faction_spawnEmptySquad is not in the address table"; return 0; }
+    if (!Plaus(f) || !Plaus(c)) { *why = "no faction or no person"; return 0; }
+    Ogre::Vector3 pos;
+    if (!SafeReadPosition(c, &pos)) { *why = "his position did not read"; return 0; }
+    void* ap = 0;
+    void* platoon = SsSpawnEmptySquadPod((void*)f, &pos, &ap);
+    if (!Plaus(platoon) || !Plaus(ap)) { *why = "Faction::spawnEmptySquad made no squad"; return 0; }
+    *platoonOut = platoon; *apOut = ap;
+    return 1;
+}
+/* the man's knocked-out (+0x5B9), dead (+0x5BC, Character::hasDied's byte) and being-carried (+0x3D4) bytes. 1 read, 0 fault. No C++ object */
+static int CmManBytesPod(const ::Character* c, int* ko, int* dead, int* carried)
+{
+    __try { const unsigned char* const p = (const unsigned char*)c; *ko = p[0x5B9] != 0 ? 1 : 0; *dead = p[0x5BC] != 0 ? 1 : 0; *carried = p[0x3D4] != 0 ? 1 : 0; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* review fold (spawn.h); T-1552 (T3595): dead by the game's own death byte only - a knocked-out, prone, ragdolled or carried man is moved
+   (squadsplit.h CopyMoveManAlive). Alive() counts those down and booked an unconscious man as dead */
+int CopyOwnerManAlive(::Character* c)
+{
+    if (!Plaus(c)) return 0;
+    int ko = 0, dead = 0, carried = 0;
+    const int rd = CmManBytesPod(c, &ko, &dead, &carried);
+    return sqsplit::CopyMoveManAlive(rd, dead, ko, IsDownedCharacter(c) ? 1 : 0, carried);
+}
+int CopyOwnerSquadAdd(void* ap, ::Character* c)
+{
+    if (!Plaus(ap) || !Plaus(c) || TsApAddPod(ap, c) == 0) return -1;
+    return TsListedPod(c) == ap ? 1 : 0;
+}
+/* T-1552 (re-check of F2590): the prisoner package the engine's own split gives a caged or carried man's new squad (0x79B620 lines 69-142:
+   GameDataContainer::getData(GdContainer, id, AI_PACKAGE 0x48), then the setter 0x2723F0 on the squad's +0xF8 - for a non-player faction
+   it empties every member's job list, adds the package and makes it current). The rows' 1.0.68 addresses: GdcGetDataTyped 0x6BFE60,
+   GdContainer 0x2134130, BlackboardSetPackage 0x272430 (the 1.0.65 body's bytes agree there alone, and both of the 1.0.68 split's calls
+   reach it), Hand_asCharacter 0x7974F0 / 1.0.68 its row. */
+static unsigned long long kCpBbSetRva = 0;    static coop::AddrReg kCpBbSetRva_reg("BlackboardSetPackage", &kCpBbSetRva);    /* Steam_1.0.65 0x2723F0 (blackboard, GameData* package) */
+static unsigned long long kCpGetTypedRva = 0; static coop::AddrReg kCpGetTypedRva_reg("GdcGetDataTyped", &kCpGetTypedRva);   /* Steam_1.0.65 0x6BFB10 */
+static unsigned long long kCpGdContRva = 0;   static coop::AddrReg kCpGdContRva_reg("GdContainer", &kCpGdContRva);           /* Steam_1.0.65 0x21330D0 (var) */
+static unsigned long long kCpHandCharRva = 0; static coop::AddrReg kCpHandCharRva_reg("Hand_asCharacter", &kCpHandCharRva);   /* Steam_1.0.65 0x7974F0 hand::getCharacter */
+typedef void* (*CpGetTypedFn)(void* container, const void* sid, int type);
+typedef void (*CpBbSetFn)(void* blackboard, void* package);
+typedef void* (*CpHandCharFn)(const void* hand);
+typedef bool (*CpIsAllyFn)(void* self, void* who, bool disguises);
+typedef void* (*CpGetFactionFn)(void* self);
+static int CpReadInSomethingPod(const void* c, int* v) { __try { *v = *(const int*)((const char*)c + 0x2F8); return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
+/* the engine's carried test's facts (decomp_79b620 lines 52-66), read live: the man's being-carried byte, the carrier his hand +0x380 finds,
+   the man's isAllyOf(carrier, true) (vt+0x3F0) and the carrier's faction (vt+0x58) being a player's (+0x250). -1 = unread */
+static void CpCarryFactsPod(void* c, int* carried, int* found, int* ally, int* facPlayer)
+{
+    *carried = -1; *found = 0; *ally = -1; *facPlayer = -1;
+    __try
+    {
+        const int b = *(const unsigned char*)((const char*)c + 0x3D4) != 0 ? 1 : 0;
+        if (b == 0) { *carried = 0; return; }
+        if (kCpHandCharRva == 0) return;
+        void* carrier = ((CpHandCharFn)(Base() + (uintptr_t)kCpHandCharRva))((const char*)c + 0x380);
+        *carried = 1;
+        if (!Plaus(carrier)) return;
+        *found = 1;
+        *ally = ((CpIsAllyFn)((*(void***)c)[0x3F0 / 8]))(c, carrier, true) ? 1 : 0;
+        void* fac = ((CpGetFactionFn)((*(void***)carrier)[0x58 / 8]))(carrier);
+        if (Plaus(fac)) *facPlayer = *(void* const*)((const char*)fac + 0x250) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }   /* what did not read stays -1: CopyCarriedSpecial answers unread */
+}
+static int CpReadPlatoonPod(const void* platoon, void** ap, void** board)
+{
+    __try { *ap = *(void* const*)((const char*)platoon + 0x1D8); *board = *(void* const*)((const char*)platoon + 0xF8); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *ap = 0; *board = 0; return 0; }
+}
+static void* CpLookupPod(const std::string* id)
+{
+    __try { return ((CpGetTypedFn)(Base() + (uintptr_t)kCpGetTypedRva))((void*)(Base() + (uintptr_t)kCpGdContRva), id, 0x48); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static int CpSetPod(void* board, void* rec)
+{
+    __try { ((CpBbSetFn)(Base() + (uintptr_t)kCpBbSetRva))(board, rec); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int CopyOwnerPrisonerPackage(void* platoon, ::Character* c, int hisAlone, int* result, std::string* why)
+{
+    *result = 0; why->clear();
+    if (!Plaus(platoon) || !Plaus(c)) { *why = "no squad or no person"; return sqsplit::kPkgUnread; }
+    int inSomething = -1;
+    if (CpReadInSomethingPod(c, &inSomething) == 0) inSomething = -1;
+    int carried = -1, found = 0, ally = -1, facPlayer = -1;
+    CpCarryFactsPod(c, &carried, &found, &ally, &facPlayer);
+    const int carriedSpecial = sqsplit::CopyCarriedSpecial(carried, found, ally, facPlayer);
+    void* ap = 0; void* board = 0;
+    (void)CpReadPlatoonPod(platoon, &ap, &board);
+    const int special = (inSomething == 2 || carriedSpecial == 1) ? 1 : 0;
+    const int choice = sqsplit::CopyPrisonerPackage(inSomething, carriedSpecial, hisAlone, Plaus(ap) ? 1 : 0, special != 0 && hisAlone == 1 ? SlaveStateOfCharacter(c) : 0);
+    const char* id = sqsplit::CopyPrisonerPackageId(choice);
+    if (choice == sqsplit::kPkgJoined) { *why = "no package: he joined a squad with others in it (the engine sets it only on a squad of his alone)"; return choice; }
+    if (choice == sqsplit::kPkgNoAp) { *why = "his new squad has no active part"; return choice; }
+    if (choice == sqsplit::kPkgUnread) { *why = "his cage, carry or slave state or his squad's member count did not read (inSomething=" + N((long long)inSomething) + " carried=" + N((long long)carried) + " alone=" + N((long long)hisAlone) + ")"; return choice; }
+    if (id == 0) return choice;
+    if (kCpBbSetRva == 0 || kCpGetTypedRva == 0 || kCpGdContRva == 0) { *result = -2; *why = "BlackboardSetPackage / GdcGetDataTyped / GdContainer missing from the address table"; return choice; }
+    const std::string sid(id);
+    void* rec = CpLookupPod(&sid);
+    if (rec == 0) { *result = -1; *why = "no AI package record '" + sid + "'"; return choice; }
+    if (!Plaus(board) || CpSetPod(board, rec) == 0) { *result = -2; *why = "the package setter on '" + sid + "' did not run (board " + (Plaus(board) ? "read" : "unread") + ")"; return choice; }
+    *result = 1; *why = "package '" + sid + "' set (" + (inSomething == 2 ? "caged" : "carried") + ")";
+    return choice;
 }
 
 unsigned int HireLastBoughtUid() { return g_buyLastUid; }

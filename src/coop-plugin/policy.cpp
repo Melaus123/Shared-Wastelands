@@ -116,6 +116,7 @@
 #include "relations.h"               /* T-942: the other player's side towards this game's player (friend), and its change count */
 #include "../common/nametag.h"       /* T-942: kFriendly - the ally level */
 #include "../common/thingaccess.h"   /* T-942: own / teammate / friend / stranger (owner 1187 a, 1188) */
+#include "../common/reportlog.h"   /* T-1623: the [STEAL] take / window lines */
 #include "../common/npcsense.h"      /* T-943: the NPC senses' and memory's player tests, their forms and the teammate list */
 #include "game/GameWorld.h"       /* T-546 step 7: the `team orders` lever walks activeCharacters() */
 #include "game/Faction.h"         /* T-1191: the `itemtest bfac` line names the building's faction (getName) */
@@ -1370,6 +1371,247 @@ void* TeamTownSearch(void* list, const float* pos, void* faction, void* left, vo
     ::InterlockedIncrement64(&g_town1Hits);
     return best;
 }
+/* ---- T-1633 (b) (owner 2162): THE [FOOD] LINE - A PLAYER'S CHARACTER WHOSE 'GETTING FOOD' CHECK SAID NO ---------------------------
+   The check (row GetFoodCheck, optional:foodlog: 1.0.65 0x59B140 / 1.0.68 0x59BBD0, the same 16 bytes at both - checked by the
+   address table at start AND again here before the hook goes in, swreportlog::FoodHeadMatches) answers a float; 0.0 is its no
+   (src/common/reportlog.h section 9). detour_FoodCheck calls it FIRST and returns its answer unchanged on every road. On a 0.0 it
+   reads (crash-guarded) what the check itself read: the eater (+0x2F8) and its faction (vt+0x58, the call the check makes), and
+   only for a player's character (the faction's +0x250, the engine's own player test) that is hungry by the hunger need's own test
+   ([AI+0x318]+0x60 at or below the game's limit, row FoodNeedHungerLimit - review fold 1) the record's town (+0x18 -> +0x88), the
+   town's faction (vt+0x58) and the spot (+0x18 -> +0xC8). A non-player's no is never noted. The note is a fixed-size slot of a
+   64-slot ring (no string, no allocation, interlocked only); a repeat (the same character and reason as its filter slot holds) is
+   skipped there. The check may run on the AI worker thread. MAIN THREAD (PolicyKitTick -> FoodDrain): each note becomes one line per
+   character per reason (swreportlog::FoodOnceDue) through a QuietLogDecide gate keyed by the uid; a no-town no is named
+   outside-town-radius when the nearest town of the eater's side (TownListNearest, kind 10 as the town update asks) does not cover the
+   spot at 1.25 (TownContainsPoint). LOG ONLY: nothing the game decides is changed. Counted on the policy REPORT food[..]. */
+}   // namespace (T-1633: closed for the declaration below, reopened at once)
+int ObjRecordNamePod(const void* obj, char* out, int cap);   /* items.cpp: an object's record name (the game data's name), any thread; 1 read */
+namespace {   /* the same unnamed namespace, reopened (T-1633) */
+unsigned long long kFoodCheckRva = 0; static AddrReg kFoodCheckRva_reg("GetFoodCheck", &kFoodCheckRva);   /* Steam_1.0.65 0x59B140, 1.0.68 0x59BBD0 (optional:foodlog) */
+unsigned long long kFoodHungerLimitRva = 0; static AddrReg kFoodHungerLimitRva_reg("FoodNeedHungerLimit", &kFoodHungerLimitRva);   /* Steam_1.0.65 0x16EECA0 (ro, 2.4), 1.0.68 0x16EFDD0 (optional:foodlog) */
+unsigned long long kFoodNearestRva = 0; static AddrReg kFoodNearestRva_reg("TownListNearest", &kFoodNearestRva, coop::kAddrUseCallOnly);   /* Steam_1.0.65 0x927040: called only */
+unsigned long long kFoodTownListRva = 0; static AddrReg kFoodTownListRva_reg("TownList", &kFoodTownListRva);   /* Steam_1.0.65 0x21330A0 (var): a POINTER to the TownList */
+typedef float (*FoodCheckFn)(void* self, void* a2, void* a3, void* a4);
+typedef void* (*FoodFacFn)(void* self);
+FoodCheckFn orig_FoodCheck = 0;
+const size_t kFoodRec = 0x18, kFoodRecTown = 0x88, kFoodRecPos = 0xC8, kFoodEater = 0x2F8, kFoodVtFaction = 0x58, kFoodFacPlayer = 0x250;
+const size_t kFoodHungerObj = 0x318, kFoodHungerAt = 0x60;   /* the hunger need's read (decomp_5972a0.txt:13): [AI+0x318]+0x60 */
+float g_foodHungerLimit = 0.0f;   /* read once at install from the game's own constant (row FoodNeedHungerLimit) */
+int g_foodHungerLimitRead = 0;
+const int kFoodRingCap = 64, kFoodSeenCap = 64, kFoodSaidCap = 256;
+const float kFoodTownScale = 1.25f;   /* the town update's own scale (1.0.65 0x168AA14), as gate 1 */
+struct FoodNote { volatile LONG64 seq; void* ch; void* town; void* townFac; void* eaterFac; float pos[3]; int reason; };
+FoodNote g_foodRing[kFoodRingCap];
+volatile LONG64 g_foodHead = 0;
+long long g_foodTail = 0;   /* MAIN THREAD */
+void* volatile g_foodSeen[kFoodSeenCap];
+volatile LONG64 g_foodCalls = 0, g_foodNo = 0, g_foodNoted = 0, g_foodRepeat = 0, g_foodFaults = 0, g_foodNotHungry = 0;
+long long g_foodLines = 0, g_foodAgain = 0, g_foodLost = 0;   /* MAIN THREAD */
+int g_foodHook = 0;
+struct FoodSaid { unsigned int uid; unsigned int said; };
+FoodSaid g_foodSaid[kFoodSaidCap];
+int g_foodSaidNext = 0;
+swlogbudget::Gate s_rlFood;
+/* the eater's faction and whether it is a player's: 1 a player's, 0 not, -1 faulted */
+int FoodEaterPod(void* self, void** ch, void** fac)
+{
+    *ch = 0; *fac = 0;
+    __try
+    {
+        void* c = *(void* const*)((const char*)self + kFoodEater);
+        if (c == 0) return 0;
+        void* f = ((FoodFacFn)*(void* const*)(*(const char* const*)c + kFoodVtFaction))(c);
+        if (f == 0) return 0;
+        *ch = c; *fac = f;
+        return *(void* const*)((const char*)f + kFoodFacPlayer) != 0 ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the hunger the game's hunger need reads, the same way: [AI+0x318]+0x60 (a plain float read, crash-guarded); 1 read, 0 not */
+int FoodHungerPod(void* self, float* hunger)
+{
+    *hunger = 0.0f;
+    __try
+    {
+        const char* m = *(const char* const*)((const char*)self + kFoodHungerObj);
+        if (m == 0) return 0;
+        *hunger = *(const float*)(m + kFoodHungerAt);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the record's town, the town's faction and the spot; 1 read, 0 faulted */
+int FoodTownPod(void* self, void** town, void** townFac, float* pos)
+{
+    *town = 0; *townFac = 0; pos[0] = pos[1] = pos[2] = 0.0f;
+    __try
+    {
+        const char* rec = *(const char* const*)((const char*)self + kFoodRec);
+        if (rec == 0) return 0;
+        for (int i = 0; i < 3; ++i) pos[i] = ((const float*)(rec + kFoodRecPos))[i];
+        void* t = *(void* const*)(rec + kFoodRecTown);
+        *town = t;
+        if (t != 0) *townFac = ((FoodFacFn)*(void* const*)(*(const char* const*)t + kFoodVtFaction))(t);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* ANY THREAD: after the check said no - a player's character's note queued (fixed size, interlocked, no allocation) */
+void FoodNoteRefusal(void* self)
+{
+    void* ch = 0; void* eaterFac = 0;
+    const int player = FoodEaterPod(self, &ch, &eaterFac);
+    if (player < 0) { ::InterlockedIncrement64(&g_foodFaults); return; }
+    if (player != 1) return;   /* not a player's character: never noted */
+    float hunger = 0.0f;
+    const int hungerRead = FoodHungerPod(self, &hunger);
+    if (swreportlog::FoodHungry(hungerRead, hunger, g_foodHungerLimitRead, g_foodHungerLimit) == 0) { ::InterlockedIncrement64(&g_foodNotHungry); return; }   /* review fold 1: only a hungry character */
+    void* town = 0; void* townFac = 0;
+    float pos[3];
+    if (FoodTownPod(self, &town, &townFac, pos) == 0) { ::InterlockedIncrement64(&g_foodFaults); return; }
+    int mate = 0;
+    if (town != 0 && townFac != 0)
+    {
+        if (townFac == eaterFac) mate = 1;
+        for (int k = 0; k < kBoxCells && mate == 0; ++k) if (g_town1Cells[k] != 0 && g_town1Cells[k] == townFac) mate = 1;
+    }
+    const int reason = swreportlog::FoodRefusalReason(1, player, town != 0 ? 1 : 0, mate);
+    if (reason == swreportlog::kFoodNone) return;
+    const unsigned long long key = swreportlog::FoodSeenKey((unsigned long long)(uintptr_t)ch, reason);
+    const int slot = swreportlog::FoodSeenSlot(key, kFoodSeenCap);
+    if ((unsigned long long)(uintptr_t)g_foodSeen[slot] == key) { ::InterlockedIncrement64(&g_foodRepeat); return; }
+    ::InterlockedExchangePointer((void* volatile*)&g_foodSeen[slot], (void*)(uintptr_t)key);
+    const LONG64 idx = ::InterlockedIncrement64(&g_foodHead) - 1;
+    FoodNote& n = g_foodRing[(size_t)(idx % kFoodRingCap)];
+    ::InterlockedExchange64(&n.seq, 0);
+    n.ch = ch; n.town = town; n.townFac = townFac; n.eaterFac = eaterFac;
+    n.pos[0] = pos[0]; n.pos[1] = pos[1]; n.pos[2] = pos[2]; n.reason = reason;
+    ::InterlockedExchange64(&n.seq, idx + 1);   /* a full barrier: the fields above are visible before the slot reads as written */
+    ::InterlockedIncrement64(&g_foodNoted);
+}
+/* the hook: the check FIRST, its answer returned unchanged on every road */
+float detour_FoodCheck(void* self, void* a2, void* a3, void* a4)
+{
+    const float r = orig_FoodCheck(self, a2, a3, a4);
+    ::InterlockedIncrement64(&g_foodCalls);
+    if (r == 0.0f && self != 0)
+    {
+        ::InterlockedIncrement64(&g_foodNo);
+        FoodNoteRefusal(self);
+    }
+    return r;
+}
+/* MAIN THREAD: the nearest town of faction f to pos and whether it covers pos at 1.25; 1 found, 0 none, -1 no rows / faulted */
+int FoodNearestPod(void* f, const float* pos, void** town, int* covers, float* dist)
+{
+    *town = 0; *covers = 0; *dist = -1.0f;
+    if (g_base == 0 || kFoodNearestRva == 0 || kFoodTownListRva == 0 || kTeamTownInsideRva == 0 || f == 0) return -1;
+    __try
+    {
+        void* list = *(void* const*)(g_base + (uintptr_t)kFoodTownListRva);
+        if (list == 0) return -1;
+        void* t = ((TeamTownNearestFn)(g_base + (uintptr_t)kFoodNearestRva))(list, pos, f, 0, 0, 10);
+        if (t == 0) return 0;
+        *town = t;
+        *covers = ((TeamTownInsideFn)(g_base + (uintptr_t)kTeamTownInsideRva))(t, pos, kFoodTownScale) != 0 ? 1 : 0;
+        const float* c = (const float*)((const char*)t + 0x48);   /* x at +0x48, z at +0x50: what the search measures */
+        const float dx = c[0] - pos[0], dz = c[2] - pos[2];
+        *dist = std::sqrt(dx * dx + dz * dz);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+std::string FoodTownName(void* t)
+{
+    if (t == 0) return std::string();
+    char n[96];
+    return ObjRecordNamePod(t, n, (int)sizeof n) != 0 ? std::string(n) : std::string("unread");
+}
+std::string FoodFacName(void* f)
+{
+    if (f == 0) return std::string();
+    char n[96];
+    return ShopFacNamePod(f, n, (int)sizeof n) != 0 ? std::string(n) : std::string("unread");
+}
+int FoodFacIsPlayerPod(void* f)
+{
+    __try { return (f != 0 && *(void* const*)((const char*)f + kFoodFacPlayer) != 0) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* MAIN THREAD: one note's line - once per character per reason */
+void FoodSay(const FoodNote& n)
+{
+    const unsigned int uid = FindSpawnedUid(n.ch);
+    int at = -1;
+    for (int i = 0; i < kFoodSaidCap; ++i) if (g_foodSaid[i].uid == uid && g_foodSaid[i].said != 0) { at = i; break; }
+    if (at < 0) { at = g_foodSaidNext; g_foodSaidNext = (g_foodSaidNext + 1) % kFoodSaidCap; g_foodSaid[at].uid = uid; g_foodSaid[at].said = 0; }
+    int reason = n.reason;
+    void* nearest = 0;
+    float dist = -1.0f;
+    if (reason == swreportlog::kFoodNoTown)
+    {
+        int covers = 0, found = FoodNearestPod(n.eaterFac, n.pos, &nearest, &covers, &dist);
+        for (int k = 0; k < kBoxCells && found != 1; ++k)
+            if (g_town1Cells[k] != 0 && g_town1Cells[k] != n.eaterFac) found = FoodNearestPod(g_town1Cells[k], n.pos, &nearest, &covers, &dist);
+        reason = swreportlog::FoodRefineNoTown(reason, found == 1 ? 1 : 0, covers);
+    }
+    if (swreportlog::FoodOnceDue(&g_foodSaid[at].said, reason) == 0) { ++g_foodAgain; return; }
+    const int gate = QuietLogDecide(&s_rlFood, "[FOOD] refused", (unsigned long long)uid, SW_UIDKEY);
+    if (gate == kLogGateDrop) return;
+    int mate = 0;
+    for (int k = 0; k < kBoxCells && n.townFac != 0; ++k) if (g_town1Cells[k] == n.townFac) mate = 1;
+    const int game = swreportlog::FoodTownGame(n.town != 0 ? 1 : 0, (n.townFac != 0 && n.townFac == (void*)coop::LocalPlayerFaction()) ? 1 : 0, mate,
+                                               FoodFacIsPlayerPod(n.townFac));
+    ++g_foodLines;
+    RateLogOut(gate, swreportlog::FoodLine(uid, reason, FoodTownName(n.town), game, FoodFacName(n.townFac), FoodFacName(n.eaterFac),
+                                           n.pos[0], n.pos[1], n.pos[2], FoodTownName(nearest), (double)dist));
+}
+/* MAIN THREAD: the notes queued since the last drain; a slot overwritten before it was read is counted lost */
+void FoodDrain()
+{
+    const long long head = (long long)g_foodHead;
+    g_foodLost += swreportlog::FoodRingCatchUp(head, &g_foodTail, kFoodRingCap);   /* a full ring: the oldest notes are gone, counted */
+    while (g_foodTail < head)
+    {
+        FoodNote& s = g_foodRing[(size_t)(g_foodTail % kFoodRingCap)];
+        const LONG64 want = (LONG64)g_foodTail + 1;
+        const int slot = swreportlog::FoodSlotRead((long long)::InterlockedCompareExchange64(&s.seq, 0, 0), g_foodTail);
+        if (slot == swreportlog::kFoodSlotWait) break;   /* claimed, still being written: the next drain */
+        if (slot == swreportlog::kFoodSlotLost) { ++g_foodLost; ++g_foodTail; continue; }   /* a later note took the slot */
+        FoodNote n;
+        n.seq = 0; n.ch = s.ch; n.town = s.town; n.townFac = s.townFac; n.eaterFac = s.eaterFac;
+        n.pos[0] = s.pos[0]; n.pos[1] = s.pos[1]; n.pos[2] = s.pos[2]; n.reason = s.reason;
+        const LONG64 after = ::InterlockedCompareExchange64(&s.seq, 0, 0);
+        ++g_foodTail;
+        if (after != want) { ++g_foodLost; continue; }   /* overwritten while copied */
+        FoodSay(n);
+    }
+}
+std::string FoodReportPart()
+{
+    std::string t = " food[hook,calls,no,notHungry,noted,repeat,faults]=" + PN((long long)g_foodHook) + "," + PN((long long)g_foodCalls) + "," + PN((long long)g_foodNo);
+    t += "," + PN((long long)g_foodNotHungry) + "," + PN((long long)g_foodNoted) + "," + PN((long long)g_foodRepeat) + "," + PN((long long)g_foodFaults);
+    t += " foodLines[written,again,lost]=" + PN(g_foodLines) + "," + PN(g_foodAgain) + "," + PN(g_foodLost);
+    return t;
+}
+/* at InstallPolicy: the hook goes in only when the row is there and the check's first 16 bytes are the expected ones */
+void FoodHookInstall()
+{
+    if (kFoodCheckRva == 0) { DebugLog("[FOOD] the 'Getting food' check hook is NOT installed: no address row GetFoodCheck (not in this game's table, or its bytes did not match) - no [FOOD] lines"); return; }
+    if (kFoodHungerLimitRva == 0) { DebugLog("[FOOD] the 'Getting food' check hook is NOT installed: no address row FoodNeedHungerLimit (the hunger need's limit) - no [FOOD] lines"); return; }
+    unsigned char lim[4];
+    if (!BoxReadPod((const void*)(g_base + (uintptr_t)kFoodHungerLimitRva), lim, 4)) { ErrorLog("[FOOD] the 'Getting food' check hook is NOT installed: the hunger need's limit could not be read - no [FOOD] lines"); return; }
+    std::memcpy(&g_foodHungerLimit, lim, 4);
+    g_foodHungerLimitRead = 1;
+    unsigned char head[16];
+    if (!BoxReadPod((const void*)(g_base + (uintptr_t)kFoodCheckRva), head, 16) || swreportlog::FoodHeadMatches(head) == 0)
+    { ErrorLog("[FOOD] the 'Getting food' check hook is NOT installed: its first 16 bytes are not the expected ones (another mod?) - no [FOOD] lines"); return; }
+    if (coop::AddHook((void*)(g_base + (uintptr_t)kFoodCheckRva), (void*)&detour_FoodCheck, (void**)&orig_FoodCheck) != coop::SUCCESS)
+    { ErrorLog("[FOOD] AddHook on the 'Getting food' check FAILED - no [FOOD] lines"); return; }
+    g_foodHook = 1;
+    DebugLog("[FOOD] the 'Getting food' check hook is installed (log only: its answer is returned unchanged)");
+}
+
 /* at install: the site must be `call rel32` whose target (through its E9 thunk) starts with 0x927040's own bytes; the target is kept
    as the original, a page near the site gets `jmp [rip] -> TeamTownSearch`, and the call's rel32 is pointed at it */
 int TeamTownGate1Install(uintptr_t site)
@@ -2236,7 +2478,7 @@ void RaidNearLook()
                 g_assaultSaidAt = h;
                 ++g_assaultSaid;
                 DebugLog("[RAIDCAMP] assault gate: a teammate's town passed the assault-start test's player-town gate (Package_PassingByTownAssault 0x290410) as this player's own, opened "
-                         + PN(h) + " so far (owner 1499)");
+                         + PN(h) + " so far");
             }
         }
     }
@@ -2255,7 +2497,7 @@ void RaidNearLook()
                      + "; teammates' factions added " + PN((long long)r.added) + ", the first from " + RaidNearWho(r.foundSlot) + ", faction " + PH((long long)(uintptr_t)r.found)
                      + (r.own == 1 ? " (this game's own player faction)" : " (another player's faction on this game)")
                      + ", " + (r.dist >= 0.0f ? RaidNearF(r.dist) + " u from " + at : std::string("its distance not read"))
-                     + " - counted as the owner's (owner 1499) (#" + PN((long long)g_raidNearPrinted[site]) + " for this site"
+                     + " - counted as the owner's (#" + PN((long long)g_raidNearPrinted[site]) + " for this site"
                      + (g_raidNearPrinted[site] == kRaidNearRecs ? "; the last such line this session, the REPORT's raidTeamNear counts the rest)" : ")"));
         }
     while (g_raidCamPrinted < kRaidNearRecs && g_raidCamRec[g_raidCamPrinted].ready != 0)
@@ -2265,7 +2507,7 @@ void RaidNearLook()
         DebugLog("[RAIDCAMP] announcement started by a team camera: slot=" + PN((long long)r.slot) + " dist=" + RaidNearF(r.dist)
                  + " leader=" + PH((long long)(uintptr_t)r.speaker) + " at " + RaidNearF(r.sp[0]) + "," + RaidNearF(r.sp[2])
                  + " town=the base of '" + std::string(r.owner) + "' (" + RaidNearWho(r.ownerSlot) + ") - this game's own camera was further than "
-                 + RaidNearF(teamstub::kRaidCamRadius) + " (owner rule 1579 a) (#" + PN((long long)g_raidCamPrinted)
+                 + RaidNearF(teamstub::kRaidCamRadius) + " (#" + PN((long long)g_raidCamPrinted)
                  + (g_raidCamPrinted == kRaidNearRecs ? "; the last such line this session, the REPORT's raidTeamCam counts the rest)" : ")"));
     }
 }
@@ -2302,9 +2544,34 @@ int KitObjectFactionPod(void* obj, void** fac)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+/* T-1623 [STEAL] take: the last answer detour_StealFlag gave ON THE MAIN THREAD (n counts the notes; the item hooks compare it across
+   the engine's move, so the answer the move itself used is read without asking the engine again). answer: the answer returned;
+   engine: the engine's own; cls: the pair's class (-1 not judged); slot: the player slot of the side the class names (-1 none). Any
+   other thread notes nothing. */
+struct StealSeen { long long n; int answer; int engine; int cls; int slot; };
+StealSeen g_stealSeen = { 0, -1, -1, -1, -1 };
+bool StealSeenMain()
+{
+    const unsigned long m = coop::StoreMainThreadId();
+    return m != 0 && ::GetCurrentThreadId() == (DWORD)m;
+}
+void StealSeenNote(char answer, char engine, int cls, int slot)
+{
+    if (!StealSeenMain()) return;
+    ++g_stealSeen.n;
+    g_stealSeen.answer = (answer != 0) ? 1 : 0; g_stealSeen.engine = (engine != 0) ? 1 : 0; g_stealSeen.cls = cls; g_stealSeen.slot = slot;
+}
+void StealSeenAnswer(int answer) { if (StealSeenMain()) g_stealSeen.answer = answer; }
+/* the player slot of the window side the pair's class names (the clicked side when both sides have that class); -1 none */
+int StealSideSlot(int wa, int wb, void* fa, void* fb)
+{
+    void* const named = (swaccess::PairClass(wa, wb) == wa) ? fa : fb;
+    return (named != 0) ? StandInSlotAnyPod(named) : -1;
+}
 char detour_StealFlag(void* clicked, void* other)
 {
     const char a = orig_StealFlag(clicked, other);
+    StealSeenNote(a, a, -1, -1);   /* T-1623: the engine's answer, kept until the mod's own below replaces it */
     if (a == 0 || clicked == other) return a;
     void* oa = 0;
     void* ob = 0;
@@ -2312,6 +2579,7 @@ char detour_StealFlag(void* clicked, void* other)
     void* fb = 0;
     if (KitWindowOwnerPod(clicked, &oa, &fa) != 1 || KitWindowOwnerPod(other, &ob, &fb) != 1) return a;
     const int wa = KitClassOfPod(fa), wb = KitClassOfPod(fb);
+    if (StealSeenMain()) StealSeenNote(a, a, swaccess::PairClass(wa, wb), StealSideSlot(wa, wb, fa, fb));   /* T-1623: main thread only */
     const unsigned long m = coop::StoreMainThreadId();
     /* T-1222 (owner 1452): a rock's window and this player's own - before the kit table's early return, so a single-player game and a
        game whose table is not written yet clear it too. The world-node read is made only on the side facing this player's own. */
@@ -2321,6 +2589,7 @@ char detour_StealFlag(void* clicked, void* other)
     {
         ::InterlockedIncrement64(&g_stealWorldNode);
         if (m == 0 || ::GetCurrentThreadId() != (DWORD)m) ::InterlockedIncrement64(&g_stealOffMain);
+        StealSeenAnswer(0);   /* T-1623: the world-node rule cleared it */
         return (char)0;
     }
     if (g_kitN == 0) return a;
@@ -2329,6 +2598,7 @@ char detour_StealFlag(void* clicked, void* other)
     if (c < 0) return a;
     ::InterlockedIncrement64(&g_stealJudged[c]);
     if (m == 0 || ::GetCurrentThreadId() != (DWORD)m) ::InterlockedIncrement64(&g_stealOffMain);
+    StealSeenAnswer(swaccess::ClearsStealing(cls) ? 0 : 1);   /* T-1623: the mod's answer for a teammate's or a friend's thing */
     return swaccess::ClearsStealing(cls) ? (char)0 : a;
 }
 /* site 3: is `obj` a character (vt+0x20 == 1, decomp_790d00.txt:52), and is it down or carried (Character_inRagdoll, the test the
@@ -2350,6 +2620,31 @@ int KitCharacterPod(void* obj, int* down)
 /* site 3: the trade / loot window choice for another player's thing (swaccess::WindowFor) */
 int TradeDivertAwake(void* player, void* other);   /* T-1167: defined in the T-1167 block below (this same unnamed namespace) */
 const int kTrDivertLoot = 100;   /* T-1167 fold (review MEDIUM): TradeDivertAwake's answer for a character the trade road does not count as awake */
+/* T-1623 [STEAL] window (src/common/reportlog.h): the window decision below for another player's thing, watched from the point its
+   answer is known to the end of its block. A return inside the block is no window (skipped) or the mod's TRADE window (diverted, the
+   kTradeWin answer); falling through to the engine's call (fell 1) opens the type it then holds (opened: written only when the type
+   changed). The window call's own thread; one gate keyed by the player's uid. */
+swlogbudget::Gate g_rlStealWindow;
+struct StealWindowWatch
+{
+    void* player; void* other; int who, character, down, asked, want, fell; const int* typeNow;
+    StealWindowWatch(void* pl, void* ot, int w, int ch, int dn, int as, int wa, const int* tn)
+        : player(pl), other(ot), who(w), character(ch), down(dn), asked(as), want(wa), fell(0), typeNow(tn) {}
+    ~StealWindowWatch()
+    {
+        const int mod = (fell != 0) ? swreportlog::kModOpened : ((want == swaccess::kTradeWin) ? swreportlog::kModDiverted : swreportlog::kModSkipped);
+        const int shown = (fell != 0) ? *typeNow : want;
+        if (swreportlog::StealWindowDue(asked, shown, mod) == 0) return;
+        const unsigned int playerUid = FindSpawnedUid(player);
+        const int gate = QuietLogDecide(&g_rlStealWindow, "[STEAL] window", swreportlog::StealKey(playerUid), SW_UIDKEY);
+        if (gate == kLogGateDrop) return;
+        const std::string thing = (character != 0) ? "uid=" + swreportlog::Dec((long long)FindSpawnedUid(other)) : std::string("building");
+        RateLogOut(gate, swreportlog::StealWindowLine(playerUid, thing, who, character, down, asked, shown, mod));
+    }
+private:
+    StealWindowWatch(const StealWindowWatch&);
+    StealWindowWatch& operator=(const StealWindowWatch&);
+};
 typedef void (*KitShowTradeFn)(void*, void*, void*, int);
 KitShowTradeFn orig_KitShowTrade = 0;
 volatile LONG64 g_ownOnlyOpenRefused = 0;   /* T-1199 fold 1: loot window opens refused under Owner only (design B) */
@@ -2365,7 +2660,7 @@ void detour_KitShowTrade(void* gui, void* player, void* other, int type)
             {
                 char b[360];
                 _snprintf(b, 359, "[POLICY] box open refused obj=%p owner=slot%d type=%d n=%lld - Owner only: another player's chest or machine"
-                                  " (not a teammate's), its owner in the world or not (T-1199 fold 1, design B): the loot window did not open,"
+                                  " (not a teammate's), its owner in the world or not: the loot window did not open,"
                                   " no text shown", other, oslot, type, n);
                 b[359] = 0;
                 RateLogOut(sw_qd, b);
@@ -2386,6 +2681,7 @@ void detour_KitShowTrade(void* gui, void* player, void* other, int type)
                 int down = 0;
                 const int character = KitCharacterPod(other, &down);
                 const int want = swaccess::WindowFor(who, character == 1, down != 0, type);
+                StealWindowWatch stealWindow(player, other, who, character == 1 ? 1 : 0, down != 0 ? 1 : 0, type, want, &type);   /* T-1623: the [STEAL] window line at this block's end */
                 if (want == swaccess::kTradeWin)
                 {   /* T-1167: the TRADE window, "Out of trading range", or no window (an awake enemy); a character the trade road does not
                        count as awake (its one awake test: knocked out, dead, or down by IsDownedCharacter - a pose, a bed, crawling) gets the
@@ -2393,11 +2689,13 @@ void detour_KitShowTrade(void* gui, void* player, void* other, int type)
                     ::InterlockedIncrement64(&g_tradeDivert);
                     if (TradeDivertAwake(player, other) != kTrDivertLoot) return;
                     ::InterlockedIncrement64(&g_tradeNever); type = swaccess::kTradeNever;
+                    stealWindow.fell = 1;
                 }
                 else
                 {
                     if (want == swaccess::kNoWindow) { ::InterlockedIncrement64(&g_tradeNoWindow); return; }
                     if (want != type) { ::InterlockedIncrement64(&g_tradeNever); type = want; }
+                    stealWindow.fell = 1;
                 }
             }
         }
@@ -2585,7 +2883,7 @@ void NpcHitsLook()
         if (!swnpc::SayNow(h, g_npcSaidAt[k], g_npcSaid[k])) continue;
         g_npcSaidAt[k] = h;
         ++g_npcSaid[k];
-        DebugLog("[POLICY] T-943 NPC site " + PN((long long)(k + 1)) + " (" + swnpc::SiteAt(k).what + "): a teammate's character taken as this game's player, hits "
+        DebugLog("[POLICY] NPC site " + PN((long long)(k + 1)) + " (" + swnpc::SiteAt(k).what + "): a teammate's character taken as this game's player, hits "
                  + PN(h) + (g_npcSaid[k] == swnpc::kSayCap ? " - the last line for this site; the report line keeps counting" : ""));
     }
 }
@@ -2902,8 +3200,8 @@ void InstallTeamOrders()
     if (kMenuEnemyRet == 0) g_ordWhy += " menuEnemySite:no-ret-row";
     if (kOrdHandCharRva == 0) g_ordWhy += " handGetCharacter:no-row";
     if (g_ordHooks == 5 && kMenuEnemyRet != 0 && kOrdHandCharRva != 0)
-        DebugLog("[POLICY] T-546 step 7 team orders: 5 of 5 hooks installed (PlayerInterface::isEnemy, characterSelected, the sneaking test at the right-click's call site, showContextMenu, the menu's fill; the menu builder's isEnemy site and hand::getCharacter found) - a teammate's character is offered what one's own character is offered");
-    else ErrorLog("[POLICY] T-546 step 7 team orders: " + PN((long long)g_ordHooks) + " of 5 hooks installed (" + g_ordWhy + ") - a teammate's character may still be offered an attack");
+        DebugLog("[POLICY] team orders: 5 of 5 hooks installed (PlayerInterface::isEnemy, characterSelected, the sneaking test at the right-click's call site, showContextMenu, the menu's fill; the menu builder's isEnemy site and hand::getCharacter found) - a teammate's character is offered what one's own character is offered");
+    else ErrorLog("[POLICY] team orders: " + PN((long long)g_ordHooks) + " of 5 hooks installed (" + g_ordWhy + ") - a teammate's character may still be offered an attack");
 }
 std::string TeamOrdersTokens()
 {
@@ -3205,8 +3503,8 @@ void InstallTradeHooks()
     if (kLektorIntPushRva == 0) g_trWhy += " listAdd:no-row";
     if (kTradeRangeSqRva == 0) g_trWhy += " tradeRange:no-row";
     if (g_trHooks == 2 && kLektorIntPushRva != 0 && kTradeRangeSqRva != 0)
-        DebugLog("[POLICY] T-1167 player trade: 2 of 2 hooks installed (the order's label, the order pre-check; the engine's list add and trade range found) - another player's awake, not-hostile character offers 'Trade', which opens the TRADE window");
-    else ErrorLog("[POLICY] T-1167 player trade: " + PN((long long)g_trHooks) + " of 2 hooks installed (" + g_trWhy + ") - the Trade entry or its window may be missing");
+        DebugLog("[POLICY] player trade: 2 of 2 hooks installed (the order's label, the order pre-check; the engine's list add and trade range found) - another player's awake, not-hostile character offers 'Trade', which opens the TRADE window");
+    else ErrorLog("[POLICY] player trade: " + PN((long long)g_trHooks) + " of 2 hooks installed (" + g_trWhy + ") - the Trade entry or its window may be missing");
 }
 std::string TradeTokens()
 {
@@ -3481,8 +3779,8 @@ void InstallInviteHooks()
     if (kGuiRefreshSelRva == 0) g_invWhy += " guiRefresh:no-row";
     if (kInvGuiRva == 0) g_invWhy += " forgottenGui:no-row";
     if (InviteHooksAll())
-        DebugLog("[POLICY] T-1406 right-click invite: the click hook installed (newPlayerTask); the menu's build / fill and the order's word hooks in; the engine's list add, string assign and closing step found - another player's character the PLAYERS tab could invite offers 'Invite to faction'");
-    else ErrorLog("[POLICY] T-1406 right-click invite: NOT offered - " + PN((long long)g_invHooks) + " of 1 click hook (" + g_invWhy + "); menu build " + PN((long long)(orig_showMenu != 0 ? 1 : 0))
+        DebugLog("[POLICY] right-click invite: the click hook installed (newPlayerTask); the menu's build / fill and the order's word hooks in; the engine's list add, string assign and closing step found - another player's character the PLAYERS tab could invite offers 'Invite to faction'");
+    else ErrorLog("[POLICY] right-click invite: NOT offered - " + PN((long long)g_invHooks) + " of 1 click hook (" + g_invWhy + "); menu build " + PN((long long)(orig_showMenu != 0 ? 1 : 0))
                   + ", fill " + PN((long long)(orig_menuFill != 0 ? 1 : 0)) + ", word " + PN((long long)(orig_orderLabel != 0 ? 1 : 0)));
 }
 std::string InviteTokens()
@@ -3727,6 +4025,7 @@ void PolicyTeammateFactions(void* const* facs, int n)
 
 void PolicyKitTick()
 {
+    FoodDrain();     /* T-1633 (b): the [FOOD] notes the 'Getting food' hook queued, written here on the main thread */
     NpcHitsLook();   /* T-943: the first lines of each NPC site's teammate count */
     RaidNearLook();  /* T-1122: the [RAIDCAMP] lines of the raid tests a teammate answered */
     /* T-942: the kit table judged again when anything it depends on changed - a faction list (KitListChanged), a standing between
@@ -3751,6 +4050,12 @@ void PolicyKitTick()
     KitBuild(true);
 }
 int PolicyKitClassOf(void* faction) { return KitClassOfPod(faction); }
+long long PolicyStealSeenCount() { return StealSeenMain() ? g_stealSeen.n : -1; }
+int PolicyStealSeen(long long* n, int* answer, int* engine, int* cls, int* slot)
+{
+    *n = g_stealSeen.n; *answer = g_stealSeen.answer; *engine = g_stealSeen.engine; *cls = g_stealSeen.cls; *slot = g_stealSeen.slot;
+    return (StealSeenMain() && g_stealSeen.n != 0) ? 1 : 0;
+}
 
 void InstallWorldNodeLeftOpen();   /* T-1222: below, beside the left-click lever's gate reads */
 void InstallPolicy()
@@ -3767,11 +4072,11 @@ void InstallPolicy()
     else
     {
         g_hookInstalled = 1;
-        DebugLog("[POLICY] hook installed: OwnedByAPlayerFaction 0x546340 (the engine's only ownership term in UseableStuff::getDefaultTask 0x2991F0 - one thunk at 0x53913, sixteen callers). It answers the CLICK GATE and the CLICK HANDLER, and nothing else: the remap runs when the return address is 0x2991FE or 0x2992B2 (UseableStuff::getDefaultTask's own two call sites, counted as ownedByPeerAnswered) or one of the SIX PlayerInterface::buildingSelected sites 0x7FBB8E / 0x7FBC74 / 0x7FBCEB / 0x7FBF97 / 0x7FC318 / 0x7FC34A (counted as ownedByPeerAnsweredClick - renamed in P7c from ownedByPeerAnsweredPanel, which was the wrong seam: buildingSelected issues the ORDER, it is not panel construction, and 0x7FBF97 is where a StorageBuilding box's click gate lives). P7C REMOVED DoorStuff::getGUIData's site 0x3044BF FROM THAT SET: answering it hangs DoorStuff::lockButton 0x5465D0 off the other player's door panel, and a press writes wantsToLock/DoorLock+0x20 into the zone record with nothing on the wire to carry it - so under `shared` a peer's door offers no lock button until door locks are synced (E37), and the site is counted as ownedByPeerDoorPanelPassedThrough. The remaining nine callers - serialise, loadFromSerialise, the navmesh, createBuilding, setupMiningResourceLevel and two unnamed - get the engine's own answer, counted as ownedByPeerPassedThrough. PROBE P029's RTTI walk is bounded by this module's real SizeOfImage = " + PH((long long)g_imageSize) + " (0 = the PE header could not be read, and the walk then refuses every vtable)");
+        DebugLog("[POLICY] hook installed: OwnedByAPlayerFaction 0x546340 (the engine's only ownership term in UseableStuff::getDefaultTask 0x2991F0 - one thunk at 0x53913, sixteen callers). It answers the CLICK GATE and the CLICK HANDLER, and nothing else: the remap runs when the return address is 0x2991FE or 0x2992B2 (UseableStuff::getDefaultTask's own two call sites, counted as ownedByPeerAnswered) or one of the SIX PlayerInterface::buildingSelected sites 0x7FBB8E / 0x7FBC74 / 0x7FBCEB / 0x7FBF97 / 0x7FC318 / 0x7FC34A (counted as ownedByPeerAnsweredClick - renamed from ownedByPeerAnsweredPanel, which was the wrong seam: buildingSelected issues the ORDER, it is not panel construction, and 0x7FBF97 is where a StorageBuilding box's click gate lives). P7C REMOVED DoorStuff::getGUIData's site 0x3044BF FROM THAT SET: answering it hangs DoorStuff::lockButton 0x5465D0 off the other player's door panel, and a press writes wantsToLock/DoorLock+0x20 into the zone record with nothing on the wire to carry it - so under `shared` a peer's door offers no lock button until door locks are synced, and the site is counted as ownedByPeerDoorPanelPassedThrough. The remaining nine callers - serialise, loadFromSerialise, the navmesh, createBuilding, setupMiningResourceLevel and two unnamed - get the engine's own answer, counted as ownedByPeerPassedThrough. The probe's RTTI walk is bounded by this module's real SizeOfImage = " + PH((long long)g_imageSize) + " (0 = the PE header could not be read, and the walk then refuses every vtable)");
 
         coop::HookStatus hu = coop::AddHook((void*)(g_base + kUseableCursorRva), (void*)&detour_UseableCursor, (void**)&orig_UseableCursor);
         if (hu != coop::SUCCESS)
-            ErrorLog("[POLICY] AddHook UseableStuff::getMouseCursor 0x546C30 FAILED - under `shared` a locked box of the other player's will LOOT on click while the cursor still shows the pick-lock icon (the P6h mismatch, unclosed)");
+            ErrorLog("[POLICY] AddHook UseableStuff::getMouseCursor 0x546C30 FAILED - under `shared` a locked box of the other player's will LOOT on click while the cursor still shows the pick-lock icon (the mismatch, unclosed)");
         else ::InterlockedIncrement64(&g_cursorHooks);
 
         coop::HookStatus hd = coop::AddHook((void*)(g_base + kDoorCursorRva), (void*)&detour_DoorCursor, (void**)&orig_DoorCursor);
@@ -3781,7 +4086,7 @@ void InstallPolicy()
 
         if (kBoxOwnerTestRva == 0) g_boxWhy = "no address row";
         else BoxTestPatch(g_base + (uintptr_t)kBoxOwnerTestRva);
-        DebugLog(std::string("[POLICY] T-546 step 4b box test (PlayerInterface::buildingSelected's inline owner test, 1.0.65 0x7FC241): ") + g_boxWhy
+        DebugLog(std::string("[POLICY] box test (PlayerInterface::buildingSelected's inline owner test, 1.0.65 0x7FC241): ") + g_boxWhy
                  + (g_boxCells != 0 ? " - a teammate's box clicked as this player's own takes the loot road, not the steal line; every other owner as before" : " - a teammate's type-9 box still ends in the steal line"));
         DebugLog("[POLICY] cursor hooks installed: " + PN(g_cursorHooks) + " of 2 (UseableStuff::getMouseCursor 0x546C30 via vtable thunk 0x3BCBE, DoorStuff::getMouseCursor 0x547010 via vtable thunk 0x4EC7E; neither has a direct caller, so the vtable is the only route and hooking the body catches it). PURE RETURN-VALUE REMAP under `shared` only, and since doors1 only for a STORAGE BOX (StorageBuilding): a peer box's 0xF/0x18 answer becomes 9, the answer the engine gives for our own box. A peer door keeps the stranger's pick-lock cursor (user decision 2026-09-24: the owner's lock holds - pick or break it); beds, benches, research and turrets keep the engine's stranger answer. No lock and no other engine state is written");
     }
@@ -3813,7 +4118,7 @@ void InstallPolicy()
     }
     {
         const int patched = (g_houseCells != 0 ? 1 : 0) + (g_resWorkCells != 0 ? 1 : 0) + (g_resProgCells != 0 ? 1 : 0);
-        DebugLog("[POLICY] T-1128 teammate's house and research bench: " + PN((long long)patched) + " of 3 patched - house owner test (1.0.65 0x4D6222): "
+        DebugLog("[POLICY] teammate's house and research bench: " + PN((long long)patched) + " of 3 patched - house owner test (1.0.65 0x4D6222): "
                  + g_houseWhy + "; research bench work test (0x29B8D3): " + g_resWorkWhy + "; research progress test (0x29B90B): " + g_resProgWhy
                  + "; research operate copy-worker skip (0x29B890): " + resHookWhy
                  + (g_resHook != 0 ? "" : " (a copy of another game's character working a bench may count research here as well as on its own game)")
@@ -3823,7 +4128,7 @@ void InstallPolicy()
     /* T-1150: the haul search's building owner test - this player's workers take a teammate's storage and machines */
     if (kHaulSearchTestRva == 0) g_haulWhy = "no address row";
     else Test8Patch(g_base + (uintptr_t)kHaulSearchTestRva, kHaulSearchTestOrig, g_haulCells, g_haulWhy);
-    DebugLog(std::string("[POLICY] T-1150 haul search owner test (1.0.65 0x59A39A): ") + g_haulWhy
+    DebugLog(std::string("[POLICY] haul search owner test (1.0.65 0x59A39A): ") + g_haulWhy
              + (g_haulCells != 0 ? " - this player's workers haul into a teammate's storage and machines; friends', strangers' and NPC factions' as before"
                                  : " - this player's workers still skip a teammate's storage and machines"));
     /* T-1150 second gate: the search's candidate list keeps a teammate's building (filter hooked first: it acts only on the mark) */
@@ -3835,10 +4140,10 @@ void InstallPolicy()
     else if (coop::AddHook((void*)(g_base + kHaulGatherRva), (void*)&detour_HaulGather, (void**)&orig_HaulGather) != coop::SUCCESS)
         g_haulPoolWhy = "AddHook candidate gather 0x8CAFD0 FAILED";
     else { g_haulPoolHooked = 1; g_haulPoolWhy = "hooked"; }
-    DebugLog(std::string("[POLICY] T-1150 haul search candidate filter (1.0.65 0x6207A0 from 0x59A2C2): ") + g_haulPoolWhy
+    DebugLog(std::string("[POLICY] haul search candidate filter (1.0.65 0x6207A0 from 0x59A2C2): ") + g_haulPoolWhy
              + (g_haulPoolHooked != 0 ? " - the storage search's candidates keep a teammate's storage and machines"
                                       : " - the storage search's candidates still drop a teammate's storage and machines"));
-    DebugLog(std::string("[POLICY] T-1250 the filter's other callers (machines, cages, the allies' and scored buildings, the area jobs): ")
+    DebugLog(std::string("[POLICY] the filter's other callers (machines, cages, the allies' and scored buildings, the area jobs): ")
              + (g_haulPoolHooked == 0 ? "off (the filter is not hooked) - a teammate's buildings stay refused for those jobs"
                 : kBedCostRetRva == 0 ? "off (no BedCostMayUseRet row) - a teammate's buildings stay refused for those jobs"
                                       : "on - this player's characters may use a teammate's buildings for every job but a bed's cost; NPCs', copies' and other factions' questions as before"));
@@ -3847,14 +4152,14 @@ void InstallPolicy()
     else if (coop::AddHook((void*)(g_base + kShopFallbackRva), (void*)&detour_ShopFallback, (void**)&orig_ShopFallback) != coop::SUCCESS)
         g_shopFbWhy = "AddHook 0x9FB2E0 FAILED";
     else g_shopFbWhy = "hooked";
-    DebugLog(std::string("[POLICY] T-1381 shopping fallback (1.0.65 0x9FB2E0): ") + g_shopFbWhy
+    DebugLog(std::string("[POLICY] shopping fallback (1.0.65 0x9FB2E0): ") + g_shopFbWhy
              + (std::strcmp(g_shopFbWhy, "hooked") == 0
                 ? " - an NPC shopping in another player's town gets no random building there (as single player for a player's town); NPC towns as before"
                 : " - an NPC shopping in another player's town may still pick a random building there, that player's house too"));
     /* T-1250: the eating search's building owner test - this player's hungry characters eat from a teammate's food stores */
     if (kFoodSearchTestRva == 0) g_eatWhy = "no address row";
     else EatTestPatch(g_base + (uintptr_t)kFoodSearchTestRva);
-    DebugLog(std::string("[POLICY] T-1250 eating search owner test (1.0.65 0x8D9DD4): ") + g_eatWhy
+    DebugLog(std::string("[POLICY] eating search owner test (1.0.65 0x8D9DD4): ") + g_eatWhy
              + (g_eatCells != 0 ? " - this player's hungry characters eat from a teammate's food stores; friends', strangers' and NPC factions' as before"
                                 : " - this player's hungry characters still skip a teammate's food stores"));
     /* T-1250 fix attempt 2 (design A): a teammate's outpost passes the town update's own-town search (gate 1) and 'Getting food''s
@@ -3864,7 +4169,8 @@ void InstallPolicy()
     else TeamTownGate1Install(g_base + (uintptr_t)kTownUpdOwnRetRva - 5);
     if (kTownGateTestRva == 0) g_town2Why = "no address row";
     else TeamTownGate2Install(g_base + (uintptr_t)kTownGateTestRva);
-    DebugLog(std::string("[POLICY] T-1250 town gates: gate1 (the town update's own-town search, 1.0.65 call 0x5A47D8) ") + g_town1Why
+    FoodHookInstall();   /* T-1633 (b): the [FOOD] line's hook on 'Getting food' (log only) */
+    DebugLog(std::string("[POLICY] town gates: gate1 (the town update's own-town search, 1.0.65 call 0x5A47D8) ") + g_town1Why
              + ", gate2 (the 'Getting food' town test, 1.0.65 0x59B261) " + g_town2Why
              + ((g_town1Orig != 0 && g_town2Cells != 0)
                 ? " - a teammate's outpost becomes the town of any character on this game (this player's and the NPCs, as on the owner's game) where no own town covers the spot, and 'Getting food' passes it; friends', strangers' and NPC towns as before; 'is at home town' and a homeless squad's friendly town not changed"
@@ -3872,7 +4178,7 @@ void InstallPolicy()
     /* T-1309: a teammate's gate or door is 'mine' to this player's characters (the lock / unlock tasks' condition 0x46) */
     if (kMineFactionTestRva == 0) g_mineWhy = "no address row";
     else MineTestInstall(g_base + (uintptr_t)kMineFactionTestRva);
-    DebugLog(std::string("[POLICY] T-1309 'is this object mine' faction compare (1.0.65 0x5A3341): ") + g_mineWhy
+    DebugLog(std::string("[POLICY] 'is this object mine' faction compare (1.0.65 0x5A3341): ") + g_mineWhy
              + (g_minePatched != 0 ? " - this player's characters may lock and unlock a teammate's gates and doors as their own (and do not bash them); strangers', non-team players', towns' and NPCs' as before"
                                    : " - a teammate's gates and doors still refuse this player's lock and unlock orders"));
     /* T-1122: a raid counts the base owner's teammates as the owner's own (the find-near hooked first: it acts only on a site's mark) */
@@ -3903,27 +4209,27 @@ void InstallPolicy()
         g_raidCamHooked = (coop::AddHook((void*)g_raidAnnounceAt, (void*)&detour_RaidAnnounce, (void**)&orig_RaidAnnounce) == coop::SUCCESS
                            && coop::AddHook((void*)(g_base + (uintptr_t)kRaidCamPointRva), (void*)&detour_RaidCamPoint, (void**)&orig_RaidCamPoint) == coop::SUCCESS) ? 1 : -1;
     }
-    DebugLog(std::string("[POLICY] T-1497 raid announcement camera test (update 1.0.65 0x355710, camera point 0x785450): ") + PN((long long)g_raidCamHooked)
-             + " (1 hooked, -1 AddHook failed, -2 no row, -3 the T-1122 owner test not hooked, -4 no thread slot)"
+    DebugLog(std::string("[POLICY] raid announcement camera test (update 1.0.65 0x355710, camera point 0x785450): ") + PN((long long)g_raidCamHooked)
+             + " (1 hooked, -1 AddHook failed, -2 no row, -3 the owner test not hooked, -4 no thread slot)"
              + (g_raidCamHooked == 1 ? " - a raid waiting at a base also starts its talk when the camera of a player on the base owner's team (the owner or a teammate) is within 2500 of its leader; NPC towns and non-team cameras as before"
                                      : " - a raid waiting at a base starts its talk only near this game's own camera"));
     /* T-1122: the assault-start test's player-town gate - a teammate's town passes as a player's */
     if (kAssaultTownTestRva == 0) g_assaultWhy = "no address row";
     else Test8Patch(g_base + (uintptr_t)kAssaultTownTestRva, kAssaultTownTestOrig, g_assaultCells, g_assaultWhy);
-    DebugLog(std::string("[POLICY] T-1122 assault-start player-town gate (1.0.65 0x290484): ") + g_assaultWhy
+    DebugLog(std::string("[POLICY] assault-start player-town gate (1.0.65 0x290484): ") + g_assaultWhy
              + (g_assaultCells != 0 ? " - a raid's assault on a teammate's town may start as on this player's own; NPC and non-team players' towns as before"
                                     : " - a raid's assault on a teammate's town still never starts here"));
-    DebugLog(std::string("[POLICY] T-1122 raid sites that look for the town owner's characters (find-near 1.0.65 0x6BA4D0): ") + g_raidNearWhy
+    DebugLog(std::string("[POLICY] raid sites that look for the town owner's characters (find-near 1.0.65 0x6BA4D0): ") + g_raidNearWhy
              + "; announce (0x354930)=" + PN((long long)g_raidNearHooked[1]) + " assaultStart (0x290410)=" + PN((long long)g_raidNearHooked[2])
              + " assaultTargets (0x290080)=" + PN((long long)g_raidNearHooked[3]) + " (1 hooked, -1 AddHook failed, -2 no row)"
              + (g_raidNearHooked[0] == 1 ? " - a raid's announcement, assault start and targets count a player of the base owner's team as the owner's own; an NPC town and a non-team player as before"
                                          : " - a raid still looks for the base owner's own faction only"));
     /* T-942: another player's box and character - the stealing decision, the item hover cursor, the trade / loot window choice */
-    if (kStealFlagRva == 0) DebugLog("[POLICY] T-942 stealing decision: no address row - another player's box or downed character shows stealing for everyone");
+    if (kStealFlagRva == 0) DebugLog("[POLICY] stealing decision: no address row - another player's box or downed character shows stealing for everyone");
     else if (coop::AddHook((void*)(g_base + kStealFlagRva), (void*)&detour_StealFlag, (void**)&orig_StealFlag) != coop::SUCCESS)
         ErrorLog("[POLICY] AddHook stealing decision 0x710B70 FAILED - a teammate's or friend's box and downed character still show stealing");
     else g_stealHook = 1;
-    if (kKitShowTradeRva == 0) DebugLog("[POLICY] T-942 trade window choice: no address row");
+    if (kKitShowTradeRva == 0) DebugLog("[POLICY] trade window choice: no address row");
     else if (coop::AddHook((void*)(g_base + kKitShowTradeRva), (void*)&detour_KitShowTrade, (void**)&orig_KitShowTrade) != coop::SUCCESS)
         ErrorLog("[POLICY] AddHook trade window choice 0x790D00 FAILED - another player's character may still open a shop window");
     else g_tradeHook = 1;
@@ -3931,7 +4237,7 @@ void InstallPolicy()
     else KitStubPatch(g_base + (uintptr_t)kItemHoverOwnerTestRva, kItemHoverOrig, g_hoverCells, g_hoverWhy);
     if (kTradeTargetOwnerTestRva == 0) g_tradeWhy = "no-row";
     else KitStubPatch(g_base + (uintptr_t)kTradeTargetOwnerTestRva, kTradeTargetOrig, g_tradeCells, g_tradeWhy);
-    DebugLog(std::string("[POLICY] T-942 another player's things: stealing decision hook=") + (g_stealHook ? "1" : "0")
+    DebugLog(std::string("[POLICY] another player's things: stealing decision hook=") + (g_stealHook ? "1" : "0")
              + " trade choice hook=" + (g_tradeHook ? "1" : "0") + " item hover test (1.0.65 0x7FBA00): " + g_hoverWhy
              + " trade window owner test (1.0.65 0x790DD8): " + g_tradeWhy
              + " - a teammate's or allowed friend's box and character are used as this player's own; another player's character never opens a shop window");
@@ -3944,7 +4250,7 @@ void InstallPolicy()
             else NpcSitePatch(k, g_base + (uintptr_t)g_npcRva[k]);
             if (g_npcCells[k] == 0) skipped += std::string(skipped.empty() ? "" : "; ") + swnpc::SiteAt(k).row + " " + g_npcWhy[k];
         }
-        DebugLog("[POLICY] T-943 NPC senses and memory: " + PN((long long)g_npcPatched) + " of " + PN((long long)swnpc::kSites)
+        DebugLog("[POLICY] NPC senses and memory: " + PN((long long)g_npcPatched) + " of " + PN((long long)swnpc::kSites)
                  + " player tests patched - an NPC takes a teammate's character as this game's player's own (friends and strangers as any other faction)"
                  + (skipped.empty() ? std::string() : " - NOT PATCHED (the engine's answer stays there): " + skipped));
     }
@@ -3970,7 +4276,7 @@ void PolicyNotePeerFaction(void* faction)
     const int sw = FactionSidPod(faction, sid, 160);
     if (g_p028Said) return;
     g_p028Said = true;
-    SW_DEVLOG(std::string("[PROBE] P028 coop-peer faction=") + PS(faction)
+    SW_DEVLOG(std::string("[PROBE] PEERFACTION coop-peer faction=") + PS(faction)
              + " isPlayer=" + (why == 1 ? PS(ip) : std::string(why == 0 ? "unreadable" : "FAULTED"))
              + " sid='" + std::string(sw == 1 ? sid : "?") + "'"
              + " -> locked mode " + (g_peerIsPlayer == 0
@@ -4655,12 +4961,12 @@ void NodeLeftSay(void* b, int gate, int shown, void* win)
 {
     const DWORD now = ::GetTickCount();
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlNodeLeftSaid, "[POLICY] T-1222 world-node left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_nodeLeftSaidAt) < kNodeLeftSayGapMs) return;
+    if ((sw_qd = QuietLogDecide(&s_rlNodeLeftSaid, "[POLICY] world-node left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_nodeLeftSaidAt) < kNodeLeftSayGapMs) return;
     ++g_nodeLeftSaid;
     g_nodeLeftSaidAt = now;
     char k[160]; k[0] = 0;
     if (ObjectPositionKey(b, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
-    RateLogOut(sw_qd, "[POLICY] T-1222 world-node left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " - the world-node open fired: "
+    RateLogOut(sw_qd, "[POLICY] world-node left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " - the world-node open fired: "
              + (shown == 1 ? std::string("window shown (") + (win != 0 ? "a window" : "no window") + " returned)" : std::string("the window call FAULTED"))
              + "; the engine's own gate was " + PN((long long)gate) + " (0 = it opened nothing); opens " + PN(g_worldNodeLeftOpen)
              + " faults " + PN(g_nodeLeftFault) + (g_nodeLeftSaid == kNodeLeftSayCap ? " - from here at most one line every 30 s; the report keeps counting" : ""));
@@ -4688,12 +4994,12 @@ void TeamLeftSay(void* b, int gate, int shown, void* win)
 {
     const DWORD now = ::GetTickCount();
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlTeamLeftSaid, "[POLICY] T-1250 teammate left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_teamLeftSaidAt) < kNodeLeftSayGapMs) return;
+    if ((sw_qd = QuietLogDecide(&s_rlTeamLeftSaid, "[POLICY] teammate left", 0, 0)) == kLogGateDrop && (DWORD)(now - g_teamLeftSaidAt) < kNodeLeftSayGapMs) return;
     ++g_teamLeftSaid;
     g_teamLeftSaidAt = now;
     char k[160]; k[0] = 0;
     if (ObjectPositionKey(b, k, (int)sizeof(k), "", 3, 0) == 0) k[0] = 0;
-    RateLogOut(sw_qd, "[POLICY] T-1250 teammate left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " (a teammate's) - its window "
+    RateLogOut(sw_qd, "[POLICY] teammate left click: building " + std::string(k[0] != 0 ? k : "(key unread)") + " (a teammate's) - its window "
              + (shown == 1 ? std::string("shown (") + (win != 0 ? "a window" : "no window") + " returned)" : std::string("call FAULTED"))
              + "; the engine's own gate was " + PN((long long)gate) + " (0 = it opened nothing); opened " + PN(g_teamLeftOpen)
              + " faults " + PN(g_teamLeftFault) + (g_teamLeftSaid == kNodeLeftSayCap ? " - from here at most one line every 30 s; the report keeps counting" : ""));
@@ -4748,6 +5054,18 @@ void detour_BuildingOnSelect(void* b)
     NodeLeftSay(b, gate, shown, win);
 }
 }
+/* T-1619 TEST-ONLY (policy.h): the left click's window call for `cursortest open <key> select` - NodeWindowPod (ForgottenGUI's
+   building window, 1.0.65 0x6E5EA0, given the building + 0x58) under its own fault guard, the call detour_BuildingOnSelect makes;
+   the engine's select virtual, its gate, the log lines and the counters are not touched. 1 called (*win = what it returned),
+   0 the call faulted, -1 not called (an address row missing, an implausible building, or not the main thread). MAIN THREAD. */
+int PolicyNodeWindowOpen(void* b, void** win)
+{
+    *win = 0;
+    if (g_base == 0 || kNodeWindowRva == 0 || kNodeGuiRva == 0 || !Plaus(b)) return -1;
+    const unsigned long m = StoreMainThreadId();
+    if (m != 0 && ::GetCurrentThreadId() != (DWORD)m) return -1;
+    return NodeWindowPod(b, win);
+}
 void InstallWorldNodeLeftOpen()
 {
     const char* why = "hooked";
@@ -4755,9 +5073,9 @@ void InstallWorldNodeLeftOpen()
     else if (coop::AddHook((void*)(g_base + kBuildingOnSelectRva), (void*)&detour_BuildingOnSelect, (void**)&orig_BuildingOnSelect) != coop::SUCCESS) why = "AddHook FAILED";
     else g_nodeLeftHook = 1;
     if (g_nodeLeftHook != 0)
-        DebugLog("[POLICY] T-1222 world-node left click: hook installed on the building select virtual (1.0.65 0x54FA10) - a left click on an ore rock opens its own inventory window through ForgottenGUI (1.0.65 0x6E5EA0) when the engine's own gate opened nothing; every other building as before");
+        DebugLog("[POLICY] world-node left click: hook installed on the building select virtual (1.0.65 0x54FA10) - a left click on an ore rock opens its own inventory window through ForgottenGUI (1.0.65 0x6E5EA0) when the engine's own gate opened nothing; every other building as before");
     else
-        ErrorLog(std::string("[POLICY] T-1222 world-node left click: NOT installed (") + why + ") - a left click on an ore rock opens no window (the right click's take still works)");
+        ErrorLog(std::string("[POLICY] world-node left click: NOT installed (") + why + ") - a left click on an ore rock opens no window (the right click's take still works)");
 }
 std::string PolicyBuildingFactionText(void* building)
 {
@@ -5012,6 +5330,7 @@ std::string PolicyReport()
          + " teamTown[gate1,gate2,cellsHeld,gate1Calls,gate1Hits,gate1Faults,gate2Calls,gate2Hits]=" + PN(g_town1Orig != 0 ? 1 : 0) + "," + PN(g_town2Cells != 0 ? 1 : 0)
          + "," + PN((long long)g_town1Held) + "," + PN((long long)g_town1Calls) + "," + PN((long long)g_town1Hits) + "," + PN((long long)g_town1Faults)
          + "," + PN(g_town2Calls != 0 ? (long long)*g_town2Calls : 0) + "," + PN(g_town2Cells != 0 ? (long long)g_town2Cells->hits : 0)
+         + FoodReportPart()   /* T-1633 (b) */
          + " raidTeamNear[site:hooked,tests,engineFound,teamFound,teamNone]=" + RaidNearSiteText(1) + ";" + RaidNearSiteText(2) + ";" + RaidNearSiteText(3)
          + " teamMine[patched,cellsHeld,asks,hits,cageNo,faults]=" + PN((long long)g_minePatched) + "," + PN((long long)g_mineHeld) + "," + PN((long long)g_mineAsks)
          + "," + PN((long long)g_mineHits) + "," + PN((long long)g_mineCage) + "," + PN((long long)g_mineFaults)

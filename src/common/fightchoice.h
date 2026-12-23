@@ -174,7 +174,7 @@ struct LegCounts
 
 struct Counts
 {
-    long long sent, recv, applied, targetKept, heldNothing, holdExpired, staleSeq, staleAge, queueFull;   /* the [M6] REPORT's first nine, in order */
+    long long sent, recv, applied, targetKept, heldNothing, holdExpired, staleSeq, staleAge, queueFull;   /* the [COMBAT] REPORT's first nine, in order */
     long long kept, busy, superseded, unsent, noRow, refused, notCopy, runNoTraffic, notSendable, notOwner;
 };
 

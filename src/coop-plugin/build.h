@@ -6,8 +6,10 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <set>      /* T-1580 piece 1: the found-outposts set */
 namespace coopbuild { struct BuildMsg; }   /* build1-b: src/common/buildwire.h */
 namespace powerwire { struct PowerMsg; }   /* P47: src/common/powerwire.h */
+namespace coopbrec { struct BoxCraftWork; }   /* src/common/boxrec.h: a crafting bench's work in its box's ledger */
 namespace coopown { struct BuildRow; struct HelpRecRow; }     /* mmo8a: src/common/ownrec.h (pp.build); help1 fold: pp.help */
 class hand;   /* T-1130 re-check: game/hand.h - BdHandLookupPod below */
 namespace coop {
@@ -24,6 +26,17 @@ void BuildForgetWorld();                              // build1-c (review-build1
 void BuildNoteBad();                                  // build1-b: a MSG_BUILD that did not decode
 void PowerNoteRecv(const powerwire::PowerMsg& m, unsigned int fromPeer);   // P47, MAIN THREAD (session dispatch): a POWER_STATE / POWER_ASK, kept for the K2 safe point
 int  CraftAskOf(void* b, int slot, int op, const std::string& sid, const std::string& extra, int mode, unsigned int index);   // T-1192 (c), MAIN THREAD: the crafting window's add / entry removal / repeat asked of the bench's writer at slot (CRAFT_ASK, op powerwire::kCraftOp*); 1 asked, 2 a like ask already waits (not sent again), 0 not sent (said)
+void BdCraftMark(void* b, int how, const char* sid = 0);   // how: 0 the craft step, 1 a player's change or a served ask, 2 an order finished (sid: its product's record id, read before the step) (build.cpp)
+void BdSmithCharHere(unsigned int uid);   // T-1558 review fold 1, ANY THREAD (spawn.cpp, every site that registers a body in g_spawned): a character registered here - a crafting bench whose record named it as the smith while it was not here gets it at the next PowerDrain
+void BdCraftBoxMark(void* b);   // T-1587 (T3554), ANY THREAD (the bench's runner): the bench's box marked for its write - its order list changed or its progress crossed a tenth (powerwire::CraftBoxMarkDue)
+int  BdCraftStepBegin(void* b, int prodRead);   // T-1587, ANY THREAD (the craft step on the bench's runner, an order at the head; prodRead 0: the head's product unread): the box's hold starts; 1 run the step, 0 the step waits
+int BdCraftWorkRead(void* box, coopbrec::BoxCraftWork* out);   // MAIN THREAD (items.cpp, with a box's contents read): the crafting bench's work (bar, head progress, input amounts) - 1 read, 0 not a crafting bench (none), -1 unreadable now
+unsigned long long BdCraftStepSeqFor(const std::string& key, void* box);   // T-1587, MAIN THREAD: the step numbers of the crafting benches whose box is at key - a box read is dropped when it changed across the read
+void BdCraftBoxLaid(const std::string& key);   // T-1587, MAIN THREAD: a stored box record was laid over the box at key - its benches wait for the runner's next compare
+void BdCraftStepEnd(void* b);     // T-1587, ANY THREAD: after a step BdCraftStepBegin let run
+int  BdCraftStepFault(void* b, int verdict);   // ANY THREAD (the craft step on the bench's runner): its own list read faulted (boxrec.h kBwrFaultStep*) - counted and said; 1 the step waits (a read before it), 0 not
+int  BdCraftFinishAny();   // MAIN THREAD: 1 = some crafting bench's box may be held (its step runs, or a finish is not counted yet)
+int  BdCraftFinishHolds(const std::string& key, void* box);   // MAIN THREAD (items.cpp BoxRecTick): 1 = the box at key is such a bench - its write waits   // ANY THREAD: a crafting bench changed by its own calls on the game running it - marked for the look that notes its craft section on its record (force 1 passes the look gap)
 void BuildTestDrain();                                // K2 safe point (combat.cpp detour_tsRagdollUpdates): runs the armed request
 std::string BuildListCommand();
 #ifdef SW_DEV_BUILD
@@ -37,7 +50,7 @@ void BdRegenSectorPress();        // T-1462 (owner 1838), MAIN THREAD: the Level
 void BdRegenSectorTick();         // T-1462: each in-world frame - a press that waits for the engine's own job for its area
 std::string BuildStateCommand(const std::string& arg);   // KEPT, TEST-ONLY, MAIN THREAD, read-only: `bldstate <key-substring|key>` - a piece's own state as the kept lay writes it
 std::string BuildSetArm(const std::string& arg);         // KEPT, TEST-ONLY, MAIN THREAD: `bldset <key-substring|key> <field> <value>` - armed, written at the K2 safe point
-std::string OutpostTestCommand(const std::string& arg);   // OUTPOSTS, TEST-ONLY, MAIN THREAD: `outposttest found <name> [dx dz] | refound <name> <dx> <dz> | link <key-substring> | list` - found / refound / link armed for the K2 safe point, list read now; `found relink <name> [dx dz]` (T-1332) also links the own pieces the new town is now nearest to, as the engine's founding does
+std::string OutpostTestCommand(const std::string& arg);   // OUTPOSTS, TEST-ONLY, MAIN THREAD: `outposttest found <name> [dx dz] | refound <name> <dx> <dz> | link <key-substring> | rename <old> <new> | public <name> 0|1 | list` - found / refound / link armed for the K2 safe point, list read now, rename done now (the engine's own name setter, Town vt+0x10); `found relink <name> [dx dz]` (T-1332) also links the own pieces the new town is now nearest to, as the engine's founding does
 void BuildTownsMapEvent();                               // T-1158 step 6 review MED-2, MAIN THREAD (store.cpp KeptRecordSweepTick, each applied area map): released pieces held for another writer owe their area's own-piece check
 void BuildTownsNote(const char* p, size_t n);            // OUTPOSTS, MAIN THREAD (store.cpp): a TOWNS LIST from the world server - the kept outposts and their pieces' keys
 void BuildShowNote(const char* p, size_t n);             // T-811, MAIN THREAD (store.cpp): a SHOW from the world server - the teammates' outposts, shown at the next drain
@@ -46,6 +59,10 @@ std::string BuildDiscoveredText(long long* guardN);      // T-1047 step 5 fold 1
 int BuildDiscoveredGuard(long long guardN0, std::string* text);   // T-1047 step 5 fold 1, MAIN THREAD (store.cpp, the save landed): 1 = a save take-out was noted since guardN0 - *text the set as it noted it
 void BuildDiscoveredLoaded(const std::string& text, int have);   // T-1047 step 5 fold 1, MAIN THREAD (store.cpp, a load's prepare): the loading save's file (have 0: none of that save) - the new world's discovered outposts
 void BuildDiscoveredLoadEnded(long genAtPrepare);   // T-1047 step 5 fold 2, MAIN THREAD (store.cpp, the end of the engine's load call): a load that made no new world is disarmed
+int  BuildDiscoveredFor(long gen, std::set<unsigned>* out);   // T-1580 piece 1, MAIN THREAD (store.cpp pp.outposts): 1 = the found-outposts set is world gen's - *out a copy; 0 = not yet
+int  BuildDiscoveredDirty();                                 // T-1580 piece 1, MAIN THREAD: 1 = the found set gained an id, or a load's set was taken, since the record last looked
+void BuildDiscoveredDirtyClear();                            // T-1580 piece 1, MAIN THREAD: the record looked
+void BuildOutpostsRecLoaded(const std::set<unsigned>& ids, long gen);   // T-1580 piece 1, MAIN THREAD: pp.outposts as read for world gen - joined to its found set (a union) at its next show pass
 std::string BuildKeptListCommand();                  // KEPT, TEST-ONLY, MAIN THREAD, read-only: `keptlist` - the kept rows this game holds, their state, claims and the key search here
 std::string StandInCommand(const std::string& arg);     // TEST-ONLY, MAIN THREAD: `standin <slot> [read]` - make (or take into the table) / read back that player's stand-in and the loaded buildings it owns
 std::string BuildGiveCommand(const std::string& arg);   // TEST-ONLY, MAIN THREAD: `buildgive <key-substring|nearest> <slot>` - give a loaded building to that player's faction; T-608 T1389: `buildgive counter=<full box key> <slot>` - one shop counter only
@@ -107,13 +124,15 @@ void PieceRefuseArrive(const std::vector<char>& payload);   // MAIN THREAD (stor
    construction state. MAIN THREAD, each. */
 void TownBldgRecordArrive(const std::string& id, const std::vector<char>& bytes, unsigned long long seq, long long writtenAt);   /* store.cpp: a building record from the world server - kept, laid when its area is laid */
 void TownBldgRecordGone(const std::string& id);   /* store.cpp: a building record removed on the world server - forgotten */
-void TownBldgRecordEcho(const std::string& id, int hasStamp, long long stamp);   /* store.cpp: RECORD_SEQ - this game's write was stored */
+void TownBldgRecordEcho(const std::string& id, int hasStamp, long long stamp, unsigned long long seq);   /* store.cpp: RECORD_SEQ - this game's write was stored, with the world server's seq */
 void TownBldgRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* items.cpp: BOX_REFUSE for a building record */
 void TownBldgMapEvent();   /* store.cpp: an area map arrived - queued removals tried against the holders it names */
 void TownBldgAreaRebuilt(int c);   /* townver.cpp: area c's town was rebuilt for a new version - its records are never laid; the holder removes them */
 void TbAreaLay(int c);   /* PieceRecApplyTick: area c's record list is complete - its kept building records are laid */
 void TbAreaLeft(int c);   /* PieceRecApplyTick: area c left - laid again at its next load */
 void TbLinkReset();   /* PieceRecApplyTick: a new link - every area laid again */
+void TbZonesNow(const unsigned char* activeNow);   /* BdZoneScanTick: an area that left - its own generations and stay mark go */
+void TbWorldForget();   /* the world teardown: every area's own generations and stay marks go */
 void TbTick();   /* BuildTick: lays that waited for the engine's writes */
 int TbAreaLaidAnyThread(int c);   /* T-1333 fold 1, ANY THREAD (the wall hit hook): 1 = area c's building records are laid here (a byte read) */
 void TbRepairAnswer(const std::string& key, int door, int repair, int verdict);   /* T-1333 fold 1 D: the holder's answer to this game's town ask (BdHitAnswer) */

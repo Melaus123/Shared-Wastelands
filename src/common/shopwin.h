@@ -6,7 +6,8 @@
    Now (the decisions below, offline-tested):
    - SettleWindowAct: a sale's sold units go into the open window IN PLACE (the window's own add, as single player's sale adds to the
      window's first free spot or merges a stack); a buy's units already left the window at the click (ShopStandInTakePod), so an ok
-     buy changes nothing more; only a refused / short buy (whose display copy left at the click) or a caravan's window is rebuilt.
+     buy changes nothing more; only a refused / short buy (whose display copy left at the click) is rebuilt; a caravan's window
+     follows its packs in place (kWinFollow, CarFollowPlan below).
    - InPlaceOk: the in-place add is used only with an empty cursor and when every sold unit went in; else the rebuild, as before.
    - Design 3 (save numbers, below): each touched counter is asked of its holder only once the holder's numbered change to it has
      arrived here, and the open window is rebuilt once when it is stale and nothing of its trades is on its way - never by a timer.
@@ -25,8 +26,9 @@ namespace shopwin {
 const int kWinNothing = 0;      /* the window stays as it is */
 const int kWinAddInPlace = 1;   /* the sold units go into the open window through its own add (no clear, no re-add) */
 const int kWinRebuild = 2;      /* the stand-in is rebuilt from the counters (0x951A00) - every item re-laid */
-/* sameWindow: the open trade window is still this trade's (its trader, its stand-in). caravan: the stock is a caravan's packs (its
-   window follows the holder's pack moves - unchanged, rebuilt). dir: 0 buy, 1 sale. ok: the holder applied it. units: the units the
+const int kWinFollow = 3;       /* a caravan's window follows its packs in place (CarFollowAct / CarFollowPlan below) */
+/* sameWindow: the open trade window is still this trade's (its trader, its stand-in). caravan: the stock is a caravan's packs - its
+   window follows the packs in place (kWinFollow: equal to what it should show = nothing). dir: 0 buy, 1 sale. ok: the holder applied it. units: the units the
    holder moved (cf.shop.n). asked: the units this game asked for (the buy's display copy that left at the click held them).
    shownTaken: a buy's display copy left the window at the click (ShopStandInTakePod answered 1). rebuiltSince (fold 2, review): the
    window was rebuilt from the counters between the send and the settle (a deferred rebuild, a mismatch swap) - what it shows already
@@ -38,7 +40,8 @@ inline int SettleWindowAct(int sameWindow, int caravan, int dir, int ok, int uni
                            int reopened)
 {
     if (sameWindow == 0) return kWinNothing;
-    if (caravan != 0 || rebuiltSince != 0 || forcedRefusal != 0 || reopened != 0) return kWinRebuild;
+    if (caravan != 0) return kWinFollow;
+    if (rebuiltSince != 0 || forcedRefusal != 0 || reopened != 0) return kWinRebuild;
     if (dir != 0) return (ok != 0 && units > 0) ? kWinAddInPlace : kWinNothing;   /* a refused sale: the escrow went back, the window never changed */
     if (shownTaken == 0) return (ok != 0) ? kWinRebuild : kWinNothing;   /* the window still shows the bought units: an ok takes them by the rebuild */
     if (ok != 0 && units >= asked) return kWinNothing;   /* the bought units left the window at the click */
@@ -580,6 +583,214 @@ inline int AnswerAlreadyHere(int liveRead, unsigned int liveDigest, long long li
 {
     if (liveRead == 0 || liveUnread != 0 || handback != 0 || pull != 0 || owed != 0) return 0;
     return (liveDigest == ansDigest && liveCount == ansItems) ? 1 : 0;
+}
+
+/* ---- A CARAVAN'S TRADE WINDOW FOLLOWS ITS PACKS IN PLACE ----
+   A caravan's packs carry no change numbers, so its window is judged from the packs themselves. It should show what this game's copy
+   of the packs holds, less the units this game's own buys took out of the window at the click that these packs have not lost yet
+   (owed: the holder's answer can arrive before its pack change). Equal = nothing. Otherwise every item still shown keeps its square:
+   a unit no longer there is taken from a window stack of exactly that item (full description), a new unit goes in through the
+   window's own add (onto a stack of the item, else its first free square) - as the plain game's trade changes its window, which
+   re-lays it (0x951A00) only at its opening and on a restock. A refused or short buy's units are put back the same way; a whole
+   stack that left at the click goes back into the square it left when that square is free. */
+const size_t kCarOweCap = 32;   /* owed buys kept (a full table drops its oldest) */
+/* one buy of this game whose display copy left the window at the click. units: still owed (not yet seen leaving the packs here);
+   asked: the units the click took; sec / x / y: the square it left (sec 0 = not read); whole: the whole stack left; settled: its
+   answer came (CarOweSettle) with units still owed; reads: the packs' reads since that settle (CarObserve) */
+struct CarOwe
+{
+    unsigned int id; std::string desc; long long asked, units; const void* sec; int x, y, whole, settled, reads;
+    CarOwe() : id(0u), asked(0), units(0), sec(0), x(0), y(0), whole(0), settled(0), reads(0) {}
+};
+/* the open caravan window's bookkeeping: its stand-in and the trade-window open that showed it (gen), the owed buys, the packs as
+   last read (havePacks), and the square a settled refusal's whole stack goes back to (haveBack / back) */
+struct CarWin
+{
+    const void* facade; long gen; std::vector<CarOwe> owe; UnitsByType packs; int havePacks; CarOwe back; int haveBack;
+    CarWin() : facade(0), gen(0), havePacks(0), haveBack(0) {}
+};
+/* another stand-in than the one kept, or the same address shown by another trade-window open (gen: the open generation now - the game
+   destroys and rebuilds the window at every open, so an address can come back for other packs): everything kept goes, the put-back
+   square included. 1 = reset */
+inline int CarWinFor(CarWin* w, const void* facade, long gen)
+{
+    if (w->facade == facade && w->gen == gen) return 0;
+    *w = CarWin();
+    w->facade = facade;
+    w->gen = gen;
+    return 1;
+}
+/* the packs read now: each item's units the packs lost since the last read go against the owed buys of that item, oldest first (an
+   owed buy whose units left the packs is shown right by the window already). A settled buy still owed goes at the second read after
+   its settle (the settle's own follow is the first): its loss and a gain of the same item between two reads cancel out and would
+   leave it owed for good. Returns the owed units so met. */
+inline long long CarObserve(CarWin* w, const UnitsByType& packs)
+{
+    long long used = 0;
+    if (w->havePacks != 0)
+        for (UnitsByType::const_iterator it = w->packs.begin(); it != w->packs.end(); ++it)
+        {
+            UnitsByType::const_iterator f = packs.find(it->first);
+            long long drop = it->second - ((f != packs.end()) ? f->second : 0);
+            for (size_t i = 0; i < w->owe.size() && drop > 0; ++i)
+            {
+                CarOwe& o = w->owe[i];
+                if (o.desc != it->first || o.units <= 0) continue;
+                const long long t = (o.units < drop) ? o.units : drop;
+                o.units -= t; drop -= t; used += t;
+            }
+        }
+    std::vector<CarOwe> keep;
+    for (size_t i = 0; i < w->owe.size(); ++i)
+    {
+        CarOwe& o = w->owe[i];
+        if (o.units <= 0) continue;
+        if (o.settled != 0 && ++o.reads >= 2) continue;
+        keep.push_back(o);
+    }
+    w->owe.swap(keep);
+    w->packs = packs;
+    w->havePacks = 1;
+    return used;
+}
+/* a buy's display copy left the window at the click (after CarObserve with the packs as they stood before it): owed until they lose it */
+inline void CarOweAdd(CarWin* w, const CarOwe& o)
+{
+    if (o.desc.empty() || o.asked < 1 || o.units < 1) return;
+    if (w->owe.size() >= kCarOweCap) w->owe.erase(w->owe.begin());
+    w->owe.push_back(o);
+}
+/* buy `id` settled; moved = the units the holder took from its packs (0 for a refusal or a lapse). What the holder did not move is
+   no longer owed - the window shows it again; of what it moved, only what these packs have not lost yet stays owed, until the second
+   read of the packs after this settle (CarObserve). Returns the units put back (0 when the buy is not owed here). A whole stack put
+   back keeps its square for the window's next follow (w->back). */
+inline long long CarOweSettle(CarWin* w, unsigned int id, long long moved)
+{
+    for (size_t i = 0; i < w->owe.size(); ++i)
+    {
+        CarOwe& o = w->owe[i];
+        if (o.id != id) continue;
+        const long long m = (moved < 0) ? 0 : ((moved > o.asked) ? o.asked : moved);
+        const long long back = o.asked - m;
+        const long long met = o.asked - o.units;   /* already seen leaving the packs */
+        const long long left = m - met;
+        if (back > 0 && o.whole != 0 && o.sec != 0) { w->back = o; w->back.units = back; w->haveBack = 1; }
+        if (left > 0) { o.units = left; o.settled = 1; o.reads = 0; }
+        else w->owe.erase(w->owe.begin() + (long)i);
+        return back;
+    }
+    return 0;
+}
+/* what the window should show: the packs less the owed units (never below 0) */
+inline UnitsByType CarTarget(const UnitsByType& packs, const std::vector<CarOwe>& owe)
+{
+    UnitsByType t = packs;
+    for (size_t i = 0; i < owe.size(); ++i)
+    {
+        UnitsByType::iterator f = t.find(owe[i].desc);
+        if (f == t.end()) continue;
+        f->second -= owe[i].units;
+        if (f->second < 0) f->second = 0;
+    }
+    return t;
+}
+/* the follow's act. read: the window and the packs read; same: the window shows the target already; cursorBusy: an item is on the
+   cursor (it may be one of this window's - nothing is changed under it) */
+const int kCarEqual = 0, kCarInPlace = 1, kCarWait = 2, kCarRebuild = 3, kCarActs = 4;
+inline int CarFollowAct(int read, int same, int cursorBusy)
+{
+    if (read != 0 && same != 0) return kCarEqual;
+    if (cursorBusy != 0) return kCarWait;
+    return (read != 0) ? kCarInPlace : kCarRebuild;
+}
+/* the steps that make the window (st: its cells, one stack each) show `target`, every other cell untouched. A take: `units` off cell
+   `index` (whole = the cell's whole stack) - a cell of exactly that many first, else the first that holds more, else the item's first
+   cell whole and on; an add: `units` of `desc`. Takes first (a square freed before an add looks for one). 0 = cannot be planned (a cell
+   whose description did not read) - the caller rebuilds. */
+const int kCarTake = 1, kCarAdd = 2;
+struct CarStep { int kind; int index; std::string desc; long long units; int whole; CarStep() : kind(0), index(-1), units(0), whole(0) {} };
+inline int CarFollowPlan(const std::vector<WinStack>& st, const UnitsByType& target, std::vector<CarStep>* out)
+{
+    out->clear();
+    UnitsByType win;
+    for (size_t i = 0; i < st.size(); ++i)
+    {
+        if (st[i].desc.empty() || st[i].units < 0) return 0;
+        win[st[i].desc] += st[i].units;
+    }
+    std::vector<WinStack> left = st;
+    for (UnitsByType::const_iterator it = win.begin(); it != win.end(); ++it)
+    {
+        UnitsByType::const_iterator f = target.find(it->first);
+        long long k = it->second - ((f != target.end()) ? f->second : 0);
+        while (k > 0)
+        {
+            int pick = PickStack(left, it->first, k);
+            long long take = k;
+            if (pick < 0)
+            {
+                for (size_t j = 0; j < left.size() && pick < 0; ++j) if (left[j].desc == it->first && left[j].units > 0) pick = (int)j;
+                if (pick < 0) return 0;
+                take = left[(size_t)pick].units;
+            }
+            CarStep s;
+            s.kind = kCarTake; s.index = pick; s.desc = it->first; s.units = take; s.whole = (take == left[(size_t)pick].units) ? 1 : 0;
+            out->push_back(s);
+            left[(size_t)pick].units -= take;
+            k -= take;
+        }
+    }
+    for (UnitsByType::const_iterator it = target.begin(); it != target.end(); ++it)
+    {
+        UnitsByType::const_iterator f = win.find(it->first);
+        const long long d = it->second - ((f != win.end()) ? f->second : 0);
+        if (d <= 0) continue;
+        CarStep s;
+        s.kind = kCarAdd; s.desc = it->first; s.units = d;
+        out->push_back(s);
+    }
+    return 1;
+}
+/* after a rebuild done straight away (the window laid out from the packs, which still hold the units owed to this game's buys): the
+   takes of CarFollowPlan alone - the owed units off the window's stacks, every other cell untouched; nothing is added (the rebuild
+   showed the packs). 0 = cannot be planned. */
+inline int CarOwedTakes(const std::vector<WinStack>& st, const UnitsByType& target, std::vector<CarStep>* out)
+{
+    std::vector<CarStep> all;
+    out->clear();
+    if (CarFollowPlan(st, target, &all) == 0) return 0;
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].kind == kCarTake) out->push_back(all[i]);
+    return 1;
+}
+/* an add goes into the square a refused buy's whole stack left (rather than the window's own add) when it is that item, exactly those
+   units, and no window stack of the item is shown (shown = the window's units of it) */
+inline int CarUseBack(const CarWin& w, const CarStep& s, long long shown)
+{
+    return (w.haveBack != 0 && s.kind == kCarAdd && w.back.sec != 0 && w.back.desc == s.desc && w.back.units == s.units && shown == 0) ? 1 : 0;
+}
+/* the window's cells before and after a change: kept (same item, same square, same units), moved (same item, another square - none
+   expected from a follow), changed (same square, other units), gone, added */
+struct CellAt { const void* item; int x, y; long long q; };
+struct CellTally { int kept, moved, changed, gone, added; CellTally() : kept(0), moved(0), changed(0), gone(0), added(0) {} };
+inline CellTally CellCounts(const std::vector<CellAt>& a, const std::vector<CellAt>& b)
+{
+    CellTally t;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        size_t j = 0;
+        while (j < b.size() && b[j].item != a[i].item) ++j;
+        if (j == b.size()) { ++t.gone; continue; }
+        if (a[i].x != b[j].x || a[i].y != b[j].y) ++t.moved;
+        else if (a[i].q != b[j].q) ++t.changed;
+        else ++t.kept;
+    }
+    for (size_t j = 0; j < b.size(); ++j)
+    {
+        size_t i = 0;
+        while (i < a.size() && a[i].item != b[j].item) ++i;
+        if (i == a.size()) ++t.added;
+    }
+    return t;
 }
 
 /* ---- the [SHOPWIN] diagnostic's cap: the first kDumpEvents window changes of a launch (each a before and an after line) ---- */

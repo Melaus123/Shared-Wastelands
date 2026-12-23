@@ -48,7 +48,7 @@ void SoakWorldTeardown();
 
 // F140: the transition watch OVER-COUNTS peer disagreements. Two of B's nine transitions in
 // T043 were written by the authority, and the log line could not tell that apart from one the
-// peer derived - the only way to see it was that a `[M4] STATE corrected` line happened to
+// peer derived - the only way to see it was that a `[WOUND] STATE corrected` line happened to
 // carry the same millisecond. A count that conflates "the peer disagreed" with "we overruled
 // the peer" is exactly the kind of number this project has been bitten by six times.
 //

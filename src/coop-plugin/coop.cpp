@@ -38,6 +38,7 @@
 #include "ui.h"       /* E43 / P7z: the MULTIPLAYER button on the title screen */
 #include "tags.h"     /* tags1: name labels over the other player's characters */
 #include "bugreport.h" /* T-461: REPORT A BUG */
+#include "perf.h"      /* owner 2041: the frame-cost meter - the [PERF] REPORT line */
 #include "playerstab.h" /* T-545: the PLAYERS tab, other players' factions on the FACTION tab */
 #include "fallentab.h"   /* T-556: the FALLEN tab */
 #include "tradewin.h"    /* T-1167: the TRADE window (taken down at the title) */
@@ -48,6 +49,7 @@
 #include "admin.h"       /* the admin login and the admin commands */
 #include "kapi.h"        /* per-race rules: kenshi_api.cfg, the world's race.* options, the equip and XP hooks */
 #include "titleart.h"  /* T-513: the mod's own title-screen art */
+#include "clothing.h"  /* T-1570 (owner 2027): ClothingSweepAfterData */
 #include "config.h"   /* E38 / decisions 42-43: shared_wastelands.cfg - the role and the addresses */
 #include "addresses.h" /* P8h: the executable fingerprint and its address table - the gate below */
 #include "net/steam_probe.h" /* T-290 S0: Steam networking and relay availability, probed and logged */
@@ -156,7 +158,7 @@ static void TickWaitAi(GameWorld* gw)
     if (r < 0)
     {
         ++g_twFaults; g_twOff = 1;
-        ErrorLog("[P001] tickWait: the AI-thread wait (0x78A070) faulted - turned off for this process");
+        ErrorLog("[AIWAIT] tickWait: the AI-thread wait (0x78A070) faulted - turned off for this process");
         return;
     }
     if (r == 0) return;
@@ -213,7 +215,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
 #ifdef SW_DEV_BUILD   /* T-879 F: P001 is a DEV probe - its line is the test build's only */
         std::stringstream ss;
         ss.imbue(std::locale::classic());
-        ss << "[P001] first main-loop frame. this=" << fmtPtr(thisptr)
+        ss << "[AIWAIT] first main-loop frame. this=" << fmtPtr(thisptr)
            << " ou=" << fmtPtr(coop::GameWorldPtr())
            << (thisptr == coop::GameWorldPtr() ? " (this==ou)" : " (this!=ou)")
            << " threadId=" << fmtNum((long long)::GetCurrentThreadId());
@@ -221,15 +223,21 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
 #endif   /* SW_DEV_BUILD - T-879 F */
     }
 
+    /* owner 2041: the frame-cost meter - the game's frame interval measured here, then one lap after each part below (perf.h) */
+    coop::PerfFrameStart();
+
     /* tickwait: the engine's own AI-worker wait FIRST - nothing of ours below may overlap the previous AI pass */
     TickWaitAi(thisptr);
+    coop::PerfLap(swperf::kAiWait);
 
     // The command channel must ride BOTH pumps: TitleScreen::update stops the moment a
     // save loads (T008), so without this the channel would go dead exactly when in-game
     // testing begins. Both pumps are main-thread, and the tick is internally throttled.
     coop::CommandChannelTick();
+    coop::PerfLap(swperf::kCmd);   /* owner 2041: its tail (its parts lap inside it) */
     coop::CrashWatchTick();   /* T-1374: the main thread noted, the unhandled-exception filter set again at a world load; the DEV build's crashtest faults here (no __try of ours around it) */
     coop::SteamProbeTick();   /* the Steam relay status, polled here too while a save loaded before it settled; and every frame the host's Steam bridge (net/relay_bridge.cpp RelayBridgeTick) */
+    coop::PerfLap(swperf::kSteam);
 
     // P011 order-lifecycle watch. In-game pump only - there are no characters at the
     // menu. Costs nothing while no watch is active, and logs only on change (F111).
@@ -246,32 +254,39 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::SlaveTick();        // slave1: an owned character's slave-state change (marked by the hooks) -> MSG_SLAVE
     coop::RestApplyTick();    // R3 (read-ragdoll): post / verify the move of a settled copy's ragdoll to its owner's rest
     coop::P306Tick();         // PROBE P306 (LOG ONLY): a body after a put-down and during a carry
+    coop::PerfLap(swperf::kCopies);
     coop::FightDetailTick();  /* T-1481: this game's camera to the other games, their cameras for the keep-updated hook; the fight detail phase's frame time and every-frame count */
+    coop::PerfLap(swperf::kFight);
     coop::GetupPulseTick();   // G1 (read-getup): a copy still ragdolled after its owner got up gets one AI decision pulse
     coop::SneakApplyTick();   // copies sneak or stand as their owners' STATE says, through the engine's setStealthMode
     coop::PoseWatchTick();    // POSE (read-poses): an owned character's in-place pose changed -> STATE at once
     coop::PoseApplyTick();    // POSE: copies take their owners' bed / replayed action, and are held still while posed
+    coop::PerfLap(swperf::kCopies);
     coop::InteriorKeepTick(); /* P25: a building the other player's copy stands in keeps its inside loaded here (the engine's own keep call) */
+    coop::PerfLap(swperf::kInterior);
     coop::ItemLookTick();     /* T-1449: the [ITEMLOOK] watch - queued findings and the follow-ups after a copy's redress */
+    coop::PerfLap(swperf::kCopies);
 
-#ifdef SW_DEV_BUILD   /* T-879 A: the [P001] heartbeat is the test build's only (P001 answered, F040/F045); g_frames stays - it is the pump's count */
+#ifdef SW_DEV_BUILD   /* T-879 A: the [AIWAIT] heartbeat is the test build's only (P001 answered, F040/F045); g_frames stays - it is the pump's count */
     // heartbeat: ~every 5s at 60fps, cheap enough to leave in during the probe
     if (g_frames % 300 == 0)
     {
         std::stringstream ss;
-        ss << "[P001] frames=" << fmtNum(g_frames)
+        ss << "[AIWAIT] frames=" << fmtNum(g_frames)
            << " dt=" << fmtNum((long long)(time * 1000.0f)) << "ms";
         DebugLog(ss.str());
     }
 #endif
 
     orig_mainLoop(thisptr, time);
+    coop::PerfLap(swperf::kEngine);
 
     /* tags1: "Name (Faction)" labels over the other player's characters (and the Insert toggle).
        tags1 fold (2e): AFTER the engine loop - this hook IS 0x787E70, which copies the camera's view matrix into the
        UtilityT object the labels project with (build/decomp_787e70.txt:36), so running first used last frame's camera.
        Nothing in the tick has to precede the engine loop: it only reads positions and the camera and moves our own widgets. */
     coop::TagsTick();
+    coop::PerfLap(swperf::kTags);
     coop::PlayersTabTick();   /* T-545: other players' factions made known; the PLAYERS tab's table kept current while it shows */
     coop::FallenTabTick();    /* T-556: the FALLEN tab after PLAYERS, kept current while it shows; a confirmed bring-back runs */
     coop::UiEditorResetTick();   /* the Level Editor's Reset Population: greyed with its hover note in a multiplayer world */
@@ -290,32 +305,33 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::TradeWinTick();     /* T-1167 piece 2: the player trade - the other player's ask, answers, offers, accepts and cancels acted on; the window's lists and money box read */
     coop::AdminTick();        /* the admin login: an unused typed password wiped; a link that ended ends this game's admin standing */
     coop::UiDriveEngineClickFlush(0);   /* pp1b: a queued `uiclick engine:` fires at the tail of the in-world pump; T-201 PP6': never the one-press load */
+    coop::PerfFrameEnd(swperf::kUi);   /* owner 2041: the UI windows above are the frame's last part */
 }
 
 static void installProbeP001()
 {
     // Log BEFORE resolving, so a fault while resolving is preceded by its line (F032). The target is our
     // table row GameWorld_gpuFrame.
-    SW_DEVLOG("[P001] resolving mainLoop_GPUSensitiveStuff via the address table...");
+    SW_DEVLOG("[AIWAIT] resolving mainLoop_GPUSensitiveStuff via the address table...");
 
     intptr_t target = (intptr_t)coop::AddrAbs(kMig3MainLoopGpu);
 
 #ifdef SW_DEV_BUILD   /* T-879 F: P001 - the hook target line is the test build's only */
     std::stringstream ss;
-    ss << "[P001] hook target mainLoop_GPUSensitiveStuff = " << fmtPtr((void*)target);
+    ss << "[AIWAIT] hook target mainLoop_GPUSensitiveStuff = " << fmtPtr((void*)target);
     DebugLog(ss.str());
 #endif   /* SW_DEV_BUILD - T-879 F */
 
     if (target == 0)
     {
-        ErrorLog("[P001] target address resolved to 0 - hook NOT installed");
+        ErrorLog("[AIWAIT] target address resolved to 0 - hook NOT installed");
         return;
     }
 
     coop::HookStatus st =
         coop::AddHook((void*)target, (void*)&detour_mainLoop, (void**)&orig_mainLoop);
 
-    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[P001] AddHook SUCCESS" : "[P001] AddHook FAILED");   /* T-879 F: a failure in both builds */
+    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[AIWAIT] AddHook SUCCESS" : "[AIWAIT] AddHook FAILED");   /* T-879 F: a failure in both builds */
 }
 // PROBE-END: P001
 
@@ -325,19 +341,22 @@ static void installProbeP001()
 static void detour_mainLoopReportOnly(GameWorld* thisptr, float time)
 {
     ++g_frames;
+    coop::PerfFrameStart();   /* owner 2041: the meter runs on a switched-off game too - the engine's frame and REPORT A BUG only */
     orig_mainLoop(thisptr, time);
+    coop::PerfLap(swperf::kEngine);
     coop::BugReportTick(0);
 #ifdef SW_DEV_BUILD
     coop::CommandChannelRefusedTick();   /* T-1457 TEST-ONLY: load / uimenu ingame / the REPORT A BUG clicks */
 #endif
+    coop::PerfFrameEnd(swperf::kUi);   /* owner 2041 */
 }
 static bool installReportOnlyFrame()
 {
     const intptr_t target = (intptr_t)coop::AddrAbs(kMig3MainLoopGpu);
-    if (target == 0) { ErrorLog("[BUG] T-1457 report-only frame hook NOT installed: GameWorld_gpuFrame has no address"); return false; }
+    if (target == 0) { ErrorLog("[BUG] report-only frame hook NOT installed: GameWorld_gpuFrame has no address"); return false; }
     const coop::HookStatus st = coop::AddHook((void*)target, (void*)&detour_mainLoopReportOnly, (void**)&orig_mainLoop);
-    if (st == coop::SUCCESS) DebugLog("[BUG] T-1457 report-only frame hook installed: GameWorld_gpuFrame - REPORT A BUG's tick only");
-    else ErrorLog("[BUG] T-1457 report-only frame hook: AddHook on GameWorld_gpuFrame FAILED");
+    if (st == coop::SUCCESS) DebugLog("[BUG] report-only frame hook installed: GameWorld_gpuFrame - REPORT A BUG's tick only");
+    else ErrorLog("[BUG] report-only frame hook: AddHook on GameWorld_gpuFrame FAILED");
     return st == coop::SUCCESS;
 }
 
@@ -355,37 +374,40 @@ static void detour_initGameData(GameWorld* thisptr)
 {
 #ifdef SW_DEV_BUILD   /* T-879 A: P002 answered (F033/F046) - the test build's only */
     std::stringstream ss;
-    ss << "[P002] initialisationGameData ENTERED. this=" << fmtPtr(thisptr)
+    ss << "[GAMEINIT] initialisationGameData ENTERED. this=" << fmtPtr(thisptr)
        << " threadId=" << fmtNum((long long)::GetCurrentThreadId());
     DebugLog(ss.str());
 #endif
 
     orig_initGameData(thisptr);
+    /* T-1570 (owner 2027, design D): every mod's records are in now (RE_Kenshi's own mod loading hooks this same function and was
+       hooked first, so it ran inside the call above) and no character of this load has been made yet */
+    coop::ClothingSweepAfterData();
 
     probeOu("after initialisationGameData");
-    SW_DEVLOG("[P002] initialisationGameData returned");
+    SW_DEVLOG("[GAMEINIT] initialisationGameData returned");
 }
 
 static void installProbeP002()
 {
-    SW_DEVLOG("[P002] resolving initialisationGameData via the address table...");
+    SW_DEVLOG("[GAMEINIT] resolving initialisationGameData via the address table...");
     intptr_t target = (intptr_t)coop::AddrAbs(kMig3InitGameData);
 
 #ifdef SW_DEV_BUILD   /* T-879 F: P002 - the hook target line is the test build's only */
     std::stringstream ss;
-    ss << "[P002] hook target initialisationGameData = " << fmtPtr((void*)target);
+    ss << "[GAMEINIT] hook target initialisationGameData = " << fmtPtr((void*)target);
     DebugLog(ss.str());
 #endif   /* SW_DEV_BUILD - T-879 F */
 
     if (target == 0)
     {
-        ErrorLog("[P002] target resolved to 0 - hook NOT installed");
+        ErrorLog("[GAMEINIT] target resolved to 0 - hook NOT installed");
         return;
     }
 
     coop::HookStatus st =
         coop::AddHook((void*)target, (void*)&detour_initGameData, (void**)&orig_initGameData);
-    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[P002] AddHook SUCCESS" : "[P002] AddHook FAILED");   /* T-879 F: a failure in both builds */
+    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[GAMEINIT] AddHook SUCCESS" : "[GAMEINIT] AddHook FAILED");   /* T-879 F: a failure in both builds */
 }
 // PROBE-END: P002
 
@@ -403,7 +425,7 @@ static void (*orig_titleUpdate)(TitleScreen*) = 0;
 static long long g_titleFrames = 0;
 static bool g_titleFirstLogged = false;
 
-/* T-910: the [P005] titleFrames line's pace. The DEV build writes it every 120 title frames, as before; the release build writes
+/* T-910: the [TITLE] titleFrames line's pace. The DEV build writes it every 120 title frames, as before; the release build writes
    the first, then one a minute (every 120 frames is about 11 lines a second at the title screen). */
 static bool TitleLineDue()
 {
@@ -430,7 +452,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
         g_titleFirstLogged = true;
 #ifdef SW_DEV_BUILD   /* T-879 F: P005 - the first-title-frame line is the test build's only */
         std::stringstream ss;
-        ss << "[P005] first TitleScreen::update. this=" << fmtPtr(thisptr)
+        ss << "[TITLE] first TitleScreen::update. this=" << fmtPtr(thisptr)
            << " ou=" << fmtPtr(coop::GameWorldPtr())
            << " threadId=" << fmtNum((long long)::GetCurrentThreadId());
         DebugLog(ss.str());
@@ -440,7 +462,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
     if (g_titleFrames % 120 == 0 && TitleLineDue())
     {
         std::stringstream ss;
-        ss << "[P005] titleFrames=" << fmtNum(g_titleFrames)
+        ss << "[TITLE] titleFrames=" << fmtNum(g_titleFrames)
            << " P001frames=" << fmtNum(g_frames)
            << " " << coop::AddrReportToken()   /* P8h - the gate's own counters, on the pump that runs first */
            << " " << coop::UiReportToken();   /* E43 / P7z - the title button rides THIS pump, so its
@@ -502,12 +524,12 @@ static void detour_titleUpdate(TitleScreen* thisptr)
    answer into this same row (or left it 0), so this one path serves both. */
 static bool installProbeP005()
 {
-    SW_DEVLOG("[P005] resolving TitleScreen::update via the address table row (or, with no usable table, the byte pattern)...");
+    SW_DEVLOG("[TITLE] resolving TitleScreen::update via the address table row (or, with no usable table, the byte pattern)...");
     intptr_t target = (intptr_t)coop::AddrAbs(kMig3TitleUpdate);
 
 #ifdef SW_DEV_BUILD   /* T-879 F: P005 - the hook target line is the test build's only */
     std::stringstream ss;
-    ss << "[P005] hook target TitleScreen::update = " << fmtPtr((void*)target)
+    ss << "[TITLE] hook target TitleScreen::update = " << fmtPtr((void*)target)
        << " (row TitleScreen_update = game RVA 0x" << std::hex << std::uppercase << kMig3TitleUpdate << std::dec
        << " as AddrInit bound it from '" << coop::AddrTableName() << "' or the title pattern, + module base)";
     DebugLog(ss.str());
@@ -515,13 +537,13 @@ static bool installProbeP005()
 
     if (target == 0)
     {
-        ErrorLog("[P005] target resolved to 0 - hook NOT installed");
+        ErrorLog("[TITLE] target resolved to 0 - hook NOT installed");
         return false;
     }
 
     coop::HookStatus st =
         coop::AddHook((void*)target, (void*)&detour_titleUpdate, (void**)&orig_titleUpdate);
-    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[P005] AddHook SUCCESS" : "[P005] AddHook FAILED");   /* T-879 F: a failure in both builds */
+    SW_DEVLOG_OR_FAIL(st != coop::SUCCESS, st == coop::SUCCESS ? "[TITLE] AddHook SUCCESS" : "[TITLE] AddHook FAILED");   /* T-879 F: a failure in both builds */
     return st == coop::SUCCESS;
 }
 // PROBE-END: P005
@@ -537,7 +559,7 @@ static void probeOu(const char* when)
 {
 #ifdef SW_DEV_BUILD   /* T-910: P003 is answered - the DEV build's only */
     std::stringstream ss;
-    ss << "[P003] " << when
+    ss << "[OUPTR] " << when
        << " ou(value)=" << fmtPtr(coop::GameWorldPtr());   /* our GameWorldGlobal row */
     DebugLog(ss.str());
 #else
@@ -557,14 +579,14 @@ namespace coop {
 static unsigned long long kCoPlayerIfaceRva = 0; static coop::AddrReg kCoPlayerIfaceRva_reg("PlayerInterfaceGlobal", &kCoPlayerIfaceRva);   /* stage 7/9: the address table fills this. Steam_1.0.65 0x2133630 */
 bool SetWorldAIFreeze(bool on)
 {
-    if (coop::GameWorldPtr() == 0) { SW_DEVLOG("[P008] aifreeze: ou is null"); return false; }
+    if (coop::GameWorldPtr() == 0) { SW_DEVLOG("[AIFREEZE] aifreeze: ou is null"); return false; }
 
     void* viaWorld  = *(void**)((char*)coop::GameWorldPtr() + 0x580);
-    if (kCoPlayerIfaceRva == 0) { DebugLog("[P008] aifreeze: PlayerInterfaceGlobal is not in the address table"); return false; }
+    if (kCoPlayerIfaceRva == 0) { DebugLog("[AIFREEZE] aifreeze: PlayerInterfaceGlobal is not in the address table"); return false; }
     void* viaGlobal = *(void**)(uintptr_t)coop::AddrAbs(kCoPlayerIfaceRva);
     if (viaWorld == 0 || viaWorld != viaGlobal)
     {
-        ErrorLog(std::string("[P008] aifreeze REFUSED: PlayerInterface mismatch world=")
+        ErrorLog(std::string("[AIFREEZE] aifreeze REFUSED: PlayerInterface mismatch world=")
                  + fmtPtr(viaWorld) + " global=" + fmtPtr(viaGlobal));
         return false;
     }
@@ -572,7 +594,7 @@ bool SetWorldAIFreeze(bool on)
     unsigned char* flag = (unsigned char*)viaWorld + 0x2F0;
     int before = *flag;
     *flag = on ? 1 : 0;
-    SW_DEVLOG(std::string("[P008] world AI freeze ") + (on ? "ON" : "OFF")
+    SW_DEVLOG(std::string("[AIFREEZE] world AI freeze ") + (on ? "ON" : "OFF")
              + ": characterEditorMode " + fmtNum(before) + " -> " + fmtNum(*flag));
     return true;
 }
@@ -587,7 +609,7 @@ static void logEnvironment()
     std::string fp    = coop::AddrExeFingerprint();
     std::string table = coop::AddrTableName();
     std::stringstream ss;
-    ss << "kenshi-coop: game build fingerprint=" << (fp.empty() ? std::string("unknown") : fp)
+    ss << "Shared Wastelands: game build fingerprint=" << (fp.empty() ? std::string("unknown") : fp)
        << " table='" << (table.empty() ? std::string("unknown") : table) << "'"
        << " ou=" << fmtPtr(coop::GameWorldPtr())
        << " sizeof(std::string)=" << fmtNum((long long)sizeof(std::string)) << " (40=v100 ABI)";
@@ -645,7 +667,7 @@ static bool claimStart(const char* road)
 {
     if (::InterlockedExchange(&g_startedHere, 1) != 0)
     {
-        DebugLog(std::string("kenshi-coop: second start ignored (") + road + ") - this copy of the mod has already started");
+        DebugLog(std::string("Shared Wastelands: second start ignored (") + road + ") - this copy of the mod has already started");
         return false;
     }
     wchar_t name[64];
@@ -654,18 +676,18 @@ static bool claimStart(const char* road)
     const DWORD err = ::GetLastError();
     if (h == 0)
     {
-        ErrorLog(std::string("kenshi-coop: the start-once guard could not be created (Windows error ") + fmtNum((long long)err)
+        ErrorLog(std::string("Shared Wastelands: the start-once guard could not be created (Windows error ") + fmtNum((long long)err)
                  + ") - starting (" + road + "); only this copy's own flag guards against a second start");
         return true;
     }
     if (err == ERROR_ALREADY_EXISTS)
     {
         ::CloseHandle(h);
-        DebugLog(std::string("kenshi-coop: second start ignored (") + road + ") - another copy of the mod already started in this process");
+        DebugLog(std::string("Shared Wastelands: second start ignored (") + road + ") - another copy of the mod already started in this process");
         return false;
     }
     g_startGuard = h;
-    DebugLog(std::string("kenshi-coop: first start in this process (") + road + ") - start-once guard held");
+    DebugLog(std::string("Shared Wastelands: first start in this process (") + road + ") - start-once guard held");
     logReKenshiCheck(road);   /* T-1476: once per process, only when this copy wins the start */
     return true;
 }
@@ -677,7 +699,7 @@ static bool startClaimedAlready(const char* road)
 {
     if (g_startedHere != 0)
     {
-        DebugLog(std::string("kenshi-coop: second start ignored (") + road + ") - this copy of the mod has already started");
+        DebugLog(std::string("Shared Wastelands: second start ignored (") + road + ") - this copy of the mod has already started");
         return true;
     }
     wchar_t name[64];
@@ -685,7 +707,7 @@ static bool startClaimedAlready(const char* road)
     HANDLE h = ::OpenMutexW(SYNCHRONIZE, FALSE, name);
     if (h == 0) return false;
     ::CloseHandle(h);
-    DebugLog(std::string("kenshi-coop: second start ignored (") + road + ") - another copy of the mod already started in this process");
+    DebugLog(std::string("Shared Wastelands: second start ignored (") + road + ") - another copy of the mod already started in this process");
     return true;
 }
 
@@ -700,7 +722,7 @@ static bool claimRefusalHook(const char* road)
 {
     if (::InterlockedExchange(&g_refusalHere, 1) != 0)
     {
-        DebugLog(std::string("kenshi-coop: refused again (") + road + ") - this copy already did the refused road; nothing more installed");
+        DebugLog(std::string("Shared Wastelands: refused again (") + road + ") - this copy already did the refused road; nothing more installed");
         return false;
     }
     wchar_t name[64];
@@ -709,14 +731,14 @@ static bool claimRefusalHook(const char* road)
     const DWORD err = ::GetLastError();
     if (h == 0)
     {
-        ErrorLog(std::string("kenshi-coop: the refusal guard could not be created (Windows error ") + fmtNum((long long)err)
+        ErrorLog(std::string("Shared Wastelands: the refusal guard could not be created (Windows error ") + fmtNum((long long)err)
                  + ") - refused road (" + road + ") goes on; only this copy's own flag guards against a second title-only hook");
         return true;
     }
     if (err == ERROR_ALREADY_EXISTS)
     {
         ::CloseHandle(h);
-        DebugLog(std::string("kenshi-coop: refused (") + road + ") - another copy already put in the title-screen-only hook;"
+        DebugLog(std::string("Shared Wastelands: refused (") + road + ") - another copy already put in the title-screen-only hook;"
                  " nothing installed here, and the start is NOT claimed (another copy may still start the mod)");
         return false;
     }
@@ -841,10 +863,10 @@ static bool modSwitchedOn(const char* road)
     catch (...) { on = false; why = "an exception while reading Kenshi's mod list"; }
     g_switchState = on ? 1 : 2;
     if (on)
-        DebugLog(std::string("kenshi-coop: ") + why + " (" + road + ")");
+        DebugLog(std::string("Shared Wastelands: ") + why + " (" + road + ")");
     else
-        DebugLog(std::string("kenshi-coop: NOT STARTED (") + road + ") - " + why + ". Nothing was installed, not even the"
-                 " title-screen hook; this game behaves as unmodded Kenshi. (Owner 123/124: the mod starts only when it is"
+        DebugLog(std::string("Shared Wastelands: NOT STARTED (") + road + ") - " + why + ". Nothing was installed, not even the"
+                 " title-screen hook; this game behaves as unmodded Kenshi. (the mod starts only when it is"
                  " switched on in Kenshi's mod list, and stays off when that list cannot be read.)");
     return on;
 }
@@ -859,7 +881,7 @@ static void StartReportOnly(bool titleHooked)
 {
     if (!titleHooked)
     {
-        ErrorLog("kenshi-coop: T-1457 REPORT A BUG stays OFF on this switched-off game: the title screen is not hooked.");
+        ErrorLog("Shared Wastelands: REPORT A BUG stays OFF on this switched-off game: the title screen is not hooked.");
         return;
     }
     coop::ConfigReadBugRelayOnly();
@@ -871,7 +893,7 @@ static void StartReportOnly(bool titleHooked)
 #else
     const char* const reader = "";
 #endif
-    DebugLog(std::string("kenshi-coop: T-1457 REPORT A BUG on this switched-off game: the title screen's button")
+    DebugLog(std::string("Shared Wastelands: REPORT A BUG on this switched-off game: the title screen's button")
              + (pauseHooked ? " and the pause menu's row" : " (the pause menu's row is NOT: its hook did not go in)")
              + (frameHooked ? "" : " (the window over the pause menu has no frame tick: its hook did not go in)")
              + ". Hooks installed: the title screen, the pause menu's show, the in-world frame - REPORT A BUG only; no other hook, no"
@@ -885,13 +907,13 @@ static void startRefused()
     const bool titleHooked = installProbeP005();
     /* T-168: say what actually happened - the button carries the reason only if the title hook went in. */
     if (titleHooked)
-        DebugLog("kenshi-coop: DISABLED - the address gate refused this executable (see the [ADDR] lines above)."
+        DebugLog("Shared Wastelands: DISABLED - the address gate refused this executable (see the [ADDR] lines above)."
                  " The title screen was hooked (from the table's row, or by the byte pattern when there is no"
                  " usable table), so the greyed-out MULTIPLAYER button carries the reason; nothing else was"
                  " installed and this game behaves as unmodded Kenshi.");
     else
-        ErrorLog("kenshi-coop: DISABLED - the address gate refused this executable (see the [ADDR] lines above)."
-                 " The title screen could NOT be hooked either (see the [ADDR] and [P005] lines), so NO button"
+        ErrorLog("Shared Wastelands: DISABLED - the address gate refused this executable (see the [ADDR] lines above)."
+                 " The title screen could NOT be hooked either (see the [ADDR] and [TITLE] lines), so NO button"
                  " shows the reason and this log is the only place it is said. Nothing was installed and this"
                  " game behaves as unmodded Kenshi.");
     if (reportRows == 1) StartReportOnly(titleHooked);   /* T-1457: REPORT A BUG only (its rows' [ADDR] lines say why not otherwise) */
@@ -905,7 +927,7 @@ static void startPluginOn(const char* road)
     ::QueryPerformanceCounter(&t0);
     if (!modSwitchedOn(road)) return;        /* mig6 fold (F1, owner 123/124): FIRST - switched off or unreadable = nothing */
     if (startClaimedAlready(road)) return;   /* mig6: before AddrInit - a second copy of the DLL must do nothing at all */
-    DebugLog("kenshi-coop: plugin start");
+    DebugLog("Shared Wastelands: plugin start");
     probeOu("at the start, after the launcher's OK");
     /* P8h - THE GATE, AND IT IS FIRST. Every RVA below was read out of ONE executable (Kenshi 1.0.65 x64 Steam,
        .modding/01-environment.md); on any other build they are arbitrary addresses. AddrInit fingerprints the
@@ -998,7 +1020,7 @@ static void startPluginOn(const char* road)
     ::QueryPerformanceCounter(&t1);
     const long long ms = freq.QuadPart > 0 ? (long long)((t1.QuadPart - t0.QuadPart) * 1000 / freq.QuadPart) : -1;
     /* the start runs inside Ogre's Root::initialise, with the game window up and not answering until it returns */
-    DebugLog("kenshi-coop: plugin ready (" + std::string(road) + ") - address table '" + coop::AddrTableName()
+    DebugLog("Shared Wastelands: plugin ready (" + std::string(road) + ") - address table '" + coop::AddrTableName()
              + "'; the start took " + fmtNum(ms) + " ms");
 }
 
@@ -1025,7 +1047,7 @@ public:
         }
         catch (...)
         {
-            ErrorLog("kenshi-coop: an exception left the start (RE_Kenshi's road) - the mod may be half-started; the game goes on");
+            ErrorLog("Shared Wastelands: an exception left the start (RE_Kenshi's road) - the mod may be half-started; the game goes on");
         }
     }
     void shutdown() {}
@@ -1046,7 +1068,7 @@ __declspec(dllexport) void startPlugin()
         Ogre::Root* root = Ogre::Root::getSingletonPtr();
         if (root == 0)
         {
-            ErrorLog("kenshi-coop: NOT STARTED (RE_Kenshi's road) - Ogre's Root does not exist, so this road cannot wait for the"
+            ErrorLog("Shared Wastelands: NOT STARTED (RE_Kenshi's road) - Ogre's Root does not exist, so this road cannot wait for the"
                      " launcher's OK; the game runs unmodded unless SharedWastelandsLoader starts the mod");
             return;
         }
@@ -1062,7 +1084,7 @@ __declspec(dllexport) void startPlugin()
     }
     catch (...)
     {
-        ErrorLog("kenshi-coop: NOT STARTED (RE_Kenshi's road) - registering with Ogre threw; the game runs unmodded unless"
+        ErrorLog("Shared Wastelands: NOT STARTED (RE_Kenshi's road) - registering with Ogre threw; the game runs unmodded unless"
                  " SharedWastelandsLoader starts the mod");
     }
 }
@@ -1081,7 +1103,7 @@ extern "C" __declspec(dllexport) void coopEarlyStart()
     }
     catch (...)
     {
-        ErrorLog("kenshi-coop: an exception left the start (SharedWastelandsLoader's road) - the mod may be half-started;"
+        ErrorLog("Shared Wastelands: an exception left the start (SharedWastelandsLoader's road) - the mod may be half-started;"
                  " the game goes on");
     }
 }

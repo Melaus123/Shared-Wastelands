@@ -9,8 +9,9 @@
  * name what differs, in words a player can act on, on its own title screen.
  * T-246 (owner decision 199 b, 2026-09-29): a differing game is WARNED AND LET IN under DIFFERENT MODS Accepted: the world's
  * list rides in the WELCOME (kModsDiffers, store protocol 57) and the game tells its player once in its world (ModWarnText,
- * owner 200, titled MODS DON'T MATCH). T-247 (2026-11-15): the refusal is the world rule DIFFERENT MODS Rejected, and the
- * world's list is set only by an admin (ModsHelloDecideWorld below).
+ * owner 200, titled MODS DON'T MATCH). T-247 (2026-11-15): the refusal is the world rule DIFFERENT MODS Rejected, the default
+ * (ModsHelloDecideWorld below). A world's list is set only by an admin or by hand (T-1634, owner 2177): an admin or the host joining
+ * a world with no list, or with one that differs from its own, is asked (THE MODS QUESTION, ModsAskDecide below).
  *
  * Pure: no global, no operating-system call, no engine header. Compiled into the plugin, the notebook and the offline
  * test exe, so the two ends cannot hold two ideas of what "the same mods" means. C++03 (VS2010 v100).
@@ -113,6 +114,16 @@ inline bool ModListSame(const ModList& a, const ModList& b)
     return true;
 }
 
+/* T-1634 review fold: THE PLUGIN DLL LIST COULD NOT BE READ AT ALL (GameWorld+0x568 unreadable). settings.cpp puts this one row in the
+   plugin list then, so a list without its DLLs never passes for a list with none: it matches nothing (its checksum field is "?"), it
+   never makes the DLLs of the other side missing or extra, and it is never made a world's list. */
+const char* const kModPluginsUnreadRow = "(unreadable plugin list)|?";
+inline int ModPluginsUnread(const std::vector<std::string>& v)
+{
+    for (size_t i = 0; i < v.size(); ++i) if (v[i] == kModPluginsUnreadRow) return 1;
+    return 0;
+}
+
 inline std::string ModRowName(const std::string& row) { const size_t k = row.find('|'); return k == std::string::npos ? row : row.substr(0, k); }
 
 struct ModDiff
@@ -191,7 +202,8 @@ inline ModDiff ModListDiff(const ModList& world, const ModList& mine)
 {
     ModDiff d;
     ModDiffRows(world.active, mine.active, &d);
-    ModDiffRows(world.plugins, mine.plugins, &d);
+    if (ModPluginsUnread(world.plugins) || ModPluginsUnread(mine.plugins)) ModAddOnce(&d.unreadable, ModRowName(kModPluginsUnreadRow));   /* no DLL is named: none was read on that side */
+    else ModDiffRows(world.plugins, mine.plugins, &d);
     /* Load order decides which mod wins where two change the same thing, so the same mods in another order differ too. */
     if (world.active.size() == mine.active.size())
         for (size_t i = 0; i < world.active.size(); ++i)
@@ -228,7 +240,7 @@ inline std::string ModRefusalText(const ModDiff& d)
         if (!d.extra.empty())   parts.push_back("extra " + ModNames(d.extra, kNamesInHeadline));
         if (parts.empty() && d.orderDiffers) return std::string(kModsRefuseHead) + ". Yours are the same mods in a different order.";
     }
-    if (parts.empty()) return std::string(kModsRefuseHead) + ", and yours don't.";
+    if (parts.empty()) return "This world only accepts players with its mods. Yours differ.";   /* W59 (owner 2157) */
     std::string s = std::string(kModsRefuseHead) + ". Yours don't:";
     for (size_t i = 0; i < parts.size(); ++i) s += (i ? "; " : " ") + parts[i];
     return s + ".";
@@ -270,17 +282,19 @@ inline std::string ModDetailPlayerText(const ModDiff& d)
 /* settings5 fold (review-settings5 4): the sentence for a game that could not read its OWN list, when the world has one. */
 inline std::string ModUnreadableText()
 {
-    return "Your game could not read its own mod list, so it can't be checked against the world's.";
+    return "Your game couldn't read its own mod list, so it can't be checked.";
 }
 
 /* ---- T-247 (owner decisions 1679, 1680, 1681, 1686, 1692 and "Admins decide", 2026-11-15): THE WORLD'S MOD LIST AND THE DOOR ----
-   The world's list is mods.txt in the world's folder, and nothing sets it by itself: not the first game in, not the owner's game, not
-   a HOST press. It is set only by an admin's USE MY MODS FOR THIS WORLD (the world server writes the asker's greeting list) or by a
-   hand edit; deleting the file gives the world no list again. "No list" (no mods.txt: nobody's mods are checked) is NOT "a list of
-   no mods" (known=1 and no rows: set by an admin running none, checked like any list) - the file format (ModListFromText: absent
-   or torn = no list), the decision below and the offline suite keep them apart.
-   DIFFERENT MODS (the world rule "modcheck", GAME OPTIONS' MODS tab): Accepted (the default) lets a differing game in with the
-   notice; Rejected turns it away - except (1680) a game whose only differences are files one side could not read, and (1686) a
+   The world's list is mods.txt in the world's folder. Nothing records one by itself, in a new world or an old one (T-1634, owner 2177):
+   it is set by an admin's or the host's YES on the mods question (ModsAskDecide below) or USE MY MODS FOR THIS WORLD - one request, the
+   world server writes the asker's greeting list - or by a hand edit; deleting the file gives the world no list again. "No list" (no
+   mods.txt: nobody's mods are checked) is NOT "a list of no mods" (known=1 and no rows: set by an admin running none, checked like any
+   list) - the file format (ModListFromText), the decision below and the offline suite keep them apart. A mods.txt that is there but
+   cannot be used (ModListTextBad) checks nobody either, but it is not "no list": nobody is asked or told there is none, and only an
+   admin's request writes over it.
+   DIFFERENT MODS (the world rule "modcheck", GAME OPTIONS' MODS tab): Accepted lets a differing game in with the
+   notice; Rejected (the default, owner 2162) turns it away - except (1680) a game whose only differences are files one side could not read, and (1686) a
    proven admin or the owner (the owner password, or the admin password with the person on the admin list, shown at the door), who
    is let in and told why. Nobody already connected is ever disconnected when the list or the setting changes (1681). */
 enum ModsHelloVerdict
@@ -295,11 +309,12 @@ enum ModsHelloVerdict
     kModsHelloAdmitAdmin       = 9    /* Rejected: differs (or its own list unreadable), a proven admin or the owner - let in, told why (1686) */
 };
 enum ModsMismatchPolicy { kModsMismatchWarn = 0, kModsMismatchRefuse = 1 };   /* DIFFERENT MODS: Accepted / Rejected */
-const char* const kModsRuleKey = "modcheck";          /* the world rule (rules.txt, OPTIONS): "accepted" / "rejected"; absent = accepted */
+const char* const kModsRuleKey = "modcheck";          /* the world rule (rules.txt, OPTIONS): "accepted" / "rejected"; absent = the host never picked = rejected */
 const char* const kModsRuleAccepted = "accepted";
 const char* const kModsRuleRejected = "rejected";
 inline bool ModsRuleValueOk(const std::string& v) { return v == kModsRuleAccepted || v == kModsRuleRejected; }
-inline int ModsPolicyOfRule(const std::string& v) { return v == kModsRuleRejected ? kModsMismatchRefuse : kModsMismatchWarn; }
+/* T-1634 (owner 2162): only a stored "accepted" lets a differing game in; the menu's default (panelstatus.h OptDefs) is the same answer */
+inline int ModsPolicyOfRule(const std::string& v) { return v == kModsRuleAccepted ? kModsMismatchWarn : kModsMismatchRefuse; }
 inline const char* ModsPolicyWord(int policy) { return policy == kModsMismatchRefuse ? "Rejected" : "Accepted"; }
 
 /* 1680: the two lists differ ONLY where a file could not be read - the same mods and plugin DLLs in the same order, every row's
@@ -357,21 +372,28 @@ inline int ModRowsAlignPlaceholders(const std::vector<std::string>& a, const std
         }
     return r[na * w + nb] ? 1 : 0;
 }
+/* the plugin DLLs of the two sides: a side whose plugin list could not be read at all differs only by that */
+inline int ModPluginsOnlyUnreadable(const std::vector<std::string>& a, const std::vector<std::string>& b, int* anyUnreadable)
+{
+    if (ModPluginsUnread(a) || ModPluginsUnread(b)) { *anyUnreadable = 1; return 1; }
+    return ModRowsOnlyUnreadable(a, b, anyUnreadable);
+}
 inline int ModListDiffersOnlyUnreadable(const ModList& world, const ModList& mine)
 {
     if (!world.known || !mine.known) return 0;
     int any = 0;
     if (ModRowsHavePlaceholder(world.active) || ModRowsHavePlaceholder(mine.active))
     {   /* T-247 review fold (FIX 3): a placeholder on either side is "unreadable", never a real missing / extra mod */
-        if (!ModRowsAlignPlaceholders(world.active, mine.active) || !ModRowsOnlyUnreadable(world.plugins, mine.plugins, &any)) return 0;
+        if (!ModRowsAlignPlaceholders(world.active, mine.active) || !ModPluginsOnlyUnreadable(world.plugins, mine.plugins, &any)) return 0;
         return 1;
     }
-    if (!ModRowsOnlyUnreadable(world.active, mine.active, &any) || !ModRowsOnlyUnreadable(world.plugins, mine.plugins, &any)) return 0;
+    if (!ModRowsOnlyUnreadable(world.active, mine.active, &any) || !ModPluginsOnlyUnreadable(world.plugins, mine.plugins, &any)) return 0;
     return any;
 }
-/* T-247 review fold (FIX 3): a list USE MY MODS may make the world's - read whole, and no active slot unreadable (a placeholder row). A
-   list with one would become a world's list no game can match (decision 1698's sentence answers it, 1699's log line names the slot). */
-inline int ModListReadableWhole(const ModList& m) { return (m.known && !ModRowsHavePlaceholder(m.active)) ? 1 : 0; }
+/* T-247 review fold (FIX 3): a list USE MY MODS may make the world's - read whole, no active slot unreadable (a placeholder row) and the
+   plugin DLLs read (T-1634). A list with one would become a world's list no game can match (decision 1698's sentence answers it, 1699's
+   log line names the part). */
+inline int ModListReadableWhole(const ModList& m) { return (m.known && !ModRowsHavePlaceholder(m.active) && !ModPluginsUnread(m.plugins)) ? 1 : 0; }
 /* THE DECISION AT A GREETING. listKnown = this game read its own list; haveList = the world has a list (mods.txt read, known=1 -
    a list of no mods included); provenAdmin = the owner or a listed admin proven at its door; sameAsList = ModListSame;
    onlyUnreadable = ModListDiffersOnlyUnreadable; policy = DIFFERENT MODS. */
@@ -416,7 +438,7 @@ const char* const kModsWarnTitle = "MODS DON'T MATCH";   /* owner 200 - panelsta
    difference, anything that cannot be named, and a game whose own list could not be read. */
 inline std::string ModWarnPlainText()
 {
-    return "Your mods don't match the world's. You can still play, but some things may look or work differently for you than for the host.";
+    return "Your mods don't match the world's. You can play, but some things may look or work differently for you.";
 }
 /* "Your mods don't match the world's: missing A; extra B." - the named part a notice opens with ("" when nothing can be named: a
    version difference, an unreadable list, nothing named). */
@@ -441,7 +463,7 @@ inline std::string ModWarnNamed(const ModDiff& d)
 }
 inline std::string ModWarnText(const ModDiff& d)
 {
-    const std::string tail(" You can still play, but some things may look or work differently for you than for the host.");
+    const std::string tail(" You can play, but some things may look or work differently for you.");
     const std::string named = ModWarnNamed(d);
     if (!named.empty()) return named + tail;
     if (d.changed.empty() && d.missing.empty() && d.extra.empty() && d.unreadable.empty() && d.orderDiffers) return "Your mods are the same as the world's but in a different order." + tail;
@@ -460,25 +482,33 @@ inline std::string ModWarnNoticeText(int ownKnown, int haveWorld, const ModDiff&
    window goes. A notice that cannot be built is retried for kModsNoticeRetryMs from its first failure, then dropped.
    T-246 fold 2: "said" is marked when a notice is SHOWN (item 3), and the retry budget does not run while the notice is held
    behind the host-left window (item 5: holding / holdFrom, ModsNoticeHold). */
+/* T-1634 - WHAT WAITS (what) decides who may see it when it is shown (ModsAskDecide): a list changed while this game plays, a join with
+   mods that differ, a join of an admin into a world with no list. asking = what is on screen is THE MODS QUESTION, not the notice;
+   asked = the question was shown this stay ("once per join"); showWhat = the `what` of the one on screen. */
+enum ModsNoticeWhat { kMwChange = 0, kMwJoinDiffers = 1, kMwJoinNoList = 2 };
 struct ModsNoticeState
 {
     std::string pending, said, showing;
     int up, failing, holding;
+    int what, showWhat, asking, asked;
+    int back;   /* a question taken down unanswered waits to come back (T-1634) */
     unsigned int failFirstAt, holdFrom;
-    ModsNoticeState() : up(0), failing(0), holding(0), failFirstAt(0), holdFrom(0) {}
+    ModsNoticeState() : up(0), failing(0), holding(0), what(kMwChange), showWhat(kMwChange), asking(0), asked(0), back(0), failFirstAt(0), holdFrom(0) {}
 };
 const unsigned int kModsNoticeRetryMs = 10000;
 enum ModsNoticeAct { kMnNothing = 0, kMnShow = 1, kMnClose = 2, kMnYield = 3 };
 /* A new stay (back at the title): forget what was said and any failures. A window still up is closed by the tick. */
-inline void ModsNoticeNewStay(ModsNoticeState* s) { s->pending.clear(); s->said.clear(); s->failing = 0; s->failFirstAt = 0; s->holding = 0; s->holdFrom = 0; }
+inline void ModsNoticeNewStay(ModsNoticeState* s) { s->pending.clear(); s->said.clear(); s->failing = 0; s->failFirstAt = 0; s->holding = 0; s->holdFrom = 0; s->what = kMwChange; s->asked = 0; s->back = 0; }
 /* A WELCOME's verdict. differs=1: queue the text unless it was shown this stay, is already waiting or is on screen (1 queued,
    0 not). differs=0 (match, recorded, not checked): a pending notice is dropped (2 if one was, else 0); one already on screen
    stays until its OK. T-246 fold 2 (item 3): queuing does not mark it said - a notice dropped before it was shown (a later
-   match, or given up after 10 s) is queued again by a later identical WELCOME. */
-inline int ModsNoticeOnWelcome(ModsNoticeState* s, int differs, const std::string& text)
+   match, or given up after 10 s) is queued again by a later identical WELCOME. T-1634: `what` = ModsNoticeWhat; a list changed while a
+   join's text still waits stays a join's (the player has not been asked yet), now one that differs. */
+inline int ModsNoticeOnWelcome(ModsNoticeState* s, int differs, const std::string& text, int what = kMwJoinDiffers)
 {
     if (!differs) { const int had = s->pending.empty() ? 0 : 2; s->pending.clear(); s->failing = 0; s->holding = 0; return had; }
     if (text == s->said || text == s->pending || (s->up && text == s->showing)) return 0;
+    s->what = (what == kMwChange && !s->pending.empty() && s->what != kMwChange) ? (int)kMwJoinDiffers : what;
     s->pending = text; s->failing = 0; s->holding = 0;
     return 1;
 }
@@ -499,21 +529,32 @@ inline int ModsNoticeStep(const ModsNoticeState& s, int okClicked, int inWorld, 
     }
     return (!s.pending.empty() && !hostLeftUp && inWorld && worldReady) ? kMnShow : kMnNothing;
 }
-/* After the window was closed: a yield puts the text back to wait until the host-left window is gone. */
+/* After the window was closed: a yield puts the text back to wait until the host-left window is gone. T-1634: a question taken down that
+   way (or because the list it asks about was changed, ModsAskAgain) was not answered, so it may be asked again - also when a newer text
+   has come to wait meanwhile, or when a re-link's WELCOME drops the waiting text and the same words come again (they do not count as said). */
 inline void ModsNoticeClosed(ModsNoticeState* s, int yielded)
 {
-    if (yielded && s->pending.empty()) s->pending = s->showing;
-    s->up = 0; s->showing.clear();
+    if (yielded && s->pending.empty()) { s->pending = s->showing; s->what = s->showWhat; }
+    else if (yielded && s->asking) s->what = kMwJoinDiffers;
+    if (yielded && s->asking) { s->asked = 0; s->said.clear(); s->back = 1; }
+    s->up = 0; s->asking = 0; s->showing.clear();
 }
+/* T-1634: what waited is not shown (ModsAskDecide said nothing) */
+inline void ModsNoticeDrop(ModsNoticeState* s) { s->pending.clear(); s->failing = 0; s->holding = 0; }
+/* T-1634: the world's list matches this game's own - the difference is over: what waits about it is dropped and what was said about it is
+   forgotten, so the same difference made again is told again. Never called for a list that still differs: a re-link repeats nothing. */
+inline void ModsNoticeMatched(ModsNoticeState* s) { ModsNoticeDrop(s); s->said.clear(); }
 /* After a show attempt (built=1: on screen). 0 shown (the first time: now it is said), 3 shown AGAIN after a hold behind the
-   host-left window (T-246 fold 2 item 6: not a second "once"), 1 try again later, 2 given up (the pending text dropped). now =
-   a millisecond tick that wraps (GetTickCount). */
-inline int ModsNoticeShown(ModsNoticeState* s, int built, unsigned int now)
+   host-left window (T-246 fold 2 item 6: not a second "once") or a question back after it was taken down unanswered, 1 try again later, 2 given up (the pending text dropped). now =
+   a millisecond tick that wraps (GetTickCount). asking = 1: what was built is the mods question (T-1634). */
+inline int ModsNoticeShown(ModsNoticeState* s, int built, unsigned int now, int asking = 0)
 {
     if (built)
     {
-        const int again = (s->pending == s->said) ? 1 : 0;
+        const int again = (s->pending == s->said || (asking && s->back)) ? 1 : 0;
+        s->back = 0;
         s->up = 1; s->showing = s->pending; s->said = s->pending; s->pending.clear(); s->failing = 0; s->holding = 0;
+        s->showWhat = s->what; s->asking = asking; if (asking) s->asked = 1;
         return again ? 3 : 0;
     }
     if (!s->failing) { s->failing = 1; s->failFirstAt = now; }
@@ -527,7 +568,7 @@ inline int ModsNoticeShown(ModsNoticeState* s, int built, unsigned int now)
 inline std::string ModsOneLine(const std::string& s) { std::string o; for (size_t i = 0; i < s.size(); ++i) o += (s[i] == '\r' || s[i] == '\n') ? ' ' : s[i]; return o; }
 inline std::string ModListToText(const ModList& m, const std::string& by, const std::string& at)
 {
-    std::string s = "# the world's mod list (T-247): set by an admin's USE MY MODS FOR THIS WORLD, or edited here by hand. Delete this file and the world has no list (nobody's mods are checked).\n";
+    std::string s = "# the world's mod list: set by an admin in the game, or edited here by hand. Delete this file and nobody's mods are checked until an admin sets the list again.\n";   /* owner 2172: the header word for word; ModListFromText skips every '#' line, so a file with an older header reads the same */
     s += std::string("known=") + (m.known ? "1" : "0") + "\n";
     s += "hash=" + m.hash + "\n";
     if (!by.empty()) s += "by=" + ModsOneLine(by) + "\n";
@@ -538,7 +579,7 @@ inline std::string ModListToText(const ModList& m, const std::string& by, const 
         if (m.plugins[i].find_first_of("\r\n") == std::string::npos) s += "p=" + m.plugins[i] + "\n";
     return s;
 }
-/* False (and *m empty) unless the text says known=1 - a file that is absent, torn or unreadable is "no list". by / at: who set it and
+/* False (and *m empty) unless the text says known=1 - such a file holds no list that can be used (ModListTextBad says why). by / at: who set it and
    when ("" when the file names nobody - a hand-made file). */
 inline bool ModListFromText(const std::string& t, ModList* m, std::string* by = 0, std::string* at = 0)
 {
@@ -570,6 +611,15 @@ inline bool ModListFromText(const std::string& t, ModList* m, std::string* by = 
     if (at) *at = ra;
     return true;
 }
+/* T-1634: why a mods.txt that IS there gives no list, for the log ("" = it gives one). Only a file that is not there is "no list". */
+inline std::string ModListTextBad(const std::string& t)
+{
+    ModList m;
+    if (ModListFromText(t, &m)) return std::string();
+    if (t.find_first_not_of(" \t\r\n") == std::string::npos) return "it is empty";
+    if (t.compare(0, 6, "known=") == 0 || t.find("\nknown=") != std::string::npos) return "its known= line does not say 1";
+    return "it has no known=1 line";
+}
 /* "2026-11-15" -> "15 Nov" (the MODS tab's date); anything else is shown as written. */
 inline std::string ModsDateShown(const std::string& at)
 {
@@ -588,20 +638,111 @@ inline std::string ModAdminLetInText(const ModDiff& d, int ownKnown)
 {
     const std::string named = ownKnown ? ModWarnNamed(d) : std::string();
     return (named.empty() ? std::string("Your mods don't match the world's.") : named)
-         + " You were let in because you are an admin of this world. You can change the world's list in GAME OPTIONS > MODS.";
+         + " You got in as an admin. Change the world's list in GAME OPTIONS > MODS.";
 }
-/* section 3: an admin joining a world with no list, once */
-inline std::string ModNoListAdminText() { return "This world has no mod list yet, so nobody's mods are checked. You can set it in GAME OPTIONS > MODS."; }
+/* section 3: an admin joining a world with no list, once, whose own list cannot be read whole - any other admin is asked (T-1634, owner 2178) */
+inline std::string ModNoListAdminText() { return "This world has no mod list yet, so mods aren't checked. Set it in GAME OPTIONS > MODS."; }
 /* section 7 (version 2 section 5): the world's list changed while this game plays - told once */
 inline std::string ModChangedMatchText(const std::string& by) { return "The world's mod list was changed by " + (by.empty() ? std::string("an admin") : by) + ". Your mods match."; }
 inline std::string ModChangedDiffersText(const ModDiff& d, int ownKnown, int policy)
 {
     const std::string base = ownKnown ? ModWarnText(d) : ModWarnPlainText();
-    return policy == kModsMismatchRefuse ? base + " This world rejects players whose mods differ, so you will be turned away the next time you join." : base;
+    return policy == kModsMismatchRefuse ? base + " This world rejects players whose mods differ: you'll be turned away next time." : base;
 }
+/* ---- T-1634 (owner decisions 2171, 2173, 2177, 2178): THE MODS QUESTION ----
+   One box, two questions, for a game that is an admin or the host when it is shown: its mods differ from the world's list, or the world
+   has no list. YES sends USE MY MODS FOR THIS WORLD; NO and the X change nothing; the tick keeps this computer from asking about this
+   world again. It takes the MODS DON'T MATCH notice's place for that player (and the no-list chat line's), under either value of DIFFERENT
+   MODS; it lives in the notice's own steps (ModsNoticeState). Decided when it is to be shown, so standing that came or went while it waited
+   counts. */
+struct ModsAskFacts
+{
+    int what;            /* ModsNoticeWhat */
+    int standingKnown;   /* the world server has said on this link whether this game is an admin */
+    int admin;           /* it is one now (the host's game included) */
+    int ticked;          /* "Don't ask again for this world" is stored on this computer for this world */
+    int asked;           /* the question was already shown this stay */
+    int ownWhole;        /* this game read every row of its own list (ModListEveryRowRead) */
+    int worldKnown;      /* the world's list, or that there is none, came on this link */
+    int haveList;        /* the world has a list */
+    int same;            /* ... and this game's matches it */
+    int editorOpen;      /* the character editor is open (a new world, a new character): the question waits until it is closed */
+    ModsAskFacts() : what(kMwChange), standingKnown(0), admin(0), ticked(0), asked(0), ownWhole(0), worldKnown(0), haveList(0), same(0), editorOpen(0) {}
+};
+enum ModsAskVerdict { kMqWait = 0, kMqNothing = 1, kMqNotice = 2, kMqAskDiffers = 3, kMqAskNoList = 4 };
+/* YES must leave this game matching the list it set: a row whose file could not be read matches nothing, its own copy included */
+inline int ModListEveryRowRead(const ModList& m) { return (ModListReadableWhole(m) && ModListSame(m, m)) ? 1 : 0; }
+inline int ModsAskDecide(const ModsAskFacts& f)
+{
+    if (f.what == kMwChange) return (f.admin && f.worldKnown && f.haveList && f.same) ? kMqNothing : kMqNotice;   /* the list changed while it plays: today's notice, unless this admin's own YES has just ended the difference */
+    if (!f.standingKnown || !f.worldKnown) return kMqWait;
+    if (!f.admin) return f.what == kMwJoinDiffers ? kMqNotice : kMqNothing;
+    if (f.ticked || f.asked) return kMqNothing;
+    if (f.haveList ? f.same != 0 : f.what == kMwJoinDiffers) return kMqNothing;   /* what it was to say is no longer so */
+    if (!f.ownWhole) return kMqNotice;
+    if (f.editorOpen) return kMqWait;
+    return f.haveList ? kMqAskDiffers : kMqAskNoList;
+}
+inline const char* ModsAskVerdictWord(int v)
+{
+    return v == kMqWait ? "wait" : v == kMqNothing ? "nothing" : v == kMqNotice ? "the notice" : v == kMqAskDiffers ? "the question (the mods differ)"
+         : v == kMqAskNoList ? "the question (the world has no list)" : "?";
+}
+/* the notice's words for the standing it is shown under: a game that is no longer an admin did not "get in as an admin" */
+inline std::string ModsNoticeWordsNow(const std::string& pending, int admin, int ownKnown, int haveWorld, const ModDiff& d)
+{
+    return (!admin && pending.find(" You got in as an admin.") != std::string::npos) ? ModWarnNoticeText(ownKnown, haveWorld, d) : pending;
+}
+/* while the question is up: does what it asks still hold? kMoEnded = nothing is left to ask (the lists match now, or the list that
+   differed was deleted). kMoAskAgain = the world's list is another one now and differs too (listChanged: not the one the box is about, or
+   there was none): the player has not seen it, so YES must not replace it. */
+enum ModsAskOverVerdict { kMoHolds = 0, kMoEnded = 1, kMoAskAgain = 2 };
+inline int ModsAskOver(int askedNoList, int worldKnown, int haveList, int same, int listChanged)
+{
+    if (!worldKnown) return kMoHolds;
+    if (!haveList) return askedNoList ? kMoHolds : kMoEnded;
+    if (same) return kMoEnded;
+    return (askedNoList || listChanged) ? kMoAskAgain : kMoHolds;
+}
+/* THE PRESS. YES is checked again when it is pressed; NO and the X send nothing. */
+enum ModsAskAnswer { kMaNone = 0, kMaNo = 1, kMaYes = 2, kMaClose = 3 };
+/* the box is closed unanswered and asked again with the new names: also when YES was pressed for the older list. NO and the X are answers. */
+inline int ModsAskAgain(int over, int answer) { return (over == kMoAskAgain && (answer == kMaNone || answer == kMaYes)) ? 1 : 0; }
+/* a player whose admin standing has ended still sends: the world server's own answer says that only an admin can do that */
+enum ModsAskPressVerdict { kMpNothing = 0, kMpSend = 1, kMpNotInWorld = 2, kMpNoLink = 3 };
+inline int ModsAskPress(int answer, int inWorld, int linkUp)
+{
+    if (answer != kMaYes) return kMpNothing;
+    if (!inWorld) return kMpNotInWorld;
+    if (!linkUp) return kMpNoLink;
+    return kMpSend;
+}
+/* the words, one set for each question (owner 2171, 2173, 2178: word for word) */
+struct ModsAskWords { std::string title, line1, line2; };
+inline ModsAskWords ModsAskWordsOf(int verdict, const ModDiff& d)
+{
+    ModsAskWords w;
+    if (verdict == kMqAskNoList)
+    {
+        w.title = "WORLD'S MODS";
+        w.line1 = "This world has no mod list yet, so mods aren't checked.";
+        w.line2 = "Use your mods as the world's list?";
+        return w;
+    }
+    const std::string named = ModWarnNamed(d);
+    w.title = kModsWarnTitle;
+    w.line1 = named.empty() ? std::string("Your mods don't match the world's.") : named;
+    w.line2 = "Replace the world's mod list with yours?";
+    return w;
+}
+const char* const kModsAskTickText = "Don't ask again for this world";
+const char* const kModsAskNoText = "NO";
+const char* const kModsAskYesText = "YES";
+
 /* T-247 (owner 1699): WHICH PART OF THIS GAME'S OWN MOD LIST COULD NOT BE READ - settings.cpp ComputeFingerprint's failure points, kept
    for the log line a refused USE MY MODS FOR THIS WORLD writes (log only, no player-facing words). The list is "unreadable" (known=0, the
-   refusal's case) when the active list cannot be read at all; one unreadable slot or plugin list leaves it readable ("?" rows). */
+   refusal's case) when the active list cannot be read at all; one unreadable slot or plugin list leaves it readable ("?" rows), but never
+   whole (ModListReadableWhole). */
 struct ModsReadFacts
 {
     int noWorld;              /* GameWorldGlobal not in the address table: nothing was read */
@@ -634,7 +775,7 @@ const char* const kModsDash = " \xE2\x80\x94 ";
 /* the MODS tab (section 1): the world's list line and this game's line */
 inline std::string ModsWorldLine(int haveList, const ModList& w, const std::string& by, const std::string& at, int byIsMe)
 {
-    if (!haveList) return "World's mods: none set yet \xE2\x80\x94 nobody's mods are checked. An admin can set them with the button below.";
+    if (!haveList) return "World's mods: none set \xE2\x80\x94 mods aren't checked. An admin can set them below.";
     const std::string who = byIsMe ? std::string("you") : by;
     std::string tail;
     if (!who.empty())
@@ -738,7 +879,7 @@ inline const char* PluginRowWhy(int verdict)
 {
     if (verdict == kPluginRowOwnMod) return "our own mod's file (the same-build check covers it, not the mod list)";
     if (verdict == kPluginRowNoReKenshi) return "RE_Kenshi is not loading plugins in this game, so its RE_Kenshi.json loads nothing";
-    if (verdict == kPluginRowNotTicked) return "its mod is not ticked, and RE_Kenshi loads a mod's Plugins DLLs only when it is ticked (T2383)";
+    if (verdict == kPluginRowNotTicked) return "its mod is not ticked, and RE_Kenshi loads a mod's Plugins DLLs only when it is ticked";
     return "counted";
 }
 /* Is `arg` one of the process's arguments? The command line split as Windows splits it (spaces and tabs outside double quotes,

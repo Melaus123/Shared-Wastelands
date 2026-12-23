@@ -1586,7 +1586,7 @@ void WorldStateImportLoad(int on)
 {
     const LONG was = ::InterlockedExchange(&g_wsImportLoad, on != 0 ? 1 : 0);
     if (was != (on != 0 ? 1 : 0))
-        DebugLog(std::string("[IMPORT] the import's crew ") + (on != 0 ? "now loads: its named characters come along as look-alike copies (owner 1234 e)" : "is in, or no import"));
+        DebugLog(std::string("[IMPORT] the import's crew ") + (on != 0 ? "now loads: its named characters come along as look-alike copies" : "is in, or no import"));
 }
 // The template's own bool field "unique", the one Character::isUnique 0x505ED0 reads (decomp_505ed0: *(GameData**)(this+0x40)
 // + 0xF8, boolFields); towns2's recipe check (towngen.cpp T2RecipeUnique) and the record-member detour ask it. The table is
@@ -2626,6 +2626,17 @@ bool WsWorldValue(const char* sid, int* state, int* playerInvolved)
     const std::map<std::string, swuniq::WorldVal>::const_iterator it = g_wsWorld.find(std::string(sid));
     if (it == g_wsWorld.end()) return false;
     swuniq::WorldValueRead(true, it->second, state, playerInvolved);
+    return true;
+}
+/* T-1557 fold R2: the world's row with its provisional flag (a WORLD_START row the world server has not confirmed yet). MAIN THREAD */
+bool WsWorldValueRow(const char* sid, int* state, int* provisional)
+{
+    *state = 1; *provisional = 0;
+    if (!WsOnMainThread()) { ++g_wsWorldOffMain; return false; }
+    if (sid == 0 || sid[0] == 0) return false;
+    const std::map<std::string, swuniq::WorldVal>::const_iterator it = g_wsWorld.find(std::string(sid));
+    if (it == g_wsWorld.end()) return false;
+    *state = it->second.state; *provisional = it->second.provisional;
     return true;
 }
 bool WsWorldValuesIn() { return WsOnMainThread() && StoreSnapshotApplied() != 0; }   /* this world's record download is applied: the flag turns true at its LAST page's marker (recordfeed.h kMarkEnd*), after the first page that carries every stored state */

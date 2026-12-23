@@ -16,6 +16,12 @@
    A holder whose TAKE lookup misses answers reason 2 "not found" only when the name is remembered there (the item really left);
    otherwise reason 5 "name not known here" (coopground::kGroundReasonUnknownName), which the picker asks again and then keeps -
    never removed.
+   T-1533 D1: A NAME CARRIES THE ITEM'S OWN ID (groundkey.h "<key>^<16 hex>", groundid.h). NameLookup and NameFindName match by the
+   id first - the one item that carries it; two packs of one type in one tenth have two ids and are never confused. The bag match by
+   quantity / quality (GroundBagPick) is kept ONLY for names with no id: an item named before ids (an old record's row, an old
+   game's message), the carry-over of such an old name to the same item's id name (GroundNameSame: the same key part, one side with
+   no id), and an item carrying no name at all (world loot its holder has not published yet, a game started again) - never between
+   two items that both carry ids.
    Header-only, no engine and no Windows types, no globals; the table functions allocate nothing (the pickup detour reads the table
    off the main thread under the ground lock). NameRebindPlan alone allocates and runs on the main thread outside that lock. */
 
@@ -30,6 +36,7 @@ namespace coopgname {
 const int kNameCap = 4096;                 /* rows; the oldest is dropped (counted) when a new one needs room */
 const long long kAddrWindowTenths = 50;    /* an address names its row while the item lies within 5 units flat of the row's key */
 const int kGoneCap = 512;
+const int kBindCap = 256;   /* T-1533 D1 re-check 2026-12-05 (LOW 5): key bindings kept (NameTable::bindKey) */
 const unsigned int kGoneKeepMs = 600000u;  /* 10 minutes */
 const int kHowNone = 0, kHowName = 1, kHowKey = 2, kHowNear = 3;
 
@@ -50,6 +57,14 @@ struct NameTable
     int n;                  /* rows in use */
     unsigned int nextSeq;
     long long dropped;      /* rows dropped to make room */
+    long long idBound;      /* T-1533 D1: frozen rows named before ids that took their item's id (the carry-over, NameBind) */
+    /* T-1533 D1 re-check 2026-12-05 (LOW 5): THE KEY BINDINGS - a name with no id (a key, K) that this game saw take an id (K -> K^x,
+       NameBind) is noted here, so a name with no id matches only names with no id or an id its key was bound to (groundsync.h
+       GsSameNameB). A ring of kBindCap (the oldest goes); bindNext = the next slot written. */
+    char bindKey[kBindCap][coopground::kGroundKeyCap];
+    unsigned long long bindId[kBindCap];
+    int bindNext;
+    long long bindNoted;
 };
 
 inline int NameStrEq(const char* a, const char* b)
@@ -73,7 +88,48 @@ inline int NameCopy(char* out, int cap, const char* src)
 inline void NameClear(NameTable* t)
 {
     for (int i = 0; i < kNameCap; ++i) { t->row[i].used = 0; t->row[i].addr = 0; t->row[i].frozen = 0; t->row[i].unloaded = 0; t->row[i].orphanAt = 0; t->row[i].name[0] = 0; }
-    t->n = 0; t->nextSeq = 1;
+    t->n = 0; t->nextSeq = 1; t->idBound = 0;
+    for (int i = 0; i < kBindCap; ++i) { t->bindKey[i][0] = 0; t->bindId[i] = 0; }
+    t->bindNext = 0; t->bindNoted = 0;
+}
+/* T-1533 D1 re-check 2026-12-05 (LOW 5): note that the name with no id `plain` (its key part) was bound to `id` (once per pair) */
+inline void NameKeyBindNote(NameTable* t, const char* plain, unsigned long long id)
+{
+    if (plain == 0 || id == 0) return;
+    const int b = coopground::GroundNameBaseLen(plain);
+    if (b <= 0 || b >= coopground::kGroundKeyCap) return;
+    for (int i = 0; i < kBindCap; ++i)
+        if (t->bindId[i] == id && (int)std::char_traits<char>::length(t->bindKey[i]) == b && std::char_traits<char>::compare(t->bindKey[i], plain, (size_t)b) == 0) return;
+    const int at = ((t->bindNext % kBindCap) + kBindCap) % kBindCap;
+    for (int i = 0; i < b; ++i) t->bindKey[at][i] = plain[i];
+    t->bindKey[at][b] = 0;
+    t->bindId[at] = id;
+    t->bindNext = at + 1;
+    ++t->bindNoted;
+}
+/* T-1636 (F2637): 1 = the name with no id `plain` (its key part) was bound to `id` on this game (NameKeyBindNote) */
+inline int NameKeyBoundTo(const NameTable& t, const char* plain, unsigned long long id)
+{
+    if (plain == 0 || id == 0) return 0;
+    const int b = coopground::GroundNameBaseLen(plain);
+    if (b <= 0 || b >= coopground::kGroundKeyCap) return 0;
+    for (int i = 0; i < kBindCap; ++i)
+        if (t.bindId[i] == id && (int)std::char_traits<char>::length(t.bindKey[i]) == b && std::char_traits<char>::compare(t.bindKey[i], plain, (size_t)b) == 0) return 1;
+    return 0;
+}
+/* T-1636 (F2637): THE TEXT MATCH of NameLookup - a row's name and the wanted name, at least one of them with no id, the same key part.
+   A wanted name WITH NO ID never matches a row whose name carries an id by its text: two items in one tenth (one this game named with
+   an id, one it never named) are never one item by their key text (T3754: a holder's removal keyed by the other game's own unnamed
+   egg took the shared egg beside it). oldName 1 (a TAKE by a published name - the requester may still know the item by its name
+   from before ids): it matches when this game bound that key to that id (the carry-over NameBind noted). A wanted name with an id
+   against a row with none (an item here named before ids, the carry-over to its id name) matches by the text, as before. */
+inline int NameTextMatch(const NameTable& t, const char* rowName, const char* want, int oldName)
+{
+    const unsigned long long rid = coopground::GroundNameIdOf(rowName), wid = coopground::GroundNameIdOf(want);
+    if (rid != 0 && wid != 0) return 0;   /* two ids: only the id decides (NameLookup's id hit) */
+    if (coopground::GroundNameSame(rowName, want) == 0) return 0;
+    if (wid == 0 && rid != 0) return (oldName != 0 && NameKeyBoundTo(t, want, rid) != 0) ? 1 : 0;
+    return 1;
 }
 /* the row at `addr` whatever it lies at, -1 none */
 inline int NameAtAddr(const NameTable& t, const void* addr)
@@ -133,7 +189,7 @@ inline int NameFindName(const NameTable& t, const char* name, int* idxOut, int c
     if (name == 0 || name[0] == 0) return 0;
     for (int i = 0; i < kNameCap; ++i)
     {
-        if (t.row[i].used == 0 || NameStrEq(t.row[i].name, name) == 0) continue;
+        if (t.row[i].used == 0 || coopground::GroundNameSame(t.row[i].name, name) == 0) continue;   /* T-1533 D1: by the id; an old name by its text */
         if (idxOut != 0 && n < cap) idxOut[n] = i;
         ++n;
     }
@@ -161,7 +217,27 @@ inline int NameBind(NameTable* t, const void* addr, const char* name, const coop
     if (i >= 0)
     {
         NameRow& r = t->row[i];
-        if (r.frozen == 0) NameCopy(r.name, (int)sizeof r.name, tmp);
+        const unsigned long long rid = coopground::GroundNameIdOf(r.name), nid = coopground::GroundNameIdOf(tmp);
+        if (r.frozen == 0)
+        {   /* T-1533 D1: an unfrozen row follows `name` - and keeps the id minted at the drop when `name` is a bare key */
+            if (rid != 0 && nid == 0)
+            {
+                char withId[coopground::kGroundKeyCap];
+                const int at = coopground::GroundNameAppendId(withId, (int)sizeof withId, coopground::GroundAppendStr(withId, (int)sizeof withId, 0, tmp), rid);
+                if (at >= 0) NameCopy(r.name, (int)sizeof r.name, withId);
+            }
+            else
+            {
+                if (rid == 0 && nid != 0 && coopground::GroundNameSame(r.name, tmp) != 0) NameKeyBindNote(t, r.name, nid);   /* re-check 2026-12-05 (LOW 5) */
+                NameCopy(r.name, (int)sizeof r.name, tmp);
+            }
+        }
+        else if (rid == 0 && nid != 0 && coopground::GroundNameSame(r.name, tmp) != 0)
+        {   /* T-1533 D1 THE CARRY-OVER: a frozen name from before ids takes its item's id - the only change a frozen name ever takes */
+            NameKeyBindNote(t, r.name, nid);   /* re-check 2026-12-05 (LOW 5): the key K is bound to this id */
+            NameCopy(r.name, (int)sizeof r.name, tmp);
+            ++t->idBound;
+        }
         if (freeze != 0) r.frozen = 1;
         r.cur = cur;
         r.unloaded = 0;
@@ -188,6 +264,53 @@ inline void NameRefresh(NameTable* t, int i, const coopground::GroundKeyParts& c
     t->row[i].cur = cur;
 }
 
+/* ---- the items built here that the engine does not list yet ----
+   The engine's loader thread puts a built item on its ground list some time after the build (0.75 s seen while an area loads), and every
+   lookup reads that list. Until a walk has seen the item, this list is what knows its id: an ADD of that id builds nothing, a GONE of it is
+   carried out when the item is listed. An entry is one object (addr, compared only) and ends when a walk sees it, when its address is
+   forgotten (picked up, destroyed, a fresh object there), at the unload of its area and with the world. */
+struct BuiltItem { const void* addr; unsigned long long id; coopground::GroundKeyParts at; int area; int leaving; std::string name; BuiltItem() : addr(0), id(0), area(-1), leaving(0) {} };   /* at: where it was built */
+inline int BuiltForgetAddr(std::vector<BuiltItem>* v, const void* addr)
+{
+    int n = 0;
+    for (size_t i = v->size(); i-- > 0;) if ((*v)[i].addr == addr) { v->erase(v->begin() + (long)i); ++n; }
+    return n;
+}
+/* a name with no id is not kept: only an id says that two ADDs are one item */
+inline void BuiltNote(std::vector<BuiltItem>* v, const void* addr, const std::string& name, const coopground::GroundKeyParts& at, int area)
+{
+    BuiltForgetAddr(v, addr);
+    BuiltItem b; b.addr = addr; b.id = coopground::GroundNameIdOf(name.c_str()); b.at = at; b.area = area; b.name = name;
+    if (addr != 0 && b.id != 0) v->push_back(b);
+}
+/* the item of `id` built here and not leaving, 0 = none */
+inline const void* BuiltWaiting(const std::vector<BuiltItem>& v, unsigned long long id)
+{
+    for (size_t i = 0; i < v.size() && id != 0; ++i) if (v[i].id == id && v[i].leaving == 0) return v[i].addr;
+    return 0;
+}
+/* the holder's GONE of `id`: its item leaves as soon as it is listed - a new ADD of the id is a new item from now on. Its address, 0 = none */
+inline const void* BuiltLeave(std::vector<BuiltItem>* v, unsigned long long id)
+{
+    for (size_t i = 0; i < v->size() && id != 0; ++i) if ((*v)[i].id == id && (*v)[i].leaving == 0) { (*v)[i].leaving = 1; return (*v)[i].addr; }
+    return 0;
+}
+/* 1 = the item listed at the entry's address is the one built: its kind, within the address window of where it was built. Anything else is
+   another item at a reused address */
+inline int BuiltIsIt(const BuiltItem& b, const coopground::GroundKeyParts& cur)
+{
+    const long long d2 = coopground::GroundKeyDist2XZ(b.at, cur);
+    return (d2 >= 0 && d2 <= kAddrWindowTenths * kAddrWindowTenths) ? 1 : 0;
+}
+inline int BuiltIsLeaving(const std::vector<BuiltItem>& v, const void* addr)
+{
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].addr == addr && v[i].leaving != 0) return 1;
+    return 0;
+}
+inline void BuiltEndArea(std::vector<BuiltItem>* v, int area)
+{
+    for (size_t i = v->size(); i-- > 0;) if ((*v)[i].area == area) v->erase(v->begin() + (long)i);
+}
 /* ---- the lookup on a receiving game ---- */
 struct LiveItem
 {
@@ -200,12 +323,17 @@ struct LiveItem
    kGroundNearTenths flat (match rank, then height difference, then flat distance: coopground::GroundNearBetter); an item carrying
    a different name is never returned. A BARE id (bare 1, the sender knows no name): else the exact current key, then - unless
    exactOnly - the nearest within kGroundNearTenths flat, each among the items carrying no name first and then the named ones (the
-   lookup before names). Only the first 16 of a bag are weighed. Returns the index into live[], -1 none; *howOut kHow*. */
-inline int NameLookup(const NameTable& t, const LiveItem* live, int n, const char* name, int wantQty, int wantQ100, int exactOnly, int* howOut, int bare = 0)
+   lookup before names). Only the first 16 of a bag are weighed. Returns the index into live[], -1 none; *howOut kHow*.
+   T-1636 (F2637): the name match without an id goes through NameTextMatch - a name with no id never lands on an item whose name
+   carries an id by its text (oldName 1: unless this game bound that key to that id - a TAKE by a published old name); a BARE key
+   still reaches such an item by its exact key or near, after every item carrying no name. */
+inline int NameLookup(const NameTable& t, const LiveItem* live, int n, const char* name, int wantQty, int wantQ100, int exactOnly, int* howOut, int bare = 0, int oldName = 0)
 {
     if (howOut != 0) *howOut = kHowNone;
     coopground::GroundKeyParts want;
     if (name == 0 || coopground::GroundKeyParse(name, &want) != 1) return -1;
+    const unsigned long long wantId = coopground::GroundNameIdOf(name);   /* T-1533 D1: the id, when the name carries one */
+    int idHit = -1;
     int qty[16], q100[16], idx[16];
     int nn = 0;
     int kqty[2][16], kq100[2][16], kidx[2][16];
@@ -220,7 +348,14 @@ inline int NameLookup(const NameTable& t, const LiveItem* live, int n, const cha
         int g = 0;
         if (row >= 0)
         {
-            if (NameStrEq(t.row[row].name, name) != 0) { if (nn < 16) { qty[nn] = live[i].qty; q100[nn] = live[i].q100; idx[nn] = i; ++nn; } continue; }
+            const unsigned long long rid = coopground::GroundNameIdOf(t.row[row].name);
+            if (wantId != 0 && rid == wantId) { if (idHit < 0) idHit = i; continue; }   /* T-1533 D1: the one item carrying the id */
+            if ((wantId == 0 || rid == 0) && NameTextMatch(t, t.row[row].name, name, oldName) != 0)
+            {   /* the same name with no id on one side at least: an old name (the bag match), or the carry-over of an old name to its id name
+                   (T-1636: a wanted name with no id never takes a row with an id here, unless oldName and the key was bound to that id) */
+                if (nn < 16) { qty[nn] = live[i].qty; q100[nn] = live[i].q100; idx[nn] = i; ++nn; }
+                continue;
+            }
             if (bare == 0) continue;   /* named otherwise: never a key or near match for a NAME */
             g = 1;                     /* a BARE id may land on it, after every item carrying no name */
         }
@@ -236,6 +371,7 @@ inline int NameLookup(const NameTable& t, const LiveItem* live, int n, const cha
         const long long dy = coopground::GroundKeyDy(live[i].cur, want);
         if (best[g] < 0 || coopground::GroundNearBetter(rk, dy, d, bestRank[g], bestDy[g], bestD[g]) != 0) { best[g] = i; bestRank[g] = rk; bestDy[g] = dy; bestD[g] = d; }
     }
+    if (idHit >= 0) { if (howOut != 0) *howOut = kHowName; return idHit; }
     if (nn > 0)
     {
         const int k = coopground::GroundBagPick(qty, q100, 0, nn, wantQty, wantQ100);
@@ -403,6 +539,21 @@ inline int NameExpireOrphans(NameTable* t, unsigned int now)
         if (NameIsOrphan(t->row[i]) != 0 && (unsigned int)(now - t->row[i].orphanAt) >= kOrphanKeepMs) { NameForgetRow(t, i); ++n; }
     return n;
 }
+/* T-1561: the rows whose name carries the id `id` (never 0), the row at `addr` aside: *orphan = the first orphan row's index (-1 = none),
+   *live = 1 when a row that is not an orphan carries it at another address. Allocates nothing (read on the main thread, which alone
+   writes the table). */
+inline void NameIdRows(const NameTable& t, unsigned long long id, const void* addr, int* orphan, int* live)
+{
+    *orphan = -1; *live = 0;
+    if (id == 0) return;
+    for (int i = 0; i < kNameCap; ++i)
+    {
+        const NameRow& r = t.row[i];
+        if (r.used == 0 || coopground::GroundNameIdOf(r.name) != id) continue;
+        if (NameIsOrphan(r) != 0) { if (*orphan < 0) *orphan = i; }
+        else if (r.addr != addr) *live = 1;
+    }
+}
 /* T-1129: 1 = `name` is in keep[] (this game's own drops not yet confirmed - their PUT still stands for them, so their orphan
    rows are never forgotten or passed over by the helpers below) */
 inline int NameKeptIn(const char* name, const char* const* keep, int nKeep)
@@ -458,11 +609,13 @@ inline int NameForCheck(const NameTable& t, const void* addr, const coopground::
 {
     if (ownDrop != 0 || NameAddrIn(skip, nSkip, addr) != 0) return kNfSkipped;
     const int own = NameAt(t, addr, cur);
-    if (own >= 0 && NameStrEq(t.row[own].name, name) == 0 && (idFor == 0 || NameStrEq(t.row[own].name, idFor) == 0)) return kNfOtherName;
+    /* review 2026-12-04 (item 5): one name = the same key part with one side carrying no id, or the same id (GroundNameSame, as GsGoneFind) -
+       a row frozen as 'K' before ids is not another name than 'K^<id>' */
+    if (own >= 0 && coopground::GroundNameSame(t.row[own].name, name) == 0 && (idFor == 0 || coopground::GroundNameSame(t.row[own].name, idFor) == 0)) return kNfOtherName;
     const int self = NameAtAddr(t, addr);
     for (int i = 0; i < kNameCap; ++i)
     {   /* another row carrying the name holds it - unless that row is an orphan */
-        if (t.row[i].used == 0 || i == self || NameStrEq(t.row[i].name, name) == 0) continue;
+        if (t.row[i].used == 0 || i == self || coopground::GroundNameSame(t.row[i].name, name) == 0) continue;
         if (NameIsOrphan(t.row[i]) != 0 && NameKeptIn(t.row[i].name, keep, nKeep) == 0) continue;
         return kNfNameTaken;
     }
@@ -600,6 +753,46 @@ inline int GoneExactAt(const GoneMemory& m, const char* name, unsigned int now, 
 inline int TakeMissReason(int goneHas)
 {
     return (goneHas != 0) ? coopground::kGroundReasonNotFound : coopground::kGroundReasonUnknownName;
+}
+
+/* ---- TEST-ONLY lever `groundtest unhookedtwin` (T-1636, F2637): its decisions ----
+   NameTwinSpot: where an unnamed item must lie so that its own key is exactly the key part of `name`, an item's shared name with an
+   id. 1 = xyz and *parts are filled and that spot composes to that very key text; 0 = the name has no id, does not parse, or its
+   spot rounds to another key. */
+inline int NameTwinSpot(const char* name, float* xyz, coopground::GroundKeyParts* parts)
+{
+    if (name == 0 || xyz == 0 || parts == 0 || coopground::GroundNameIdOf(name) == 0) return 0;
+    if (coopground::GroundKeyParse(name, parts) != 1) return 0;
+    coopground::GroundKeyPos(*parts, xyz);
+    char k[coopground::kGroundKeyCap]; k[0] = 0;
+    if (coopground::GroundKeyCompose(k, (int)sizeof k, parts->sid, parts->sx, parts->sy, xyz[0], xyz[1], xyz[2], 0) == 0) return 0;
+    return ((int)std::char_traits<char>::length(k) == coopground::GroundNameBaseLen(name) && coopground::GroundNameSame(k, name) != 0) ? 1 : 0;
+}
+/* how far along z the shared items, whose spots span minZ..maxZ, move aside (`unhookedtwin <sid> aside`): past the whole span and
+   kTwinAside more, so no moved item lies on another's spot; towards larger z when that keeps kTwinEdge from the area's edge
+   (areaLoZ..areaHiZ), else towards smaller z; 0 = neither fits. */
+const float kTwinAside = 20.0f, kTwinEdge = 10.0f;
+inline float TwinAsideDz(float minZ, float maxZ, float areaLoZ, float areaHiZ)
+{
+    const float d = (maxZ - minZ) + kTwinAside;
+    if (maxZ + d + kTwinEdge < areaHiZ) return d;
+    return (minZ - d - kTwinEdge > areaLoZ) ? -d : 0.0f;
+}
+/* 1 = an item at `at` lies within kTwinClear flat of `spot`: a twin put down there would be pushed off its key (T3771: 7.5 units up) */
+const float kTwinClear = 10.0f;
+inline int TwinSpotBlocked(const float* spot, const float* at)
+{
+    const float dx = at[0] - spot[0], dz = at[2] - spot[2];
+    return (dx * dx + dz * dz < kTwinClear * kTwinClear) ? 1 : 0;
+}
+/* why the area's arrival compare cannot be asked again now, 0 = it can: it runs only on a game that has the area loaded while another
+   game holds it, and only once its own arrival compare has gone out (settled, nothing waiting) */
+inline const char* TwinCompareWhyNot(int heldByOther, int loadedHere, int settledHere, int arrivalWaiting)
+{
+    if (heldByOther == 0) return "no other game holds the area (send it to the game that is not the holder)";
+    if (loadedHere == 0) return "the area is not loaded here";
+    if (arrivalWaiting != 0 || settledHere == 0) return "the area's own arrival compare has not gone out yet - try again";
+    return 0;
 }
 
 }   /* namespace coopgname */

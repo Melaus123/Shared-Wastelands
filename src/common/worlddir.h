@@ -132,7 +132,7 @@ inline bool WorldNameOk(const std::string& name, std::string* why)
     }
     if (WorldNameIsStoreReserved(name))
     {
-        if (why != 0) *why = "\"" + name + "\" can't be used as a world name. Choose another name.";   /* the helper's own files use it (and mirror-*, queue-*) */
+        if (why != 0) *why = "\"" + name + "\" can't be used as a world name.";   /* the helper's own files use it (and mirror-*, queue-*) */
         return false;
     }
     return true;
@@ -573,6 +573,7 @@ inline bool WorldRenameUnfinished(const std::string& folder, const std::string& 
         if (lf.size() > s.size() && lf.compare(lf.size() - s.size(), s.size(), s) == 0) return false;
     }
     if (lf.find(".before-import-") != std::string::npos) return false;
+    if (lf.find(".resetting.stale-") != std::string::npos) return false;   /* T-1592: a reset stage moved aside (worldreset::ResetStaleName) */
     for (size_t i = 0; i < folders.size(); ++i)
     {
         const std::string o = coopcfg::CfgLower(folders[i]);

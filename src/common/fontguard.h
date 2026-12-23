@@ -63,4 +63,28 @@ struct RuntimeString
 };
 const unsigned long long kInlineCapacity = 15;
 
+/* THE MOD'S TABLE HEADERS AFTER A FONT REBUILD (src/coop-plugin/fontguard.cpp detour_changeFontSize). The game's font rebuild
+   (ForgottenGUI::changeFontSize) gives each font a new texture and then walks the widget tree setting every text's font again,
+   so each text draws with the new texture; that walk goes down normal children only and does not enter a table's HeaderPlace
+   skin part, where the column header buttons sit. After the rebuild the detour sets the font again on each header button of the
+   mod's two tables (PLAYERS, FALLEN), the call the walk makes for the texts it reaches. The game's own tables are left as the
+   game leaves them. */
+enum { kHeadersRun = 0, kHeadersNoWorld = 1, kHeadersOffThread = 2 };
+/* Where the re-set may run: kHeadersNoWorld when no world has ticked yet (mainTid 0 - the mod's tables are made only in a world,
+   so there is nothing to re-set), kHeadersOffThread when the rebuild runs on any thread but the main one (the tables are touched
+   only from the main thread), else kHeadersRun. */
+inline int HeadersWhere(unsigned long mainTid, unsigned long thisTid)
+{
+    if (mainTid == 0) return kHeadersNoWorld;
+    if (thisTid != mainTid) return kHeadersOffThread;
+    return kHeadersRun;
+}
+/* 1 = set this HeaderPlace child's font again; 0 = leave it: not a button (a column separator or the empty filler past the last
+   column has no caption), or a button whose font name is empty (setFontName("") would give it the default font - a different
+   font, not its own font's new texture). */
+inline int HeaderChildRefont(int isButton, unsigned long long fontNameLength)
+{
+    return (isButton != 0 && fontNameLength != 0) ? 1 : 0;
+}
+
 }   /* namespace swfont */

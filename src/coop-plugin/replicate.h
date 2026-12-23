@@ -40,7 +40,7 @@ bool HasPuppet(unsigned int uid);
 // stalecopy::kKeep* (kKeepNone = it may be retired). Reads only. MAIN THREAD.
 int StaleCopyKeepReason(unsigned int uid, Character* c);
 // 1 = carried (+0x3D4); 0 = not; -1 = unreadable. Reads only. MAIN THREAD.
-int CharCarried(Character* c);
+int CharCarried(Character* c);  int CharInSomething(Character* c);   /* T-1557 F2450 (b) fold 3: +0x2F8 (non-zero = attached (cage, bed, seat, building slot)), -1 unread */
 void PuppetUidsSnapshot(std::vector<unsigned int>* out);   // M7a A1 build 1 [a1b1-rh0]: every uid held as a puppet, MAIN THREAD
 void DropPuppetIfObject(unsigned int uid, const void* obj);   // only if its puppet still names obj; no dereference
 long long AdoptRefusedFullCount();
@@ -200,9 +200,13 @@ void  PuppetReconcileStats(unsigned int uid, ReconcileStats* out);
 
 float PuppetWindowMaxDrift(unsigned int uid);        // horizontal, over the current/last window
 float PuppetWindowDriftNow(unsigned int uid);        // live horizontal drift, -1 if unreadable
+// The [NC] REPORT counts of the fight-window far lines: stretches begun of a copy in a window past the drift bound with no fresh
+// owner report (farStale); close placements from farther than the drift bound (snapFar); close placements onto an owner report
+// that was not fresh (snapStale). MAIN THREAD.
+void  PuppetFightFarCounts(long long* farStale, long long* snapFar, long long* snapStale);
 bool  PuppetAuthorityPos(unsigned int uid, float* x, float* y, float* z);   // the owner's last streamed spot; false if none
 float PuppetLostDistance();                          // the drift past which a copy is LOST (teleported)
-float PuppetCorrectDistance();                       // the drift past which the drive starts correcting a copy (the release build's [M5] drift test)
+float PuppetCorrectDistance();                       // the drift past which the drive starts correcting a copy (the release build's [DRIFT] drift test)
 // The same spot (horizontal), only while it is a fresh owner sample: one the owner sent (not the copy's own spot a puppet is made
 // with) and younger than the far snap's stale limit (3 s, the test the far branch makes before it retires a copy). MAIN THREAD.
 bool  PuppetFreshAuthorityPos(unsigned int uid, float* x, float* z);
@@ -263,5 +267,8 @@ void ReplicateWorldTeardown();
 // into the engine's player list, so nothing on this game's screen changes. MAIN THREAD, once per frame (GameWorld_gpuFrame).
 void InteriorKeepTick();
 std::string InteriorKeepToken();   // the p25Interior[...] counters (on the talk REPORT line)
+// T-1610 a: the building this game last told the other games its own character uid is in (the interior word): the building's key,
+// "outside", "inside, no key" (its game built none), or "not said" (no word yet - not a player character, or not yet sent). MAIN THREAD.
+std::string OwnInsideSaid(unsigned int uid);
 
 } // namespace coop

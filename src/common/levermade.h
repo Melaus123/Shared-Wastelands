@@ -1,13 +1,13 @@
 /* src/common/levermade.h - TEST-ONLY: the characters the `spawn` lever made, for the levers' `spawned:<Template>[#k]` and
  * `made:<label>` picks (items.cpp P105NameUid).
  *
- * `spawned:<Template>#k` used to count every [M1] spawned line of that template, so wild animals that wandered in and NPC groups a
+ * `spawned:<Template>#k` used to count every [LIFE] spawned line of that template, so wild animals that wandered in and NPC groups a
  * game took over (their copies are made through the same create path) pushed the run's own spawns out of the list (T2125: wild
  * Skimmers 5-7 km away; T2132: a Tech Hunters squad of Drifters picked instead of the run's pair). Now only a MARKED uid enters a
  * template's list:
- *   - on the game whose `spawn` lever made it (spawn.cpp SpawnTemplate marks the uid before the creation's [M1] spawned line);
+ *   - on the game whose `spawn` lever made it (spawn.cpp SpawnTemplate marks the uid before the creation's [LIFE] spawned line);
  *   - on every other game, as a copy whose SPAWN carried the lever-made bit (spawnage.h kSpawnFlagLeverMade, a spare bit of the
- *     flags byte an older build ignores; session.cpp OnSpawn marks the uid before the copy's [M1] spawned line).
+ *     flags byte an older build ignores; session.cpp OnSpawn marks the uid before the copy's [LIFE] spawned line).
  * `spawn <template> [dx] [dz] as <label>` also names the character <label> (its in-game name, which reaches the other game as every
  * character's name does - MSG_NAME after its SPAWN); `made:<label>` picks the marked character whose name keys as <label>, on both
  * games. The name key is the caller's (coopsay::TalkPersonKey: case-insensitive, '_' and a space alike).
@@ -23,7 +23,7 @@
 
 namespace levermade {
 
-const int kKeep = 8;                /* per template: the newest marked uids its [M1] spawned lines named */
+const int kKeep = 8;                /* per template: the newest marked uids its [LIFE] spawned lines named */
 const size_t kTemplateCap = 256;    /* templates remembered (a new one replaces the oldest) */
 const size_t kMarkCap = 4096;       /* marked uids remembered (a new one replaces the oldest mark) */
 const size_t kLabelMax = 40;
@@ -105,7 +105,7 @@ public:
         return (it != marks_.end()) ? it->second.nameKey : std::string();
     }
 
-    /* an [M1] spawned line for template tmplKey named uid. 1 = noted (a marked uid: it moves to the front of the template's list,
+    /* an [LIFE] spawned line for template tmplKey named uid. 1 = noted (a marked uid: it moves to the front of the template's list,
        the oldest falls off a full list); 0 = ignored (not made by the spawn lever - a wild animal, a taken-over group, a save's) */
     int NoteSpawned(const std::string& tmplKey, unsigned int uid)
     {

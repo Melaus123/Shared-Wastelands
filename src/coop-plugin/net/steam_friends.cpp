@@ -114,6 +114,7 @@ unsigned long long g_self = 0;  /* this player's own Steam id (never logged) */
 long      g_gen = 0;
 int       g_launchAsked = 0;    /* the command line was read */
 int       g_fake = 0;           /* TEST-ONLY: sample rows shown (0 = Steam's) */
+int       g_fakeWhy = 0;        /* TEST-ONLY: the first sample row's fault (steamfriends::kRow*; kRowListed = none) */
 steamfriends::KeyList g_keysSet;   /* the presence keys Steam has from this game */
 int       g_keysAny = 0;        /* 1 = keys were set (a clear is owed when hosting stops) */
 long long g_presenceFaults = 0;
@@ -329,22 +330,48 @@ void PresenceTick()
     DebugLog("[NET] steam presence: set " + steamfriends::KeysForLog(want));
 }
 
-/* One friend's keys read now into a row; false = not in a game, not hosting this game, or a key unreadable. */
-bool ReadRow(unsigned long long id, steamfriends::FriendRow* out)
+/* The row decision after a friend's keys are read (a Steam friend's, or a TEST-ONLY sample row's): listed (true, *out filled), or not;
+   *why = steamfriends::RowWhyNot - the reason, kRowListed exactly when the row is listed. */
+bool RowDecide(unsigned long long id, unsigned app, const std::string& name, const std::string& connect, const std::string& world,
+               const std::string& players, const std::string& password, const std::string& protocol, steamfriends::FriendRow* out, int* why)
 {
+    if (why != 0) *why = steamfriends::RowWhyNot(app, connect, id, protocol);
+    return steamfriends::RowFromKeys(id, name, connect, world, players, password, protocol, net::SessionProtocolVersion(), out);
+}
+
+/* One friend's keys read now into a row; false = not in a game, not hosting this game, or a key unreadable. *why (when asked): -1 = no
+   reason to give (not in a game, or a read fault, which Fault logs), else RowDecide's; *app: the app id the friend plays (0 = none read). */
+bool ReadRow(unsigned long long id, steamfriends::FriendRow* out, int* why = 0, unsigned* app = 0)
+{
+    if (why != 0) *why = -1;
+    if (app != 0) *app = 0;
     const int played = SehPlayed(g_api.played, g_friends, id);
     if (played < 0) { Fault("GetFriendGamePlayed"); return false; }
     if (played == 0) return false;
+    unsigned playing = 0;
+    if (why != 0 && SehPlayedApp(g_api.played, g_friends, id, &playing) == 0) playing = 0;   /* the not-listed line's app id only */
+    if (app != 0) *app = playing;
     char connect[257], world[257], players[257], password[257], protocol[257], name[129];
     if (!SehFriendRP(g_api.friendRP, g_friends, id, steamfriends::kKeyConnect, connect, sizeof(connect))) { Fault("GetFriendRichPresence"); return false; }
-    if (connect[0] == 0) return false;
+    if (connect[0] == 0) { if (why != 0) *why = steamfriends::RowWhyNot(playing, std::string(), id, std::string()); return false; }
     if (!SehFriendRP(g_api.friendRP, g_friends, id, steamfriends::kKeyWorld, world, sizeof(world))
         || !SehFriendRP(g_api.friendRP, g_friends, id, steamfriends::kKeyPlayers, players, sizeof(players))
         || !SehFriendRP(g_api.friendRP, g_friends, id, steamfriends::kKeyPassword, password, sizeof(password))
         || !SehFriendRP(g_api.friendRP, g_friends, id, steamfriends::kKeyProtocol, protocol, sizeof(protocol)))
     { Fault("GetFriendRichPresence"); return false; }
     if (!SehPersona(g_api.persona, g_friends, id, name, sizeof(name))) { Fault("GetFriendPersonaName"); return false; }
-    return steamfriends::RowFromKeys(id, name, connect, world, players, password, protocol, net::SessionProtocolVersion(), out);
+    return RowDecide(id, playing, name, connect, world, players, password, protocol, out, why);
+}
+
+/* T-1610 g: a friend in a game whose row JOIN GAME's list does not show, and why - named by FriendTag (a short hash of the Steam id,
+   never the id or the name: players post these logs publicly). Held per friend and reason (about 5 a minute). */
+swlogbudget::Gate s_rlFriendNotListed;   /* [NET] steam friends: friend not listed */
+void FriendNotListedLine(unsigned long long id, unsigned app, int why)
+{
+    const std::string tag = steamfriends::FriendTag(id);
+    const int d = QuietLogDecide(&s_rlFriendNotListed, "[NET] steam friends: friend not listed", steamfriends::FriendWhyKey(id, why), tag.c_str());
+    if (d == kLogGateDrop) return;
+    RateLogOut(d, "[NET] steam friends: friend #" + tag + " in a game (app " + N((long long)app) + ") not listed: " + steamfriends::RowWhyText(why));
 }
 
 /* The friend a request names, by name (empty when Steam does not know it yet). */
@@ -434,6 +461,18 @@ int SteamFriendsShows(std::vector<steamfriends::FriendRow>* rows)
     if (g_fake > 0)
     {
         *rows = steamfriends::FakeRows(g_fake);
+        if (g_fakeWhy != steamfriends::kRowListed && !rows->empty())
+        {   /* TEST-ONLY: the first sample row's keys carry the chosen fault and go through the row decision a Steam friend's keys go through */
+            const steamfriends::FriendRow f0 = (*rows)[0];
+            unsigned app = 0; std::string connect, protocol;
+            steamfriends::FakeKeysFor(g_fakeWhy, f0.id, net::SessionProtocolVersion(), &app, &connect, &protocol);
+            steamfriends::FriendRow r; int why = -1;
+            if (!RowDecide(f0.id, app, f0.name, connect, f0.world, steamfriends::Num((unsigned long long)f0.players), f0.password != 0 ? "1" : "0", protocol, &r, &why))
+            {
+                rows->erase(rows->begin());
+                if (steamfriends::NotListedSays(why, app, true)) FriendNotListedLine(f0.id, app, why);
+            }
+        }
         DebugLog("[NET] steam friends list: " + N((long long)rows->size()) + " hosting (TEST-ONLY sample rows)");
         return steamfriends::kShowList;
     }
@@ -448,7 +487,9 @@ int SteamFriendsShows(std::vector<steamfriends::FriendRow>* rows)
             unsigned long long id = 0;
             if (!SehByIndex(g_api.byIndex, g_friends, i, &id)) { Fault("GetFriendByIndex"); break; }
             steamfriends::FriendRow r;
-            if (id != 0 && ReadRow(id, &r)) rows->push_back(r);
+            int why = -1; unsigned app = 0;
+            if (id != 0 && ReadRow(id, &r, &why, &app)) rows->push_back(r);
+            else if (id != 0 && steamfriends::NotListedSays(why, app, false)) FriendNotListedLine(id, app, why);   /* T-1610 g: friends in Kenshi only */
         }
     }
     const int shows = steamfriends::ListShows(SteamProbeHasDll() == 0 ? 0 : 1, Live() ? 1 : 0, rows->size());
@@ -580,16 +621,18 @@ int SteamInviteSend(const steamfriends::InviteRow& r, int row)
 
 std::string SteamFriendsLever(const std::string& args)
 {
-    int n = 0;
-    if (!steamfriends::FakeArgs(args, &n))
+    int n = 0, why = steamfriends::kRowListed;
+    if (!steamfriends::FakeArgs(args, &n, &why))
     {
-        DebugLog("[cmd] usage: steamfriends fake <1-8> | off");
+        DebugLog("[cmd] usage: steamfriends fake <1-8> [noconnect|othername|protocol|othergame] | off");
         return "error steamfriends usage";
     }
     g_fake = n;
+    g_fakeWhy = why;
     ++g_gen;
-    DebugLog("[NET] TEST-ONLY steamfriends: " + (n > 0 ? "JOIN GAME's friends list and INVITE FRIENDS show " + N(n) + " sample row(s)" : std::string("Steam's own list again")));
-    return n > 0 ? "ok steamfriends fake " + N(n) : std::string("ok steamfriends off");
+    DebugLog("[NET] TEST-ONLY steamfriends: " + (n > 0 ? "JOIN GAME's friends list and INVITE FRIENDS show " + N(n) + " sample row(s)" : std::string("Steam's own list again"))
+             + (why != steamfriends::kRowListed ? std::string(" - the first row's keys carry the fault '") + steamfriends::RowWhyText(why) + "' (JOIN GAME's list)" : std::string()));
+    return n > 0 ? "ok steamfriends fake " + N(n) + (why != steamfriends::kRowListed ? std::string(" ") + steamfriends::RowWhyLeverWord(why) : std::string()) : std::string("ok steamfriends off");
 }
 
 std::string SteamJoinLever(const std::string& args)

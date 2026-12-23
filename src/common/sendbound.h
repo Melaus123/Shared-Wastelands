@@ -597,6 +597,14 @@ public:
        has left - frames of one area still leave in their order, so an area's oldest mark is met first). Another line: true (not followed). LastPutReplaced / LastPutReplacedBytes: the waiting forwarded
        RECORDs the last Put removed (a newer full copy of the same id - RecReplace) and their bytes. */
     long long AnswerBulkCount() const { return (long long)m_ansBulk.size(); }
+    /* H-T1578-grantovertakes (T3467): true when a frame waiting on the REST line - not started or partly handed over - answers the caller's
+       test (the world server asks whether a frame about one record waits there before it puts a writer grant and its copy on the
+       ANSWER-BULK line, ahead of the REST line: none may pass an older frame about the same record) */
+    bool RestAny(bool (*test)(const Item& it, const void* ctx), const void* ctx) const
+    {
+        for (std::list<Entry>::const_iterator i = m_rest.begin(); i != m_rest.end(); ++i) if (test(i->it, ctx)) return true;
+        return false;
+    }
     unsigned long long LastPutSeq() const { return m_lastPutSeq; }
     int LastPutLine() const { return m_lastPutLine; }
     bool LineGoneTo(int line, unsigned long long mark) const

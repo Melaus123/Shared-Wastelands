@@ -93,7 +93,8 @@ inline int IsWanderCreation(int hasBuilding, int hasParam9) { return (!hasBuildi
    takes only a town whose faction's +0x250 PlayerInterface is set, then 0x925E80 at scale 1.0 - .rdata 0x167B308): the ground distance
    from the town's centre (+0x48, +0x50) under its radius (vt+0x2A0), never for a dead town (+0xD8 == 8). Another player's base on
    this game is a town of that player's STAND-IN faction, which holds no PlayerInterface - so the engine leaves it unprotected here.
-   The same test is made for each such base (InBase). The engine asks only the NEAREST player town within its range; asking every base
+   The same test is made for each such base (InBase), with the radius the owner's game said for it (its SHOW row, T-1440) - the
+   town's own getter (vt+0x2A0) on this game only when none was said (build.cpp BdStandInBaseOfPod). The engine asks only the NEAREST player town within its range; asking every base
    can only refuse more, and only inside a base.
    THE SNAPSHOT. The hook runs off the main thread (ZoneManager's threaded spawn check, caller 0x8F85B6). It reads only the snapshot the
    main thread fills every frame (towngen.cpp WanderSnapFill, under g_tgLock). A CHARACTER snapshot that is not usable - never filled
@@ -106,7 +107,8 @@ const unsigned long kStaleMs = 2000;      /* a snapshot older than this is not u
 const int kMaxBases = 64;                 /* other players' bases the snapshot keeps */
 const long kRefusePrintCap = 200;         /* printed refusal lines per game process; the rest are counted */
 
-/* one other player's base on this game: its town's centre on the ground, its radius (vt+0x2A0) and its owner's slot */
+/* one other player's base on this game: its town's centre on the ground, its radius (the radius the owner's game said - its SHOW
+   row - else the town's own getter vt+0x2A0; build.cpp BdStandInBaseOfPod) and its owner's slot */
 struct Base { float x, z, r; int slot; Base() : x(0.0f), z(0.0f), r(0.0f), slot(-1) {} };
 
 /* 0x925E80 at scale 1.0: the ground distance from the centre under the radius (a radius not above 0, or not finite, holds nothing) */

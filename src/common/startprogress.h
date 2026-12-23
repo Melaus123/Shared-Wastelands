@@ -14,6 +14,10 @@ namespace startprog {
 
 const char* const kFile        = "startup.progress";   /* in the world folder */
 const char* const kStepRecords = "records";            /* the record walk: the only step whose counts are shown */
+const char* const kStepLines   = "lines";              /* the read of every index line before the walk (n per file read) */
+const char* const kStepNames   = "names";              /* record files under an earlier name moved to the names given now (n per stem) */
+const char* const kStepPersons = "persons";            /* the person index from the stored squads after the walk (n per record) */
+const char* const kStepBackup  = "backup";             /* the copy made before an older world is updated: n / m in KB of work, m = 0 while its files are listed */
 const unsigned    kStallMs     = 30000u;               /* HOST fails when the progress has not moved for this long */
 const double      kWriteGapSec = 1.0;                  /* inside a step, a write at most this often */
 

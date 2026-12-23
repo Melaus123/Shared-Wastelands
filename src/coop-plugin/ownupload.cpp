@@ -18,10 +18,15 @@
 // send its text files first). Review fold (2026-11-17): an indexed record is judged by its committed index entry (a file locked
 // just now is not a missing one); a key not taken is asked again (3 rounds), then keeps its own.sent row and is held from the outbox
 // while its copy is the one the take saw; no answer for 60 s begins the take again (twice at most), then releases the load; a taken
-// record keeps its own write time.
+// record keeps its own write time. T-1578 (owner 2091 / 2078): before a fetched copy is filed over a newer local one, the local copy is
+// KEPT (and sent) when the world's copy is byte for byte this folder's <key>.rec.prev - its own earlier write - else set aside whole in
+// <records folder>\recover\own\ (TakeOwnCopyKept, OwnRecoverSetAside; at most once per key per take, the newest 5 per key kept; a
+// failed set-aside leaves the local copy unreplaced and held from the upload); a world copy filed is noted in own.fromworld so it never
+// counts as this folder's own previous copy; no player-visible text.
 // MAIN THREAD ONLY. Plain file reads of the records folder; no engine call.
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <ctime>
 #include <map>
 #include <set>
 #include <string>
@@ -37,6 +42,7 @@
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
 static swlogbudget::Gate s_rlTkSendFailed;   /* [OWNREC] take */
+static swlogbudget::Gate s_rlFetchNoNote;    /* [OWNREC] fetch (T-1578 second re-check fold: a world copy not filed for want of its own.fromworld note) */
 
 namespace coop {
 
@@ -68,17 +74,47 @@ struct TakeSt
     std::map<std::string, std::pair<int, unsigned long> > busy;   /* T-1496: note file -> (coopbusy class, Windows error) of its last read that failed */
     std::map<std::string, unsigned long> unreadErr;               /* T-1496: key -> the Windows error of its last failed read (for the refusal line) */
     unsigned long long busyFromMs;                                /* T-1496: TakeNowMs of the first busy read; 0 = no wait began */
+    std::set<std::string> asideDone, asideHeld;                   /* T-1578 review fold (finding 3): keys set aside in this take (once each); keys whose set-aside failed - not replaced, held from the upload */
     TakeSt() : phase(kTkNone), token(0), linkGen(-1), next(0), localHad(0), startMs(0), progressMs(0), restarts(0), rounds(0), busyFromMs(0) {}
 };
 TakeSt g_tk;
 unsigned int g_tkToken = 0;
 bool g_tkDoneValid = false; long g_tkDoneGen = -1; std::string g_tkDoneStore;
+/* T-1578 group D: g_tkNoList - this take ended with no INDEX while the link was still up (ownrecw::TakeNoIndexRefuses): the load is refused;
+   g_tkDropList / g_tkAskDropped - the TEST-ONLY `ownrec droplist on|off` lever and whether this take's index ask was dropped by it;
+   counters ownrecver[staleBase,noListRefused,askDropped] */
+bool g_tkNoList = false, g_tkDropList = false, g_tkAskDropped = false;
+long long g_upStaleBase = 0, g_tkNoListRefused = 0, g_tkAskDroppedN = 0;
+/* T-1578 group D review BLOCK 1: g_upSentLog - per key the (W, CRC) of each copy sent this session (ownrecw::SentLogNote); g_upFetch - a GET
+   outside a take for the world's copy after a staleBase answer from another game's write: token -> (key, the refused copy's W and CRC);
+   counters ownrecver2[lostAnswer,fetchSent,fetched,fetchSkipped,fetchFailed,waitLink] */
+std::map<std::string, std::map<unsigned long long, unsigned int> > g_upSentLog;
+struct UpFetch { std::string key; unsigned long long w; unsigned int crc; UpFetch() : w(0), crc(0) {} };
+/* g_upClash - keys whose world copy another game moved on (a real clash): nothing of them goes up this session, the next load lays the
+   world's copy. The player is not told (owner decision 2096: the local save is a backup; normal online games give no notice) - the
+   [OWNREC] log line says it */
+std::set<std::string> g_upClash;
+std::map<unsigned int, UpFetch> g_upFetch;
+unsigned int g_upFetchSeq = 0;
+long long g_upLostAnswer = 0, g_upFetchSent = 0, g_upFetched = 0, g_upFetchSkipped = 0, g_upFetchFailed = 0, g_tkWaitLink = 0;
 bool g_tkDoneRefused = false;   /* fold round 2: the last take ended REFUSED (ownrecw::TakeRefuses) - the load gate refuses its load; cleared when the load request goes away (OwnTakeLoadGone), so the next load takes again */
 std::string g_tkNoUpStore;      /* fold round 2: a store whose take was refused - nothing of it goes up until a take of it ends clean */
 DWORD g_tkHeardMs = 0; bool g_tkHeard = false;   /* fold round 2: the last time any message arrived on the world server's link (OwnTakeHeard) */
 long long g_tkRestarted = 0, g_tkReleased = 0, g_tkRefetch = 0, g_tkUnread = 0, g_tkRefusedN = 0;
 long long g_tkTakes = 0, g_tkRows = 0, g_tkGot = 0, g_tkSame = 0, g_tkNewer = 0, g_tkOnly = 0, g_tkFailed = 0, g_tkStale = 0, g_tkMalformed = 0, g_tkStatusBad = 0;
 long long g_tkSentFixed = 0, g_tkSendFailed = 0, g_tkLastMs = -1, g_tkNotOpen = 0;
+long long g_tkFinishes = 0;   /* T-1578 review fold 6: takes finished in this process (an event the fallen list's waiting rows look again on) */
+/* T-1578 (owner 2091 / 2078): at a fetched key's REC (TakeOwnCopyKept) - ownPrevKept: a newer local copy kept because the world's copy is
+   this folder's previous copy byte for byte (it goes up); setAside: a newer local copy (or a text file's other bytes) copied whole into
+   <records folder>\recover\own\ before the world's copy replaced it; setAsideFail: one that could not be read or written there (the
+   world's copy replaces it all the same - the server wins); g_tkOwnLines caps their log lines */
+long long g_tkOwnPrevKept = 0, g_tkSetAside = 0, g_tkSetAsideFail = 0, g_tkOwnLines = 0;
+/* review fold (findings 1, 3): own.fromworld in memory and its state (ownrecw kSentNone / kSentRead / kSentUnreadable, -1 not read); a write of
+   it that failed; set-asides removed past the newest five of their key; keys a failed set-aside held unreplaced and held from the upload */
+ownrecw::WorldFiled g_upWorldFiled; int g_upWorldFiledState = -1;
+bool g_upWorldFiledBad = false;   /* second re-check fold: an own.fromworld.bad-* file is in the records folder - B is refused for every key */
+long long g_upWorldFiledRenamed = 0;
+long long g_upWorldFiledFail = 0, g_tkSetAsidePruned = 0, g_tkAsideHeldN = 0;
 long long g_tkBusyWaits = 0, g_tkBusyReadAfter = 0, g_tkBusyRefused = 0;   /* T-1496: note files waited for / read within the bound / still busy at it */
 
 std::string N(long long v) { char b[32]; _snprintf(b, 31, "%lld", v); b[31] = 0; return b; }
@@ -112,6 +148,12 @@ void LoadSent()
 {
     const coopstore::FileProbe p = coopstore::ProbeFile(g_upDir + "\\" + ownrecw::kSentFile);
     g_upSentState = ownrecw::SentParse(p.kind, p.kind == coopstore::kFileReadable ? std::string(p.bytes.begin(), p.bytes.end()) : std::string(), &g_upSent);
+    for (std::map<std::string, ownrecw::SentRow>::const_iterator fr = g_upSent.begin(); fr != g_upSent.end(); ++fr)   /* T-1578 group D: a copy sent before the last quit is this game's own */
+        if ((fr->second.fw != 0 || fr->second.ow != 0) && (g_upSentLog.size() < ownrecw::kSentLogKeys || g_upSentLog.count(fr->first) != 0))
+        {
+            if (fr->second.ow != 0) ownrecw::SentLogNote(&g_upSentLog[fr->first], fr->second.ow, fr->second.ocrc);
+            if (fr->second.fw != 0) ownrecw::SentLogNote(&g_upSentLog[fr->first], fr->second.fw, fr->second.fcrc);
+        }
     if (g_upSentState == ownrecw::kSentUnreadable)
     {
         if (!g_upUnreadableSaid)
@@ -158,8 +200,10 @@ int SendOne(const std::string& key)
 {
     const bool text = ownrecw::IsTextKey(key);
     ownrecw::Put m; m.store = g_upStore; m.key = key;
+    if (g_upClash.count(key) != 0) return 0;   /* T-1578 group D: another game moved the world's copy on - nothing of this key goes up until the next load lays the world's copy */
     const int lo = LocalOf(key, &m.w, &m.bytes, &m.crc, &m.people, true, &m.at);
     if (lo <= 0) return lo;
+    { const std::map<std::string, ownrecw::SentRow>::const_iterator sb = g_upSent.find(key); m.base = sb != g_upSent.end() ? sb->second.r : 0ULL; }   /* T-1578 group D: the receipt this copy was made from (the world server compares and sets on it) */
     if (!ownrecw::Unconfirmed(g_upSent, key, text, m.w, m.crc)) return 0;
     const std::pair<unsigned long long, unsigned int> ver(m.w, m.crc);
     std::map<std::string, std::pair<unsigned long long, unsigned int> >::const_iterator st = g_upSettled.find(key);
@@ -180,8 +224,13 @@ int SendOne(const std::string& key)
     m.len = (unsigned int)m.bytes.size();
     std::vector<char> b;
     if (!ownrecw::EncodePut(m, &b)) return 0;
+    {   /* T-1578 group D: own.sent names this copy as in flight BEFORE it goes, so after a restart a staleBase answer or the take still knows it as this game's own */
+        ownrecw::SentRowFlight(&g_upSent[key], m.w, m.crc);   /* the copy in flight; an unconfirmed one before it kept as the oldest */
+        if (!WriteSent()) { ++g_upSentWriteFail; ErrorLog("[OWNREC] own.sent of store " + g_upStore + " could not be written before " + key + " W=" + U(m.w) + " went up - the copy in flight is known in memory only (sentWriteFail=" + N(g_upSentWriteFail) + ")"); }
+    }
     if (!StoreSendAdmin(ownrecw::kMsgOwnRec, b)) return -1;
     ownrecw::FlightSent(&g_upFlight, key, m.w, m.crc);
+    if (g_upSentLog.size() < ownrecw::kSentLogKeys || g_upSentLog.count(key) != 0) ownrecw::SentLogNote(&g_upSentLog[key], m.w, m.crc);   /* T-1578 group D: this session's copies (StaleBaseRoad) */
     ++g_upSentN;
     if (LineDue()) DebugLog("[OWNREC] sent " + key + " W=" + U(m.w) + " bytes=" + N((long long)m.len) + " crc=" + H8(m.crc) + " people=" + N((long long)m.people) + " sent=" + N(g_upSentN));
     return 1;
@@ -205,6 +254,7 @@ void OwnUpOnWelcome()
     g_upResendDue = 1; ++g_upWelcomes;
 }
 
+static void LoadWorldFiled();   /* T-1578 review fold (finding 1): below, with the take */
 /* the outbox follows the open records store (another store, or none: its own outbox) */
 void UpSyncStore()
 {
@@ -213,8 +263,10 @@ void UpSyncStore()
     {   /* another store (or none): its own outbox */
         g_upDir = dir; g_upStore = Leaf(dir);
         g_upSent.clear(); g_upPending.clear(); ownrecw::FlightNewLink(&g_upFlight); g_upSettled.clear(); g_upRetry.clear();
+        g_upClash.clear(); g_upSentLog.clear();   /* T-1578 group D: another store - its own held keys and sent log */
         g_upSentState = -1; g_upUnreadableSaid = 0; g_upResendDue = 1;
-        if (!dir.empty()) LoadSent();
+        g_upWorldFiled.clear(); g_upWorldFiledState = -1;   /* T-1578 review fold (finding 1): another store - its own own.fromworld */
+        if (!dir.empty()) { LoadSent(); LoadWorldFiled(); }
     }
 }
 
@@ -279,18 +331,20 @@ static std::string KeyList(const std::set<std::string>& s)
 }
 /* the take is over (any ending). Clean (an INDEX of status ok, every key taken): own.sent becomes the world's INDEX and the outbox re-judges
    every key. Fold round 2 (fail closed, ownrecw::TakeRefuses): an INDEX of status ok with any key not taken = the LOAD IS REFUSED (store.cpp's
-   load gate, the older-records words), own.sent is left as it was and nothing of the store goes up until a take of it ends clean. No INDEX:
-   nothing changes (the older-records check as before). The guard is told; the take is marked done for this link and store. */
+   load gate, the older-records words), own.sent is left as it was and nothing of the store goes up until a take of it ends clean. No INDEX
+   on a live link (T-1578 group D, TakeNoIndexStep): the load is refused the same way. An answered INDEX that is not ok (unreadable,
+   profile): nothing changes (the older-records check as before). The guard is told; the take is marked done for this link and store. */
 static void TakeFinish()
 {
     const bool ok = g_tk.idx.status == (unsigned int)ownrecw::kIdxOk;
     std::set<std::string> notTaken = g_tk.failed;
     notTaken.insert(g_tk.plan.unread.begin(), g_tk.plan.unread.end());
-    const bool refused = ownrecw::TakeRefuses((int)g_tk.idx.status, notTaken.size());
+    const bool refused = ownrecw::TakeRefuses((int)g_tk.idx.status, notTaken.size()) || g_tkNoList;   /* T-1578 group D: no list on a live link refuses too */
     if (ok && !refused)
     {
         std::map<std::string, ownrecw::SentRow> next = g_upSent;
         const size_t changed = ownrecw::SentFromIndex(g_tk.idx.rows, &next);
+        ownrecw::SentKeepRows(g_upSent, g_tk.asideHeld, &next);   /* T-1578 re-check fold (finding 1): a key not replaced keeps its row - fetched again next session, never sent over */
         g_tkSentFixed += (long long)changed;
         g_upSent.swap(next); g_upSentState = ownrecw::kSentRead; g_upUnreadableSaid = 0;
         if (!WriteSent())
@@ -300,10 +354,23 @@ static void TakeFinish()
                      " (sentWriteFail=" + N(g_upSentWriteFail) + ")");
         }
         g_upResendDue = 1;   /* every key judged again against the corrected own.sent (the local-newer ones go up) */
+        if (!g_upClash.empty()) { DebugLog("[OWNREC] take: store " + g_tk.store + " taken clean - " + N((long long)g_upClash.size()) + " held key(s) laid from the world's copy, no longer held"); g_upClash.clear(); }   /* T-1578 group D */
+        for (std::set<std::string>::const_iterator ah = g_tk.asideHeld.begin(); ah != g_tk.asideHeld.end(); ++ah)
+        {   /* T-1578 review fold (finding 3): a newer local copy whose set-aside failed was not replaced - it does not go up either (the server wins); the next take judges it again */
+            g_upClash.insert(*ah);
+            DebugLog("[OWNREC] take: " + *ah + " - its local copy was not replaced by the world's copy at this take (its set-aside or its own.fromworld note failed); held from the upload this session, its own.sent row kept as before the take");
+        }
         if (changed > 0) DebugLog("[OWNREC] take: own.sent corrected by the world's index - " + N((long long)changed) + " row(s) changed");
         if (!g_tkNoUpStore.empty() && g_tkNoUpStore == g_tk.store) { g_tkNoUpStore.clear(); DebugLog("[OWNREC] take: store " + g_tk.store + " was taken clean - its records go up again"); }
     }
-    if (refused)
+    if (refused && g_tkNoList)
+    {   /* T-1578 group D (decision 2091, design B): a connected game never loads this PC's copies without the world server's list */
+        ++g_tkRefusedN; ++g_tkNoListRefused; g_tkNoUpStore = g_tk.store;
+        ErrorLog("[OWNREC] take: LOAD REFUSED - the world server's list for store " + g_tk.store + " did not come after " + N((long long)g_tk.restarts + 1) + " ask(s) though the link is still up;"
+                 " this PC's copies are not loaded without it (a local copy is only a backup for what the world server is missing). own.sent is left as it was and nothing of the store"
+                 " goes up until a take of it ends clean; the player's next load takes again (refused=" + N(g_tkRefusedN) + ", noListRefused=" + N(g_tkNoListRefused) + ")");
+    }
+    else if (refused)
     {
         ++g_tkRefusedN; g_tkNoUpStore = g_tk.store;
         ErrorLog("[OWNREC] take: LOAD REFUSED - " + N((long long)notTaken.size()) + " key(s) the world holds a newer copy of were not taken after " + N((long long)g_tk.rounds)
@@ -319,15 +386,23 @@ static void TakeFinish()
                  + ", local only " + N((long long)g_tk.plan.only.size()) + ", in " + N(g_tkLastMs) + " ms" + (refused ? std::string("; NOT every key taken - the load is refused")
                  : g_tk.idx.rows.empty() ? std::string("; the world holds nothing for this player - the older-records check stays as it was")
                  : std::string("; every key taken - the older-records check judges the folder as always")));
-        if (!refused && !g_tk.plan.newer.empty()) DebugLog("[OWNREC] local newer: " + N((long long)g_tk.plan.newer.size()) + " keys - sent (unconfirmed writes; they win - owner 1745 a)");
+        if (!refused && !g_tk.plan.newer.empty()) DebugLog("[OWNREC] local newer: " + N((long long)g_tk.plan.newer.size()) + " keys - sent (unconfirmed writes made on the world's current copy; the world server compares and sets on each one's receipt)");
     }
     g_tk.phase = kTkDone;
     g_tkDoneValid = true; g_tkDoneRefused = refused; g_tkDoneGen = g_tk.linkGen; g_tkDoneStore = g_tk.store;
+    ++g_tkFinishes;
 }
 static void TakeBegin(long linkGen, const std::string& want, unsigned int restarts)
 {
     g_tk = TakeSt(); g_tk.token = ++g_tkToken; g_tk.linkGen = linkGen; g_tk.store = want; g_tk.startMs = g_tk.progressMs = ::GetTickCount(); g_tk.restarts = restarts;
+    g_tkNoList = false; g_tkAskDropped = false;
     ownrecw::IndexAsk a; a.token = g_tk.token; a.store = want;
+    if (g_tkDropList)
+    {   /* TEST-ONLY `ownrec droplist on`: the index ask is not sent - the take waits as for a list that does not come (T-1578 group D proving lever) */
+        g_tk.phase = kTkAsked; ++g_tkTakes; g_tkAskDropped = true; ++g_tkAskDroppedN;
+        DebugLog("[OWNREC] take: the load is held - TEST-ONLY droplist: the index ask for store " + want + " was DROPPED, not sent (token " + N((long long)g_tk.token) + ", askDropped=" + N(g_tkAskDroppedN) + ")");
+        return;
+    }
     std::vector<char> b;
     if (!ownrecw::EncodeIndexAsk(a, &b) || !TakeSend(b))
     {
@@ -341,7 +416,7 @@ static void TakeBegin(long linkGen, const std::string& want, unsigned int restar
 }
 /* review fold (finding 4): the exchange cannot go on (nothing heard on the link for kTakeStallMs, a malformed answer, a GET that could not be
    sent) - begun again with a new exchange number at most kTakeRestarts times, then the take ends: the keys not fetched count as not taken, so
-   the load is REFUSED (fold round 2, TakeFinish); no INDEX = nothing changes and the load goes with the older-records check as before */
+   the load is REFUSED (fold round 2, TakeFinish); no INDEX = on a live link the load is refused, on a lost link the take goes back to its start and the load gate's link rule decides (T-1578 group D, TakeNoIndexStep) */
 static void TakeRestartOrRelease(const std::string& why)
 {
     if (ownrecw::TakeTroubleStep(g_tk.restarts) == ownrecw::kTakeRestart)
@@ -356,6 +431,15 @@ static void TakeRestartOrRelease(const std::string& why)
     ++g_tkReleased;
     const bool noIndex = g_tk.phase == kTkAsked || g_tk.phase == kTkNone;
     if (noIndex) { g_tk.idx = ownrecw::IndexMsg(); g_tk.idx.status = ownrecw::kIdxNoAnswer; }
+    const int linkUpNow = (!StoreLinkWorldId().empty() && StoreNotebookLinkGen() == g_tk.linkGen) ? 1 : 0;
+    if (noIndex && ownrecw::TakeNoIndexStep(linkUpNow) == ownrecw::kNoIndexRefuse) g_tkNoList = true;   /* T-1578 group D (design B): no list on a live link - the load is refused (TakeFinish) */
+    else if (noIndex)
+    {   /* the link went down: the take goes back to its start and the load gate's link rule decides - held while a dial is pending (a new take
+           on the new link), refused with none, this PC's copies only when no world server can answer at all */
+        ++g_tkWaitLink; g_tk.phase = kTkNone;
+        ErrorLog("[OWNREC] take: " + why + " and the link is down - no list, so the load is not made from this PC's copies here; it waits for the link (the load gate decides: held while a dial is pending, refused with none) (waitLink=" + N(g_tkWaitLink) + ")");
+        return;
+    }
     else if (g_tk.phase == kTkFetch)
     {
         for (size_t i = 0; i < g_tk.batch.size(); ++i) if (g_tk.batchGot.count(g_tk.batch[i]) == 0 && g_tk.failed.insert(g_tk.batch[i]).second) ++g_tkFailed;
@@ -364,7 +448,7 @@ static void TakeRestartOrRelease(const std::string& why)
     g_tk.rounds = ownrecw::kTakeFetchRounds;   /* no further round */
     g_tk.phase = kTkWrite; g_tk.progressMs = ::GetTickCount();
     ErrorLog("[OWNREC] take: " + why + " after " + N((long long)g_tk.restarts) + " restart(s) - the take ends"
-             + (noIndex ? std::string(": nothing was taken and the load goes with this PC's own copies; the older-records check runs as before")
+             + (noIndex ? std::string(": no list came though the link is up - the load is REFUSED, never made from this PC's copies alone")
                         : ": " + N((long long)g_tk.failed.size()) + " key(s) not fetched count as not taken (the load is refused if any)") + " (released=" + N(g_tkReleased) + ")");
 }
 /* the next GET, or the end of the fetch */
@@ -525,7 +609,7 @@ static void TakePlanFromIndex()
         std::map<std::string, unsigned long>::const_iterator ue = g_tk.unreadErr.find(k);
         ErrorLog("[OWNREC] take: " + k + " - its file could not be read just now (held by another program? Windows error " + N((long long)(ue != g_tk.unreadErr.end() ? ue->second : 0ul))
                  + ") - " + (ownrecw::IsTextKey(k)
-                 ? std::string("its local state cannot be settled, so this load is refused (fold round 2); the next load judges it again")
+                 ? std::string("its local state cannot be settled, so this load is refused; the next load judges it again")
                  : "judged from its committed index entry W=" + U(local[k].w) + ": " + ownrecw::TakeName(t)));
     }
     OwnTakeRaise(ownrecw::CounterAfterTake(OwnSeqNow(), m.rows));   /* step 5: every later record numbered above the world's highest W */
@@ -540,6 +624,186 @@ static void TakePlanFromIndex()
     }
     g_tk.next = 0;
     TakeAskNext();
+}
+/* T-1578 review fold (finding 1), MAIN THREAD: own.fromworld read with the outbox (UpSyncStore) and rewritten whole (temp, flushed, renamed)
+   each time the take or a fetch files a world copy of an indexed key - (B) is refused for a copy this folder got from the world */
+static void LoadWorldFiled()
+{
+    const coopstore::FileProbe p = coopstore::ProbeFile(g_upDir + "\\" + ownrecw::kWorldFiledFile);
+    g_upWorldFiledState = ownrecw::WorldFiledParse(p.kind, p.kind == coopstore::kFileReadable ? std::string(p.bytes.begin(), p.bytes.end()) : std::string(), &g_upWorldFiled);
+    U8FindData fd;   /* second re-check fold: a renamed-aside unreadable file is still here - B stays refused */
+    HANDLE fh = U8FindFirstFile((g_upDir + "\\" + ownrecw::kWorldFiledFile + ".bad-*").c_str(), &fd);
+    g_upWorldFiledBad = fh != INVALID_HANDLE_VALUE;
+    if (fh != INVALID_HANDLE_VALUE) ::FindClose(fh);
+    if (g_upWorldFiledState == ownrecw::kSentUnreadable)
+        ErrorLog("[OWNREC] " + std::string(ownrecw::kWorldFiledFile) + " of store " + g_upStore + " exists but cannot be read - no newer local copy is kept over a world copy this session (it is set aside instead)");
+}
+/* true = the note is on disk (a text key needs none). Re-check fold (finding 2): a file that could not be read is read again first (a
+   lock at the session's start). Second re-check fold: one still unreadable is renamed aside (own.fromworld.bad-<unix>[-k], never over an
+   earlier one), and a fresh own.fromworld is begun from this session's notes - the world's copy is filed, and B stays refused while the
+   renamed file is in the folder (g_upWorldFiledBad); when even the rename fails (the file held by another program), false - the caller
+   does not file the world's copy and the next load fetches it again. Re-check fold (finding 3): the rewrite keeps only the keys the
+   records folder holds, and this key. */
+static bool NoteWorldFiled(const std::string& key, unsigned long long w, unsigned int crc)
+{
+    if (ownrecw::IsTextKey(key)) return true;
+    if (g_upDir.empty()) return false;
+    if (g_upWorldFiledState != ownrecw::kSentRead && g_upWorldFiledState != ownrecw::kSentNone)
+    {
+        const ownrecw::WorldFiled mem = g_upWorldFiled;
+        LoadWorldFiled();
+        if (g_upWorldFiledState != ownrecw::kSentRead && g_upWorldFiledState != ownrecw::kSentNone)
+        {
+            const std::string bad = g_upDir + "\\" + ownrecw::kWorldFiledFile;
+            const long long now = (long long)std::time(0);
+            std::string aside;
+            for (unsigned int k = 0; k < 100 && aside.empty(); ++k)
+            {
+                const std::string to = g_upDir + "\\" + ownrecw::WorldFiledBadName(now, k);
+                if (U8MoveFileEx(bad.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) aside = to;   /* no REPLACE_EXISTING: never over an earlier one */
+                else if (::GetLastError() != ERROR_ALREADY_EXISTS && ::GetLastError() != ERROR_FILE_EXISTS) break;
+            }
+            g_upWorldFiled = mem;
+            if (aside.empty()) { ++g_upWorldFiledFail; return false; }
+            ++g_upWorldFiledRenamed; g_upWorldFiledBad = true; g_upWorldFiledState = ownrecw::kSentNone;
+            ErrorLog("[OWNREC] " + std::string(ownrecw::kWorldFiledFile) + " of store " + g_upStore + " stayed unreadable - renamed aside as " + aside + " and begun afresh; no newer local copy"
+                     " is kept over a world copy while it is there (worldFiledRenamed=" + N(g_upWorldFiledRenamed) + ")");
+        }
+        for (ownrecw::WorldFiled::const_iterator it = mem.begin(); it != mem.end(); ++it)
+            for (size_t i = 0; i < it->second.size(); ++i) ownrecw::WorldFiledNote(&g_upWorldFiled, it->first, it->second[i].first, it->second[i].second);
+    }
+    ownrecw::WorldFiledNote(&g_upWorldFiled, key, w, crc);
+    {
+        std::vector<std::string> held; OwnStoreKeys(&held);
+        std::set<std::string> live(held.begin(), held.end()); live.insert(key);
+        ownrecw::WorldFiledKeepOnly(&g_upWorldFiled, live);
+    }
+    const std::string path = g_upDir + "\\" + ownrecw::kWorldFiledFile, tmp = path + "." + N((long long)::GetCurrentProcessId()) + ".tmp";
+    const std::string body = ownrecw::WorldFiledText(g_upWorldFiled);
+    HANDLE h = U8CreateFile(tmp.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    BOOL ok = h != INVALID_HANDLE_VALUE;
+    if (ok) { DWORD wrote = 0; ok = body.empty() ? TRUE : ::WriteFile(h, body.data(), (DWORD)body.size(), &wrote, 0); if (ok && wrote != (DWORD)body.size()) ok = FALSE; if (ok) ok = ::FlushFileBuffers(h); ::CloseHandle(h); }
+    if (ok && U8MoveFileEx(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { g_upWorldFiledState = ownrecw::kSentRead; return true; }
+    U8DeleteFile(tmp.c_str());
+    ++g_upWorldFiledFail;
+    return false;
+}
+/* T-1578 (C), MAIN THREAD: the local copy of key (its committed copy, read whole as LocalOf reads it) copied into the holding folder
+   <records folder>\recover\own\<key>.<unix>[-k].rec (a text file: .text) before the world's copy replaces it. The folder is reached by its
+   extended-length path (ownrecw::LongPathOf), so a long path does not fail it. Each file is created only when absent (CREATE_NEW) - an
+   earlier one is never written over; the next free name is tried (ownrecw::RecoverOwnName). done (the take's): a key set aside once in
+   this take is not set aside again (a re-asked key) - true at once. After a set-aside, that key's set-asides beyond the newest
+   ownrecw::kRecoverOwnKeep are removed (only names RecoverOwnName makes for that key). true = the local copy is held in the folder;
+   false = it is not - the caller then does NOT replace it. Logged (capped), counted; no player-visible text. */
+/* re-check fold (finding 3): the path made full and normal by Windows (GetFullPathNameW: '.' and '..' resolved, '/' made '\\'); as given when that fails */
+static std::string FullPathOf(const std::string& p)
+{
+    const DWORD need = U8GetFullPathName(p.c_str(), 0, 0, 0);
+    if (need == 0) return p;
+    std::vector<char> buf((size_t)need + 1, 0);
+    const DWORD n = U8GetFullPathName(p.c_str(), (DWORD)buf.size(), &buf[0], 0);
+    return (n == 0 || n >= (DWORD)buf.size()) ? p : std::string(&buf[0], n);
+}
+static bool OwnRecoverSetAside(const std::string& key, bool text, unsigned long long srvW, const char* where, std::set<std::string>* done)
+{
+    if (done != 0 && done->count(key) != 0) return true;
+    unsigned long long w = 0; unsigned int crc = 0, people = 0; std::vector<char> bytes;
+    const int lo = g_upDir.empty() ? 0 : LocalOf(key, &w, &bytes, &crc, &people, true);
+    const bool say = ownrecw::LogThis(++g_tkOwnLines, 40);
+    if (lo != 1 || bytes.empty())
+    {
+        ++g_tkSetAsideFail;
+        if (say) ErrorLog("[OWNREC] " + std::string(where) + ": " + key + " - the local copy could NOT be read to be set aside (local read " + N((long long)lo)
+                          + ") - it is NOT replaced by the world's copy W=" + U(srvW) + " at this " + where + " (setAsideFail=" + N(g_tkSetAsideFail) + ")");
+        return false;
+    }
+    const std::string rec = ownrecw::LongPathOf(FullPathOf(g_upDir + "\\recover")), dir = rec + "\\own";   /* re-check fold (finding 3): normalised ('..' resolved) before the prefix */
+    U8CreateDirectory(rec.c_str(), 0); U8CreateDirectory(dir.c_str(), 0);
+    const long long now = (long long)std::time(0);
+    std::string path;
+    for (unsigned int k = 0; k < ownrecw::kRecoverOwnTries && path.empty(); ++k)
+    {
+        const std::string tryPath = dir + "\\" + ownrecw::RecoverOwnName(key, text, now, k);
+        HANDLE h = U8CreateFile(tryPath.c_str(), GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);   /* never over an earlier one */
+        if (h == INVALID_HANDLE_VALUE) { if (::GetLastError() == ERROR_FILE_EXISTS) continue; break; }
+        DWORD wrote = 0;
+        BOOL ok = ::WriteFile(h, &bytes[0], (DWORD)bytes.size(), &wrote, 0);
+        if (ok && wrote != (DWORD)bytes.size()) ok = FALSE;
+        if (ok) ok = ::FlushFileBuffers(h);
+        ::CloseHandle(h);
+        if (!ok) { U8DeleteFile(tryPath.c_str()); break; }   /* the file this call made, cut short */
+        path = tryPath;
+    }
+    if (path.empty())
+    {
+        ++g_tkSetAsideFail;
+        if (say) ErrorLog("[OWNREC] " + std::string(where) + ": " + key + " - the local copy W=" + U(w) + " could NOT be set aside in " + dir + " - it is NOT replaced by the world's copy W="
+                          + U(srvW) + " at this " + where + " (setAsideFail=" + N(g_tkSetAsideFail) + ")");
+        return false;
+    }
+    ++g_tkSetAside;
+    if (done != 0) done->insert(key);
+    std::vector<std::string> names;
+    U8FindData fd;
+    HANDLE fh = U8FindFirstFile((dir + "\\*").c_str(), &fd);
+    if (fh != INVALID_HANDLE_VALUE)
+    {
+        do { if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) names.push_back(std::string(fd.cFileName)); } while (U8FindNextFile(fh, &fd));
+        ::FindClose(fh);
+    }
+    const std::vector<std::string> old = ownrecw::RecoverOwnPrune(names, key, ownrecw::kRecoverOwnKeep);
+    long long pruned = 0;
+    for (size_t i = 0; i < old.size(); ++i) if (U8DeleteFile((dir + "\\" + old[i]).c_str())) { ++pruned; ++g_tkSetAsidePruned; }
+    if (say) DebugLog("[OWNREC] " + std::string(where) + ": " + key + " - the local copy " + (text ? "crc=" + H8(crc) : "W=" + U(w)) + " (" + N((long long)bytes.size())
+                      + " bytes) was set aside whole in " + path + " before the world's copy W=" + U(srvW) + " replaces it (setAside=" + N(g_tkSetAside)
+                      + (pruned != 0 ? ", " + N(pruned) + " older set-aside(s) of this key removed - the newest " + N((long long)ownrecw::kRecoverOwnKeep) + " are kept" : std::string()) + ")");
+    return true;
+}
+/* T-1578 (owner 2091 / 2078: the server always wins; a local copy is a backup for what the server is MISSING), MAIN THREAD, at a fetched
+   key's REC before the world's copy is filed (ownrecw::TakeRecRoad): (B) an indexed key whose local copy is newer and whose world copy is,
+   byte for byte, this folder's <key>.rec.prev (the copy the records writer rotated aside under the newer one) AND not a copy this folder
+   filed from the world (own.fromworld - review fold, finding 1: a fetched copy of another game's write under a later local write is not
+   this folder's own) - the world holds this folder's own earlier write, so the newer local copy is this player's own later progress the
+   world never got (a 0.4.6 folder with no or an unreadable own.sent, or whose last session lost the world's 'stored' answer): KEPT, not
+   filed over, counted with the local-newer keys - the clean take's own.sent from the index then sends it on the world's receipt; true.
+   (C) any other newer local copy, or a text file with other bytes, is set aside whole (OwnRecoverSetAside, once per key per take); when
+   that fails the local copy is NOT replaced at this take and is held from the upload this session (g_tk.asideHeld -> g_upClash at the
+   take's end); true. Otherwise the world's copy is filed as before (an indexed one noted in own.fromworld); false. */
+static bool TakeOwnCopyKept(const ownrecw::RecMsg& m, const ownrecw::Held& named)
+{
+    const bool text = ownrecw::IsTextKey(m.key);
+    std::map<std::string, ownrecw::LocalVer>::const_iterator lv = g_tk.local.find(m.key);
+    const ownrecw::LocalVer local = lv != g_tk.local.end() ? lv->second : ownrecw::LocalVer();
+    bool ownPrev = false;
+    if (!text && ownrecw::LocalNewerThan(local, named) && !g_upDir.empty())
+    {
+        const coopstore::FileProbe pv = coopstore::ProbeFile(g_upDir + "\\" + coopown::PrevFile(m.key));
+        ownPrev = ownrecw::ServerCopyIsOwnPrev(local, named, m.bytes, pv.kind == coopstore::kFileReadable, pv.bytes,
+                                               ownrecw::WorldFiledGuard(g_upWorldFiledBad, g_upWorldFiledState, g_upWorldFiled, m.key, named.w, named.crc));
+    }
+    const int road = ownrecw::TakeRecRoad(text, local, named, ownPrev);
+    if (road == ownrecw::kRecKeepLocal)
+    {
+        ++g_tkOwnPrevKept; ++g_tkNewer; g_tk.plan.newer.push_back(m.key);
+        if (ownrecw::LogThis(++g_tkOwnLines, 40))
+            DebugLog("[OWNREC] take: " + m.key + " - the world's copy W=" + U(named.w) + " is this folder's previous copy byte for byte; the local copy W=" + U(local.w)
+                     + " is this player's own later write the world never got - kept, not filed over, and sent on the world's receipt (ownPrevKept=" + N(g_tkOwnPrevKept) + ")");
+        return true;
+    }
+    if (road == ownrecw::kRecSetAside && !OwnRecoverSetAside(m.key, text, named.w, "take", &g_tk.asideDone))
+    {
+        g_tk.asideHeld.insert(m.key); ++g_tkAsideHeldN;
+        return true;
+    }
+    if (!NoteWorldFiled(m.key, named.w, named.crc))
+    {   /* re-check fold (finding 2): a world copy filed with no note on disk could later pass as this folder's own previous copy - not filed */
+        g_tk.asideHeld.insert(m.key); ++g_tkAsideHeldN;
+        if (ownrecw::LogThis(++g_tkOwnLines, 40))
+            ErrorLog("[OWNREC] take: " + m.key + " - " + std::string(ownrecw::kWorldFiledFile) + " could not be read or written, so the world's copy W=" + U(named.w)
+                     + " is NOT filed at this take (the local copy stays, held from the upload; the next load fetches it again) (worldFiledFail=" + N(g_upWorldFiledFail) + ")");
+        return true;
+    }
+    return false;
 }
 static void TakeOnRec(const ownrecw::RecMsg& m)
 {
@@ -556,6 +820,7 @@ static void TakeOnRec(const ownrecw::RecMsg& m)
         ErrorLog("[OWNREC] take: " + m.key + " W=" + U(named.w) + " NOT taken (" + ownrecw::RecWhyName(why) + ") - asked again, up to " + N((long long)ownrecw::kTakeFetchRounds) + " rounds (failed=" + N(g_tkFailed) + ")");
         return;
     }
+    if (TakeOwnCopyKept(m, named)) return;   /* T-1578 (B): this folder's own later write, kept and sent; (C): any other newer local copy set aside first */
     if (ownrecw::IsTextKey(m.key))
     {
         if (!OwnTextReplace(m.key, std::string(m.bytes.begin(), m.bytes.end())))
@@ -567,6 +832,36 @@ static void TakeOnRec(const ownrecw::RecMsg& m)
     }
     else OwnStoreEnqueue(m.key, m.bytes, named.crc, named.w, (long long)named.at, (int)named.people);   /* step 4: a committed record with the world's W and its own write time (review fold, finding 5: the overlay's save-time rule compares the real write time), by the records writer thread */
     g_tk.taken.push_back(m.key); ++g_tkGot;
+}
+/* T-1578 group D review BLOCK 1: the world's copy after a staleBase answer from another game's write (a GET outside a take), filed in the
+   records folder whatever the running game wrote since (the server wins). own.sent is NOT moved: the key stays held (g_upClash) and the
+   next load's take, seeing the world moved on, lays the world's copy even if the running game writes the key again before then. */
+static void FetchOnRec(const ownrecw::RecMsg& m)
+{
+    std::map<unsigned int, UpFetch>::iterator f = g_upFetch.find(m.token);
+    if (f == g_upFetch.end() || f->second.key != m.key) { ++g_tkStale; return; }
+    const UpFetch want = f->second; g_upFetch.erase(f);
+    const bool ok = m.found && coopstore::Crc32(m.bytes.empty() ? "" : &m.bytes[0], m.bytes.size()) == m.h.crc && ownrecw::ContentReadable(m.key, m.bytes.empty() ? "" : &m.bytes[0], m.bytes.size());
+    if (!ok) { ++g_upFetchFailed; ErrorLog("[OWNREC] fetch " + m.key + ": the world's copy did not come whole - not filed; the next load takes it (fetchFailed=" + N(g_upFetchFailed) + ")"); return; }
+    unsigned long long w = 0; unsigned int crc = 0, people = 0;
+    if (LocalOf(m.key, &w, 0, &crc, &people, false) == 1 && (w != want.w || crc != want.crc)) ++g_upFetchSkipped;   /* fetchSkipped now counts a local edit made since the refusal - filed over all the same */
+    {   /* T-1578 (C): the local copy this game wrote and the world refused (or a later edit of it) holds other bytes than the world's copy -
+           set aside whole before the world's copy replaces it */
+        const bool text = ownrecw::IsTextKey(m.key);
+        unsigned long long lw = 0; unsigned int lc = 0, lp = 0;
+        if (LocalOf(m.key, &lw, 0, &lc, &lp, text) == 1 && lc != m.h.crc && !OwnRecoverSetAside(m.key, text, m.h.w, "fetch", 0))
+            return;   /* review fold (finding 3): not set aside - not replaced; the key stays held (g_upClash) and the next load's take judges it */
+    }
+    if (!NoteWorldFiled(m.key, m.h.w, m.h.crc))   /* review fold (finding 1): a world copy filed here is never this folder's own previous copy */
+    {   /* re-check fold (finding 2): its note is not on disk - not filed; the key stays held (g_upClash) and the next load's take fetches it again */
+        if (const int sw_qd = QuietLogDecide(&s_rlFetchNoNote, "[OWNREC] fetch", 0, 0))
+            RateLogOut(sw_qd, "[OWNREC] fetch " + m.key + ": " + std::string(ownrecw::kWorldFiledFile) + " could not be read, renamed or written, so the world's copy W=" + U(m.h.w)
+                       + " is NOT filed; the key stays held and the next load fetches it again (worldFiledFail=" + N(g_upWorldFiledFail) + ")");
+        return;
+    }
+    OwnStoreEnqueue(m.key, m.bytes, m.h.crc, m.h.w, (long long)m.h.at, (int)m.h.people);
+    ++g_upFetched;
+    DebugLog("[OWNREC] fetch " + m.key + ": the world's copy W=" + U(m.h.w) + " R=" + U(m.h.r) + " filed in the records folder - laid at the next load; the key stays held until then (fetched=" + N(g_upFetched) + ")");
 }
 static void TakeOnEnd(const ownrecw::EndMsg& m)
 {
@@ -585,8 +880,8 @@ void OwnTakeOnAnswer(unsigned int kind, const std::vector<char>& payload)
 {
     const char* p = payload.empty() ? 0 : &payload[0];
     if (kind == (unsigned int)ownrecw::kIndex) { ownrecw::IndexMsg m; if (ownrecw::DecodeIndex(p, payload.size(), &m)) { TakeOnIndex(m); return; } }
-    else if (kind == (unsigned int)ownrecw::kRec) { ownrecw::RecMsg m; if (ownrecw::DecodeRec(p, payload.size(), &m)) { TakeOnRec(m); return; } }
-    else { ownrecw::EndMsg m; if (ownrecw::DecodeEnd(p, payload.size(), &m)) { TakeOnEnd(m); return; } }
+    else if (kind == (unsigned int)ownrecw::kRec) { ownrecw::RecMsg m; if (ownrecw::DecodeRec(p, payload.size(), &m)) { if (ownrecw::IsFetchToken(m.token)) FetchOnRec(m); else TakeOnRec(m); return; } }
+    else { ownrecw::EndMsg m; if (ownrecw::DecodeEnd(p, payload.size(), &m)) { if (ownrecw::IsFetchToken(m.token)) { if (m.found == 0) g_upFetch.erase(m.token); return; } TakeOnEnd(m); return; } }   /* T-1578 group D: a fetch's END (a fetch found nothing: forgotten) */
     ++g_tkMalformed;
     ErrorLog("[OWNREC] take: a malformed answer (kind " + N((long long)kind) + ", " + N((long long)payload.size()) + " bytes) - ignored (malformed=" + N(g_tkMalformed) + ")");
     if (g_tk.phase == kTkAsked || g_tk.phase == kTkFetch) TakeRestartOrRelease("a malformed answer from the world server");   /* review fold (finding 4): bounded */
@@ -595,10 +890,63 @@ bool OwnTakeDoneFor(const std::string& store, long linkGen)
 {
     return g_tkDoneValid && g_tkDoneGen == linkGen && !store.empty() && g_tkDoneStore == store;
 }
+/* T-1575 F2440 review fold (store.cpp OwnUkIndexLoad): the last take ended without the world server's index (ownrecw::TakeUnfinished) -
+   *store its store */
+bool OwnTakeUnfinished(std::string* store)
+{
+    store->clear();
+    if (!g_tkDoneValid || g_tk.phase != kTkDone) return false;
+    *store = g_tkDoneStore;
+    return ownrecw::TakeUnfinished((int)g_tk.idx.status);
+}
 /* fold round 2: the take on this link for this store ended refused - the load gate refuses the load (store.cpp WorldKeyLoadVerdict) */
 bool OwnTakeRefusedFor(const std::string& store, long linkGen)
 {
     return g_tkDoneRefused && OwnTakeDoneFor(store, linkGen);
+}
+/* T-1578 (owner 2078), MAIN THREAD (store.cpp OwnOverlayPrepare): the take of this store on this link ended with the world server's index
+   read and not refused - the load that follows knows its own records (the fallen list's load rule may act on them) */
+long long OwnTakeFinishes() { return g_tkFinishes; }   /* T-1578 review fold 6 */
+/* T-1578 (a fallen row with no write number), MAIN THREAD (store.cpp's overlay prepare): the clean take's index row for key - its write
+   number and its stored write time (ownrecw::Held::at, the record's own write time; 0 = none held) */
+bool OwnTakeServerRow(const std::string& store, long linkGen, const std::string& key, unsigned long long* w, unsigned long long* at)
+{
+    *w = 0; *at = 0;
+    if (!OwnTakeCleanFor(store, linkGen)) return false;
+    std::map<std::string, ownrecw::Held>::const_iterator it = g_tk.idx.rows.find(key);
+    if (it == g_tk.idx.rows.end() || !it->second.have) return false;
+    *w = it->second.w; *at = it->second.at;
+    return true;
+}
+bool OwnTakeCleanFor(const std::string& store, long linkGen)
+{
+    return OwnTakeDoneFor(store, linkGen) && !g_tkDoneRefused && g_tk.phase == kTkDone && g_tk.store == store && g_tk.idx.status == (unsigned int)ownrecw::kIdxOk;
+}
+/* F2578 fold (a): the clean take's index holds at least one row - the world server has copies of this player's records to win */
+bool OwnTakeCleanWithRows(const std::string& store, long linkGen)
+{
+    return OwnTakeCleanFor(store, linkGen) && !g_tk.idx.rows.empty();
+}
+/* F2578 fold (b), MAIN THREAD: a record held at a load (the world server's copy wins) - the world's copy is asked for once now and filed in
+   the records folder (FetchOnRec), so it is on disk for the next load; the key is held from the upload too (g_upClash). 1 = asked. */
+long long g_upServerWinsFetch = 0, g_upServerWinsFetchFailed = 0;
+int OwnServerWinsFetch(const std::string& key)
+{
+    if (key.empty() || ownrecw::IsTextKey(key)) return 0;
+    g_upClash.insert(key); g_upPending.erase(key);
+    std::map<std::string, ownrecw::Held>::const_iterator it = g_tk.idx.rows.find(key);
+    ownrecw::GetMsg g; g.token = ownrecw::kFetchTokenBit | (++g_upFetchSeq & 0x7FFFFFFFu); g.keys.push_back(key);
+    std::vector<char> b;
+    if (g_upFetch.size() < 256 && ownrecw::EncodeGet(g, &b) && TakeSend(b))
+    {
+        UpFetch& f = g_upFetch[g.token]; f.key = key; f.w = it != g_tk.idx.rows.end() ? it->second.w : 0; f.crc = it != g_tk.idx.rows.end() ? it->second.crc : 0u;
+        ++g_upFetchSent; ++g_upServerWinsFetch;
+        DebugLog("[OWNREC] fetch " + key + ": held at this load (the world server's copy wins) - the world's copy is asked for now and filed for the next load (serverWinsFetch=" + N(g_upServerWinsFetch) + ")");
+        return 1;
+    }
+    ++g_upFetchFailed; ++g_upServerWinsFetchFailed;
+    ErrorLog("[OWNREC] fetch " + key + ": held at this load - the world's copy could not be asked for now; the next load takes it (serverWinsFetchFailed=" + N(g_upServerWinsFetchFailed) + ")");
+    return 0;
 }
 /* fold round 2: the load request went away (refused or not) - a refused take is forgotten, so the next load takes again */
 void OwnTakeLoadGone()
@@ -718,6 +1066,42 @@ void OwnUpOnOk(const std::vector<char>& payload)
         return;
     }
     if (mine) g_upSettled[ok.key] = std::make_pair(ok.w, crc);   /* not sent again this session; judged again at the next start */
+    if (ok.verdict == ownrecw::kSuperseded && ok.why == (unsigned int)ownrecw::kWhyStaleBase)
+    {   /* T-1578 group D (decision 2091; review BLOCK 1): the copy was made from an older receipt than the world's (ownrecw::StaleBaseRoad) */
+        ++g_upSuperseded; ++g_upStaleBase;
+        const std::map<std::string, ownrecw::SentRow>::const_iterator sb = g_upSent.find(ok.key);
+        const unsigned long long baseWas = sb != g_upSent.end() ? sb->second.r : 0ULL;
+        const std::map<std::string, std::map<unsigned long long, unsigned int> >::const_iterator lg = g_upSentLog.find(ok.key);
+        const bool sentHere = (lg != g_upSentLog.end() && ownrecw::SentLogHas(lg->second, ok.hw, ok.hcrc))
+                              || ownrecw::SentRowIsMine(sb != g_upSent.end() ? &sb->second : 0, ok.hw, ok.hcrc);   /* the sent log, or own.sent's unconfirmed copies (past the log's key cap too) */
+        const std::string what = "[OWNREC] REFUSED RE-SEND " + ok.key + " W=" + U(ok.w) + " local base R=" + U(baseWas) + " server R=" + U(ok.r) + " (server W=" + U(ok.hw) + " crc=" + H8(ok.hcrc) + ")";
+        if (ownrecw::StaleBaseRoad(sentHere) == ownrecw::kStaleLostAnswer)
+        {   /* this game's own earlier copy, its answer lost: own.sent takes it and the refused copy goes up again on base R */
+            ++g_upLostAnswer;
+            ownrecw::SentRow& row = g_upSent[ok.key]; row.w = ok.hw; row.r = ok.r; row.crc = ok.hcrc;
+            if (row.ow != 0 && row.ow <= ok.hw) { row.ow = 0; row.ocrc = 0; }   /* the oldest unconfirmed copy is confirmed by the held one */
+            if (!WriteSent()) { ++g_upSentWriteFail; ErrorLog("[OWNREC] own.sent of store " + g_upStore + " could not be written - the row holds in memory (sentWriteFail=" + N(g_upSentWriteFail) + ")"); }
+            g_upSettled.erase(ok.key); g_upPending.insert(ok.key);
+            ErrorLog(what + " - the world holds this game's own earlier copy (its answer was lost): own.sent takes it and this copy goes up again on base R=" + U(ok.r) + " (lostAnswer=" + N(g_upLostAnswer) + ")");
+            return;
+        }
+        /* another game moved the world's copy on (owner rule 2091: the server wins; the running game cannot lay it mid-game): the key is HELD -
+           nothing of it goes up this session (g_upClash) and own.sent's base is left alone, so the next load's take sees the world moved on
+           and lays the world's copy; the world's copy is also fetched and filed in the records folder now (FetchOnRec). The player is not
+           told (owner decision 2096) - only this log line says it */
+        g_upClash.insert(ok.key); g_upPending.erase(ok.key);
+        std::string fetch = "a text file is not fetched while playing - the next load takes the world's copy";
+        if (!ownrecw::IsTextKey(ok.key))
+        {
+            ownrecw::GetMsg g; g.token = ownrecw::kFetchTokenBit | (++g_upFetchSeq & 0x7FFFFFFFu); g.keys.push_back(ok.key);
+            std::vector<char> b;
+            if (g_upFetch.size() < 256 && ownrecw::EncodeGet(g, &b) && TakeSend(b))
+            { UpFetch& f = g_upFetch[g.token]; f.key = ok.key; f.w = ok.w; f.crc = crc; ++g_upFetchSent; fetch = "the world's copy is fetched into the records folder (laid at the next load)"; }
+            else { ++g_upFetchFailed; fetch = "the world's copy could not be asked for now - the next load takes it"; }
+        }
+        ErrorLog(what + " - another game moved the world's copy on since this game last confirmed it: the key is held (nothing of it goes up this session) and the next load lays the world's copy; " + fetch + " (staleBase=" + N(g_upStaleBase) + ", held=" + N((long long)g_upClash.size()) + ")");
+        return;
+    }
     if (ok.verdict == ownrecw::kSuperseded)
     {
         ++g_upSuperseded;
@@ -741,7 +1125,12 @@ std::string OwnUpReportToken()
          + "," + N(g_tkSame) + "," + N(g_tkNewer) + "," + N(g_tkOnly) + "," + N(g_tkFailed) + "," + N(g_tkStale) + "," + N(g_tkMalformed) + "," + N(g_tkStatusBad) + "," + N(g_tkSentFixed)
          + "," + N(g_tkSendFailed) + "," + N(g_tkNotOpen) + "," + N(g_tkLastMs) + "," + N((long long)g_tk.phase)
          + "," + N(g_tkRestarted) + "," + N(g_tkReleased) + "," + N(g_tkRefetch) + "," + N(g_tkUnread) + "," + N(g_tkRefusedN)   /* T-885 piece 2 (+ review fold) */
-         + " ownrecbusy[waits,readAfter,refused]=" + N(g_tkBusyWaits) + "," + N(g_tkBusyReadAfter) + "," + N(g_tkBusyRefused);   /* T-1496: busy note files at the take */
+         + " ownrecbusy[waits,readAfter,refused]=" + N(g_tkBusyWaits) + "," + N(g_tkBusyReadAfter) + "," + N(g_tkBusyRefused)   /* T-1496: busy note files at the take */
+         + " ownrecver[staleBase,noListRefused,askDropped]=" + N(g_upStaleBase) + "," + N(g_tkNoListRefused) + "," + N(g_tkAskDroppedN)   /* T-1578 group D */
+         + " ownrecver2[lostAnswer,fetchSent,fetched,editedSinceRefusal,fetchFailed,waitLink,heldKeys]=" + N(g_upLostAnswer) + "," + N(g_upFetchSent) + "," + N(g_upFetched) + "," + N(g_upFetchSkipped) + "," + N(g_upFetchFailed) + "," + N(g_tkWaitLink) + "," + N((long long)g_upClash.size())
+         + " ownrecown[ownPrevKept,setAside,setAsideFail,setAsidePruned,asideHeld,worldFiledFail,worldFiledKeys]=" + N(g_tkOwnPrevKept) + "," + N(g_tkSetAside) + "," + N(g_tkSetAsideFail)
+         + "," + N(g_tkSetAsidePruned) + "," + N(g_tkAsideHeldN) + "," + N(g_upWorldFiledFail) + "," + N((long long)g_upWorldFiled.size())
+         + " ownrecfw[renamedAside,badAsidePresent]=" + N(g_upWorldFiledRenamed) + "," + N((long long)(g_upWorldFiledBad ? 1 : 0));   /* T-1578 (B, C) and its review fold */
 }
 
 /* TEST-ONLY: `ownrec compare` | `ownrec hold on|off` */
@@ -755,6 +1144,15 @@ int OwnUpCommand(const std::string& argIn, std::string* status)
         DebugLog(std::string("[OWNREC] TEST-ONLY hold ") + (g_upHold ? "ON: nothing is sent to the world server; local writes go on (" : "OFF: what waited is sent now (")
                  + N((long long)(g_upPending.size() + g_upRetry.size())) + " waiting)");
         *status = std::string("ok ownrec hold ") + (g_upHold ? "on" : "off");
+        return 1;
+    }
+    if (arg == "droplist on" || arg == "droplist off")
+    {   /* T-1578 group D TEST-ONLY: while on, a take's index ask is not sent (the load waits for a list that does not come); off sends a dropped ask now */
+        g_tkDropList = arg == "droplist on";
+        const bool resend = !g_tkDropList && g_tkAskDropped && g_tk.phase == kTkAsked;
+        DebugLog(std::string("[OWNREC] TEST-ONLY droplist ") + (g_tkDropList ? "ON: a take's index ask is dropped, not sent" : resend ? "OFF: the dropped index ask is sent now" : "OFF"));
+        if (resend) { const long linkGen = g_tk.linkGen; const std::string store = g_tk.store; const unsigned int restarts = g_tk.restarts; TakeBegin(linkGen, store, restarts); }   /* copies: TakeBegin resets g_tk first */
+        *status = std::string("ok ownrec droplist ") + (g_tkDropList ? "on" : "off");
         return 1;
     }
     if (arg == "compare")

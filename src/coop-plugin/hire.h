@@ -41,11 +41,20 @@ void ReportHire();                                                        // one
 unsigned int HireLastBoughtUid();                                         // T-1228 TEST-ONLY: the newest uid a T478 BOUGHT confirm put in this game's player faction (0 = none this session)
 int HireRecruitNoEdit(::Character* c);                                   // T-556: PlayerInterface::recruit(c, edit=false); 1 joined, 0 refused, <0 not called / fault
 int HireSetFaction(::Character* c, ::Faction* f, void* platoon);         // T-556: Character vt+0xA0 setFaction; 1 called, 0 fault
-std::string CopySquadNearestLever();                                       // `copysquad nearest` (TEST-ONLY): the nearest copy within 2000 u, as copysquad <uid>
+std::string SquadRecDamageLever(int server);   // `squadrec damage nearest-town local|server|both` (DEV; 0 / 1 / 2): the nearest living townsperson's squad (within 2000 u, with a record here) has its record damaged (store.cpp StoreSquadRecDamage)
+std::string SquadRecDamageIdLever(const std::string& rest);   // `squadrec damage id <worldId> local|server|both` (DEV): the named squad's record damaged, no nearest pick, asleep or awake (store.cpp StoreSquadRecDamage)
+std::string CopySquadNearestLever(int otherBlockOnly);                      // `copysquad nearest [otherblock]` (TEST-ONLY): the nearest copy within 2000 u (otherblock, the DEV build's form: only in a squad numbered by another game), as copysquad <uid>
 std::string CopySquadLever(unsigned int uid);                            // `copysquad <uid>` (TEST-ONLY): a copy moved into a new squad this game numbers
+std::string CopySquadLastFromId();                                       // TEST-ONLY: the id of the squad the last copysquad moved its copy out of ("" none)
 std::string SplitSquadArm(const std::string& arg);                        // `splitsquad [n]` (TEST-ONLY): arms moving the last n members of the first player squad into a new player squad
+std::string TwinSquadArm(const std::string& arg);                         // `twinsquad nearest` (TEST-ONLY, DEV build, T-1575): arms moving two world characters into the nearest squad of their faction that holds their old indices, srand(0x645DB95C) before each move
 std::string EditorStateArm(const std::string& arg);                       // `editorstate [watch <N>]` (TEST-ONLY, read-only): the character editor's state at the safe point
 void EditorStateTick();                                                   // MAIN THREAD, worker paused (HireSafePointDrain): writes an armed / watched [EDITOR] state line
 std::string EditorOpenFacts();                                            // MAIN THREAD, read-only: the character screen's controls / bodies and the world's pause, for store.cpp's line at the screen's opening
 void SplitSquadDrain();                                                   // MAIN THREAD, worker paused (combat.cpp K2): runs an armed splitsquad, writes the result to the status file
+std::string JoinSquadArm(const std::string& arg);                         // `joinsquad fresh|keep first|last` (TEST-ONLY, DEV build): arms moving one member of a squad splitsquad made into the first player squad
+void JoinSquadDrain();                                                    // MAIN THREAD, worker paused (combat.cpp K2): runs an armed joinsquad, writes the result to the status file
+void TwinSquadDrain();                                                    // MAIN THREAD, worker paused (combat.cpp K2): runs an armed twinsquad, writes the result to the status file
+std::string SbStageCommand(const std::string& arg);                       // `sbstage echohold <s> | sweephold gone | sweephold after <s> | move nearest` (TEST-ONLY, DEV build verb): echoes of own squad-record writes held s seconds; record builds held until the next PLAYER_GONE (or s seconds after it) or 180 s (store.cpp); move armed for the safe point
+void SbStageMoveDrain();                                                  // MAIN THREAD, worker paused (combat.cpp K2): runs an armed `sbstage move nearest`, writes the result to the status file
 }

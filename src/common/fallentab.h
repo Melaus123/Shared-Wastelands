@@ -249,14 +249,14 @@ inline std::string BoxTextWhere(const std::string& name, const std::string& wher
     const swfee::Price p = swfee::PriceFor(amount, growth, alive);
     const swfee::Price next = swfee::PriceFor(amount, growth, (alive < 0 ? 0 : alive) + 1);
     std::string t = "Bring " + name + " back " + where + (p.price > 0 ? " for " + Money(p.price) : std::string()) + "? "
-                  + name + " returns with all limbs and no equipment. Their gear stays with their body where they fell.";
+                  + name + " returns with all limbs and no gear. The gear stays where they fell.";
     if (p.amount > 0)
     {
         if (p.price > 0) t += " The price is " + RuleSum(p) + " because " + AliveClause(p.alive) + ".";
-        else t += " It is free because none of the characters you brought back is alive.";
+        else t += " Free: none of the characters you brought back is alive.";
         t += " After this one, the next will cost " + Money(next.price) + ".";
     }
-    if (setoOrBigBo) t += " What happened in the world because " + name + " died stays as it is.";
+    if (setoOrBigBo) t += " What " + name + "'s death changed stays changed.";
     return t;
 }
 inline std::string BoxText(const std::string& name, const std::string& mate, long long amount, int growth, int alive, int setoOrBigBo)

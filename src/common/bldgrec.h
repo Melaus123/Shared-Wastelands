@@ -15,7 +15,11 @@
  *   PieceLiveGet) - a machine's switch, gets battery, battery, input stocks and work bar, and a farm's crop, of a building NO PLAYER OWNS
  *   (a town's generator, battery, light, mine or farm: BgLiveClassKept), written by the area holder (build.cpp TbLiveNote) at the piece
  *   record's own steps (a twentieth of the battery / stocks / bar - PieceLiveDue; a hundredth of the crop - PieceFarmDue) and laid on every
- *   game with the area's records (TbLayOne: PwLiveApply, FarmRecordLay). The part carries only those values (BgLiveOk). Nothing follows.
+ *   game with the area's records (TbLayOne: PwLiveApply, FarmRecordLay). A town crafting bench's part also carries its craft section (flag bit
+ *   7: the craft list, repeat flag and section switches - piecerec.h's craft part), noted by the holder at each look of the bench (build.cpp
+ *   TbLiveNoteCraft: a change of the list, switches or repeat, or an order's progress leaving its band - BgLiveDue); the bench's own change
+ *   calls (the window's add, removal and repeat, a served ask, the craft step) mark the bench for that look. It is laid with the area's
+ *   records (TbLiveLay: BgCraftLayHere, then CraftPartApply). The part carries only those values (BgLiveOk). Nothing follows.
  *
  * A record that is cut short, carries an unknown marker, format or flag, a key that makes no id, a ruined byte other than 0 or 1, a
  * health that is not finite or is below 0, or bytes after its last field DECODES TO REFUSED.
@@ -29,8 +33,10 @@
  *
  * A WALL GROUP: walls joined in a group share ONE health - the group's construction state lives at the lead's own +0x160 (the
  * CARRIER), and every member's vt+0x228 returns it. Each piece has its own record (its own ruin flag); the group's health is written
- * on the carrier's record and LAID FROM THE CARRIER'S RECORD ONLY (BgLayAction: isCarrier), so a group's health is applied once, never
- * once per member from records written at different moments.
+ * on the record of the carrier AT THE WRITE. The engine groups an area's walls again at each load and the carrier can move, so at a
+ * lay the group's health is taken from the NEWEST STANDING RECORD of any wall in the group the engine made at THAT load
+ * (BgGroupHealthWinners: this game's own write not yet confirmed, else the world server's seq - never a clock) and laid ONCE, through
+ * the group's current carrier (BgLayActionFrom: isCarrier), never once per member.
  *
  * Pure: no engine memory, no Windows, no globals. C++03 (VS2010 v100).
  */
@@ -41,13 +47,14 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <map>
 #include "boxrec.h"    /* the refusal reasons and the BOX_REFUSE message the building record shares */
 #include "doorrec.h"   /* the key's area square and hash (DrKeySector, DrHash), the id's area parse (DrParseSector) */
 #include "piecerec.h"  /* T-1554: the LIVE part a format-2 record carries (PieceLivePut / PieceLiveGet) and its step rules */
 
 namespace bldgrec {
 
-const unsigned int kProtocol = 187;            /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries building records */
+const unsigned int kProtocol = 227;            /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one; and a town crafting bench's building record carries its craft section (LIVE part flag bit 7: its craft list, repeat flag and section switches; kBgMaxBytes grown for it) - a world server or game of 218 refuses that record; so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries building records */
 
 
 const unsigned int kBgMarker = 0x31444C42u;    /* 'B','L','D','1' little-endian */
@@ -56,9 +63,11 @@ const unsigned int kBgFormatLive = 2u;         /* T-1554: a LIVE part follows th
 const unsigned int kBgFlagSeed = 1u;
 const unsigned int kBgKeyMax = 63u;            /* build.cpp kKeyCap - 1 (the position key ObjectPositionKey writes) */
 const unsigned int kBgLiveFlags = piecerec::kPrLiveFlagOn | piecerec::kPrLiveFlagGets | piecerec::kPrLiveFlagBar | piecerec::kPrLiveFlagNoPower
-                                 | piecerec::kPrLiveFlagFarm;   /* T-1554: the LIVE part's flag bits a building record carries */
-const unsigned int kBgLiveMaxBytes = 12u + 4u * piecerec::kPrLiveMaxStocks + 8u + 20u;   /* flags, battery, count | stocks | bar, state | crop */
-const unsigned int kBgMaxBytes = 384u;         /* 256 for format 1's longest (24 + 63 + 9) and format 2's u32 + kBgLiveMaxBytes */
+                                 | piecerec::kPrLiveFlagFarm | piecerec::kPrLiveFlagCraft;   /* the LIVE part's flag bits a building record carries */
+const unsigned int kBgLiveMaxBytes = 12u + 4u * piecerec::kPrLiveMaxStocks + 8u + 20u
+                                     + piecerec::kPrCraftFixedBytes + piecerec::kPrCraftMax * piecerec::kPrCraftEntryMaxBytes + piecerec::kPrCraftCountBytes
+                                     + piecerec::kPrCraftSmithBytes;   /* flags, battery, count | stocks | bar, state | crop | craft section (T-1587: its finish count; T-1558: its smith) */
+const unsigned int kBgMaxBytes = 24u + kBgKeyMax + 9u + 4u + kBgLiveMaxBytes;   /* format 1's longest (24 + 63 + 9) and format 2's u32 + kBgLiveMaxBytes */
 const int kBgMaxSector = 63;
 const float kBgMaxNumber = 1.0e7f;
 const int kBgBands = 20;                       /* THE STEP: a hit writes when the health crosses a twentieth of full (piecerec.h kPieceLiveDoorBands) */
@@ -126,15 +135,15 @@ inline int BgKeyArea(const std::string& key)
 
 /* ---- validity ---- */
 inline bool BgNumberOk(float f) { return f == f && f >= 0.0f && f < kBgMaxNumber; }
-/* T-1554: 1 = a LIVE part a building record may carry: none (have 0), or one in range (piecerec PieceLiveValid) holding only the power
-   values (switch, gets battery, battery, stocks, bar and work state) and a farm's crop - no doors, outpost link, town fact, craft list,
-   pause or lock level (a town building's doors keep their door records; the rest are a player's piece's) */
+/* 1 = a LIVE part a building record may carry: none (have 0), or one in range (piecerec PieceLiveValid) holding only the power values
+   (switch, gets battery, battery, stocks, bar and work state), a farm's crop and a crafting bench's craft section - no doors, outpost
+   link, town fact, pause or lock level (a town building's doors keep their door records; the rest are a player's piece's) */
 inline bool BgLiveOk(const piecerec::PieceLive& l)
 {
     if (l.have == 0) return true;
     if (l.have != 1 || !piecerec::PieceLiveValid(l)) return false;
-    if (l.hasDoors != 0 || l.hasTown != 0 || l.townFact != 0u || l.hasCraft != 0 || l.hasPause != 0 || l.hasLock != 0) return false;
-    return l.hasPower != 0 || l.hasFarm != 0;   /* a part that carries nothing is not written */
+    if (l.hasDoors != 0 || l.hasTown != 0 || l.townFact != 0u || l.hasPause != 0 || l.hasLock != 0) return false;
+    return l.hasPower != 0 || l.hasFarm != 0 || l.hasCraft != 0;   /* a part that carries nothing is not written */
 }
 inline bool BldgRecValid(const BldgRec& r)
 {
@@ -305,19 +314,20 @@ inline int BgWriteDecide(int weHold, int laid, int mask, int selfWrite)
 /* ---- the game: laying a record ---- */
 /* What laying record `rec` on a building whose live values are `live` does, through the engine's own functions (as a player piece's
    copy is made a ruin or whole again, build.cpp): kBgLayWhole - setDestroyed(0) (vt+0x340), kBgLayRuin - setDestroyed(1), kBgLayHealth
-   - the construction state's progress set to *healthTo (the HIT result's write, BdApplyStatePod). The health is laid only from the
-   CARRIER's record (isCarrier: the building holds its group's state at its own +0x160, or it is in no group) and only on a standing
-   wall: a group's health is applied once. The ruin flag is every piece's own. */
+   - the construction state's progress set to *healthTo (the HIT result's write, BdApplyStatePod). The ruin flag is every piece's own
+   (rec). The health comes from `health` - the group's health record (BgGroupHealthWinners), rec itself for a wall in no group - and
+   is laid only on the CARRIER (isCarrier: the building holds its group's state at its own +0x160, or it is in no group) and only when
+   both rec and health stand: a group's health is applied once. */
 const int kBgLayWhole = 1, kBgLayRuin = 2, kBgLayHealth = 4;
-inline int BgLayAction(const BldgRec& rec, const BldgRec& live, int isCarrier, float* healthTo)
+inline int BgLayActionFrom(const BldgRec& rec, const BldgRec& health, const BldgRec& live, int isCarrier, float* healthTo)
 {
     int a = 0;
     if (rec.ruined != 0 && live.ruined == 0) a |= kBgLayRuin;
     if (rec.ruined == 0 && live.ruined != 0) a |= kBgLayWhole;
-    if (rec.ruined == 0 && isCarrier != 0 && live.needed > 0.0f)
+    if (rec.ruined == 0 && health.ruined == 0 && isCarrier != 0 && live.needed > 0.0f)
     {
-        float to = rec.progress;
-        if (rec.needed > 0.0f && rec.needed != live.needed) to = rec.progress / rec.needed * live.needed;   /* the record's share of full */
+        float to = health.progress;
+        if (health.needed > 0.0f && health.needed != live.needed) to = health.progress / health.needed * live.needed;   /* the record's share of full */
         if (to > live.needed) to = live.needed;
         if (to < 0.0f) to = 0.0f;
         if (std::fabs(to - live.progress) > 0.001f * (live.needed > 1.0f ? live.needed : 1.0f) || (a & kBgLayWhole) != 0)
@@ -328,16 +338,95 @@ inline int BgLayAction(const BldgRec& rec, const BldgRec& live, int isCarrier, f
     }
     return a;
 }
-/* A wall group's lay plan: pieces[i] is a piece of one area, carrier[i] the index of its group's carrier among them (itself when it
-   is in no group or is the carrier), haveRec[i] whether a record of it is kept. Returns, per piece, whether ITS record's health is laid:
-   only a carrier's own record lays health, so each group's health is laid at most once and only from the carrier's record. */
-inline std::vector<int> BgGroupHealthPlan(const std::vector<int>& carrier, const std::vector<int>& haveRec)
+/* a record laid with its own health (a wall in no group, or a lay with no group plan) */
+inline int BgLayAction(const BldgRec& rec, const BldgRec& live, int isCarrier, float* healthTo) { return BgLayActionFrom(rec, rec, live, isCarrier, healthTo); }
+/* T-1575 (F2579 b): one kept record of a town wall at a lay, as a candidate for its group's health. group: its group as the engine made
+   it at THIS load (the caller numbers the groups by their current carrier); pending: this game's own write the world server has not
+   answered yet; local: the order of this game's own writes (a counter, no clock); seq: the world server's version of the record (the
+   seq it arrived with, or the RECORD_SEQ answer to this game's write; 0 not known); isCarrier: the wall is its group's carrier now. */
+struct BgGroupCand
 {
-    std::vector<int> out(carrier.size(), 0);
-    for (size_t i = 0; i < carrier.size() && i < haveRec.size(); ++i)
-        out[i] = (carrier[i] == (int)i && haveRec[i] != 0) ? 1 : 0;
+    int group, ruined, pending, isCarrier;
+    unsigned long long local, seq;
+    BgGroupCand() : group(-1), ruined(0), pending(0), isCarrier(0), local(0ULL), seq(0ULL) {}
+};
+/* 1 = a is newer than b. The world server's seq is ONE counter for every record and only rises (it stamps each taken write with the
+   next number), so: this game's write not yet answered is newer than every stored record (it will be stamped above them) - of two
+   such writes the later one this game made; else the higher known seq; a record of unknown seq is older than one of known seq. */
+inline int BgRecNewer(const BgGroupCand& a, const BgGroupCand& b)
+{
+    if (a.pending != b.pending) return (a.pending != 0) ? 1 : 0;
+    if (a.pending != 0) return (a.local > b.local) ? 1 : 0;
+    return (a.seq > b.seq) ? 1 : 0;
+}
+/* Per candidate, the index of its group's HEALTH RECORD: the newest STANDING record among the group's walls (BgRecNewer); on a tie (no
+   seq known for either) the carrier's own record, then the first listed (the caller lists by record id - the same order on every
+   game). -1: its group has no standing record. A ruined record keeps its own ruin flag only - its health is never the group's. */
+inline std::vector<int> BgGroupHealthWinners(const std::vector<BgGroupCand>& c)
+{
+    std::vector<int> out(c.size(), -1);
+    std::map<int, int> best;
+    for (size_t i = 0; i < c.size(); ++i)
+    {
+        if (c[i].ruined != 0) continue;
+        std::map<int, int>::iterator b = best.find(c[i].group);
+        if (b == best.end()) { best[c[i].group] = (int)i; continue; }
+        const BgGroupCand& w = c[(size_t)b->second];
+        if (BgRecNewer(c[i], w) != 0 || (BgRecNewer(w, c[i]) == 0 && c[i].isCarrier != 0 && w.isCarrier == 0)) b->second = (int)i;
+    }
+    for (size_t i = 0; i < c.size(); ++i)
+    {
+        std::map<int, int>::const_iterator b = best.find(c[i].group);
+        if (b != best.end()) out[i] = b->second;
+    }
     return out;
 }
+/* T-1575: how new this game's copy of one building record is, for BgGroupCand. own: this game's write not answered yet - ranked newest
+   (local: the order of this game's own writes, a counter); it ends at the world server's answer (RECORD_SEQ, a refusal), at the arrival
+   of the stored copy (taken or older) and at a world-server link reset - the server drops some writes with no answer (a locked file,
+   a repeat, a write lost with the link), so the rank never outlives the link it was sent on. seq: the world server's version of the
+   copy kept (0 not known); confSeq: the version of the last copy the world server confirmed or sent - put back when a refusal puts
+   that copy back. */
+struct BgRankBook
+{
+    int own;
+    unsigned long long local, seq, confSeq;
+    BgRankBook() : own(0), local(0ULL), seq(0ULL), confSeq(0ULL) {}
+};
+inline void BgRankOnSend(BgRankBook* b, unsigned long long n) { b->own = 1; b->local = n; b->seq = 0ULL; }
+inline void BgRankOnEcho(BgRankBook* b, unsigned long long seq) { b->own = 0; if (seq != 0ULL) b->seq = seq; b->confSeq = b->seq; }
+/* the stored copy arrived: taken (not older than the kept copy) - its seq is the kept one's, except a copy of the same generation with
+   no seq (another game's link) keeps the known one; older (not taken) - only this game's rank ends */
+inline void BgRankOnArrival(BgRankBook* b, int taken, int sameGen, unsigned long long seq)
+{
+    b->own = 0;
+    if (taken == 0) return;
+    if (seq != 0ULL || sameGen == 0) b->seq = seq;
+    b->confSeq = b->seq;
+}
+/* a refusal of this game's write (pending: that write was still waiting for its answer here): undone (the confirmed copy put back) -
+   its version with it; else the kept copy's version is not known. Nothing pending (the stored copy arrived first and is kept): the
+   rank is left as it is - a refusal changes it only for the write it refuses */
+inline void BgRankOnRefuse(BgRankBook* b, int pending, int undone)
+{
+    if (pending == 0) return;
+    b->own = 0;
+    b->seq = (undone != 0) ? b->confSeq : 0ULL;
+}
+inline void BgRankOnLinkReset(BgRankBook* b) { b->own = 0; }
+inline void BgRankCand(const BgRankBook& b, BgGroupCand* c) { c->pending = b.own; c->local = b.local; c->seq = b.seq; }
+/* what a carrier's own record's lay does about its group's health (planned: its group has a health record in the lay's plan):
+   kBgGhOwn - its own record's health (no plan, or its own record is the newest), kBgGhNewest - the newer record of another wall of
+   the group, kBgGhNone - none (the newest is one this game's building carries already: a link return) */
+const int kBgGhOwn = 0, kBgGhNewest = 1, kBgGhNone = 2;
+inline int BgCarrierHealth(int planned, int winIsOwn, int winLays) { return (planned == 0 || winIsOwn != 0) ? kBgGhOwn : (winLays != 0 ? kBgGhNewest : kBgGhNone); }
+/* 1 = a group's health record is laid on its carrier alone after the records: the carrier's own record's lay did not land (done 0 -
+   it has no record, its record was not laid now, or its lay faulted), the record is not carried here already, and (an arrival) the
+   group is the arrived record's. Never twice: a landed lay marks the group done. */
+inline int BgGroupRestLays(int done, int winLays, int onlyMatches) { return (done == 0 && winLays != 0 && onlyMatches != 0) ? 1 : 0; }
+/* 1 = a group's health is NOT laid (counted): its group has a health record that this lay should lay, but its carrier does not stand
+   after the lay (its own record says ruin, or the carrier is unreadable) - health is laid only on a standing carrier */
+inline int BgGroupHealthSkipped(int haveHealthRec, int carrierStands) { return (haveHealthRec != 0 && carrierStands == 0) ? 1 : 0; }
 
 /* ---- the game: who runs a hit ---- */
 /* A melee hit on a TOWN wall (no player owns it) or a town building's door, in a game that is not single-player (multi: RoleIsSingle
@@ -479,17 +568,30 @@ inline int BgGoneDecide(int weHold) { return (weHold < 0) ? kBgGoneWait : ((weHo
 /* ---- T-1554 (F2385 design c): A TOWN MACHINE'S OR FARM'S LIVE VALUES ON ITS BUILDING RECORD ----
    The classes whose live values a building no player owns keeps on its record (RTTI type names, keptwire.h's lists): the power kinds
    (generator, wind generator, a useable machine - a battery among them - and a production machine: a mine, a water pump, a rain
-   collector), the farm and the light. A crafting bench, furnace, torture rack, storage, research bench and turret are not (F2385 scope). */
+   collector), the farm, the light and the crafting bench (its craft section beside its power values). A furnace, torture rack, storage,
+   research bench and turret are not. */
 const char* const kBgLiveClasses[] = { ".?AVProductionBuilding@@", ".?AVFarmBuilding@@", ".?AVGeneratorBuilding@@", ".?AVWindGeneratorBuilding@@",
-                                       ".?AVRainCollectorBuilding@@", ".?AVUseableStuff@@", ".?AVLightBuilding@@" };
+                                       ".?AVRainCollectorBuilding@@", ".?AVUseableStuff@@", ".?AVLightBuilding@@", ".?AVCraftingBuilding@@" };
 inline int BgLiveClassKept(const char* cls)
 {
     if (cls == 0) return 0;
     for (size_t i = 0; i < sizeof(kBgLiveClasses) / sizeof(kBgLiveClasses[0]); ++i) if (std::strcmp(cls, kBgLiveClasses[i]) == 0) return 1;
     return 0;
 }
-/* which half of the LIVE part a note carries: the power values (the POWER_STATE look) or the crop (the farm drain) */
-const int kBgLivePower = 1, kBgLiveFarm = 2;
+/* which part of the LIVE part a note carries: the power values (the POWER_STATE look), the crop (the farm drain) or a crafting bench's
+   craft section (the bench's look, TbLiveNoteCraft) */
+const int kBgLivePower = 1, kBgLiveFarm = 2, kBgLiveCraft = 4;
+/* the craft section of from into *to (its other values kept); from without one clears it */
+inline void BgLiveCraftCopy(piecerec::PieceLive* to, const piecerec::PieceLive& from)
+{
+    if (to == 0) return;
+    piecerec::PieceCraftClear(to);
+    if (from.have == 0 || from.hasCraft == 0) return;
+    to->hasCraft = 1; to->craftFlags = from.craftFlags; to->craftInOn = from.craftInOn; to->craftIn = from.craftIn; to->craftTotal = from.craftTotal;
+    to->craft = from.craft;
+    to->craftCount = from.craftCount;   /* T-1587: the finish count rides with its list */
+    to->craftSmith = from.craftSmith;   /* T-1558: and the smith (its known flag in craftFlags) */
+}
 /* the power values of from into *to (its crop kept); from without power values clears them */
 inline void BgLivePowerCopy(piecerec::PieceLive* to, const piecerec::PieceLive& from)
 {
@@ -500,13 +602,14 @@ inline void BgLivePowerCopy(piecerec::PieceLive* to, const piecerec::PieceLive& 
     for (unsigned int i = 0; i < piecerec::kPrLiveMaxStocks; ++i) to->stock[i] = (has != 0 && (int)i < from.n) ? from.stock[i] : 0.0f;
     to->hasBar = has != 0 ? from.hasBar : 0; to->bar = (has != 0 && from.hasBar != 0) ? from.bar : 0.0f; to->state = (has != 0 && from.hasBar != 0) ? from.state : 0;
 }
-/* the LIVE part the record carries after a note of `which` (part): the record's own part (base; have 0 = none) with that half replaced */
+/* the LIVE part the record carries after a note of `which` (part): the record's own part (base; have 0 = none) with that part replaced */
 inline piecerec::PieceLive BgLiveMerge(const piecerec::PieceLive& base, const piecerec::PieceLive& part, int which)
 {
     piecerec::PieceLive o;
     o.have = 1;
     BgLivePowerCopy(&o, which == kBgLivePower ? part : base);
     piecerec::PieceFarmCopy(&o, which == kBgLiveFarm ? part : (base.have != 0 ? base : piecerec::PieceLive()));
+    BgLiveCraftCopy(&o, which == kBgLiveCraft ? part : base);
     return o;
 }
 /* THE STEP RULE - 1 = the noted values are written against the record's (rec; haveRec 0 / rec.have 0 = no record or no LIVE part: the
@@ -519,6 +622,12 @@ inline piecerec::PieceLive BgLiveMerge(const piecerec::PieceLive& base, const pi
 inline int BgLiveDue(int haveRec, const piecerec::PieceLive& rec, const piecerec::PieceLive& now, int which, float capacity, const float* peak, int barBands,
                      unsigned int stateHeldMs = piecerec::kPieceLiveStateHoldMs)
 {
+    if (which == kBgLiveCraft)
+    {   /* the craft section: the list, switches or repeat changed (PieceCraftSameOf), or an order's progress left its band (PieceCraftProgDue) */
+        if (now.have == 0 || now.hasCraft == 0) return 0;
+        if (haveRec == 0 || rec.have == 0 || rec.hasCraft == 0) return 1;
+        return (piecerec::PieceCraftSameOf(rec, now) == 0 || piecerec::PieceCraftProgDue(rec, now) != 0) ? 1 : 0;
+    }
     if (which == kBgLiveFarm)
     {
         if (now.hasFarm == 0) return 0;
@@ -533,12 +642,19 @@ inline int BgLiveDue(int haveRec, const piecerec::PieceLive& rec, const piecerec
    written as the first record (a seed) only when this game holds the area and no record of it is kept - a kept record was just laid over
    the save's values, so the note is dropped and the next look notes from the laid values. 1 = write it */
 inline int BgLivePendWrite(int weHold, int haveRec) { return (weHold == 1 && haveRec == 0) ? 1 : 0; }
-/* the lay: which halves of a record's LIVE part are laid on a building no player owns (a wall's record carries none) */
+/* the lay: which parts of a record's LIVE part are laid on a building no player owns (a wall's record carries none) */
 inline int BgLiveLayParts(const BldgRec& rec, int isWall)
 {
     if (isWall != 0 || rec.live.have == 0) return 0;
-    return (rec.live.hasPower != 0 ? kBgLivePower : 0) | (rec.live.hasFarm != 0 ? kBgLiveFarm : 0);
+    return (rec.live.hasPower != 0 ? kBgLivePower : 0) | (rec.live.hasFarm != 0 ? kBgLiveFarm : 0) | (rec.live.hasCraft != 0 ? kBgLiveCraft : 0);
 }
+/* the lay of a craft section: at the area's first lay in this load the record is laid on every game, the area holder's bench included (that
+   bench shows the area save's list, the record the last holder's - one that crashed or quit without saving); after it, only on a game that
+   does not run the bench (the runner's own list is the section's one source - piecerec PieceCraftApplyPlan). 1 = lay it on this game */
+inline int BgCraftLayHere(int firstLay, int runnerHere) { return (firstLay != 0 || runnerHere == 0) ? 1 : 0; }
+/* a faulted first lay's retry (build.cpp PccOwed): dropped once a player's change marked the bench since (playerMarked 1) - the retry would
+   lay the record's older list over the queue the player just changed on the bench's runner. Any other owed apply is kept. 1 = keep it */
+inline int BgCraftRetryKeep(int firstLay, int playerMarked) { return (firstLay != 0 && playerMarked != 0) ? 0 : 1; }
 /* T-1554 after T3242: A TOWN NODE'S WORK BAR. A worked node (a mine: a production machine off the power network) sends no POWER_STATE, so
    its bar reached the record only through that send's note - never (T3242: the iron rock's bar 0.344 kept by nothing). Now where its
    MINE_STATE is sent (farm.cpp MsSendRound, on the game running its step) its bar and work state are noted as a power-half note (no new
@@ -558,7 +674,7 @@ inline int BgMineNotePart(int townOwned, const piecerec::PieceLive& power, float
    engine's melee hit weighs (cut, blunt: plain decimals in [0, maxDamage]), then optionally `door` (the building's door 0) or
    `door=<i>` (door i, 0..maxDoor), then optionally how many hits in one safe point (1..200, default 1). door -1 = the building itself
    (a wall). 1 = parsed into *out, 0 = refused (*out untouched). */
-struct BgTownHitLever { std::string key; float cut; float blunt; int door; int times; };
+struct BgTownHitLever { std::string key; float cut; float blunt; int door; int times; std::string recon; };   /* recon: BgTownHitLeverParseRecon */
 inline int BgLeverNumber(const std::string& s, float lo, float hi, float* out)
 {
     if (s.empty() || s.size() > 24u) return 0;
@@ -607,6 +723,90 @@ inline int BgTownHitLeverParse(const std::vector<std::string>& w, float maxDamag
     if (at != w.size()) return 0;
     *out = r;
     return 1;
+}
+/* T-1575 TEST-ONLY (DEV build) `buildtest townhit <key> <cut> <blunt> [door|door=<i>] [times] recon <wallKey|member>`: the words end
+   with `recon` and a town wall's whole key (or `member`: a wall of the hit wall's group that is not its lead - the hit wall itself when
+   it is not the lead, else the member with the smallest key); the rest parse as BgTownHitLeverParse. A wall only (no door word). The
+   hit's group-health record is then written on that wall instead of the lead (BgReconDecide) - the state a moved lead leaves. */
+inline int BgTownHitLeverParseRecon(const std::vector<std::string>& w, float maxDamage, int maxDoor, BgTownHitLever* out)
+{
+    if (w.size() < 2u || w[w.size() - 2] != "recon") return BgTownHitLeverParse(w, maxDamage, maxDoor, out);
+    const std::string& on = w[w.size() - 1];
+    if (on != "member")
+    {
+        if (on.empty() || on.size() > (size_t)kBgKeyMax || BgKeyArea(on) < 0) return 0;
+        for (size_t i = 0; i < on.size(); ++i) if ((unsigned char)on[i] <= 0x20u) return 0;
+    }
+    BgTownHitLever r;
+    if (BgTownHitLeverParse(std::vector<std::string>(w.begin(), w.end() - 2), maxDamage, maxDoor, &r) == 0 || r.door >= 0) return 0;
+    if (on != "member" && BgKeyArea(on) != BgKeyArea(r.key)) return 0;
+    r.recon = on;
+    *out = r;
+    return 1;
+}
+/* the recon lever's road at the hit's write (and its check before the hit): armedForWall - the lever named this hit wall; onFound -
+   the named wall is a loaded town wall; sameGroup - its group's lead now is the hit wall's; onIsLead - it IS that lead; onStands - not a
+   ruin. kBgReconOn: the record is written on the named wall (the lead gets none from this hit); kBgReconSkip: refused - the record goes
+   to the lead as for any hit; kBgReconNone: not the lever's hit */
+const int kBgReconNone = 0, kBgReconOn = 1, kBgReconSkip = 2;
+inline int BgReconDecide(int armedForWall, int cause, int onFound, int sameGroup, int onIsLead, int onStands)
+{
+    if (armedForWall == 0 || cause != kBgCauseHit) return kBgReconNone;
+    if (onFound == 0 || sameGroup == 0 || onIsLead != 0 || onStands == 0) return kBgReconSkip;
+    return kBgReconOn;
+}
+
+/* A LINK RETURN'S LAY: the kept records are laid again when the world-server link comes back. What a building's live values carry
+   here is kept per record id (BgCarried): the generation and writer of this game's own write (or its confirmation) and of the record
+   laid on it on this load. While the area stayed loaded since its last completed lay (BgAreaStayed: a link return, not a load), a
+   record older than that, or the same generation by the same writer, is already on the building - it is kept as this game's copy
+   (the next write continues from it) and not laid. A newer generation, or the same one by another writer (this game's write lost and
+   another game's stored at that generation), is laid. A load, or an area left and entered again, lays every kept record. */
+struct BgCarried
+{
+    unsigned int gen;
+    int writer;   /* the record's writer slot (this game's slot for its own write) */
+    int area;
+    BgCarried() : gen(0u), writer(-1), area(-1) {}
+};
+/* a write, a confirmation or a lay of generation gen by writer: kept when not older than what is carried */
+inline void BgCarriedNote(BgCarried* c, unsigned int gen, int writer, int area)
+{
+    if (gen >= c->gen) { c->gen = gen; c->writer = writer; }
+    c->area = area;
+}
+const int kBgReturnSkipOwn = 0, kBgReturnLay = 1;
+/* carried 0 = nothing carried for the record */
+inline int BgReturnLayDecide(int stayedLoaded, const BgCarried* carried, unsigned int recGen, int recWriter)
+{
+    if (stayedLoaded == 0 || carried == 0) return kBgReturnLay;
+    if (recGen < carried->gen || (recGen == carried->gen && recWriter == carried->writer)) return kBgReturnSkipOwn;
+    return kBgReturnLay;
+}
+/* a refusal of this game's write because a record at or past its generation is stored (older / same generation with other bytes):
+   that stored record is another game's, so this game's own generation drops below it. Any other reason changes nothing */
+inline void BgCarriedAfterRefuse(BgCarried* c, int reason, unsigned int storedGen, int me)
+{
+    if (reason != coopbrec::kBrRefuseOlder && reason != coopbrec::kBrRefuseSameGen) return;
+    if (c->writer == me && storedGen > 0u && c->gen >= storedGen) c->gen = storedGen - 1u;
+}
+/* the area's mark: 1 = its records were laid on this load (the mark set at the load count markLoad, still the count now) */
+inline int BgAreaStayed(int laidMark, unsigned int markLoad, unsigned int loadNow) { return (laidMark != 0 && markLoad == loadNow) ? 1 : 0; }
+/* 1 = the area's mark and carried generations go: it left the active list, or it loaded again since its last lay */
+inline int BgAreaMarkGone(int activeNow, int laidMark, unsigned int markLoad, unsigned int loadNow)
+{
+    return (laidMark != 0 && (activeNow == 0 || markLoad != loadNow)) ? 1 : 0;
+}
+/* the area's carried generations forgotten; returns how many */
+inline int BgCarriedForgetArea(std::map<std::string, BgCarried>* m, int area)
+{
+    int n = 0;
+    for (std::map<std::string, BgCarried>::iterator it = m->begin(); it != m->end(); )
+    {
+        if (it->second.area == area) { m->erase(it++); ++n; }
+        else ++it;
+    }
+    return n;
 }
 
 }   /* namespace bldgrec */

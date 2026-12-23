@@ -147,10 +147,10 @@ inline const char* WhyText(int why)
 {
     switch (why)
     {
-    case kWhyGuarded:        return "the watched player / a player-faction character (H030)";
+    case kWhyGuarded:        return "the watched player / a player-faction character";
     case kWhyPoseUnreadable: return "its bed/cage state (+0x2F8) is unreadable";
     case kWhyCageNoAddr:     return "caged, and setPrisonMode has no address in this build";
-    case kWhyCageTimeout:    return "caged, and the cage-out did not take within the wait limit (the K2 safe point did not run)";
+    case kWhyCageTimeout:    return "caged, and the cage-out did not take within the wait limit (the safe point did not run)";
     case kWhyCarrierUnknown: return "carried, and no character in the update list carries it";
     case kWhyCarryStuck:     return "carried, and still carried after its carrier was told to put it down";
     case kWhyBedStuck:       return "in a bed, and still in it after setBedMode(false) (or no setBedMode address)";
@@ -199,6 +199,13 @@ inline int CarryIdDecide(int idEmpty, int stateOk, int clash)
     if (clash != 0) return kCarrySkipClash;
     if (stateOk == 0) return kCarrySkipNoState;
     return kCarryYes;
+}
+/* 1 = a live context squad refused the other game's id at its making takes it now: this announcement removed `freed` sleeping copies
+   that held the id, the squad stands, its id was read and is not the announced one. Kept under its own number, the next save lists it as
+   one squad more beside the announced one, and both come back with the same people. */
+inline int CarryIdAgain(int freed, int standing, int idRead, int sameId)
+{
+    return (freed > 0 && standing != 0 && idRead != 0 && sameId == 0) ? 1 : 0;
 }
 
 /* inv7a3 (review-inv7a2 HIGH): may the same-id supersede retire / destroy this game's squad for another game's

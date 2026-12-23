@@ -592,7 +592,7 @@ std::string CfgFormat(const CfgFields& f, std::string* why)
 {
     if (why != 0) why->clear();
     std::string o;
-    o += SW_TEST_CFG_HEADER " the in-game MULTIPLAYER panel (E43 / U1).\r\n";
+    o += SW_TEST_CFG_HEADER " the in-game MULTIPLAYER panel.\r\n";
     o += "# role=single means no link of any kind and plain-Kenshi behaviour; delete this file for the same effect.\r\n";
     o += "role=";
     o += RoleText(f.role);
@@ -630,7 +630,7 @@ std::string CfgFormat(const CfgFields& f, std::string* why)
     if (!f.playerId.empty())
     {
         o += "# playerid is this install's stable name in the notebook: do not edit it and do not copy it to\r\n";
-        o += "# another machine - the notebook keys slot numbers, areas and the operator on it (B13).\r\n";
+        o += "# another machine - the notebook keys slot numbers, areas and the operator on it.\r\n";
         o += "playerid=";
         o += f.playerId;
         o += "\r\n";

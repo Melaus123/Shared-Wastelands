@@ -58,6 +58,14 @@
 #include <mygui/MyGUI_WidgetManager.h>
 #include <mygui/MyGUI_IUnlinkWidget.h>
 #include <mygui/MyGUI_ISubWidgetText.h>
+/* PROBE-START: P381 - the text sub-widget's font and texture, the font manager, the render item */
+#include <mygui/MyGUI_EditText.h>
+#include <mygui/MyGUI_FontManager.h>
+#include <mygui/MyGUI_IFont.h>
+#include <mygui/MyGUI_RenderItem.h>
+#include "../common/fontguard.h"   /* kEditTextFontOffset: the text's font field as the game's DLL reads it */
+#include <cstring>   /* memset, strrchr */
+/* PROBE-END: P381 */
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <cstdlib>
@@ -1016,6 +1024,223 @@ void TickSeh()
     __try { TickCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; ErrorLog("[PLAYERS] a memory fault in the PLAYERS tab's frame work - the tab is no longer refreshed or added"); }
 }
 
+/* PROBE-START: P381 - T-1605 F2609 (log only, DebugLog, main thread): at each PLAYERS / FALLEN tab open, which of the page's
+   texts draw with a texture that is not their font's current texture. The walk goes down every widget's normal children and
+   its client widget (as the game's font rebuild does) and also into a table's HeaderPlace skin part (which the rebuild does not
+   enter: the column header buttons). For each text sub-widget (MyGUI EditText) it reads, at the offsets the game's own
+   MyGUIEngine_x64.dll uses: the font it holds, the texture it draws with, its render item's texture, and the current texture of
+   the font of that name (FontManager::getByName, then that font's own getTextureFont). Every read is under __try; a fault is
+   counted, never raised, and the first faults of a launch are logged with the read they were in. Lines: one summary per open
+   (100 a launch), one sample text per open, at most 40 stale lines and 8 fault lines a launch over both tabs. */
+/* The game DLL's EditText fields, as its exported bodies read them (MyGUIEngine_x64.dll 1.0.68, offsets from the DLL's base):
+     +0xE0  the font               getFontName      0xC58F0  mov rax,[rcx+0xE0] / add rax,8 / ret  (swfont::kEditTextFontOffset)
+     +0xE8  the drawing texture    setFontName      0xCAE70  zeroes [rcx+0xE8], stores FontManager::getByName's answer at +0xE0,
+                                                             then stores the font's vtable +0x30 call's answer at +0xE8
+     +0x128 the render item        destroyDrawItem  0xC3A10  removes the item at [rcx+0x128], then zeroes +0x128 and +0x120
+   The font's current texture is its vtable slot +0x30, the call setFontName makes (ResourceTrueTypeFont::getTextureFont 0x171C10
+   mov rax,[rcx+0x90] / ret; ResourceManualFont::getTextureFont 0x167130 mov rax,[rcx+0x68] / ret). A render item's texture is
+   RenderItem::getTexture (0x154930 mov rax,[rcx+8] / ret). getFontName answers the name at the font + 8, so the layout check
+   compares the address the game's getFontName returns with the font field + 8. */
+const int kP381TexOffset = 0xE8, kP381ItemOffset = 0x128, kP381FontTexSlot = 0x30 / 8, kP381FontNameAt = 8;
+typedef MyGUI::ITexture* (*P381TexFn)(void* font);
+typedef MyGUI::VectorWidgetPtr (MyGUI::Widget::* P381SkinPm)(const std::string&);
+/* never made: names a protected member through a derived class, which yields a pointer to the base class's member */
+struct P381WidgetPeek : MyGUI::Widget
+{
+    static P381SkinPm SkinByName() { return &P381WidgetPeek::getSkinWidgetsByName; }
+};
+const int kP381StaleCap = 40, kP381SummaryCap = 100, kP381FaultCap = 8, kP381Kids = 512, kP381Depth = 24, kP381Nodes = 4000;
+int g_p381Stale = 0, g_p381Summary = 0, g_p381LayoutLogged = 0, g_p381FaultLines = 0;
+struct P381Text { void* font; void* tex; void* itemTex; void* curFont; void* curTex; char name[48]; int state; };
+enum { kP381Ok = 0, kP381NoFont = 1, kP381Other = 2, kP381Layout = 3 };
+struct P381Node { int kind; int shown; char name[48]; };   /* kind 1 a table (MultiListBox), 2 a button, 0 other */
+struct P381Walk { const char* tab; long long open; int texts, stale, faults, nofont, other, layout, nodes, sampled; std::set<void*> seen; };
+/* the last fault caught: its exception code, the instruction that faulted, the address it read (an access violation) and the
+   read it was in (the step numbers below) */
+struct P381Fault { unsigned long code; const void* at; const void* reading; int step; };
+P381Fault g_p381Fault;
+int P381Filter(EXCEPTION_POINTERS* x, int step)
+{
+    const EXCEPTION_RECORD* r = x->ExceptionRecord;
+    g_p381Fault.code = r->ExceptionCode;
+    g_p381Fault.at = r->ExceptionAddress;
+    g_p381Fault.reading = (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) ? (const void*)r->ExceptionInformation[1] : 0;
+    g_p381Fault.step = step;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+void P381Copy(char* dst, int cap, const char* src)
+{
+    int i = 0;
+    if (src != 0) for (; i < cap - 1 && src[i] != 0; ++i) dst[i] = (src[i] >= 32 && src[i] < 127 && src[i] != '\'') ? src[i] : '?';
+    dst[i] = 0;
+}
+/* 1 the widget has a text sub-widget (t filled), 0 none, -1 a fault (g_p381Fault filled). Steps: 1 the text sub-widget, 2 its
+   EditText cast, 3 the font field and the game's getFontName, 4 the texture and render item fields, 5 the render item's
+   texture, 6 the font's name, 7 FontManager::getByName, 8 that font's getTextureFont */
+int P381ReadText(MyGUI::Widget* w, P381Text* t)
+{
+    volatile int step = 1;
+    __try
+    {
+        MyGUI::ISubWidgetText* st = w->getSubWidgetText();
+        if (st == 0) return 0;
+        step = 2;
+        MyGUI::EditText* e = st->castType<MyGUI::EditText>(false);
+        if (e == 0) { t->state = kP381Other; return 1; }
+        const char* eb = (const char*)e;
+        step = 3;
+        void* f = *(void* const*)(eb + swfont::kEditTextFontOffset);
+        t->font = f;
+        if (f == 0) { t->state = kP381NoFont; return 1; }
+        /* the game's own getFontName, called directly (not through the header's table of virtual calls) */
+        const std::string& n = e->MyGUI::EditText::getFontName();
+        if ((const void*)&n != (const void*)((const char*)f + kP381FontNameAt)) { t->state = kP381Layout; return 1; }
+        step = 4;
+        t->tex = *(void* const*)(eb + kP381TexOffset);
+        MyGUI::RenderItem* ri = *(MyGUI::RenderItem* const*)(eb + kP381ItemOffset);
+        step = 5;
+        t->itemTex = ri != 0 ? (void*)ri->getTexture() : 0;
+        step = 6;
+        P381Copy(t->name, (int)sizeof(t->name), n.c_str());
+        step = 7;
+        MyGUI::FontManager* fm = MyGUI::FontManager::getInstancePtr();
+        void* cf = fm != 0 ? (void*)fm->getByName(n) : 0;
+        t->curFont = cf;
+        step = 8;
+        t->curTex = cf != 0 ? (void*)((P381TexFn)((*(void* const* const*)cf)[kP381FontTexSlot]))(cf) : 0;
+        t->state = kP381Ok;
+        return 1;
+    }
+    __except (P381Filter(GetExceptionInformation(), step)) { return -1; }
+}
+/* steps: 11 the table / button casts, 12 the visible flag, 13 the name */
+int P381ReadNode(MyGUI::Widget* w, P381Node* d)
+{
+    volatile int step = 11;
+    __try
+    {
+        d->kind = w->castType<MyGUI::MultiListBox>(false) != 0 ? 1 : (w->castType<MyGUI::Button>(false) != 0 ? 2 : 0);
+        step = 12;
+        d->shown = w->getInheritedVisible() ? 1 : 0;
+        step = 13;
+        P381Copy(d->name, (int)sizeof(d->name), w->getName().c_str());
+        return 1;
+    }
+    __except (P381Filter(GetExceptionInformation(), step)) { return -1; }
+}
+/* the widget's normal children into kids (at most cap) and its client widget; the child count, or -1 a fault. Steps: 21 the
+   client widget, 22 the child count, 23 a child */
+int P381ReadKids(MyGUI::Widget* w, MyGUI::Widget** kids, int cap, MyGUI::Widget** client)
+{
+    volatile int step = 21;
+    __try
+    {
+        *client = w->getClientWidget();
+        step = 22;
+        const size_t n = w->getChildCount();
+        step = 23;
+        int k = 0;
+        for (size_t i = 0; i < n && k < cap; ++i) kids[k++] = w->getChildAt(i);
+        return k;
+    }
+    __except (P381Filter(GetExceptionInformation(), step)) { *client = 0; return -1; }
+}
+MyGUI::Widget* P381HeaderPlaceCpp(MyGUI::Widget* w)
+{
+    const MyGUI::VectorWidgetPtr v = (w->*P381WidgetPeek::SkinByName())(std::string("HeaderPlace"));
+    return v.empty() ? 0 : v[0];
+}
+/* step 31: the table's HeaderPlace skin part (Widget::getSkinWidgetsByName) */
+int P381HeaderPlace(MyGUI::Widget* w, MyGUI::Widget** out)
+{
+    __try { *out = P381HeaderPlaceCpp(w); return 1; } __except (P381Filter(GetExceptionInformation(), 31)) { *out = 0; return -1; }
+}
+std::string P381Ptr(const void* p) { return p == 0 ? std::string("0") : "0x" + S(p); }
+std::string P381Hex(unsigned long long v) { std::ostringstream o; o << std::hex << std::uppercase << v; return o.str(); }
+/* the module holding address a and the offset from its base ("MyGUIEngine_x64.dll+0xC58F0"); the bare address when no module
+   holds it */
+std::string P381Where(const void* a)
+{
+    HMODULE m = 0;
+    char path[MAX_PATH] = { 0 };
+    if (a == 0 || !::GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &m)
+        || m == 0 || ::GetModuleFileNameA(m, path, MAX_PATH) == 0) return P381Ptr(a);
+    const char* file = std::strrchr(path, '\\');
+    return std::string(file != 0 ? file + 1 : path) + "+0x" + P381Hex((unsigned long long)((const char*)a - (const char*)m));
+}
+/* a fault counted in this open; the first kP381FaultCap of a launch are logged with the read they were in */
+void P381Faulted(P381Walk* k, const char* place, const void* w, const P381Node* d)
+{
+    ++k->faults;
+    if (g_p381FaultLines >= kP381FaultCap) return;
+    ++g_p381FaultLines;
+    DebugLog("[PROBE] FONTSTALE fault: place=" + std::string(place) + " step=" + S(g_p381Fault.step) + " code=0x" + P381Hex(g_p381Fault.code)
+             + " at=" + P381Where(g_p381Fault.at) + " reading=" + P381Ptr(g_p381Fault.reading) + " tab=" + std::string(k->tab) + " open=" + S(k->open)
+             + " widget=" + P381Ptr(w) + " name='" + std::string(d != 0 ? d->name : "") + "' kind=" + S(d != 0 ? d->kind : -1));
+}
+void P381Visit(MyGUI::Widget* w, const char* part, int depth, int index, P381Walk* k)
+{
+    if (w == 0 || depth > kP381Depth || k->nodes >= kP381Nodes || !k->seen.insert((void*)w).second) return;
+    ++k->nodes;
+    P381Node d; std::memset(&d, 0, sizeof(d));
+    if (P381ReadNode(w, &d) < 0) { P381Faulted(k, "node", w, 0); return; }
+    const char* myPart = part != 0 ? part : (d.kind == 2 ? "button" : "text");
+    P381Text t; std::memset(&t, 0, sizeof(t));
+    const int r = P381ReadText(w, &t);
+    if (r < 0) P381Faulted(k, "text", w, &d);
+    else if (r == 1)
+    {
+        ++k->texts;
+        const std::string who = d.name[0] != 0 ? std::string(d.name) : std::string(myPart) + "#" + S(index) + "@" + S(depth);
+        if (t.state == kP381NoFont) ++k->nofont;
+        else if (t.state == kP381Other) ++k->other;
+        else if (t.state == kP381Layout)
+        {
+            ++k->layout;
+            if (g_p381LayoutLogged++ == 0) DebugLog("[PROBE] FONTSTALE layout: the game's getFontName did not answer the name inside the font at the text's +0x"
+                                                    + P381Hex(swfont::kEditTextFontOffset) + " field - textures not read");
+        }
+        else
+        {
+            const bool stale = t.tex != t.curTex || (t.itemTex != 0 && t.itemTex != t.curTex);
+            const std::string tail = " tab=" + std::string(k->tab) + " open=" + S(k->open) + " widget='" + who + "' part=" + myPart + " shown=" + S(d.shown)
+                                     + " font='" + t.name + "' drew=" + P381Ptr(t.tex) + " current=" + P381Ptr(t.curTex) + " item=" + P381Ptr(t.itemTex)
+                                     + " fontObj=" + P381Ptr(t.font) + " curFontObj=" + P381Ptr(t.curFont);
+            if (stale)
+            {
+                ++k->stale;
+                if (g_p381Stale < kP381StaleCap) { ++g_p381Stale; DebugLog("[PROBE] FONTSTALE stale" + tail); }
+            }
+            else if (k->sampled == 0 && g_p381Summary < kP381SummaryCap) { k->sampled = 1; DebugLog("[PROBE] FONTSTALE sample" + tail); }
+        }
+    }
+    std::vector<MyGUI::Widget*> kids(kP381Kids, (MyGUI::Widget*)0);
+    MyGUI::Widget* client = 0;
+    const int n = P381ReadKids(w, &kids[0], kP381Kids, &client);
+    if (n < 0) { P381Faulted(k, "children", w, &d); return; }
+    for (int i = 0; i < n; ++i) P381Visit(kids[i], part, depth + 1, i, k);
+    /* a table's Client holds its column lists and their rows: the cells */
+    if (client != 0 && client != w) P381Visit(client, d.kind == 1 ? "cell" : part, depth + 1, 0, k);
+    if (d.kind == 1)
+    {
+        MyGUI::Widget* hp = 0;
+        if (P381HeaderPlace(w, &hp) < 0) P381Faulted(k, "headerplace", w, &d);
+        else if (hp != 0) P381Visit(hp, "header", depth + 1, 0, k);
+    }
+}
+void P381Probe(void* root, const char* tab, long long open)
+{
+    if (root == 0 || g_p381Summary >= kP381SummaryCap) return;
+    P381Walk k; k.tab = tab; k.open = open; k.texts = k.stale = k.faults = k.nofont = k.other = k.layout = k.nodes = k.sampled = 0;
+    try { P381Visit((MyGUI::Widget*)root, 0, 0, 0, &k); }
+    catch (...) { std::memset(&g_p381Fault, 0, sizeof(g_p381Fault)); P381Faulted(&k, "walk-cxx", root, 0); }
+    ++g_p381Summary;
+    DebugLog("[PROBE] FONTSTALE tab=" + std::string(tab) + " open=" + S(open) + " texts=" + S(k.texts) + " stale=" + S(k.stale) + " faults=" + S(k.faults)
+             + " nofont=" + S(k.nofont) + " other=" + S(k.other) + " layout=" + S(k.layout) + " widgets=" + S(k.nodes)
+             + " staleLinesLeft=" + S(kP381StaleCap - g_p381Stale));
+}
+/* PROBE-END: P381 */
+
 /* ---- the PLAYERS tab chosen (the control's tab-change event, after the game's handler titled the window PLAYERS): the table
    at once ---- */
 void TabChangedBody(MyGUI::TabControl* sender, size_t index)
@@ -1026,6 +1251,7 @@ void TabChangedBody(MyGUI::TabControl* sender, size_t index)
     ++g_tabOpened;
     if (!coop::EngineWritesBlocked()) Refresh();
     DebugLog("[PLAYERS] tab opened (" + S((long long)g_rows.size()) + " other player(s); playersTab " + S(g_tabOpened) + ")");
+    /* PROBE-START: P381 */ P381Probe(g_item, "players", g_tabOpened); /* PROBE-END: P381 */
 }
 void TabChangedCatching(MyGUI::TabControl* sender, size_t index) { try { TabChangedBody(sender, index); } catch (...) { ++g_throws; } }
 void OnTabChanged(MyGUI::TabControl* sender, size_t index) { __try { TabChangedCatching(sender, index); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_faults; g_uiDead = true; } }
@@ -1632,6 +1858,18 @@ std::string LeverCatching(const std::string& args) { try { return LeverBody(args
 
 namespace coop {
 
+/* T-1580 piece 2 (relations.cpp's player block): 1 = this game's PlayerInterface names its player faction back (faction 0: only
+   that asked) and, for a faction, encounterFaction (makeKnown) ran on it; 0 = no address / no such interface; -1 = a fault */
+int PlayersTabMakeKnown(void* faction)
+{
+    ::Faction* mine = coop::LocalPlayerFaction();
+    if (kMakeKnownRva == 0 || !Plaus(mine)) return 0;
+    void* pi = ReadPtrPod(mine, kFacPlayerIfOff);
+    if (!Plaus(pi) || ReadPtrPod(pi, kPiFactionOff) != (void*)mine) return 0;
+    if (faction == 0) return 1;
+    return MakeKnownPod(pi, (::Faction*)faction);
+}
+
 void PlayersTabTick() { TickSeh(); }
 
 void PlayersTabTitleTick()
@@ -1749,6 +1987,8 @@ void ReportPlayersTab()
     ShownSeh();
 }
 void* PlayersTabItemPtr() { return g_item; }
+void* PlayersTabListPtr() { return g_list; }
+/* PROBE-START: P381 */ void PlayersTabFontStaleProbe(void* tabItem, const char* tab, long long open) { P381Probe(tabItem, tab, open); } /* PROBE-END: P381 */
 int PlayersTabRowOfSlot(int slot) { return g_list == 0 ? -1 : playerstab::RowOfSlot(g_rows, slot); }   /* p47d: the rows as the table shows them */
 
 }

@@ -45,6 +45,7 @@
 #include "spawn.h"          /* FindSpawned / FindSpawnedUid */
 #include "money.h"          /* T-478 step 5: MoneyHave - the seller's purse when the selling window opens */
 #include "store.h"          /* StoreMainThreadId */
+#include "dlgsaid.h"        /* T-1516 design B: DlgSaidOffer - the line test's hook asks the world's said table first */
 #include "net/session.h"    /* IsUidMine, UidOwnedByPeer, SendSay */
 #include "net/transport.h"  /* TrafficReportTick */
 #include "../common/saywire.h"
@@ -85,7 +86,7 @@ static swlogbudget::Gate s_rlTwgLogged;   /* [SHOP] trade window guard */
 static swlogbudget::Gate s_rlWgLogged;   /* [TALK] window guard */
 static swlogbudget::Gate s_rlTkLogged;   /* [TALK] line */
 static swlogbudget::Gate s_rlTkFailLogged;   /* [TALK] fail */
-static swlogbudget::Gate s_rlP214Prints;   /* [P214] line */
+static swlogbudget::Gate s_rlP214Prints;   /* [SPEECHLINE] line */
 
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213
@@ -1260,7 +1261,7 @@ long long g_tkReleased = 0, g_tkNotCreator = 0, g_tkSweptConv = 0, g_tkSweptMirr
 //     NPC THIS game drives: the P26 walk-over arrival (any thread; manager 2026-09-30 after T706) and every P25 REQUEST start - the
 //     view point is answered as that NPC's position, so the engine's gate becomes "the talker is within 9216 u of the NPC" (a P25
 //     request is checked for that first: why far). Never for this game's own characters, never for a copy's start. Every other
-//     caller (the threaded spawn check 0x8F4200, the camera itself) gets the original, untouched. talkP25Gate[scoped, bypassed (the
+//     caller (the threaded spawn check 0x8F4200, the camera itself) gets the original, untouched. talkOrderGate[scoped, bypassed (the
 //     camera alone would have refused), refused (the gate refused even so: the talker beyond 9216 u of the NPC)].
 //   - THE FIRST LINE (P26's g_tkStartingDlg leftover): the start's own first line runs inside startPlayerConversation before the
 //     conversation is forwarded; with any target-side part (7 player-talk first lines, incl. Seto's / agnu's instant hire, which
@@ -1660,7 +1661,7 @@ void TkEndOwn(void* dlg, void* me, int sendReason, const char* why, int callEnd,
         if (sent && endsType == 43) { if (endsLine.empty()) ++g_t478BailEndNoLine; else ++g_t478BailEndSent; }
         if (sent && endsType == 41) { if (endsLine.empty()) ++g_t478SellEndNoLine; else ++g_t478SellEndSent; }
         if (endsType == 41)
-            TkLog("[TALK] T478 A sell END conv=" + TkU(c.convId) + " slaver npc uid=" + TkU(c.npcUid) + " -> seller uid=" + TkU(c.targetUid)
+            TkLog("[TALK] A sell END conv=" + TkU(c.convId) + " slaver npc uid=" + TkU(c.npcUid) + " -> seller uid=" + TkU(c.targetUid)
                   + " endsType=41 line=" + (endsLine.empty() ? std::string("(unreadable - the seller's game opens nothing)") : endsLine)
                   + (sent ? " sent: the seller's game opens its own selling window" : " NOT sent (link down): no window opens"));
     }
@@ -1938,7 +1939,7 @@ void TkAfterStart(void* dlg, void* who, int started, int ev, int mark, int creat
     std::sprintf(evs, "0x%X", (unsigned int)p.event);
     TkLog("[TALK] A PROMPT sent conv=" + TkU(c.convId) + " npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "' -> target uid="
           + TkU(tuid) + " '" + TkNameStr(who) + "' peer=" + TkU(peer) + " ev=" + evs + " line=" + p.lineSid + " replies="
-          + TkI((long long)p.replyIds.size()) + " text='" + p.npcText.substr(0, 120) + "' [" + rs + "]" + (p.reqId != 0 ? " req=" + TkU(p.reqId) + " (P25: the other player's own click)" : std::string(""))
+          + TkI((long long)p.replyIds.size()) + " text='" + p.npcText.substr(0, 120) + "' [" + rs + "]" + (p.reqId != 0 ? " req=" + TkU(p.reqId) + " (the other player's own click)" : std::string(""))
           + " - this game's window kept shut; seq=1, no answer deadline");   /* P26s5 fold 5 */
 }
 
@@ -2369,10 +2370,10 @@ static void OwFrzLetGo(const talkonewin::Frozen& f, int road, int fwd)
     if (act == talkonewin::kActRelease) { freed = ReleaseGateForObject(f.npc); if (fwd) g_fwdFreed += freed; else g_frzFreed += freed; }
     else if (fwd) ++g_fwdForgot; else ++g_frzForgot;
     ++g_frzRel[road];
-    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0)))
     {
         char b[360];
-        std::sprintf(b, "[TALK] T-978 A: the NPC (uid %u) talked to%s decides again - %s; %s", f.uid,
+        std::sprintf(b, "[TALK] A: the NPC (uid %u) talked to%s decides again - %s; %s", f.uid,
                      fwd ? " (its conversation forwarded to the other player)" : "", OwRoadName(road),
                      act == talkonewin::kActRelease ? (freed > 0 ? "its hold released" : "no hold was left to release")
                      : (road == talkonewin::kRelTeardown ? "the world's own teardown freed every hold" : "no longer this game's own: its hold is left to the copy gate"));
@@ -2433,21 +2434,21 @@ void OwFwdAfterForward(void* dlg, void* npc, unsigned int uid)
     if (freeSlot < 0)
     {
         ++g_fwdFull;
-        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation is not held - every forwarded slot is in use; it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] A: the NPC '") + nn + "' in a forwarded conversation is not held - every forwarded slot is in use; it keeps deciding");
         return;
     }
     SuppressCharacter((::Character*)npc, true);
     if (!IsSuppressed((::Character*)npc))   /* the gate refused: nothing to release later */
     {
         ++g_fwdGateRefused;
-        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' in a forwarded conversation could not be held (the decisions gate refused) - it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] A: the NPC '") + nn + "' in a forwarded conversation could not be held (the decisions gate refused) - it keeps deciding");
         return;
     }
     g_frzFwd[freeSlot].dlg = dlg; g_frzFwd[freeSlot].npc = npc; g_frzFwd[freeSlot].uid = uid; g_frzFwd[freeSlot].set = 1;
-    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0)))
     {
         char b[320];
-        std::sprintf(b, "[TALK] T-978 A: the NPC '%s' (uid %u) stops deciding while its conversation with the other player's character is open"
+        std::sprintf(b, "[TALK] A: the NPC '%s' (uid %u) stops deciding while its conversation with the other player's character is open"
                      " (forwarded; that player's window shows it)", nn, uid);
         RateLogOut(sw_qd, std::string(b));
     }
@@ -2504,15 +2505,15 @@ static void OwFrzAfterOpen(void* dlg)
     if (!IsSuppressed((::Character*)npc))   /* the gate refused (no slot left, or its brain did not read): nothing to release later */
     {
         ++g_frzGateRefused;
-        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] T-978 A: the NPC '") + nn + "' talked to could not be held (the decisions gate refused) - it keeps deciding");
+        if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0))) RateLogOut(sw_qd, std::string("[TALK] A: the NPC '") + nn + "' talked to could not be held (the decisions gate refused) - it keeps deciding");
         return;
     }
     g_frz.dlg = dlg; g_frz.npc = npc; g_frz.uid = uid; g_frz.set = 1;
     ::InterlockedExchangePointer(&g_frzDlgAny, dlg);
-    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] T-978 A", 0, 0)))
+    if (const int sw_qd = (++g_frzLogged, QuietLogDecide(&s_rlFrzLogged, "[TALK] A", 0, 0)))
     {
         char b[320];
-        std::sprintf(b, "[TALK] T-978 A: the NPC '%s' (uid %u) being talked to stops deciding while the window shows the conversation"
+        std::sprintf(b, "[TALK] A: the NPC '%s' (uid %u) being talked to stops deciding while the window shows the conversation"
                      " (speed as the hold began %.2f; a walk already under way is not stopped)", nn, uid, (double)spd);
         RateLogOut(sw_qd, std::string(b));
     }
@@ -2570,12 +2571,12 @@ static void OwBubbleApply(talkonewin::BubbleHold* h, void* dlg, int on, float no
     if (h->wrote) return;
     h->wrote = 1;
     if (fwd) ++g_bhFwdHeld; else ++g_bhWinHeld;
-    if (const int sw_qd = (++g_bhLogged, QuietLogDecide(&s_rlBhLogged, "[TALK] T-978 bubble", 0, 0)))
+    if (const int sw_qd = (++g_bhLogged, QuietLogDecide(&s_rlBhLogged, "[TALK] bubble", 0, 0)))
     {
         char nn[48];
         TalkName((::Character*)SayReadPtr(dlg, kDlgMe), nn);
         char b[360];
-        std::sprintf(b, "[TALK] T-978 bubble: the speech bubble '%s' said before this conversation no longer ends it - its timer (%.2f s left) is held"
+        std::sprintf(b, "[TALK] bubble: the speech bubble '%s' said before this conversation no longer ends it - its timer (%.2f s left) is held"
                      " at %.2f s (conversation event %d) while %s", nn, (double)now, (double)put, ev,
                      fwd ? "its conversation is forwarded to the other player's window" : "this game's window shows the conversation");
         RateLogOut(sw_qd, std::string(b));
@@ -2683,14 +2684,14 @@ static int OwRefuseOpen(void* dlg)
     for (; k < kOwEndLaterSlots; ++k) if (g_owEndLater[k].dlg == dlg || g_owEndLater[k].dlg == 0) break;
     if (k < kOwEndLaterSlots) { g_owEndLater[k].dlg = dlg; g_owEndLater[k].me = me; TkHandWordsPod(who, kCharHand, g_owEndLater[k].tgt); }
     else ++g_owOpenEndFull;
-    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK] T-978", 0, 0)))
+    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK]", 0, 0)))
     {
         char nn[48], wn[48], b[360];
         TalkName((::Character*)me, nn);
         TalkName((::Character*)who, wn);
-        std::sprintf(b, "[TALK] T-978: a second conversation's window open is refused (npc '%s' -> '%s'): the window shows another live conversation"
+        std::sprintf(b, "[TALK] a second conversation's window open is refused (npc '%s' -> '%s'): the window shows another live conversation"
                      " (two starts in one frame) - it is queued and %s", nn, wn,
-                     k < kOwEndLaterSlots ? "ends at the next safe point" : "NOT ended (no room to remember it; B1 keeps it out of the window)");
+                     k < kOwEndLaterSlots ? "ends at the next safe point" : "NOT ended (no room to remember it; keeps it out of the window)");
         RateLogOut(sw_qd, std::string(b));
     }
     return 1;
@@ -2815,10 +2816,10 @@ void detour_replyClicked(void* dlg, int index)
     if (g_owInStep && SayOnMainThread() != 0 && talkonewin::HeldDrop(&g_owHeld, 1))   /* T-978 D: the window step's click of a press older than the window */
     {
         ++g_owHeldDropped;
-        if (const int sw_qd = (++g_owHeldLogged, QuietLogDecide(&s_rlOwHeldLogged, "[TALK] T-978 D", 0, 0)))
+        if (const int sw_qd = (++g_owHeldLogged, QuietLogDecide(&s_rlOwHeldLogged, "[TALK] D", 0, 0)))
         {
             char b[240];
-            std::sprintf(b, "[TALK] T-978 D: a reply click (reply %d) whose press began before the conversation window showed this conversation"
+            std::sprintf(b, "[TALK] D: a reply click (reply %d) whose press began before the conversation window showed this conversation"
                          " is ignored - the window stays open", index);
             RateLogOut(sw_qd, std::string(b));
         }
@@ -3041,7 +3042,7 @@ int TkP25Intercept(void* dlg, void* who, void* line)
    the armed count up (C1). The fault is NOT caught here: it propagates exactly as before - TalkSendPod's __except still counts it and
    answers "faulted", a caller with no guard still sees the engine's own fault - because catching it would hand every caller a
    "not started" for a start the engine half-ran (its window / lock state partly set), which no caller expects. The unwind is counted
-   (talkP25f1 startUnwound). ANY THREAD; no C++ object (C2712); the thread's last error kept. */
+   (talkOrderMine startUnwound). ANY THREAD; no C++ object (C2712); the thread's last error kept. */
 static unsigned long long TkP25CallStart(void* dlg, void* who, void* line, P25GateCtx* gx, int onMain)
 {
     unsigned long long r = 0;
@@ -3226,7 +3227,7 @@ unsigned long long detour_startPlayerConv(void* dlg, void* who, void* line)
 // The walk-over's event 1 then reaches detour_startPlayerConv (AI thread: mark, ring, K2 safe point - stages 1-5 unchanged).
 // THREADING: all three run on the AI thread. Each is a compare first; then one guarded read (TkPeerTarget), then the uid index
 // (FindSpawnedUid: address compares) and net::IsUidMineAnyThread - no lock, no allocation, no log; Interlocked counters
-// only (talkP26s6 on the REPORT line). IsUidMineAnyThread answers from the owned mirror: while that may miss a uid, "not ours"
+// only (talkPromptCond on the REPORT line). IsUidMineAnyThread answers from the owned mirror: while that may miss a uid, "not ours"
 // - stage 6 then does nothing (fails closed). Deferred (LOW): enemy / ally sight events 0x42 / 0x43 (remarks only), A's camera
 // gate in startPlayerConversation (9216 units), the target-side part of a spoken (non-window) line - counted as chainTgt.
 // ===========================================================================================
@@ -3687,6 +3688,16 @@ void* volatile g_tcSubStandIn = 0;       /* ... this game's character given to _
 void* volatile g_tcSubTalker = 0;        /* ... the character actually talking (the other player's character) */
 volatile LONG64 g_tcSubCondSwapped = 0;  /* conditions asked about the talker in place of the stand-in */
 
+/* T-1516 design B (owner 2039 a; F2447): THE LINE TEST 0x6784A0 (1.0.68 0x678F30; decomp_6784a0.txt) IS HOOKED IN EVERY BUILD. The
+   engine asks it whether a dialogue line may be offered (the reply lister 0x67F6A0, the line picker 0x679630 - any thread); the
+   detour asks dlgsaid.cpp DlgSaidOffer first, which refuses a limited line whose wait has not passed for its scope in this game's
+   copy of the world's said table (the engine's own said time +0x270 is kept at 'never'), then the engine's test decides as before
+   (in a DEV build through PROBE P213's log-only detour). */
+typedef bool (*LineTestFn)(void* line, void* dlg, void* listener, char flag);
+LineTestFn g_lineTestOrig = 0;
+int g_lineTestHook = 0;   /* 1 = hooked */
+unsigned long long kLineTestRva = 0; static coop::AddrReg kLineTestRva_reg("DialogLineTest", &kLineTestRva);   /* Steam_1.0.65 0x6784A0, 1.0.68 0x678F30: bool (DialogLineData* line, Dialogue* speakerDlg, Character* listener, bool) - hooked (T-1516 design B; PROBE P213 reads it in a DEV build) */
+
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213 (T-980) - for a player's talk order on an NPC, every line the engine's line test 0x6784A0 (1.0.68 0x678F30;
 // decomp_6784a0.txt) was asked about and its answer, with each condition the test asked (_checkCondition 0x675EC0, seen through
@@ -3707,15 +3718,15 @@ volatile LONG64 g_tcSubCondSwapped = 0;  /* conditions asked about the talker in
 // line's own condition count (+0x1F8): ncond>0 with no condition listed is a refusal before the conditions.
 // Both hooks run on whatever thread runs the order: each tested line goes into a fixed ring there (no lock, no allocation, no log);
 // the main thread writes the lines in TalkOrderDrain, beside the talk order's own line.
-//   [PROBE] P213 install: line test 0x.. hook ON|OFF (<why>) (PROBE P213)                                  once, at install
-//   [PROBE] P213 LINE order=<n> who=own|peer sid=<line string id> kind=<speaker kind +0x31C> result=<0|1> own=<0|1> repick=<0|1>
+//   [PROBE] SPEECHHOOK install: line test 0x.. hook ON|OFF (<why>) (PROBE SPEECHHOOK)                                  once, at install
+//   [PROBE] SPEECHHOOK LINE order=<n> who=own|peer sid=<line string id> kind=<speaker kind +0x31C> result=<0|1> own=<0|1> repick=<0|1>
 //           afterStart=<0|1> ncond=<n, -1 unreadable> conds=<type:cmp:val:speaker|listener=ans[*],..|none>
-//           speaker[cage(+0x2F8)=<n> +0x308=<n> faction=<name>] (PROBE P213)
+//           speaker[cage(+0x2F8)=<n> +0x308=<n> faction=<name>] (PROBE SPEECHHOOK)
 //                                one per line tested, kP213LineCap a launch
-//   [PROBE] P213 TALK order=<n> who=own|peer talker=<uid> npc=<uid> lines=<n> passed=<n> condCalls=<n> ringLost=<n since the last
-//           TALK line> (PROBE P213)
+//   [PROBE] SPEECHHOOK TALK order=<n> who=own|peer talker=<uid> npc=<uid> lines=<n> passed=<n> condCalls=<n> ringLost=<n since the last
+//           TALK line> (PROBE SPEECHHOOK)
 //                                one per talk order that tested a line or ended with no line, kP213TalkCap a launch
-//   [H054] REPORT probeP213[..] (PROBE P213)                                                                every 30 s once a line was traced
+//   [PROBEREPORT] REPORT probeSpeechHook[..] (PROBE SPEECHHOOK)                                                                every 30 s once a line was traced
 const int   kP213Ring = 256;          /* a power of two */
 const int   kP213Conds = 12;          /* conditions kept per line; the rest are counted */
 const int   kP213SidCap = 95;
@@ -3736,10 +3747,7 @@ volatile DWORD g_p213Tls = TLS_OUT_OF_INDEXES;   /* this thread's line being tes
 void* volatile g_p213PeerDlg = 0;                /* the other player's P25 request being started now (MAIN THREAD writes) ... */
 volatile LONG g_p213PeerOrder = 0;               /* ... its order number ... */
 volatile DWORD g_p213PeerTid = 0;                /* ... and the thread starting it, 0 none */
-typedef bool (*P213LineTestFn)(void* line, void* dlg, void* listener, char flag);
-P213LineTestFn g_p213Orig = 0;
 int g_p213On = 0;
-unsigned long long kP213LineTestRva = 0; static coop::AddrReg kP213LineTestRva_reg("DialogLineTest", &kP213LineTestRva);   /* Steam_1.0.65 0x6784A0, 1.0.68 0x678F30: bool (DialogLineData* line, Dialogue* speakerDlg, Character* listener, bool) - hooked (PROBE P213) */
 volatile LONG64 g_p213Lines = 0, g_p213Passed = 0, g_p213CondCalls = 0, g_p213CondsLost = 0, g_p213RingLost = 0;
 long long g_p213Stale = 0, g_p213LineCapped = 0, g_p213TalkCapped = 0;   /* MAIN THREAD */
 long g_p213LinePrints = 0, g_p213TalkPrints = 0;                         /* MAIN THREAD */
@@ -3813,7 +3821,7 @@ bool detour_p213LineTest(void* line, void* dlg, void* listener, char flag)
     if (oc != 0 && oc->dlg != 0) { odlg = oc->dlg; order = oc->p213Order; after = oc->reached ? 1 : 0; }
     else if (g_p213On != 0 && g_p213PeerTid != 0 && g_p213PeerTid == ::GetCurrentThreadId())
     { odlg = g_p213PeerDlg; order = g_p213PeerOrder; peer = 1; after = g_p25StartSeen ? 1 : 0; }
-    if (odlg == 0) return g_p213Orig(line, dlg, listener, flag);
+    if (odlg == 0) return g_lineTestOrig(line, dlg, listener, flag);
     P213Work w;
     std::memset(&w, 0, sizeof(w));
     w.odlg = odlg;
@@ -3832,7 +3840,7 @@ bool detour_p213LineTest(void* line, void* dlg, void* listener, char flag)
     ::TlsSetValue(ti, &w);
     ::SetLastError(le0);
     bool r = false;
-    __try { r = g_p213Orig(line, dlg, listener, flag); }
+    __try { r = g_lineTestOrig(line, dlg, listener, flag); }
     __finally
     {
         const DWORD le1 = ::GetLastError();
@@ -3883,18 +3891,17 @@ void P213Install()
 {
     char why[96];
     strcpy_s(why, sizeof(why), "no table row DialogLineTest");
-    if (kP213LineTestRva != 0 && g_base != 0)
+    if (kLineTestRva != 0 && g_base != 0)
     {
         if (g_p213Tls == TLS_OUT_OF_INDEXES) g_p213Tls = ::TlsAlloc();
         if (g_p213Tls == TLS_OUT_OF_INDEXES) strcpy_s(why, sizeof(why), "TlsAlloc failed");
         else if (g_s6CondHook != 1) strcpy_s(why, sizeof(why), "the condition hook is not installed, so no condition would be seen");
-        else if (coop::AddHook((void*)(g_base + (uintptr_t)kP213LineTestRva), (void*)&detour_p213LineTest, (void**)&g_p213Orig) == coop::SUCCESS
-                 && g_p213Orig != 0) { g_p213On = 1; strcpy_s(why, sizeof(why), "hooked"); }
-        else strcpy_s(why, sizeof(why), "AddHook failed");
+        else if (g_lineTestHook == 1) { g_p213On = 1; strcpy_s(why, sizeof(why), "hooked"); }   /* T-1516 design B: the hook is LineTestInstall's (every build) */
+        else strcpy_s(why, sizeof(why), "the line test hook is not installed");
     }
     char line[300];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "[PROBE] P213 install: line test 0x%llX hook %s (%s) (PROBE P213)",
-                kP213LineTestRva, g_p213On != 0 ? "ON" : "OFF", why);
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[PROBE] SPEECHHOOK install: line test 0x%llX hook %s (%s) (PROBE SPEECHHOOK)",
+                kLineTestRva, g_p213On != 0 ? "ON" : "OFF", why);
     DebugLog(line);
 }
 /* MAIN THREAD, from TalkOrderDrain for each drained talk order of this game's player (before its line throttle; peer 0) and from
@@ -3930,7 +3937,7 @@ void P213DrainOrder(LONG order, void* dlg, unsigned int talker, unsigned int npc
         coopprobe::P213FormatConds(w.c, w.nc, w.more, cs, (int)sizeof(cs));
         char line[1100];
         _snprintf_s(line, sizeof(line), _TRUNCATE,
-                    "[PROBE] P213 LINE order=%ld who=%s sid=%s kind=%d result=%d own=%d repick=%d afterStart=%d ncond=%d conds=%s speaker[cage(+0x2F8)=%d +0x308=%d faction=%s] (PROBE P213)",
+                    "[PROBE] SPEECHHOOK LINE order=%ld who=%s sid=%s kind=%d result=%d own=%d repick=%d afterStart=%d ncond=%d conds=%s speaker[cage(+0x2F8)=%d +0x308=%d faction=%s] (PROBE SPEECHHOOK)",
                     (long)w.order, w.peer ? "peer" : "own", w.sid, w.kind, w.result, w.own, w.repick, w.afterStart, w.ncond, cs, w.cage, w.s308, w.fac);
         DebugLog(line);
     }
@@ -3939,7 +3946,7 @@ void P213DrainOrder(LONG order, void* dlg, unsigned int talker, unsigned int npc
     const long long lost = (long long)g_p213RingLost;
     char sum[300];
     _snprintf_s(sum, sizeof(sum), _TRUNCATE,
-                "[PROBE] P213 TALK order=%ld who=%s talker=%u npc=%u lines=%d passed=%lld condCalls=%lld ringLost=%lld (PROBE P213)",
+                "[PROBE] SPEECHHOOK TALK order=%ld who=%s talker=%u npc=%u lines=%d passed=%lld condCalls=%lld ringLost=%lld (PROBE SPEECHHOOK)",
                 (long)order, peer ? "peer" : "own", talker, npc, m, passed, conds, lost - g_p213LostAtTalk);
     g_p213LostAtTalk = lost;
     DebugLog(sum);
@@ -3965,14 +3972,41 @@ void P213Tick()
     g_p213ReportAt = now;
     char rep[500];
     _snprintf_s(rep, sizeof(rep), _TRUNCATE,
-                "[H054] REPORT probeP213[hook,lines,passed,condCalls,condsNotKept,linePrints,talkPrints,lineCapped,talkCapped,ringLost,stale]"
-                "=%d,%lld,%lld,%lld,%lld,%ld,%ld,%lld,%lld,%lld,%lld (PROBE P213)",
+                "[PROBEREPORT] REPORT probeSpeechHook[hook,lines,passed,condCalls,condsNotKept,linePrints,talkPrints,lineCapped,talkCapped,ringLost,stale]"
+                "=%d,%lld,%lld,%lld,%lld,%ld,%ld,%lld,%lld,%lld,%lld (PROBE SPEECHHOOK)",
                 g_p213On, (long long)g_p213Lines, (long long)g_p213Passed, (long long)g_p213CondCalls, (long long)g_p213CondsLost,
                 g_p213LinePrints, g_p213TalkPrints, g_p213LineCapped, g_p213TalkCapped, (long long)g_p213RingLost, g_p213Stale);
     DebugLog(rep);
 }
 // PROBE-END: P213
 #endif
+
+/* T-1516 design B: the line test's detour (ANY THREAD) - the world's said table first, then the engine's own test */
+bool detour_lineTest(void* line, void* dlg, void* listener, char flag)
+{
+    if (!coop::DlgSaidOffer(line, dlg, listener)) return false;
+#ifdef SW_DEV_BUILD
+    return detour_p213LineTest(line, dlg, listener, flag);   /* PROBE P213: passes straight through while its scope is closed */
+#else
+    return g_lineTestOrig(line, dlg, listener, flag);
+#endif
+}
+/* once, from InstallTalkStarters (g_base is set) - every build */
+void LineTestInstall()
+{
+    const char* why = "no table row DialogLineTest";
+    if (kLineTestRva != 0 && g_base != 0)
+    {
+        if (coop::AddHook((void*)(g_base + (uintptr_t)kLineTestRva), (void*)&detour_lineTest, (void**)&g_lineTestOrig) == coop::SUCCESS && g_lineTestOrig != 0)
+        { g_lineTestHook = 1; why = "hooked"; }
+        else why = "AddHook failed";
+    }
+    coop::DlgSaidHookState(g_lineTestHook, &TkPeerTarget);   /* no hook: none of dlgsaid.cpp's mark resets run (review fold 4) */
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TALK] design B: line test 0x%llX hook %s (%s) - limited dialogue lines are offered by the world's said table%s",
+                kLineTestRva, g_lineTestHook == 1 ? "ON" : "OFF", why, g_lineTestHook == 1 ? "" : " - OFF: each game's own said marks decide, untouched, as in single player");
+    if (g_lineTestHook == 1) DebugLog(line); else ErrorLog(line);
+}
 
 #ifdef SW_DEV_BUILD
 // PROBE-START: P214
@@ -3985,16 +4019,16 @@ void P213Tick()
    is printed: the escape's end event is among them.
    LOG ONLY: nothing is called or written; the engine's calls run exactly as before. Any thread: plain values into a fixed ring (no
    lock, no allocation, no log; the thread's last error kept); the main thread prints them in TalkOrderDrain, in the order they came.
-     [PROBE] P214 EVENT ev=0x<n> speaker uid=<u> target uid=<t> own=<0|1> watch=<0|1|2> thread=main|off (PROBE P214)
+     [PROBE] SPEECHEVENT EVENT ev=0x<n> speaker uid=<u> target uid=<t> own=<0|1> watch=<0|1|2> thread=main|off (PROBE SPEECHEVENT)
           sendEvent 0x683F00 with event 0xD or on a watch=1 character (noted before the engine's call); for a watch=2 character
           only when the event reaches a conversation start, printed just before that start's PICK line
-     [PROBE] P214 PICK ev=0x<n>|direct sid=<line string id|-> acts=<type:value,..|none|?> started=<0|1> player=<0|1>
-          speaker uid=<u> target uid=<t> watch=<0|1|2> thread=main|off (PROBE P214)
+     [PROBE] SPEECHEVENT PICK ev=0x<n>|direct sid=<line string id|-> acts=<type:value,..|none|?> started=<0|1> player=<0|1>
+          speaker uid=<u> target uid=<t> watch=<0|1|2> thread=main|off (PROBE SPEECHEVENT)
           each conversation start (startConversation / startPlayerConversation, after the engine's call) on a watched character or
           with event 0xD; a watch=2 start with no line that did not start (the common sight-event miss) is left out
-     [PROBE] P214 ACT18 OFF-MAIN sid=<line string id> acts=<type:value,..> speaker uid=<u> (PROBE P214)
+     [PROBE] SPEECHEVENT ACT18 OFF-MAIN sid=<line string id> acts=<type:value,..> speaker uid=<u> (PROBE SPEECHEVENT)
           each line carrying act 18 (DA_JOIN_SQUAD_FAST) that runs off the main thread, where the hire check is skipped
-     [H054] REPORT probeP214[events,starts,act18Off,watched,prints,capped,ringLost,blocked] (PROBE P214)   every 30 s once one was noted
+     [PROBEREPORT] REPORT probeSpeechEvent[events,starts,act18Off,watched,prints,capped,ringLost,blocked] (PROBE SPEECHEVENT)   every 30 s once one was noted
    own = the speaker is a character this game runs. kP214PrintCap lines a launch (EVENT, PICK and ACT18 together). */
 const int  kP214Ring = 128;          /* a power of two */
 const int  kP214Watch = 64;
@@ -4126,7 +4160,7 @@ void P214FormatActs(const P214Work& w, char* out, size_t cap)
 }
 void P214Print(const char* line)
 {
-    const int sw_qd = QuietLogDecide(&s_rlP214Prints, "[P214] line", LogKindKey(line), 0);
+    const int sw_qd = QuietLogDecide(&s_rlP214Prints, "[SPEECHLINE] line", LogKindKey(line), 0);
     if (sw_qd == kLogGateDrop) { ++g_p214Capped; return; }
     ++g_p214Prints;
     RateLogOut(sw_qd, line);
@@ -4171,17 +4205,17 @@ void P214Tick()
         if (w.ev < 0) strcpy_s(evs, sizeof(evs), "direct"); else _snprintf_s(evs, sizeof(evs), _TRUNCATE, "0x%X", (unsigned int)w.ev);
         if (w.kind == kP214KindEvent || (w.kind == kP214KindStart && w.tier == 2 && w.ev >= 0 && w.ev != kP214EvUnlock))
         {
-            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] P214 EVENT ev=%s speaker uid=%u target uid=%u own=%d watch=%d thread=%s (PROBE P214)",
+            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] SPEECHEVENT EVENT ev=%s speaker uid=%u target uid=%u own=%d watch=%d thread=%s (PROBE SPEECHEVENT)",
                         evs, su, tu, own, w.tier, th);
             P214Print(b);
         }
         if (w.kind == kP214KindEvent) continue;
         P214FormatActs(w, acts, sizeof(acts));
         if (w.kind == kP214KindStart)
-            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] P214 PICK ev=%s sid=%s acts=%s started=%d player=%d speaker uid=%u target uid=%u watch=%d thread=%s (PROBE P214)",
+            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] SPEECHEVENT PICK ev=%s sid=%s acts=%s started=%d player=%d speaker uid=%u target uid=%u watch=%d thread=%s (PROBE SPEECHEVENT)",
                         evs, w.sid, acts, w.started, w.player, su, tu, w.tier, th);
         else
-            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] P214 ACT18 OFF-MAIN sid=%s acts=%s speaker uid=%u (PROBE P214)", w.sid, acts, su);
+            _snprintf_s(b, sizeof(b), _TRUNCATE, "[PROBE] SPEECHEVENT ACT18 OFF-MAIN sid=%s acts=%s speaker uid=%u (PROBE SPEECHEVENT)", w.sid, acts, su);
         P214Print(b);
     }
     if (g_p214Events + g_p214Starts + g_p214Act18 == 0) return;
@@ -4190,7 +4224,7 @@ void P214Tick()
     g_p214ReportAt = now;
     char rep[400];
     _snprintf_s(rep, sizeof(rep), _TRUNCATE,
-                "[H054] REPORT probeP214[events,starts,act18Off,watched,prints,capped,ringLost,blocked]=%lld,%lld,%lld,%ld,%ld,%lld,%lld,%lld (PROBE P214)",
+                "[PROBEREPORT] REPORT probeSpeechEvent[events,starts,act18Off,watched,prints,capped,ringLost,blocked]=%lld,%lld,%lld,%ld,%ld,%lld,%lld,%lld (PROBE SPEECHEVENT)",
                 (long long)g_p214Events, (long long)g_p214Starts, (long long)g_p214Act18, (long)g_p214WatchN, g_p214Prints, g_p214Capped,
                 (long long)g_p214RingLost, g_p214Blocked);
     DebugLog(rep);
@@ -4320,7 +4354,7 @@ void InstallTalkStarters()
     if (g_s6ListTls == TLS_OUT_OF_INDEXES) g_s6ListTls = ::TlsAlloc();     /* T-1145: the reply listing's per-thread Dialogue */
     if (g_tkOrderTls == TLS_OUT_OF_INDEXES) g_tkOrderTls = ::TlsAlloc();   /* T-726: a talk order's per-thread outcome slot (none: orders are not recorded) */
     if (g_talkTls == TLS_OUT_OF_INDEXES)
-        ErrorLog("[TALK] P26 stage 0 fold 1: TlsAlloc failed - an off-thread startPlayerConversation logs ev=direct");
+        ErrorLog("[TALK] TlsAlloc failed - an off-thread startPlayerConversation logs ev=direct");
     if (kDialogueStartConvRva == 0) g_startConvHook = -2;
     else g_startConvHook = (coop::AddHook((void*)(g_base + kDialogueStartConvRva), (void*)&detour_startConv,
                                           (void**)&orig_startConv) == coop::SUCCESS) ? 1 : -1;
@@ -4328,7 +4362,7 @@ void InstallTalkStarters()
     else g_startPlayerConvHook = (coop::AddHook((void*)(g_base + kDialogueStartPlayerConvRva), (void*)&detour_startPlayerConv,
                                                 (void**)&orig_startPlayerConv) == coop::SUCCESS) ? 1 : -1;
     char b[320];
-    std::sprintf(b, "[TALK] P26 stage 0 hooks (log only - the original always runs): startConversation 0x683500=%s"
+    std::sprintf(b, "[TALK] hooks (log only - the original always runs): startConversation 0x683500=%s"
                  " startPlayerConversation 0x683890=%s", TalkHookState(g_startConvHook), TalkHookState(g_startPlayerConvHook));
     if (g_startConvHook == 1 && g_startPlayerConvHook == 1) DebugLog(std::string(b)); else ErrorLog(std::string(b));
     /* P26 stages 1-3 */
@@ -4358,21 +4392,21 @@ void InstallTalkStarters()
     g_tkOn = (g_startPlayerConvHook == 1 && g_setInDialogHook == 1 && g_endDialogueHook == 1
               && g_convReplyGuiHook == 1 && g_responsesGuiHook == 1) ? 1 : 0;
     {
-        const std::string f1 = std::string("[TALK] P26s1 fold 1 hooks: setConversationReplyGUI 0x6736E0=") + TalkHookState(g_convReplyGuiHook)
+        const std::string f1 = std::string("[TALK] hooks: setConversationReplyGUI 0x6736E0=") + TalkHookState(g_convReplyGuiHook)
             + " setResponesGUI 0x6735E0=" + TalkHookState(g_responsesGuiHook) + " dialogue window 0x2132770="
             + (kDialogueWindowRva != 0 ? "row" : "noAddress") + " (forwarding needs both hooks; a PROMPT is shown only with the window row"
             + " and hire.cpp's _doActions hook)";
         if (g_convReplyGuiHook == 1 && g_responsesGuiHook == 1 && kDialogueWindowRva != 0) DebugLog(f1); else ErrorLog(f1);
     }
-    std::sprintf(b, "[TALK] P26 stages 1-3 hooks: setInDialog 0x673C10=%s endDialogue 0x673DA0=%s replyClicked 0x683360=%s"
+    std::sprintf(b, "[TALK] hooks: setInDialog 0x673C10=%s endDialogue 0x673DA0=%s replyClicked 0x683360=%s"
                  " getData 0x6AE090=%s - forwarding %s", TalkHookState(g_setInDialogHook), TalkHookState(g_endDialogueHook),
                  TalkHookState(g_replyClickedHook), kDialogDataGetDataRva != 0 ? "row" : "noAddress",
                  g_tkOn ? "ON" : "OFF (an NPC's conversation with the other player's character opens THIS game's window, as before)");
     if (g_tkOn && g_replyClickedHook == 1 && kDialogDataGetDataRva != 0) DebugLog(std::string(b)); else ErrorLog(std::string(b));
     {   /* P26 stage 4 */
-        const std::string s4 = std::string("[TALK] P26 stage 4: A applies an ANSWER through replyClicked 0x683360 (") + TalkHookState(g_replyClickedHook)
-            + "), next-line PROMPTs, no answer deadline (decision 229; a held end waits 30 s for its ACT_RESULT); B shows a next line through sayLine 0x682F10 (" + (kDialogueSayLineRva != 0 ? "row" : "noAddress")
-            + "); target-side actions (money 8/9/10, knockout 57, hire 3/18) of a forwarded conversation are deferred to stage 5";
+        const std::string s4 = std::string("[TALK] A applies an ANSWER through replyClicked 0x683360 (") + TalkHookState(g_replyClickedHook)
+            + "), next-line PROMPTs, no answer deadline (a held end waits 30 s for its ACT_RESULT); B shows a next line through sayLine 0x682F10 (" + (kDialogueSayLineRva != 0 ? "row" : "noAddress")
+            + "); target-side actions (money 8/9/10, knockout 57, hire 3/18) of a forwarded conversation are sent to the other game to run (ACT)";
         if (g_replyClickedHook == 1 && kDialogueSayLineRva != 0) DebugLog(s4); else ErrorLog(s4);
     }
     /* P26s6: S6-1 / S6-2 hooks; S6-3 rides hire.cpp's _doActions hook */
@@ -4389,11 +4423,12 @@ void InstallTalkStarters()
     else g_s6ListHook = (coop::AddHook((void*)(g_base + kS6ListRepliesRva), (void*)&detour_s6ListReplies,
                                        (void**)&orig_s6ListReplies) == coop::SUCCESS) ? 1 : -1;
     {
-        const std::string sb = std::string("[TALK] T-1145 bounty condition 0x42 toward the other player's character: listPlayerReplies 0x67F6A0=")
+        const std::string sb = std::string("[TALK] bounty condition 0x42 toward the other player's character: listPlayerReplies 0x67F6A0=")
             + TalkHookState(g_s6ListHook) + " - with its purse known, its purse against this game's copy of its bounty; with none yet,"
             + " both pay replies are listed and its own list picks: " + (g_s6On ? "ON" : "OFF");
         if (g_s6On && g_s6ListHook == 1) DebugLog(sb); else ErrorLog(sb);
     }
+    LineTestInstall();   /* T-1516 design B: the line test's hook, every build (before P213, which reads through it) */
 #ifdef SW_DEV_BUILD
 // PROBE-START: P213
     P213Install();   /* the line test's log-only hook; needs the condition hook above */
@@ -4415,11 +4450,11 @@ void InstallTalkStarters()
     {
         const int rows = (kP25ViewRetRva != 0 && kP25GateDistRva != 0 && kP25PlayerIfaceRva != 0 && kP25TradeInstRva != 0
                           && kP25TradeOpenRva != 0 && kP25CharEditorRva != 0) ? 1 : 0;
-        const std::string p25 = std::string("[TALK] P25: view point 0x7F1DC0=") + TalkHookState(g_p25ViewHook) + " rows="
+        const std::string p25 = std::string("[TALK] view point 0x7F1DC0=") + TalkHookState(g_p25ViewHook) + " rows="
             + (rows ? "row" : "noAddress") + " - a click on an NPC the other game owns becomes a REQUEST and runs on that game;"
             + " a REQUEST for this game's NPC starts it here; the camera gate of a marked start (this game's NPC toward the other"
-            + " player's character: P26 walk-over arrivals and P25 requests) is answered as the NPC: "
-            + (g_p25On ? "ON" : "OFF (the P26 road is off)");
+            + " player's character: walk-over arrivals and requests) is answered as the NPC: "
+            + (g_p25On ? "ON" : "OFF (the road is off)");
         if (g_p25On && g_p25ViewHook == 1 && rows) DebugLog(p25); else ErrorLog(p25);
     }
 }
@@ -4837,7 +4872,7 @@ void CrimeTestDrain()
     }
     if (kind == 4 || kind == 5)
     {
-        /* pvp1: no crime call - the attack itself; AttackLocal logs its own order (and, refused, its reason as an [M3] line) */
+        /* pvp1: no crime call - the attack itself; AttackLocal logs its own order (and, refused, its reason as an [ATTACK] line) */
         const bool ok4 = AttackLocal(ouid, vuid, 5);
         char ab[320];
         if (kind == 4)
@@ -4846,7 +4881,7 @@ void CrimeTestDrain()
         else   /* rel3 */
             std::sprintf(ab, "[CRIME] crimetest attacknear %s: attacker uid=%u victim uid=%u (%s) victim faction %.60s dist=%.1f (TASK_MELEE_FOCUSED)%s",
                          ok4 ? "ORDERED" : "NOT ORDERED", ouid, vuid, net::IsUidMine(vuid) ? "mine" : "copy", RelationsWireSid(vf).c_str(), best,
-                         ok4 ? "" : " - AttackLocal refused the order (its [M3] line says why)");
+                         ok4 ? "" : " - AttackLocal refused the order (its [ATTACK] line says why)");
         DebugLog(std::string(ab));
         if (ok4) ++g_crimeTestDone; else ++g_crimeTestFaulted;
         return;
@@ -5268,7 +5303,7 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
         reqMatched = 1;
         g_p25Pend.active = 0;
         ++g_p25Prompted;
-        TkLog("[TALK] P25 req=" + TkU(m.reqId) + " answered: the NPC's game started conv=" + TkU(m.convId) + " npc uid=" + TkU(m.npcUid)
+        TkLog("[TALK] req=" + TkU(m.reqId) + " answered: the NPC's game started conv=" + TkU(m.convId) + " npc uid=" + TkU(m.npcUid)
               + " line=" + m.lineSid + " - shown here as its mirror");
     }
     /* P25 fold 1 L1 [p25f1-L1b]: a PROMPT answering a REQUEST that no longer waits here (given up after 30 s, or another one waits) is
@@ -5281,7 +5316,7 @@ static void TkApplyPrompt(const cooptalk::TalkMsg& m, unsigned int peer)
         const int csent = net::SendTalk(c) ? 1 : 0;
         if (csent) ++g_tkClosedSent;
         ++g_p25StalePrompt;
-        TkLogFail("[TALK] P25 PROMPT req=" + TkU(m.reqId) + " conv=" + TkU(m.convId) + " from peer " + TkU(peer) + " line=" + m.lineSid
+        TkLogFail("[TALK] PROMPT req=" + TkU(m.reqId) + " conv=" + TkU(m.convId) + " from peer " + TkU(peer) + " line=" + m.lineSid
                   + " answers no request waiting here (given up after 30 s, or another one waits) - NOT opened: ANSWER CLOSED "
                   + (csent ? "sent" : "FAILED (link down)"));
         return;
@@ -5714,7 +5749,7 @@ static int TkFactionIsPlayerPod(void* c)
 static void TkRefusalNotice(int reason, int detail, const std::string& where)
 {
     ++g_tkNotices;
-    TkLog("[TALK] player notice: none (no single-player equivalent - decision 224) reason="
+    TkLog("[TALK] player notice: none (no single-player equivalent) reason="
           + std::string(reason == kTkNoticeNotAvailable ? "NOT_AVAILABLE" : cooptalk::TalkActResultName(reason))
           + " detail=" + TkI(detail) + " - " + where);
 }
@@ -5915,7 +5950,7 @@ static void TkApplyAct(const cooptalk::TalkMsg& m, unsigned int peer)
                 for (int k = 0; k < nCh && k < 8; ++k) list += (list.empty() ? "" : ",") + TkU(su[k]);
                 ++g_t478SurrRan;
                 g_t478SurrChained += nCh;
-                const std::string head = "[TALK] T478 B surrender (47) line=" + m.lineSid;
+                const std::string head = "[TALK] B surrender (47) line=" + m.lineSid;
                 const int skipped = CapSurrenderSkips((void*)npc, (void*)tgt, su, nCh, head);   /* fold 2: one SKIPPED line each */
                 if (skipped > 0) g_t478SurrSkipped += skipped;
                 if (split.find(" held=0 ") == std::string::npos) ++g_t478SurrHeld;
@@ -6105,7 +6140,7 @@ static void TkApplyActResult(const cooptalk::TalkMsg& m, unsigned int peer)
                 : std::string(" - NOT RUN: noted as unrun for the conversation's END, the other game refunds it");
         }
         what = "the held NPC-side part ran here=" + TkI(ran) + unrunNote
-             + (h.endsTalk ? std::string("; TRADE / CHARACTER_EDITOR in the line: the conversation ends; the other game opens that window itself (P25)")
+             + (h.endsTalk ? std::string("; TRADE / CHARACTER_EDITOR in the line: the conversation ends; the other game opens that window itself")
                            : (h.endHeld ? std::string(" - then the conversation's held end runs")   /* P26s5 fold 2 */
                                         : std::string(" - the conversation goes on")));
     }
@@ -6189,7 +6224,7 @@ static void TkP25OpenLocal(const TkMirror& mi, int endsType)
         else if (kind == cooptalk::kTalkLocalTrade) ++g_p25TradeLocal;
         else ++g_p25EditorLocal;
     }
-    TkLog("[TALK] P25 B END endsType=" + TkI(endsType) + " conv=" + TkU(mi.convId) + " npc uid=" + TkU(mi.npcUid) + " -> "
+    TkLog("[TALK] B END endsType=" + TkI(endsType) + " conv=" + TkU(mi.convId) + " npc uid=" + TkU(mi.npcUid) + " -> "
           + (kind == cooptalk::kTalkLocalTrade ? "trade window" : "character editor")
           + (why.empty() ? std::string(" OPENED here (this game's own window, own character)") : " NOT opened: " + why));
 }
@@ -6244,7 +6279,7 @@ static void TkBailOpenLocal(const TkMirror& mi, const cooptalk::TalkMsg& m)
         {
             ++g_t478BailRefused; g_t478BailRowsLeftOut += leftOut;
             why = TkI(leftOut) + " prisoner(s) near the police (first uid " + TkU(firstOut) + ") whose owner would refuse this game's \"@bail\""
-                  " (three or more players, T-680): the whole window is refused before any money";
+                  " (three or more players): the whole window is refused before any money";
         }
     }
     int ran = 0;
@@ -6254,7 +6289,7 @@ static void TkBailOpenLocal(const TkMirror& mi, const cooptalk::TalkMsg& m)
         if (ran != 1) { ++g_t478BailFault; why = std::string("the engine's _doActions ") + (ran == -1 ? "faulted" : (ran == 0 ? "has no trampoline" : "could not view the line")); }
     }
     if (why.empty()) ++g_t478BailOpened; else ++g_t478BailNotOpened;
-    TkLog("[TALK] T478 B END endsType=43 conv=" + TkU(mi.convId) + " npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
+    TkLog("[TALK] B END endsType=43 conv=" + TkU(mi.convId) + " npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
           + " town=unread (the engine's own lookup; it opens nothing when the town does not resolve) otherGamesPrisonersNear=" + TkI(found)
           + " leftOut=" + TkI(leftOut) + " -> bail window "
           + (why.empty() ? std::string("OPENED here (the engine's own case 43 on this game's own character; paying is this game's confirm)")
@@ -6342,7 +6377,7 @@ static void TkSellOpenLocal(const TkMirror& mi, const cooptalk::TalkMsg& m)
     std::string uids;
     for (int i = 0; i < nListed && i < kSellRowsCap; ++i) uids += (uids.empty() ? "" : ",") + TkU(listed[i]);
     if (why.empty()) ++g_t478SellOpened; else ++g_t478SellNotOpened;
-    const std::string head = "[TALK] T478 B END endsType=41 conv=" + TkU(mi.convId) + " slaver npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
+    const std::string head = "[TALK] B END endsType=41 conv=" + TkU(mi.convId) + " slaver npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
                              + " seller uid=" + TkU(mi.targetUid) + " ownNear=" + TkI(nListed) + " [" + uids + "] notOwnNear=" + TkI(notOwn)
                              + " slaverMoney=" + (haveSlaverMoney != 0 ? TkI(slaverMoney) : std::string("unread")) + " rows=" + TkI(rowsN)
                              + " cheapestPrice=" + TkI(cheapest) + " buyerIsSlaver=" + TkI(buyerIsSlaver)
@@ -6397,7 +6432,7 @@ static void TkBuyOpenLocal(const TkMirror& mi, const cooptalk::TalkMsg& m)
     int purse = -1;
     if (why.empty() && !MoneyHave(&purse)) purse = -1;
     if (why.empty()) ++g_t478BuyOpened; else ++g_t478BuyNotOpened;
-    const std::string head = "[TALK] T478 B END endsType=" + TkI(m.endsType) + " conv=" + TkU(mi.convId) + " trader npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
+    const std::string head = "[TALK] B END endsType=" + TkI(m.endsType) + " conv=" + TkU(mi.convId) + " trader npc uid=" + TkU(mi.npcUid) + " line=" + m.lineSid
                              + " buyer uid=" + TkU(mi.targetUid);
     if (why.empty())
         TkLog(head + " purse=" + TkI(purse) + " -> " + (m.endsType == 42 ? "slave" : "animal") + " buying window OPENED here (the engine's own case on this game's"
@@ -6415,13 +6450,13 @@ static void TkApplyEnd(const cooptalk::TalkMsg& m, unsigned int peer)
         {
             g_p25Pend.active = 0;
             ++g_p25WhyB[(m.why > 0 && m.why < cooptalk::kTalkWhyCount) ? m.why : 0];
-            TkLogP25(kTkP25LogNotStartedB, "[TALK] P25 req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " NOT started on the NPC's game: "
+            TkLogP25(kTkP25LogNotStartedB, "[TALK] req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " NOT started on the NPC's game: "
                       + cooptalk::TalkWhyName(m.why) + " - the click does nothing here (one world: no local-only conversation)");
         }
         else
         {
             ++g_p25EndUnknown;
-            TkLog("[TALK] P25 END NOT_STARTED req=" + TkU(m.reqId) + " from peer " + TkU(peer) + " names no request waiting here - ignored");
+            TkLog("[TALK] END NOT_STARTED req=" + TkU(m.reqId) + " from peer " + TkU(peer) + " names no request waiting here - ignored");
         }
         return;
     }
@@ -6477,7 +6512,7 @@ static void TkP25NotStarted(const cooptalk::TalkMsg& m, unsigned int peer, int w
     e.kind = cooptalk::kTalkEnd; e.convId = 0; e.npcUid = m.npcUid; e.targetUid = m.targetUid;
     e.reason = cooptalk::kTalkEndNotStarted; e.reqId = m.reqId; e.why = why;
     const int sent = net::SendTalk(e) ? 1 : 0;
-    TkLogP25(kTkP25LogNotStartedA, "[TALK] P25 request req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " <- talker uid=" + TkU(m.targetUid) + " from peer "
+    TkLogP25(kTkP25LogNotStartedA, "[TALK] request req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " <- talker uid=" + TkU(m.targetUid) + " from peer "
               + TkU(peer) + " NOT started: " + cooptalk::TalkWhyName(why) + " (" + detail + ") - END NOT_STARTED " + (sent ? "sent" : "FAILED (link down)"));
 }
 
@@ -6491,7 +6526,7 @@ static swlogbudget::Gate s_rlTkBusyLines;   /* [TALK] P25 busy refusal */
    start; the other player: its REQUEST's mark; else the NPC / the game). MAIN THREAD (the K2 drain; the hand lookup). */
 static void TkBusyRefusalLine(unsigned int reqId, unsigned int npcUid, void* dlg, int npcInTalk, int winNpc, int npcMarked, int talkerInTalk)
 {
-    const int sw_qd = QuietLogDecide(&s_rlTkBusyLines, "[TALK] P25 busy refusal", (unsigned long long)npcUid, SW_UIDKEY);   /* T-1546 e */
+    const int sw_qd = QuietLogDecide(&s_rlTkBusyLines, "[TALK] busy refusal", (unsigned long long)npcUid, SW_UIDKEY);   /* T-1546 e */
     if (sw_qd == kLogGateDrop) return;
     ::InterlockedIncrement(&g_tkBusyLines);
     unsigned int hw[5];
@@ -6603,14 +6638,14 @@ static void TkApplyRequest(const cooptalk::TalkMsg& m, unsigned int peer)
     }
     ++g_p25StartedA;
     const unsigned int conv = it->second.convId;
-    TkLog("[TALK] P25 request req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " '" + TkNameStr(npc) + "' <- talker copy uid="
+    TkLog("[TALK] request req=" + TkU(m.reqId) + " npc uid=" + TkU(m.npcUid) + " '" + TkNameStr(npc) + "' <- talker copy uid="
           + TkU(m.targetUid) + " '" + TkNameStr(cp) + "' from peer " + TkU(peer) + " -> started conv=" + TkU(conv) + ";" + npcConv + "; " + vb
           + (first != 0 ? "; its first line was held and goes to the router now" : ""));
     if (first != 0)
     {
         const bool routed = TalkDeferTargetActs(dlg, first);
         if (routed) ++g_p25FirstLineRouted; else ++g_p25FirstLineDropped;
-        TkLog("[TALK] P25 conv=" + TkU(conv) + " first line " + TkLineSid(first) + (routed
+        TkLog("[TALK] conv=" + TkU(conv) + " first line " + TkLineSid(first) + (routed
               ? std::string(" routed after the PROMPT: target-side part as ACT, NPC-side part held until the answer")
               : std::string(" NOT routed (the conversation is no longer forwarded) - none of it ran")));
     }
@@ -6626,7 +6661,7 @@ static void TkP25Drain()
     if (missUid != 0 && net::IsUidMine(missUid))
     {
         ++g_p25MineMissConfirmed;
-        TkLogFail("[TALK] P25 my uid=" + TkU(missUid) + " clicked an NPC copy the other game drives while the any-thread owned mirror did not list"
+        TkLogFail("[TALK] my uid=" + TkU(missUid) + " clicked an NPC copy the other game drives while the any-thread owned mirror did not list"
                   " that uid - the conversation ran HERE, locally (no REQUEST)");
     }
     g_tkOrderP25N = 0;   /* T-726: this safe point's clicks, for TalkOrderDrain */
@@ -6661,7 +6696,7 @@ static void TkP25Drain()
                 g_p25NoIntercept = 0;
                 ++g_p25Relocal;
                 TkOrderP25Note(dlg, 3, 0, 0, st);   /* T-726 */
-                TkLog("[TALK] P25 click on npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "': the NPC is this game's after all - the engine's own"
+                TkLog("[TALK] click on npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "': the NPC is this game's after all - the engine's own"
                       " start runs here (called=" + TkI(called) + " started=" + TkI(st) + ")");
                 continue;
             }
@@ -6695,7 +6730,7 @@ static void TkP25Drain()
                 TkOrderP25Note(dlg, 1, q.reqId, 0, 0);   /* T-726 */
                 if (got[k].line == 0) ++g_p25ReqNoLine;   /* P25 fold 2 [p25f2-b4] */
                 const std::string copyLine = (got[k].line != 0) ? TkLineSid(got[k].line) : std::string();
-                TkLogP25(kTkP25LogSent, "[TALK] P25 request sent req=" + TkU(q.reqId) + " npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "' (a copy peer " + TkU(peer)
+                TkLogP25(kTkP25LogSent, "[TALK] request sent req=" + TkU(q.reqId) + " npc uid=" + TkU(nuid) + " '" + TkNameStr(me) + "' (a copy peer " + TkU(peer)
                       + " drives) <- my uid=" + TkU(tuid) + " '" + TkNameStr(who) + "' - no local window: the NPC's game runs the conversation"
                       + "; the copy's line here=" + (got[k].line == 0 ? std::string("none (the NPC's game decides)")
                                                      : (copyLine.empty() ? std::string("? (unreadable)") : copyLine)));
@@ -6704,7 +6739,7 @@ static void TkP25Drain()
         }
         ++g_p25WhyB[why];
         TkOrderP25Note(dlg, 2, 0, why, 0);   /* T-726 */
-        TkLogP25(kTkP25LogNotRequested, "[TALK] P25 click on npc uid=" + TkU(nuid) + " by my uid=" + TkU(tuid) + " NOT requested: " + cooptalk::TalkWhyName(why) + " ("
+        TkLogP25(kTkP25LogNotRequested, "[TALK] click on npc uid=" + TkU(nuid) + " by my uid=" + TkU(tuid) + " NOT requested: " + cooptalk::TalkWhyName(why) + " ("
                   + detail + ") - the click does nothing (one world: no local-only conversation)");
     }
 }
@@ -6715,7 +6750,7 @@ static void TkP25Timeouts()
     if (!g_p25Pend.active || (unsigned long)(::GetTickCount() - g_p25Pend.tick) < (unsigned long)cooptalk::kTalkReqWaitMs) return;
     g_p25Pend.active = 0;
     ++g_p25WhyB[cooptalk::kTalkWhyNoAnswer];
-    TkLogP25(kTkP25LogNoAnswer, "[TALK] P25 req=" + TkU(g_p25Pend.reqId) + " npc uid=" + TkU(g_p25Pend.npcUid) + " got no answer from the NPC's game within 30 s"
+    TkLogP25(kTkP25LogNoAnswer, "[TALK] req=" + TkU(g_p25Pend.reqId) + " npc uid=" + TkU(g_p25Pend.npcUid) + " got no answer from the NPC's game within 30 s"
               " - the click does nothing");
 }
 
@@ -6969,7 +7004,7 @@ static void TtdListLast();
 
 static void TkLeverStart()
 {
-    if (!g_tkOn || kDialogueStartPlayerConvRva == 0) { TkLeverSkip("the P26 hooks are not installed (forwarding OFF)"); return; }
+    if (!g_tkOn || kDialogueStartPlayerConvRva == 0) { TkLeverSkip("the hooks are not installed (forwarding OFF)"); return; }
     ::Character* ref = 0; Ogre::Vector3 rpos;
     const int cap = MirrorCapacity();
     for (int i = 0; i < cap && ref == 0; ++i)
@@ -7419,12 +7454,12 @@ static void TkSafePoint()
 static std::string TkCountsString()
 {
     char b[1200];
-    std::sprintf(b, " talkP26[on,promptSent,noReply,notOurs,notStarted,sendFailed,restarted,endSent,endedLater,orphans,stale,markFull,marked,"
+    std::sprintf(b, " talkPrompt[on,promptSent,noReply,notOurs,notStarted,sendFailed,restarted,endSent,endedLater,orphans,stale,markFull,marked,"
                  "suppressOn,suppressOff,endingOff,offNotStarted]=%d,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26A[ansReply,ansMapped,ansClosed,ansOther,ansUnknown,linkEnded]=%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26B[promptRecv,shown,showFailed,busy,noChar,ansSent,closedSent,endRecv,endUnknown,actsSkipped,clicks,mismatch]="
-                 "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld talkP26bad=%lld"
-                 " talkP26Hooks=setInDialog:%s,endDialogue:%s,replyClicked:%s,getData:%s talkprompt[armed,ran,skipped]=%lld,%lld,%lld",
+                 " talkPromptA[ansReply,ansMapped,ansClosed,ansOther,ansUnknown,linkEnded]=%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkPromptB[promptRecv,shown,showFailed,busy,noChar,ansSent,closedSent,endRecv,endUnknown,actsSkipped,clicks,mismatch]="
+                 "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld talkPromptBad=%lld"
+                 " talkPromptHooks=setInDialog:%s,endDialogue:%s,replyClicked:%s,getData:%s talkprompt[armed,ran,skipped]=%lld,%lld,%lld",
                  g_tkOn, g_tkPromptSent, g_tkPromptNoReply, g_tkNotOurs, g_tkNotStarted, g_tkSendFailed, g_tkRestarted, g_tkEndSent,
                  g_tkEndedLater, g_tkOrphans, g_tkStale, (long long)g_tkMarkFull, (long long)g_tkMarked, (long long)g_tkSuppressOn,
                  (long long)g_tkSuppressOff, (long long)g_tkEndingOff, (long long)g_tkOffNotStarted,
@@ -7434,32 +7469,32 @@ static std::string TkCountsString()
                  TalkHookState(g_setInDialogHook), TalkHookState(g_endDialogueHook), TalkHookState(g_replyClickedHook),
                  kDialogDataGetDataRva != 0 ? "row" : "noAddress", g_tkLeverArmed, g_tkLeverRan, g_tkLeverSkipped);
     char f[700];   /* P26s1 fold 1 */
-    std::sprintf(f, " talkP26f1[released,releasedOff,relRefused,notCreator,notCreatorOff,guiSkipped,sweptConv,sweptMirror,windowOther,"
+    std::sprintf(f, " talkPromptRelease[released,releasedOff,relRefused,notCreator,notCreatorOff,guiSkipped,sweptConv,sweptMirror,windowOther,"
                  "endLaterSkipped,inDropped,promptAged,handMismatch,idTooLong]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26f1Hooks=setConvReplyGUI:%s,setResponesGUI:%s,window:%s,doActions:%d",
+                 " talkPromptReleaseHooks=setConvReplyGUI:%s,setResponesGUI:%s,window:%s,doActions:%d",
                  g_tkReleased, (long long)g_tkReleasedOff, (long long)g_tkRelRefused, g_tkNotCreator, (long long)g_tkNotCreatorOff,
                  (long long)g_tkGuiSkipped, g_tkSweptConv, g_tkSweptMirror, g_tkWinOther, g_tkEndLaterSkipped, g_tkInDropped, g_tkPromptAged,
                  g_tkHandMismatch, g_tkIdTooLong, TalkHookState(g_convReplyGuiHook), TalkHookState(g_responsesGuiHook),
                  kDialogueWindowRva != 0 ? "row" : "noAddress", HireDoActionsHookState());
     char g[160];   /* P26s1 fold 2 */
-    std::sprintf(g, " talkP26f2[ownWindowRefused,mirrorNewStart]=%lld,%lld talkPlayerSpeakerRefused=%lld", (long long)g_tkOwnWinRefused,
+    std::sprintf(g, " talkPromptOwnWindow[ownWindowRefused,mirrorNewStart]=%lld,%lld talkPlayerSpeakerRefused=%lld", (long long)g_tkOwnWinRefused,
                  (long long)g_tkMirrorNewStart, (long long)g_tkPeerSpeakerRefused);
     char s4[640];   /* P26 stage 4: ~220 literal bytes + 14 numbers of at most 20 */
     /* P26s5 fold 5: 'timeouts' counts only held ends that got no ACT_RESULT (decision 229: no answer deadline) */
-    std::sprintf(s4, " talkP26s4A[applied,applyFault,nextPrompt,nextUnforwardable,unmapped,heldEndTimeouts,endAnswered,linesDeferred,actsDeferred,"
-                 "itemLines,linkLater]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld talkP26s4B[nextRecv,nextShown,nextFailed]=%lld,%lld,%lld"
-                 " talkP26s4Hooks=sayLine:%s",
+    std::sprintf(s4, " talkPromptLineA[applied,applyFault,nextPrompt,nextUnforwardable,unmapped,heldEndTimeouts,endAnswered,linesDeferred,actsDeferred,"
+                 "itemLines,linkLater]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld talkPromptLineB[nextRecv,nextShown,nextFailed]=%lld,%lld,%lld"
+                 " talkPromptLineHooks=sayLine:%s",
                  g_tkApplied, g_tkApplyFault, g_tkNextPrompt, g_tkNextUnfwd, g_tkUnmapped, g_tkTimeouts, g_tkEndAnswered, g_tkLinesDeferred,
                  g_tkActsDeferred, g_tkItemLines, g_tkLinkLater, g_tkNextRecv, g_tkNextShown, g_tkNextFailed,
                  kDialogueSayLineRva != 0 ? "row" : "noAddress");
     char s5[520];   /* P26 stage 5: ~200 literal bytes + 15 numbers of at most 20 */
-    std::sprintf(s5, " talkP26s5A[actSent,actSendFail,npcRan,npcFault,resApplied,resRefused]=%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26s5B[actRecv,applied,refused,fault,hires,unsupported,linesRun]=%lld,%lld,%lld,%lld,%lld,%lld,%lld",
+    std::sprintf(s5, " talkPromptActA[actSent,actSendFail,npcRan,npcFault,resApplied,resRefused]=%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkPromptActB[actRecv,applied,refused,fault,hires,unsupported,linesRun]=%lld,%lld,%lld,%lld,%lld,%lld,%lld",
                  g_tkActSent, g_tkActSendFail, g_tkActNpcRan, g_tkActNpcFault, g_tkActResOk, g_tkActResRefused,
                  g_tkActRecv, g_tkActApplied, g_tkActRefused, g_tkActFault, g_tkActHires, g_tkActUnsupported, g_tkActLinesRun);
     char s5f2[640];   /* P26s5 folds 1-3: ~200 literal bytes + 15 numbers of at most 20 */
-    std::sprintf(s5f2, " talkP26s5f1[held,holdRefused,holdLost,holdDropped,carriedNone,refused28,endsTalk,notices]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26s5f2[endHeld,endHeldRan,endHeldNotRun,endHeldRepeat,answerWhileHeld,endKept,endReEnd]=%lld,%lld,%lld,%lld,%lld,%lld,%lld",
+    std::sprintf(s5f2, " talkPromptActHold[held,holdRefused,holdLost,holdDropped,carriedNone,refused28,endsTalk,notices]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkPromptActEnd[endHeld,endHeldRan,endHeldNotRun,endHeldRepeat,answerWhileHeld,endKept,endReEnd]=%lld,%lld,%lld,%lld,%lld,%lld,%lld",
                  g_tkActHeld, g_tkActHoldRefused, g_tkActHoldLost, g_tkActHoldDropped, g_tkActCarriedNone, g_tkAct28Refused, g_tkActEndsTalk,
                  g_tkNotices, g_tkEndHeld, g_tkEndHeldRan, g_tkEndHeldNotRun, g_tkEndHeldRepeat, g_tkAnsWhileHeld, g_tkEndKept, g_tkEndReEnd);
     char car[300];   /* ~150 literal bytes + 8 numbers of at most 20 */
@@ -7468,14 +7503,14 @@ static std::string TkCountsString()
                  g_tkCarriedSent, g_tkCarriedNpcEngine, g_tkTakeOrders, g_tkTakeRefused, g_tkTakeFault,
                  g_tkCarriedApplied, g_tkCarriedTalkerEngine, g_tkCarriedNoCarry);
     char s5f4[64];   /* P26s5 fold 4 */
-    std::sprintf(s5f4, " talkP26s5f4[endReused]=%lld", (long long)g_tkEndReused);
-    char s6[1400];   /* ~430 literal bytes + 30 numbers of at most 20 + three hook states of at most 12 (T-1145: + talkT1145bounty) */
-    std::sprintf(s6, " talkP26s6[condPeer,condNotOurs,spkPeer,spkNotOurs,leadSeen,leadOrdered,leadNotOurs,leadNoTarget,leadFault,leadNoAddr,chainTgt]"
+    std::sprintf(s5f4, " talkPromptActReuse[endReused]=%lld", (long long)g_tkEndReused);
+    char s6[1400];   /* ~430 literal bytes + 30 numbers of at most 20 + three hook states of at most 12 (T-1145: + talkBounty) */
+    std::sprintf(s6, " talkPromptCond[condPeer,condNotOurs,spkPeer,spkNotOurs,leadSeen,leadOrdered,leadNotOurs,leadNoTarget,leadFault,leadNoAddr,chainTgt]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26s6f1[noUid,spkActsRefused,spkNoDlg,leaderNotOurs,leaderNoUid,flagFault,orderMix,viewLead]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26s6money[answered,noPurse,set,cleared,actMoved,differs]=%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP26s6Hooks=cond:%s,spk:%s,on:%d"
-                 " talkT1145bounty[answered,union,line,notOurs,differs,firstSuperset]=%lld,%lld,%lld,%lld,%lld,%lld talkT1145Hook=%s",
+                 " talkPromptCondUid[noUid,spkActsRefused,spkNoDlg,leaderNotOurs,leaderNoUid,flagFault,orderMix,viewLead]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkPromptCondMoney[answered,noPurse,set,cleared,actMoved,differs]=%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkPromptCondHooks=cond:%s,spk:%s,on:%d"
+                 " talkBounty[answered,union,line,notOurs,differs,firstSuperset]=%lld,%lld,%lld,%lld,%lld,%lld talkBountyHook=%s",
                  (long long)g_s6CondPeer, (long long)g_s6CondNotOurs, (long long)g_s6SpkPeer, (long long)g_s6SpkNotOurs,
                  (long long)g_s6LeadSeen, (long long)g_s6LeadOrdered, (long long)g_s6LeadNotOurs, (long long)g_s6LeadNoTarget,
                  (long long)g_s6LeadFault, (long long)g_s6LeadNoAddr, (long long)g_s6ChainTgt,
@@ -7489,14 +7524,14 @@ static std::string TkCountsString()
     char p25[2100];   /* P25: ~520 literal bytes + 42 numbers of at most 20 + a hook state; fold 1 [p25f1-rep]: ~100 + 6 numbers */
     const long long* wa = g_p25WhyA;
     const long long* wb = g_p25WhyB;
-    std::sprintf(p25, " talkP25B[localHeld,reqSent,prompted,relocal,ringFull,dup,gateLocal,gateUnread,endUnknown,tradeLocal,editorLocal,localFault,reqNoLine]"
+    std::sprintf(p25, " talkOrderB[localHeld,reqSent,prompted,relocal,ringFull,dup,gateLocal,gateUnread,endUnknown,tradeLocal,editorLocal,localFault,reqNoLine]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP25A[reqRecv,started,firstLineHeld,firstLineRouted,firstLineDropped,gateSubst]=%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP25Gate[scoped,bypassed,refused]=%lld,%lld,%lld"
-                 " talkP25notStartedA[busy,notOurs,far,gate,noCopy,link,down,engine,notForwarded,off,noAnswer,noLine]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP25notStartedB[busy,notOurs,far,gate,noCopy,link,down,engine,notForwarded,off,noAnswer,noLine]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
-                 " talkP25f1[mineMiss,mineMissConfirmed,stalePrompt,thirdOwner,startUnwound,nestedCleared]=%lld,%lld,%lld,%lld,%lld,%lld"   /* [p25f1-repf] */
-                 " talkP25Hooks=view:%s,on:%d",
+                 " talkOrderA[reqRecv,started,firstLineHeld,firstLineRouted,firstLineDropped,gateSubst]=%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkOrderGate[scoped,bypassed,refused]=%lld,%lld,%lld"
+                 " talkOrderNotStartedA[busy,notOurs,far,gate,noCopy,link,down,engine,notForwarded,off,noAnswer,noLine]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkOrderNotStartedB[busy,notOurs,far,gate,noCopy,link,down,engine,notForwarded,off,noAnswer,noLine]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"
+                 " talkOrderMine[mineMiss,mineMissConfirmed,stalePrompt,thirdOwner,startUnwound,nestedCleared]=%lld,%lld,%lld,%lld,%lld,%lld"   /* [p25f1-repf] */
+                 " talkOrderHooks=view:%s,on:%d",
                  (long long)g_p25LocalHeld, g_p25ReqSent, g_p25Prompted, g_p25Relocal, (long long)g_p25RingFull, (long long)g_p25Dup,
                  (long long)g_p25GateLocal, (long long)g_p25GateUnread, g_p25EndUnknown, g_p25TradeLocal, g_p25EditorLocal, g_p25LocalFault, g_p25ReqNoLine,
                  g_p25ReqRecv, g_p25StartedA, g_p25FirstLineHeld, g_p25FirstLineRouted, g_p25FirstLineDropped, (long long)g_p25GateSubst,
@@ -7711,7 +7746,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
         {   /* T-478 review fold (LOW): a SECOND line of the same start would run vanilla here - its bail case would open this game's
                window for the other player's copy. Fails closed (the stage-4 hold's shape): nothing of that line runs on this game. */
             ++g_t478BailStartSkipped;
-            TkLog("[TALK] T478 A P25 start: a second line " + TkLineSid(line) + " holds a bail (43), selling (41) or buying (42 / 48) action - not run here (nothing of it)");
+            TkLog("[TALK] A start: a second line " + TkLineSid(line) + " holds a bail (43), selling (41) or buying (42 / 48) action - not run here (nothing of it)");
             return true;
         }
         return false;
@@ -7729,7 +7764,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
                 if (cooptalk::TalkActChainsTalkers(v0.types[i]))
                 {
                     if (++g_t478SurrNotForwardedA <= 8)
-                        TkLog("[TALK] T478 surrender (47) line=" + TkLineSid(line) + " runs HERE in a conversation the router did not forward"
+                        TkLog("[TALK] surrender (47) line=" + TkLineSid(line) + " runs HERE in a conversation the router did not forward"
                               " (the engine's case over this game's characters; a chained copy is asked of its owner, who refuses unless it is down)");
                     break;
                 }
@@ -7742,7 +7777,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
                 if (cooptalk::TalkActBuys(v0.types[i]))
                 {
                     if (++g_t478BuyNotForwarded <= 8)
-                        TkLog("[TALK] T478 buy (" + TkI(v0.types[i]) + ") line=" + TkLineSid(line) + " runs HERE in a conversation the router did not forward"
+                        TkLog("[TALK] buy (" + TkI(v0.types[i]) + ") line=" + TkLineSid(line) + " runs HERE in a conversation the router did not forward"
                               " (the engine's window opens on this game; its confirm asks each row's owner game before any money, buy hooks="
                               + TkI(HireBuyConfirmHookState()) + ")");
                     break;
@@ -7843,7 +7878,7 @@ bool TalkDeferTargetActs(void* dlg, void* line)
         if (ran == 1) ++g_tkActNpcRan; else ++g_tkActNpcFault;
         TkLog("[TALK] A conv=" + TkU(c.convId) + " line=" + TkLineSid(line) + " no target-side part to send; NPC-side [" + npcActs + "] ran here=" + TkI(ran) + note28
               + (ends.empty() ? std::string(" - the conversation goes on")
-                              : "; TRADE / CHARACTER_EDITOR / BAIL / SELL SLAVES [" + ends + "]: the conversation ends; the other game opens that window itself (P25, T-478)"));
+                              : "; TRADE / CHARACTER_EDITOR / BAIL / SELL SLAVES [" + ends + "]: the conversation ends; the other game opens that window itself"));
         if (!ends.empty() && g_tkConvs.find(dlg) != g_tkConvs.end())
         {
             ++g_tkActEndsTalk;   /* P25 step 5 (manager decision 2): the END carries the type - the other game opens its OWN window */
@@ -7954,7 +7989,7 @@ void TalkForgetPeer(unsigned int peer)
     {
         g_p25Pend.active = 0;
         ++g_p25WhyB[cooptalk::kTalkWhyLink];
-        TkLogFail("[TALK] P25 req=" + TkU(g_p25Pend.reqId) + " npc uid=" + TkU(g_p25Pend.npcUid) + " dropped: the link to the NPC's game was lost - the click does nothing");
+        TkLogFail("[TALK] req=" + TkU(g_p25Pend.reqId) + " npc uid=" + TkU(g_p25Pend.npcUid) + " dropped: the link to the NPC's game was lost - the click does nothing");
     }
     {   /* P26s5 fold 1: that peer's held NPC-side parts never run (its conversations end below) */
         std::vector<TkActHold> keepH;
@@ -9124,10 +9159,10 @@ std::string TasksNearCommand(const std::string& rest)
 {
     float x = 0.0f, z = 0.0f, r = 0.0f;
     std::string why;
-    if (!leverpick::TasksNearParse(rest, &x, &z, &r, &why)) { DebugLog("[M1] tasks near refused: " + why); return "error tasks near: " + why; }
-    if (coop::GameWorldPtr() == 0 || EngineWritesBlocked()) { DebugLog("[M1] tasks near refused: no world"); return "error tasks near: no world"; }
+    if (!leverpick::TasksNearParse(rest, &x, &z, &r, &why)) { DebugLog("[LIFE] tasks near refused: " + why); return "error tasks near: " + why; }
+    if (coop::GameWorldPtr() == 0 || EngineWritesBlocked()) { DebugLog("[LIFE] tasks near refused: no world"); return "error tasks near: no world"; }
     const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
-    if (all.size() > 20000) { DebugLog("[M1] tasks near refused: the loaded-character list is implausible"); return "error tasks near: the character list is implausible"; }
+    if (all.size() > 20000) { DebugLog("[LIFE] tasks near refused: the loaded-character list is implausible"); return "error tasks near: the character list is implausible"; }
     std::vector<std::pair<float, ::Character*> > inR;
     int loaded = 0, noPos = 0;
     for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
@@ -9152,13 +9187,13 @@ std::string TasksNearCommand(const std::string& rest)
         Ogre::Vector3 q;
         SafeReadPosition(ch, &q);
         char l[300];
-        _snprintf_s(l, sizeof(l), _TRUNCATE, "[M1] tasks near #%d uid=%u mine=%d dist=%.2f pos=%.1f,%.1f,%.1f%s", printed, u, mine,
+        _snprintf_s(l, sizeof(l), _TRUNCATE, "[LIFE] tasks near #%d uid=%u mine=%d dist=%.2f pos=%.1f,%.1f,%.1f%s", printed, u, mine,
                     inR[i].first, q.x, q.y, q.z, u == 0 ? " (no uid on this game: not replicated, no tasks reading)" : "");
         DebugLog(std::string(l));
         if (u != 0) ReportTask(u);
     }
     char t[300];
-    _snprintf_s(t, sizeof(t), _TRUNCATE, "[M1] tasks near tally centre=%.1f,%.1f r=%.1f loaded=%d noPos=%d inRange=%d printed=%d own=%d copies=%d noUid=%d",
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "[LIFE] tasks near tally centre=%.1f,%.1f r=%.1f loaded=%d noPos=%d inRange=%d printed=%d own=%d copies=%d noUid=%d",
                 x, z, r, loaded, noPos, (int)inR.size(), printed, own, copies, noUid);
     DebugLog(std::string(t));
     _snprintf_s(t, sizeof(t), _TRUNCATE, "ok tasks near %.1f %.1f r=%.1f inRange=%d printed=%d", x, z, r, (int)inR.size(), printed);
@@ -9849,7 +9884,7 @@ static void P114GateLine(void* dlg, void* npc, void* talker, unsigned int nuid, 
     const int g2 = (cur == 0 && (intr == 0 || ev != 1) && lead != 0 && leadEnded == 0) ? 1 : 0;
     const int g3 = (ko == 1 || dead == 1) ? 1 : 0;
     const int g4 = (inType != 0xB && ev != 0x27 && ev != 6 && ev != 0xB && (inType != 0 || bld == 0 || b1f0 == 0 || b10 == 0)) ? 1 : 0;
-    std::sprintf(out, "[TALK] P114 gates ev=0x%X npc uid=%u dlg=%p me=%p meIsNpc=%d reads=%d/4 | g1 repeatTimer(+0xD0)=unread (its lookup 0x6A3C10 inserts)"
+    std::sprintf(out, "[TALK] gates ev=0x%X npc uid=%u dlg=%p me=%p meIsNpc=%d reads=%d/4 | g1 repeatTimer(+0xD0)=unread (its lookup 0x6A3C10 inserts)"
                  " | g2 currentConv(+0x190)=%p parkedInterrupt(+0xC8)=%p lead(+0x2A0)=%p leadType=%d leadIsMe=%d leadEnded=%d -> g2refuse=%d (ev assumed outside the always-list)"
                  " | g3 unconscious(+0x5B9)=%d dead(+0x5BC)=%d -> g3refuse=%d (KO-exempt mask unread)"
                  " | g4 indoorsType(+0x88)=%d building=%p bld+0x1F0=%p ->+0x10=%p -> g4refuse=%d"
@@ -10200,7 +10235,7 @@ static void TalkOrderDrain()
         {
             int p = -1;
             for (int j = 0; j < g_tkOrderP25N; ++j) if (g_tkOrderP25[j].dlg == o.dlg) { p = j; break; }
-            if (p < 0) std::strcpy(res, "taken for the NPC's game - no request went out for it at this safe point (see the P25 lines)");
+            if (p < 0) std::strcpy(res, "taken for the NPC's game - no request went out for it at this safe point (see the lines)");
             else if (g_tkOrderP25[p].kind == 1) std::sprintf(res, "sent to the NPC's game as request req=%u", g_tkOrderP25[p].reqId);
             else if (g_tkOrderP25[p].kind == 2) std::sprintf(res, "NOT started: not sent to the NPC's game (%s)", cooptalk::TalkWhyName(g_tkOrderP25[p].why));
             else std::sprintf(res, "the NPC is this game's after all - the engine's own start ran here (started=%d)", g_tkOrderP25[p].started);
@@ -10217,7 +10252,7 @@ static void TalkOrderDrain()
         case cooptalk::kTalkOrderDup: std::strcpy(res, "NOT started: the same click already waits to be sent (duplicate)"); break;
         case cooptalk::kTalkOrderLineNotStarted: std::strcpy(res, "NOT started: the NPC had a line, the camera gate passed, and the engine still did not start it"); break;
         case cooptalk::kTalkOrderPlayerSpeaker: std::strcpy(res, "NOT started: the speaker is another player's character"); break;
-        case cooptalk::kTalkOrderWindowBusy: std::strcpy(res, "NOT started: the conversation window shows another conversation (T-978)"); break;
+        case cooptalk::kTalkOrderWindowBusy: std::strcpy(res, "NOT started: the conversation window shows another conversation"); break;
         default:
         {
             int gb = -1, gl = -1, gd = -1, gi = -1, gr = -1, gx = -1;
@@ -10241,9 +10276,9 @@ static void TalkOrderDrain()
             }
             if (hand != kTkHandNone)   /* T-1379 sibling: decided above, before the log throttle */
             {
-                const char* const hn = (hand == kTkHandQueued) ? " - the lead test read the copy, not the NPC: sent on to the NPC's game as a request (T-1379)"
+                const char* const hn = (hand == kTkHandQueued) ? " - the lead test read the copy, not the NPC: sent on to the NPC's game as a request"
                                      : (hand == kTkHandFull) ? " - the lead test read the copy, not the NPC: NOT sent on (the request queue is full)"
-                                     : " - the lead test read the copy, not the NPC: NOT sent on (the conversation window shows another live conversation, T-978)";
+                                     : " - the lead test read the copy, not the NPC: NOT sent on (the conversation window shows another live conversation)";
                 if (std::strlen(res) + std::strlen(hn) < sizeof(res)) std::strcat(res, hn);
             }
             break;
@@ -10537,6 +10572,19 @@ void TalkWindowBeforeRemove(void* c)
                             | (shown == c ? (unsigned int)winguard::kGoneShown : 0u);
     WgAct(win, dlg, me, target, winguard::RemoveVerdict(ownerHere, WgHideRow()), gone, (shown == c) ? 0 : -1,
           "before this mod removes the character", "a character of the shown conversation is being removed by this mod (window guard)");
+}
+int TalkWindowHolds(void* c)
+{
+    if (c == 0) return 0;
+    if (SayOnMainThread() == 0) return -1;
+    void* win = 0; void* dlg = 0;
+    if (!WgWindow(&win, &dlg)) return 0;
+    void* const me = SayReadPtr(dlg, kDlgMe);
+    void* const shown = SayReadPtr(win, kWinShownChar);
+    const int ownerHere = (me != 0 && TkDialogueOf(me) == dlg && (me == c || TkLiveChar(me))) ? 1 : 0;
+    int named = -1;
+    void* const target = ownerHere ? WgTargetNow(dlg, &named) : 0;
+    return winguard::EndBeforeRemove(c, me, target, shown) != 0 ? 1 : 0;
 }
 
 /* T-1230: THE TRADE WINDOW NEVER CALLS THROUGH A FREED TRADER (the rule: src/common/tradewinguard.h). The trade window's per-frame
@@ -10962,7 +11010,7 @@ static void TalkOneWinDrain()
     if (step != talkonewin::kResendNow)
     {
         if (step == talkonewin::kResendDropOld) ++g_owDropOld; else if (step == talkonewin::kResendDropOwner) ++g_owDropOwner; else ++g_owDropGone;
-        std::sprintf(b, "[TALK] T-978: a talk refused while the window showed another conversation is dropped (npc '%s' uid %u -> '%s', refused %.1f s ago): %s",
+        std::sprintf(b, "[TALK] a talk refused while the window showed another conversation is dropped (npc '%s' uid %u -> '%s', refused %.1f s ago): %s",
                      nn, q.npcUid, wn, ago, step == talkonewin::kResendDropOld ? "the window has been empty 30 s or more"
                      : step == talkonewin::kResendDropOwner ? "the NPC changed hands since (the other game runs it now, or this one does)"
                      : "a character of it is gone, dead or knocked out");
@@ -10979,13 +11027,13 @@ static void TalkOneWinDrain()
         const int opened = (called && TkWindowDlg() == ndlg) ? 1 : 0;
         ++g_owResent;
         if (opened) ++g_owResentOpened;
-        std::sprintf(b, "[TALK] T-978: a talk refused while the window showed another conversation is sent again (npc '%s' uid %u -> '%s', refused %.1f s ago,"
+        std::sprintf(b, "[TALK] a talk refused while the window showed another conversation is sent again (npc '%s' uid %u -> '%s', refused %.1f s ago,"
                      " the window empty %.1f s; line=%s): sendEvent=%s window=%s", nn, q.npcUid, wn, ago, emptyFor,
                      ls == talkonewin::kLineNone ? "the engine's own choice" : ls == talkonewin::kLineNewer ? "a newer parked line (left)"
                      : ls == talkonewin::kLineThere ? "its parked line (still parked)" : (put ? "its parked line (put back)" : "its parked line (the write FAULTED)"),
                      called ? (res ? "true" : "false") : "FAULTED", opened ? "opened" : "not opened (the engine's own checks)");
     }
-    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK] T-978 window", 0, 0))) RateLogOut(sw_qd, std::string(b));
+    if (const int sw_qd = (++g_owLogged, QuietLogDecide(&s_rlOwLogged, "[TALK] window", 0, 0))) RateLogOut(sw_qd, std::string(b));
 }
 
 static std::string TalkOneWinCountsString()
@@ -12244,7 +12292,7 @@ std::string TalkCursorShow(const std::string& arg)
     for (size_t i = 0; i < g_tcWaiting.size(); ++i) if (g_tcWaiting[i].npcUid == nu) ++waiting;
     for (size_t i = 0; i < g_tcQueue.size(); ++i) if (g_tcQueue[i].npcUid == nu) ++queued;
     std::string hover;
-    if (TkPlayerSpeaker(npc)) hover = "false (another player's character: no talk, as the click - T-1468)";
+    if (TkPlayerSpeaker(npc)) hover = "false (another player's character: no talk, as the click)";
     else if (own != 0 || player) hover = "the engine's own (not another game's NPC)";
     else if (!g_tcOn) hover = "the engine's own (the talk cursor is off)";
     else if (!read) hover = "the engine's own (unreadable)";

@@ -7,12 +7,13 @@
 //
 // ONE RECORD, IN ORDER:
 //   1. <key>.rec.<pid>.tmp is written and FlushFileBuffers'd (never the live file - nothing is truncated in place);
-//   2. the live <key>.rec, if any, is renamed to <key>.rec.prev (one previous version kept);
+//   2. the live <key>.rec, if any, is COPIED to <key>.rec.prev (one previous version kept; T-1557: never moved aside, so
+//      the live file is present at every moment for the threads that read it);
 //   3. the temp file is renamed to <key>.rec (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 //   4. <key>.rec is READ BACK and its length + CRC-32 compared (coopown::CommitVerdict);
 //   5. only then the index (own.index, one line per squad) is rewritten the same temp-and-rename way - THE COMMIT POINT.
 // A failure at 1-3 is writeFail, at 4 verifyFail, at 5 indexFail; in every case the old index line still names the
-// last good version (now .rec.prev after step 2), which is what mmo2's loader must read.
+// last good version (also in .rec.prev after step 2), which is what mmo2's loader must read.
 #include "ownstore.h"
 #include "../common/ownrec.h"
 #include "../common/storemeta.h"
@@ -209,7 +210,13 @@ void CommitOne(const std::string& dir, const std::string& key, const OwnJob& j)
             if (!written) {}   /* T-1280 fold 1 (L4): held - nothing rotated, nothing replaced */
             else if (coopown::RotateToPrev(haveIx, curRead, (long long)cur.size(), curCrc, haveIx ? ix->second.len : 0, haveIx ? ix->second.crc : 0))
             {
-                if (!MoveReplace(live, prev)) { written = false; err = ::GetLastError(); }
+                /* T-1557 (A): the live file is COPIED to .prev (through a temp moved over the old .prev, so .prev is always one whole
+                   version), never moved aside - the one replacing rename below swaps the new version in, so a reader of the live file
+                   never finds it absent between two renames. A failed copy is held as a failed rotate was: nothing replaced */
+                char rpid[24]; _snprintf(rpid, 23, "%lu", (unsigned long)::GetCurrentProcessId()); rpid[23] = 0;
+                const std::string prevTmp = prev + "." + rpid + ".tmp";   /* CleanTmp's pid rule leaves a live process's temp alone */
+                if (!U8CopyFile(live.c_str(), prevTmp.c_str(), FALSE)) { written = false; err = ::GetLastError(); U8DeleteFile(prevTmp.c_str()); }
+                else if (!MoveReplace(prevTmp, prev)) { written = false; err = ::GetLastError(); U8DeleteFile(prevTmp.c_str()); }
                 else ::InterlockedIncrement64(&g_osRotated);
             }
             else ::InterlockedIncrement64(&g_osRotateSkipped);

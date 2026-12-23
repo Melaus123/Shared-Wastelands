@@ -130,9 +130,9 @@ void EnsurePlayerId(const char* why)
     if (!g_playerId.empty()) return;
     g_playerId = MakePlayerId();
     ++g_playerIdGenerated;
-    DebugLog(std::string("[CFG] B13: a player id was generated in memory (") + (why ? why : "?") + ") - '"
+    DebugLog(std::string("[CFG] a player id was generated in memory (") + (why ? why : "?") + ") - '"
              + g_playerId + "'. The notebook names this game by it. It is written into player.cfg in the data"
-             " folder (PP3) at once; until it is in that file, this game"
+             " folder at once; until it is in that file, this game"
              " gets a new name - and therefore a new notebook slot and no restored areas - at every start."
              " Counted playerId[generated].");
 }
@@ -173,12 +173,13 @@ void EnsureDirTree(const std::string& dir)
             U8CreateDirectory(dir.substr(0, i).c_str(), 0);
 }
 
-/* PP3: one settings file's text, bounded exactly as before (kCfgMaxReadBytes). false = no such file (or no path). */
-bool ReadCfgTextAt(const std::string& path, std::string* text)
+/* PP3: one settings file's text, bounded exactly as before (kCfgMaxReadBytes). false = no such file (or no path).
+   asBytes = the file's bytes as they are (CRLF kept); otherwise text mode, which reads CRLF as LF. */
+bool ReadCfgTextAt(const std::string& path, std::string* text, bool asBytes = false)
 {
     text->clear();
     if (path.empty()) return false;
-    std::ifstream f(U8W(path.c_str()).c_str());
+    std::ifstream f(U8W(path.c_str()).c_str(), asBytes ? (std::ios::in | std::ios::binary) : std::ios::in);
     if (!f) return false;
     std::vector<char> buf(4096);
     while (text->size() < coopcfg::kCfgMaxReadBytes && f)
@@ -217,7 +218,7 @@ void FallBackToSingle(const std::string& why)
     g_hostAddr.clear(); g_hostPort = 0; g_storeAddr.clear(); g_storePort = 0;
     ErrorLog("[CFG] shared_wastelands.cfg is incomplete: " + why + " - falling back to role=single. This game opens no link"
              " and behaves as unmodded Kenshi; half a configuration would leave it declared but unlinked, which is the"
-             " state in which town generation refuses every town-carrying creation (E18.5).");
+             " state in which town generation refuses every town-carrying creation (.5).");
 }
 
 /* PP3 - THE DATA FOLDER, NAMED ONCE (the first read): datadir= from the TEST file wins (two instances on one PC share
@@ -229,10 +230,10 @@ void DataDirLatch(const std::string& overrideDir)
     const std::string envLa = U8GetEnv("LOCALAPPDATA"), envUp = U8GetEnv("USERPROFILE");
     g_dataDirSource = coopdata::DataDirChoose(overrideDir, envLa.empty() ? 0 : envLa.c_str(), envUp.empty() ? 0 : envUp.c_str(), &g_dataDir);
     if (g_dataDir.empty())
-        ErrorLog("[CFG] PP3: NO data folder - neither LOCALAPPDATA nor USERPROFILE is an absolute folder. This game's identity"
+        ErrorLog("[CFG] NO data folder - neither LOCALAPPDATA nor USERPROFILE is an absolute folder. This game's identity"
                  " lives in memory only this session (a new one at every start) and the panel's settings cannot be saved.");
     else
-        DebugLog("[CFG] PP3: data folder '" + g_dataDir + "' (from " + coopdata::DataDirSourceName(g_dataDirSource)
+        DebugLog("[CFG] data folder '" + g_dataDir + "' (from " + coopdata::DataDirSourceName(g_dataDirSource)
                  + "): player.cfg = identity, session.cfg = the panel's settings, worlds\\ = the world server's data.");
 }
 
@@ -269,7 +270,11 @@ int PlayerCfgProbe(const std::string& path, std::string* text)
     return coopdata::kPcUnreadable;
 }
 
-bool WritePlayerCfg(std::string* err)
+/* player.cfg's ONE WRITE ROAD: body is written by WriteFileAtomic after the guards below. WritePlayerCfg writes today's whole
+   text from this game's identity; the start-up header refresh writes the file's own keys under today's header.
+   bakIsBody (the header refresh only): player.cfg.bak gets body too instead of the old file - its setting lines are the same,
+   so nothing is lost and the old header does not stay in the .bak. Still only over a valid file with this game's id. */
+bool WritePlayerCfgBody(const std::string& body, std::string* err, bool bakIsBody = false)
 {
     if (g_dataDir.empty()) { if (err) *err = "there is no data folder"; return false; }
     if (g_identityNoWrite) { if (err) *err = "player.cfg was present but unusable at start, so it is not written this session"; return false; }
@@ -291,9 +296,34 @@ bool WritePlayerCfg(std::string* err)
     if (!onDisk.empty())
     {
         std::string berr;
-        if (!WriteFileAtomic(path + ".bak", prev, &berr)) { if (err) *err = "player.cfg.bak could not be written first (" + berr + ")"; return false; }
+        if (!WriteFileAtomic(path + ".bak", bakIsBody && ValidIdIn(body, 0) == g_playerId ? body : prev, &berr)) { if (err) *err = "player.cfg.bak could not be written first (" + berr + ")"; return false; }
     }
-    return WriteFileAtomic(path, coopdata::PlayerCfgText(g_playerId, g_playerName, g_lastAddr, g_lastPort), err);
+    return WriteFileAtomic(path, body, err);
+}
+
+bool WritePlayerCfg(std::string* err)
+{
+    return WritePlayerCfgBody(coopdata::PlayerCfgText(g_playerId, g_playerName, g_lastAddr, g_lastPort), err);
+}
+
+/* AT START, A KEPT FILE'S HEADER BROUGHT UP TO TODAY'S (coopdata::CfgHeaderRefresh): its '#' lines become today's header and
+   every other line stays byte-for-byte. Read as BYTES (text mode would turn CRLF into LF) and written only when the header
+   differs; a file as large as the read limit is left alone (the read may have cut it). player.cfg is written through
+   WritePlayerCfgBody (its different-id guard; the .bak gets the refreshed text too) and only while the file holds this game's
+   id and the result reads back the same id, name and last address (coopdata::PlayerCfgSameKeys);
+   session.cfg through WriteFileAtomic like the panel's save, and only when the panel wrote it. */
+void CfgHeaderRefreshAt(const std::string& path, bool isPlayerCfg)
+{
+    std::string raw, fresh;
+    if (!ReadCfgTextAt(path, &raw, true) || raw.size() >= coopcfg::kCfgMaxReadBytes) return;
+    if (isPlayerCfg ? ValidIdIn(raw, 0) != g_playerId : !coopdata::SessionCfgHeaderOurs(raw)) return;
+    if (!coopdata::CfgHeaderRefresh(raw, isPlayerCfg ? coopdata::PlayerCfgHeader() : coopdata::SessionCfgHeader(), &fresh)) return;
+    if (isPlayerCfg && !coopdata::PlayerCfgSameKeys(raw, fresh)) return;
+    std::string err;
+    if (isPlayerCfg ? WritePlayerCfgBody(fresh, &err, true) : WriteFileAtomic(path, fresh, &err))
+        DebugLog("[CFG] header refreshed " + path);
+    else
+        ErrorLog("[CFG] header not refreshed " + path + " (" + err + "); the file is left as it was.");
 }
 
 /* PP3 - THE IDENTITY, ONCE PER START (coopdata::IdentityDecide). player.cfg wins whenever it holds an id. Else a ONE-TIME
@@ -317,7 +347,7 @@ void IdentityLoad(const coopcfg::CfgFields& oldFields)
     const int d = plan.decision;
     g_identityKind = coopdata::IdentitySessionOnlyKindOf(state, bakState, plan);   /* PP3d; PP3e: a LOCKED .bak = kind 1, a legacy id restores */
     if (g_identityKind != 0)
-        ErrorLog(std::string("[CFG] PP3d: this session's identity is ") + (g_identityKind == 1 ? "UNREADABLE" : "DAMAGED")
+        ErrorLog(std::string("[CFG] this session's identity is ") + (g_identityKind == 1 ? "UNREADABLE" : "DAMAGED")
                  + " - the MULTIPLAYER panel refuses HOST and JOIN and shows the player a box instead"
                  + (g_identityKind == 2 ? " (its CONTINUE AS NEW PLAYER is the only way a new id is written)." : " (restart Kenshi once player.cfg can be read)."));
     bool asideFailed = false;
@@ -353,7 +383,7 @@ void IdentityLoad(const coopcfg::CfgFields& oldFields)
         if (!plan.write || asideFailed)
         {
             g_identityNoWrite = true;
-            ErrorLog("[CFG] PP3b: player.cfg is NOT written this session (it is left as it is); restart Kenshi once it can be read.");
+            ErrorLog("[CFG] player.cfg is NOT written this session (it is left as it is); restart Kenshi once it can be read.");
             return;
         }
         std::string werr;
@@ -370,7 +400,7 @@ void IdentityLoad(const coopcfg::CfgFields& oldFields)
         if (!oldId.empty()) { g_playerId = oldId; ++g_playerIdLoaded; }
         else EnsurePlayerId("player.cfg is present but unusable - a SESSION-ONLY id, never written");
         ErrorLog(std::string("[CFG] !!! player.cfg is present but unusable - identity NOT replaced: ") + whyBad + "." + asideNote
-                 + (bakState == coopdata::kPcUnreadable ? " player.cfg.bak could not be read for ~1 s either (PP3e)." : " player.cfg.bak holds no valid id either.")
+                 + (bakState == coopdata::kPcUnreadable ? " player.cfg.bak could not be read for ~1 s either." : " player.cfg.bak holds no valid id either.")
                  + " This session uses " + (oldId.empty() ? "a SESSION-ONLY id" : "the old shared_wastelands.cfg's id, in memory only")
                  + " (playerid " + g_playerId.substr(0, 8) + "...). player.cfg is left exactly where and as it is (not moved, not written),"
                  " so every start stays session-only until it is fixed. Restore player.cfg (or player.cfg.bak) and restart Kenshi.");
@@ -384,6 +414,8 @@ void IdentityLoad(const coopcfg::CfgFields& oldFields)
         if (!oldFields.playerId.empty() && oldFields.playerId != g_playerId)
             other = " - the old shared_wastelands.cfg names another id (" + oldFields.playerId.substr(0, 8) + "...); player.cfg wins";
         DebugLog("[CFG] data folder '" + g_dataDir + "': identity read (playerid " + g_playerId.substr(0, 8) + "...)" + other);
+        /* a valid file kept as it is: only its header is brought up to today's, id and name untouched */
+        if (coopdata::PlayerCfgHeaderMayRefresh(state, d) && !g_identityNoWrite) CfgHeaderRefreshAt(path, true);
         return;
     }
     if (d == coopdata::kIdMigrate)
@@ -401,7 +433,7 @@ void IdentityLoad(const coopcfg::CfgFields& oldFields)
             if (asideFailed)
             {
                 g_identityNoWrite = true;
-                ErrorLog("[CFG] PP3e: player.cfg is NOT written this session (it is left as it is); restart Kenshi once it can be moved aside.");
+                ErrorLog("[CFG] player.cfg is NOT written this session (it is left as it is); restart Kenshi once it can be moved aside.");
                 return;
             }
         }
@@ -492,10 +524,10 @@ int IdentityReplaceByChoice()
     if (!coopdata::IdentityMayReplace(g_identityKind, coopdata::kIdBoxContinue))
     {
         char kb[16]; sprintf(kb, "%d", g_identityKind);
-        ErrorLog(std::string("[CFG] PP3d: CONTINUE AS NEW PLAYER refused - the identity is not DAMAGED (kind ") + kb + "); nothing replaced.");
+        ErrorLog(std::string("[CFG] CONTINUE AS NEW PLAYER refused - the identity is not DAMAGED (kind ") + kb + "); nothing replaced.");
         return 0;
     }
-    if (g_dataDir.empty()) { ErrorLog("[CFG] PP3d: CONTINUE AS NEW PLAYER refused - there is no data folder; nothing replaced."); return 0; }
+    if (g_dataDir.empty()) { ErrorLog("[CFG] CONTINUE AS NEW PLAYER refused - there is no data folder; nothing replaced."); return 0; }
     const std::string path = DataFile(coopdata::kPlayerCfg);
     SYSTEMTIME st; ::GetLocalTime(&st);
     char ts[48];
@@ -510,7 +542,7 @@ int IdentityReplaceByChoice()
         const int act = coopdata::IdentityClickDecide(cfgState, bakState);
         if (act == coopdata::kClickRefuseUnreadable)
         {
-            ErrorLog(std::string("[CFG] PP3e: CONTINUE AS NEW PLAYER refused - ") + (cfgState == coopdata::kPcUnreadable ? "player.cfg" : "player.cfg.bak")
+            ErrorLog(std::string("[CFG] CONTINUE AS NEW PLAYER refused - ") + (cfgState == coopdata::kPcUnreadable ? "player.cfg" : "player.cfg.bak")
                      + " could not be read for ~1 s (it may still hold the id); nothing replaced. HOST / JOIN stay refused.");
             return 0;
         }
@@ -557,7 +589,7 @@ int IdentityReplaceByChoice()
             const DWORD e = ::GetLastError();
             if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) continue;
             char nb[32]; sprintf(nb, "%lu", (unsigned long)e);
-            ErrorLog("[CFG] PP3e: CONTINUE AS NEW PLAYER stopped - " + p + " could not be checked (Windows error " + nb + "), so it is not"
+            ErrorLog("[CFG] CONTINUE AS NEW PLAYER stopped - " + p + " could not be checked (Windows error " + nb + "), so it is not"
                      " treated as absent. Nothing was replaced" + (moved.empty() ? std::string() : " (already renamed:" + moved + ")")
                      + "; the identity stays DAMAGED and HOST / JOIN stay refused.");
             return 0;
@@ -566,7 +598,7 @@ int IdentityReplaceByChoice()
         if (!U8MoveFileEx(p.c_str(), aside.c_str(), MOVEFILE_WRITE_THROUGH))
         {
             char nb[32]; sprintf(nb, "%lu", (unsigned long)::GetLastError());
-            ErrorLog("[CFG] PP3d: CONTINUE AS NEW PLAYER stopped - " + p + " could NOT be renamed aside (Windows error " + nb
+            ErrorLog("[CFG] CONTINUE AS NEW PLAYER stopped - " + p + " could NOT be renamed aside (Windows error " + nb
                      + "). Nothing was replaced" + (moved.empty() ? std::string() : " (already renamed:" + moved + ")")
                      + "; the identity stays DAMAGED and HOST / JOIN stay refused.");
             return 0;
@@ -581,7 +613,7 @@ int IdentityReplaceByChoice()
     if (!WritePlayerCfg(&werr))
     {
         g_identityNoWrite = true;
-        ErrorLog("[CFG] PP3d: CONTINUE AS NEW PLAYER - player.cfg could NOT be written (" + werr + "). The identity stays DAMAGED"
+        ErrorLog("[CFG] CONTINUE AS NEW PLAYER - player.cfg could NOT be written (" + werr + "). The identity stays DAMAGED"
                  " and HOST / JOIN stay refused; pressing it again tries again. Renamed aside:" + (moved.empty() ? std::string(" nothing") : moved) + ".");
         return 0;
     }
@@ -613,13 +645,13 @@ bool ConfigAdoptWorld(const std::string& name, const char* why)
     if (coopworld::WorldFolderName(name) == coopworld::WorldFolderName(coopworld::WorldOrDefault(fileWorld, 0)))
     {
         g_world = name; g_adoptedWorld.clear(); g_adoptedFromNotebook = false;
-        DebugLog("[CFG] W3-g: world '" + name + "' (" + std::string(why ? why : "?") + ") is the world shared_wastelands.cfg names ('"
+        DebugLog("[CFG] world '" + name + "' (" + std::string(why ? why : "?") + ") is the world shared_wastelands.cfg names ('"
                  + (fileWorld.empty() ? std::string("<none> - the default, coop") : fileWorld) + "') - confirmed, not adopted;"
                  " this game follows it and its save slot is marked with it.");
         return false;
     }
     g_world = name; g_adoptedWorld = name; g_adoptedFromNotebook = true;
-    DebugLog("[CFG] W3: this game now follows world '" + name + "' (" + std::string(why ? why : "?") + "); shared_wastelands.cfg names '"
+    DebugLog("[CFG] this game now follows world '" + name + "' (" + std::string(why ? why : "?") + "); shared_wastelands.cfg names '"
              + (before.empty() ? std::string("<none> - the default, coop") : before) + "' and is not changed - the adopted"
              " world lasts until Kenshi is closed.");
     return true;
@@ -639,8 +671,8 @@ void ConfigNoteRemoteWorldKey(const std::string& key)
        named keeps it when the host's session WELCOME names another - nothing is wrong on this side and no restart is asked. */
     if (g_adoptedFromNotebook && !g_adoptedWorld.empty())
     {
-        DebugLog("[CFG] W3-f: the host's session welcome names world '" + key + "'; this game keeps world '" + g_world
-                 + "', which the notebook's own WELCOME named - the notebook's name wins over the host's (M4). Nothing to do"
+        DebugLog("[CFG] the host's session welcome names world '" + key + "'; this game keeps world '" + g_world
+                 + "', which the notebook's own WELCOME named - the notebook's name wins over the host's. Nothing to do"
                  " here: the host follows the notebook's world too once its own notebook link is welcomed.");
         return;
     }
@@ -684,7 +716,7 @@ void ConfigReadBugRelayOnly()
     coopcfg::CfgParseText(text, &fields, 0, 0, 0, 0);
     if (fields.bugRelay != 0)
         DebugLog("[CFG] TEST ONLY: bugrelay=" + std::string(fields.bugRelay == 1 ? "test" : fields.bugRelay == 2 ? "test503" : "test404")
-                 + " - bug reports go to the TEST report service, which never posts to Discord (T-1457: the switched-off game reads this key only)");
+                 + " - bug reports go to the TEST report service, which never posts to Discord (the switched-off game reads this key only)");
     g_bugRelay = fields.bugRelay;
     if (fields.bugRelayPort != 0)
         DebugLog("[CFG] TEST ONLY: bugrelayport=" + N((long long)fields.bugRelayPort) + (fields.bugRelay != 0
@@ -754,7 +786,7 @@ bool ConfigWritePlayerName(const std::string& name, std::string* err)
     {
         g_playerName = was;
         if (err) *err = "could not save your name: " + werr + ".";
-        ErrorLog("[CFG] PP3: the player name could not be written to player.cfg (" + werr + ").");
+        ErrorLog("[CFG] the player name could not be written to player.cfg (" + werr + ").");
         return false;
     }
     return true;
@@ -783,7 +815,7 @@ static int ConfigReadFileInto(std::string* whyOut)
     {
         coopcfg::CfgParseText(testText, &tIdent, 0, 0, 0, 0);
         if (!g_cfgRootsLatched)
-            DebugLog("[CFG] PP3b: " + testPath + " was written by an old MULTIPLAYER panel - it is IGNORED for everything except the"
+            DebugLog("[CFG] " + testPath + " was written by an old MULTIPLAYER panel - it is IGNORED for everything except the"
                      " one-time identity copy (its playerid); the panel's settings live in session.cfg now.");
         testText.clear();
     }
@@ -807,14 +839,14 @@ static int ConfigReadFileInto(std::string* whyOut)
     {
         g_cfgSaveRoot = tf.saveRoot; g_cfgStoreDir = tf.storeDir;
         if (!g_cfgSaveRoot.empty() || !g_cfgStoreDir.empty() || !tf.dataDir.empty())
-            DebugLog("[CFG] P8j: folder overrides from " + testPath + ": saveroot='" + g_cfgSaveRoot + "' storedir='" + g_cfgStoreDir
+            DebugLog("[CFG] folder overrides from " + testPath + ": saveroot='" + g_cfgSaveRoot + "' storedir='" + g_cfgStoreDir
                      + "' datadir='" + tf.dataDir + "' (empty = the default: the save folder is %LOCALAPPDATA%\\kenshi\\save, the data"
                        " folder is %LOCALAPPDATA%" + std::string(swnames::kDataSub) + " and the notebook's top folder is <data folder>\\worlds).");
         DataDirLatch(tf.dataDir);
         IdentityLoad(testPanelOld ? tIdent : tf);
     }
     else if (tf.saveRoot != g_cfgSaveRoot || tf.storeDir != g_cfgStoreDir)
-        DebugLog("[CFG] P8j: " + testPath + " now names saveroot='" + tf.saveRoot + "' storedir='" + tf.storeDir
+        DebugLog("[CFG] " + testPath + " now names saveroot='" + tf.saveRoot + "' storedir='" + tf.storeDir
                  + "'; this game keeps saveroot='" + g_cfgSaveRoot + "' storedir='" + g_cfgStoreDir
                  + "' until Kenshi is restarted - its folders were named from them at start.");
 
@@ -828,6 +860,7 @@ static int ConfigReadFileInto(std::string* whyOut)
     if (atStart && sessOnDisk)
     {
         DebugLog("[CFG] session.cfg: panel pre-filled (no connection armed at start) - " + sessPath);
+        CfgHeaderRefreshAt(sessPath, false);   /* its header brought up to today's, every key line kept */
         sessText.clear();
     }
     const bool haveSess = sessOnDisk && !atStart;
@@ -841,8 +874,8 @@ static int ConfigReadFileInto(std::string* whyOut)
                  + testPath + ") - role=single. No link of any kind is"
                  " opened, the store's load override and its notebook-people-pending refusal are disabled, the"
                  " record index is not read, and shop restocking runs the engine's own call: a lone game is plain"
-                 " Kenshi (decision 43) - for every save that was never co-op. A save carrying multiplayer-world.key is"
-                 " refused here (decision 44): no file AND no key is what single-player means.");
+                 " Kenshi - for every save that was never co-op. A save carrying multiplayer-world.key is"
+                 " refused here: no file AND no key is what single-player means.");
         if (whyOut) *whyOut = "there is no settings file at " + (sessPath.empty() ? testPath : sessPath) + " to read.";
         return 0;
     }
@@ -877,12 +910,12 @@ static int ConfigReadFileInto(std::string* whyOut)
         if (kept != fields.world)
         {
             g_world = kept;
-            DebugLog("[CFG] W3: shared_wastelands.cfg names world '" + fields.world + "' and this game keeps world '" + kept
+            DebugLog("[CFG] shared_wastelands.cfg names world '" + fields.world + "' and this game keeps world '" + kept
                      + "', which it adopted from the notebook's WELCOME - the notebook's name wins until Kenshi is closed.");
         }
     }
     if (fields.modSalt != 0 && g_modSalt == 0)
-        DebugLog(std::string("[CFG] settings5 S5 TEST ONLY: modfingerprint_salt=1 - a made-up mod is added to this game's mod list,"
+        DebugLog(std::string("[CFG] settings5 TEST ONLY: modfingerprint_salt=1 - a made-up mod is added to this game's mod list,"
                              " so the notebook refuses it at join (a test of the refusal)"));
     if (fields.profileTest != 0 && fields.profileTest != g_profileTest)
     {
@@ -921,7 +954,7 @@ static int ConfigReadFileInto(std::string* whyOut)
                  + N((long long)fields.parityHoldSec) + " s from the first time it asks (the town-box hold test)");
     g_parityHoldSec = fields.parityHoldSec;
     if (fields.sweepSkip != g_sweepSkip && !fields.sweepSkip.empty())
-        DebugLog("[CFG] TEST ONLY: sweepskip=" + fields.sweepSkip + " - the T-300 arrival sweep leaves alone every record whose id starts with that text");
+        DebugLog("[CFG] TEST ONLY: sweepskip=" + fields.sweepSkip + " - the arrival sweep leaves alone every record whose id starts with that text");
     g_sweepSkip = fields.sweepSkip;
     if (fields.benchCapKbs != g_benchCapKbs && fields.benchCapKbs != 0)
         DebugLog("[CFG] TEST ONLY: benchcapkbs=" + N((long long)fields.benchCapKbs) + " - ENet's bandwidth limit on this game's links is "
@@ -1014,7 +1047,7 @@ bool ConfigWorldSwitchRefused(const std::string& fileWorld, const char* why, std
     const std::string wanted = fileWorld.empty() ? std::string(coopworld::kDefaultWorld) : fileWorld;
     StoreNoteWorldSwitchRefused();
     if (err) *err = "This game already opened world \"" + indexWorld + "\". Another world needs a restart.";
-    ErrorLog(std::string("[CFG] W2b re-arm by ") + (why ? why : "?") + " REFUSED: the settings name world '" + wanted
+    ErrorLog(std::string("[CFG] re-arm by ") + (why ? why : "?") + " REFUSED: the settings name world '" + wanted
              + "' but this game already read world '" + indexWorld + "'s record index - a restart is needed to change world.");
     return true;
 }
@@ -1051,7 +1084,7 @@ bool ConfigRearmFromFile(const char* why, std::string* err)
     g_lastDialMs = 0;
     g_hostListenPending = 0; g_hostListenDials = 0;   /* T-1403 */
 
-    DebugLog(std::string("[CFG] U2 re-arm requested by ") + (why ? why : "?") + ": role="
+    DebugLog(std::string("[CFG] re-arm requested by ") + (why ? why : "?") + ": role="
              + RoleName(now) + " host=" + AddrText(g_hostAddr, g_hostPort)
              + " store=" + AddrText(g_storeAddr, g_storePort) + " slot='" + g_slot + "' world='" + g_world
              + "' - the settings file has been re-read and the title-screen arming latch is cleared, so the"
@@ -1082,9 +1115,9 @@ void ConfigTitleTick()
     {
         g_titleDone = true;
         ++g_armGen;                 /* U2: the arming EVENT, which is what the panel tests before offering to arm again */
-        DebugLog("[STORE] E38 link at title: role=" + std::string(RoleName(role)) + " host=" + AddrText(g_hostAddr, g_hostPort)
+        DebugLog("[STORE] link at title: role=" + std::string(RoleName(role)) + " host=" + AddrText(g_hostAddr, g_hostPort)
                  + " store=" + AddrText(g_storeAddr, g_storePort) + " slot='" + g_slot + "' world='" + g_world
-                 + "' - this is the whole point of decision 42: both links come up here, at the front end, so the world"
+                 + "' - this is the whole point: both links come up here, at the front end, so the world"
                  " load can WAIT for the notebook's first map instead of answering its first town gate without one.");
         /* THE WORLD SERVER IS EVERY GAME'S ONE DOOR: no session host is opened and no session is dialled. A host rings the world server
            its own settings name (store= - the panel's HOST starts it on the PORT box's number); a joining game rings store= when the
@@ -1122,7 +1155,7 @@ void ConfigTitleTick()
         if (hact == coopstore::kHostListenDone)
         {
             g_hostListenPending = 0;
-            DebugLog("[CFG] T-1403 world road: the wait on the world server's listening ends - " + std::string(hsock != coopstore::kSockDownOrFailed && hsock != coopstore::kSockConnecting
+            DebugLog("[CFG] world road: the wait on the world server's listening ends - " + std::string(hsock != coopstore::kSockDownOrFailed && hsock != coopstore::kSockConnecting
                      ? "it answered" : (role != kRoleHost || g_doorAddr.empty() || g_doorPort == 0) ? "nothing to dial" : "no answer to " + N(g_hostListenDials) + " dials since it listened")
                      + " (link state " + N((long long)hsock) + ")");
         }
@@ -1130,7 +1163,7 @@ void ConfigTitleTick()
         {
             ++g_hostListenDials;
             g_lastDialMs = now;
-            DebugLog("[CFG] T-1403 world road: dialling the world server at " + AddrText(g_doorAddr, g_doorPort) + " again (dial " + N(g_hostListenDials) + " of at most "
+            DebugLog("[CFG] world road: dialling the world server at " + AddrText(g_doorAddr, g_doorPort) + " again (dial " + N(g_hostListenDials) + " of at most "
                      + N(kHostListenDialCap) + " since it listened) - " + (g_hostListenDials == 1
                          ? std::string(hsock == coopstore::kSockConnecting ? "it says it is listening and the press's dial is still connecting: a fresh dial"
                                                                            : "it says it is listening and the press's dial had given up (ENet's connect timeout)")
@@ -1171,7 +1204,7 @@ void ConfigHostStartListening(const char* why)
 {
     if (!coopstore::HostListenArm(g_hostListenPending, g_hostListenDials)) return;   /* once per press (ConfigRearmFromFile / ConfigLeave clear it) */
     g_hostListenPending = 1;
-    DebugLog(std::string("[CFG] T-1403 world road: the world server says it is listening (") + (why ? why : "?") + ") - link state "
+    DebugLog(std::string("[CFG] world road: the world server says it is listening (") + (why ? why : "?") + ") - link state "
              + N((long long)StoreLinkSockState()) + "; the next title tick dials it again unless it has answered");
 }
 
@@ -1191,7 +1224,7 @@ void ConfigLeave(const char* why)
     g_modsStopSaid = 0;
     g_lastDialMs = 0;
     g_hostListenPending = 0; g_hostListenDials = 0;   /* T-1403 */
-    DebugLog(std::string("[CFG] T-201 N1: LEFT (") + (why ? why : "?") + "): role " + RoleName(was) + " -> single, the session "
+    DebugLog(std::string("[CFG] LEFT (") + (why ? why : "?") + "): role " + RoleName(was) + " -> single, the session "
              + (linked ? "was linked and is closed (BYE sent)" : "is closed") + ", the store link is closed, the title-screen latch and the"
              " dial count are reset - the next HOST / JOIN press arms from nothing, no restart. A world server this game started is stopped by"
              " the HOST's leave (ui.cpp HostLeave), not here.");
@@ -1202,7 +1235,7 @@ void ConfigSetRole(int role, const char* why)
     const long was = ::InterlockedExchange(&g_role, (long)role);
     if (was == (long)role) return;
     DebugLog(std::string("[CFG] role ") + RoleName((int)was) + " -> " + RoleName(role) + " (" + (why ? why : "?")
-             + ") - a command-channel verb overrides the file, which decision 43 says it may.");
+             + ") - a command-channel verb overrides the file, which it may.");
     if (was == (long)kRoleSingle) StoreRoleLeftSingle();
 }
 
@@ -1218,7 +1251,7 @@ bool ConfigWrite(const coopcfg::CfgFields& fields, std::string* err, bool keepLa
     if (finalPath.empty())
     {
         if (err) *err = "there is no data folder to save the settings in (LOCALAPPDATA is not usable).";
-        ErrorLog("[CFG] the MULTIPLAYER panel could not save: there is no data folder (PP3).");
+        ErrorLog("[CFG] the MULTIPLAYER panel could not save: there is no data folder.");
         return false;
     }
     /* PP3: session.cfg carries the panel's own fields only. The identity (playerid, playername, the last address) is
@@ -1242,7 +1275,7 @@ bool ConfigWrite(const coopcfg::CfgFields& fields, std::string* err, bool keepLa
         { g_lastAddr = fields.hostAddr; g_lastPort = fields.hostPort; change = true; }
         std::string perr;
         if (change && !WritePlayerCfg(&perr))
-            ErrorLog("[CFG] PP3: player.cfg could not be updated (" + perr + ") - the name / last address are kept for this session only.");
+            ErrorLog("[CFG] player.cfg could not be updated (" + perr + ") - the name / last address are kept for this session only.");
     }
     DebugLog("[CFG] session.cfg WRITTEN by the MULTIPLAYER panel: role="
              + std::string(RoleName(fields.role))
@@ -1251,7 +1284,7 @@ bool ConfigWrite(const coopcfg::CfgFields& fields, std::string* err, bool keepLa
              + " slot='" + fields.slot + "' world='" + fields.world + "' playerId='" + ConfigPlayerId()
              + "' -> " + finalPath
              + ". The press that wrote it re-reads it now (ConfigRearmFromFile) and the next title tick arms from it;"
-             " at a start it only pre-fills the panel (PP3b).");
+             " at a start it only pre-fills the panel.");
     return true;
 }
 

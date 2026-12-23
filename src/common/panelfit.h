@@ -25,7 +25,8 @@
 
 namespace coopui {
 
-/* The panel's own layout: thirteen rows, and a row shorter than 14 pixels cannot hold Kenshi's font. */
+/* The smallest panel the mod builds at all (PanelWindowAllowed): room for thirteen rows of 14 pixels - a row shorter than that
+   cannot hold Kenshi's font. */
 const int kPanelRows       = 13;
 const int kPanelMinRowH    = 14;
 const int kPanelMinClientW = 220;
@@ -34,10 +35,38 @@ const int kPanelMinClientW = 220;
 const int kWindowCXChromeW = 6;
 const int kWindowCXChromeH = 45;
 
-/* Does a client area of this size hold the thirteen rows?
-   The shipped code computes rowH = clientH / kPanelRows with INTEGER division and refuses rowH < 14,
-   which is exactly clientH < 14 * 13 - said as a multiplication here so the test does not have to
-   reproduce a division to know the answer. */
+/* =================================================================================================
+   T-1631 (owner decisions 2156 / 2160 / 2161, build/pages/tight-menus) - ROWS SIZED BY THE TEXT, NOT THE SCREEN.
+   =================================================================================================
+   The approved page's five rules for every window the mod makes: (1) a box or button is about 2.25 of the game font's lines
+   tall; (2) a window is as tall as its rows and as wide as its widest row needs; (3) the label column is the window's longest
+   label plus one gap; (4) the bottom buttons are a quarter of the window; (5) two gap sizes - a small one between rows that
+   belong together (kSlotGapS), a larger one (half a row, kSlotGap) between groups.
+   THE LINE HEIGHT IS MEASURED: ui.cpp reads the game font's height off a text widget on the panel (MyGUI's getFontHeight, the
+   reading ui7's [UI] measured lines use) and passes it in; PanelLineHGuess is only the fallback when MyGUI reports none, and
+   ui.cpp counts each fallback.  Nothing here is a fixed pixel size: every length below is a multiple of that line height. */
+const int kPanelRowLinesQ = 9;   /* a row - a box or a button - is 9 quarter-lines (2.25 lines) tall */
+inline int PanelRowHOfLine(int lineH)
+{
+    const int l = lineH < 1 ? 1 : lineH;
+    const int r = (l * kPanelRowLinesQ + 2) / 4;
+    return r < kPanelMinRowH ? kPanelMinRowH : r;
+}
+/* The fallback line height when MyGUI reports none: the [UI] measured lines' 14 px at 1280x720 and 17 px at 1920x1080
+   (Kenshi's font follows the window's height), on that straight line. */
+inline int PanelLineHGuess(int parentH)
+{
+    const int l = 8 + (parentH > 0 ? parentH : 0) / 120;
+    return l < 8 ? 8 : l;
+}
+/* The margin inside the window's frame: half a row at the sides (the large gap), a quarter row above and below. */
+inline int PanelPadXOf(int rowH) { return rowH / 2; }
+inline int PanelPadYOf(int rowH) { return rowH / 4; }
+/* The small gap: between a label and its box, between buttons side by side, and between rows that belong together. */
+inline int PanelGapOf(int rowH)  { return rowH / 6 + 1; }
+
+/* Is a client area of this size at least the smallest the panel is built in: kPanelMinClientW wide and room for
+   kPanelRows rows of kPanelMinRowH?  (The rows themselves follow the font - PanelRowHOfLine; this is only the floor.) */
 inline bool PanelClientFits(int clientW, int clientH)
 {
     if (clientW < kPanelMinClientW) return false;
@@ -85,55 +114,8 @@ inline PanelRefusal PanelNoteRefusal(long streakBefore, long cap)
     return r;
 }
 
-/* =================================================================================================
-   U2-b - THE RECTANGLE AND THE ROW SHARES, PURE, FROM THE HANDS-ON REPORT OF 2026-09-05.
-   =================================================================================================
-   Three defects were reported on the deployed U1 panel, and each one is answered here rather than in
-   ui.cpp, so the offline suite can sweep the answer:
-
-   (1) "the text on the buttons behind it bleed through into the new menu".  CONFIRMED CAUSE, read from
-       the game's own skin files.  U2-c (review-u2 Q9-1) CORRECTS THE FILE NAMED HERE - the reading was
-       right and the file was not: PanelEmpty is declared in
-       <Kenshi>\data\gui\skins\common_skins.xml:3, not in kenshi_skins.xml, as
-       `<Resource type="ResourceSkin" name="PanelEmpty" size="16 16"/>` - self-closing, with NO BasisSkin
-       and no texture, so it draws nothing at all.  (Kenshi_InventoryPanelSkin, the opaque one ui.cpp
-       uses, IS in kenshi_skins.xml, at line 42.)  Kenshi_WindowCX's body/Client is a PanelEmpty, so the panel
-       has never had a surface; the menu column behind it was always visible through it.  ui.cpp now
-       puts an opaque widget behind the panel; the skin it uses is named there, not here.
-
-   (2) "the menu cant be drag moved ... we should center it regardless".  setMovable(false) stays - no
-       dragging - so the rectangle must be centred by construction.  The old rectangle was left 30% /
-       width 40% of the parent, which is centred only for as long as the width stays at exactly 40%.
-       PanelRectIn centres whatever width it ends up choosing, which is what makes (3) safe.
-
-   (3) "the entire bottom half of that text is cut off ... 'world name (both players ty... is cut off".
-       Two separate faults with one cause - a panel that is too small in proportion to its own text:
-         - VERTICAL: rowH is clientH/13, and at a half-screen window that is a handful of pixels.
-           PanelRectIn grows the rectangle towards kPanelWantRowH per row when the parent is small,
-           bounded by 90% of the parent so it can never spill.  See the honesty note on that constant.
-         - HORIZONTAL: the label of a label+field pair was given a FIXED 55% of the client width while
-           the field - a port of at most five characters - took the other 45%.  PanelPairRowOf gives
-           the field what its contents need and the LABEL EVERYTHING ELSE, which is at least 64% of the
-           client at every rectangle PanelWindowAllowed permits (swept, and the assertion that pins it
-           fails on the old fixed share).
-
-   WHAT THIS ARITHMETIC CANNOT SAY, said plainly (design-offline-tests 7.4).  Kenshi's painted font has
-   never been measured in pixels by this project, so NO function here can prove a particular string
-   fits a particular rectangle.  What is proved is relative and total: every paired label gets a
-   strictly larger share than it used to, every row is inside the client, and the rectangle is centred
-   and inside the parent.  kPanelWantRowH below is a COMFORT TARGET, not a measurement - it is not read
-   off any file and it is bounded so that being wrong about it cannot break the layout.  The size
-   refusal (PanelWindowAllowed, P8i-c) is untouched and still refuses in words. */
-
-/* A comfortable row, and the panel width that goes with it.  UNMEASURED - see the note above. */
-const int kPanelWantRowH = 24;
-const int kPanelWantW    = 480;
-
-/* The outer window the comfort target implies, through the Kenshi_WindowCX chrome read at the top. */
-const int kPanelWantH = kPanelRows * kPanelWantRowH + kWindowCXChromeH;
-
-/* Never take more than this share of the parent when growing: the panel must stay a panel, and it must
-   stay inside the rectangle it was measured against. */
+/* U2-b - THE PANEL IS CENTRED BY CONSTRUCTION (it cannot be dragged) and never takes more than this share of the screen: the
+   largest window PanelGeomIn allows, inside which each screen's own rectangle (PanelScreenRect) is centred. */
 const int kPanelMaxParentPct = 90;
 
 struct PanelRect
@@ -143,40 +125,6 @@ struct PanelRect
     int w;
     int h;
 };
-
-/* THE PANEL'S OWN RECTANGLE, from the LIVE parent rectangle every time - design-ui-panel 1.3.  The
-   40% x 70% box is kept whenever it is already at least the comfort target, because that is the shape
-   the player reported as correct at full screen; below it the box grows towards the target and stops at
-   kPanelMaxParentPct of the parent. */
-inline PanelRect PanelRectIn(int parentW, int parentH)
-{
-    PanelRect r;
-    int capW, capH;
-    r.w = (parentW * 40) / 100;
-    r.h = (parentH * 70) / 100;
-    capW = (parentW * kPanelMaxParentPct) / 100;
-    capH = (parentH * kPanelMaxParentPct) / 100;
-    if (r.w < kPanelWantW) r.w = (kPanelWantW < capW) ? kPanelWantW : capW;
-    if (r.h < kPanelWantH) r.h = (kPanelWantH < capH) ? kPanelWantH : capH;
-    if (r.w > parentW) r.w = parentW;
-    if (r.h > parentH) r.h = parentH;
-    /* Centred by construction, on both axes, whatever width and height were chosen.  The odd pixel
-       goes to the right and bottom, which is what integer division does and is why the tests allow
-       one pixel of asymmetry and not more. */
-    r.left = (parentW - r.w) / 2;
-    r.top  = (parentH - r.h) / 2;
-    if (r.left < 0) r.left = 0;
-    if (r.top  < 0) r.top  = 0;
-    return r;
-}
-
-/* Did PanelRectIn have to grow the box?  ui.cpp books a counter on exactly this answer, so the answer
-   is a function and not a comparison written twice. */
-inline bool PanelRectWasGrown(int parentW, int parentH)
-{
-    const PanelRect r = PanelRectIn(parentW, parentH);
-    return (r.w != (parentW * 40) / 100) || (r.h != (parentH * 70) / 100);
-}
 
 /* U2-c (review-u2 H-1) - HOW LONG A CHANGED WINDOW MUST HOLD STILL BEFORE THE PANEL IS LAID OUT AGAIN.
    U2-b took the panel down on the FIRST tick whose parent rectangle differed from the one it was laid
@@ -189,60 +137,8 @@ inline bool PanelRectWasGrown(int parentW, int parentH)
    clock; a size that comes back to the laid-out one clears it and nothing is rebuilt at all. */
 const int kPanelResizeSettleMs = 300;
 
-/* A label and its field on one row.  The field gets what its contents need, the label gets the rest. */
-const int kPanelMinFieldW  = 60;    /* a five-character port, and "s1" */
-const int kPanelMinLabelW  = 120;   /* the label never falls below this, whatever the field wants */
-const int kPanelMaxPairGap = 8;     /* the gap between them, capped so a tall panel cannot eat the row */
-const int kPanelLabelPctMin = 64;   /* the swept floor on the label's share.  The old layout gave 55. */
-
-struct PanelPair
-{
-    int labelW;
-    int fieldX;
-    int fieldW;
-};
-
-inline PanelPair PanelPairRowOf(int clientW, int gapIn)
-{
-    PanelPair p;
-    int gap = (gapIn < 1) ? 1 : gapIn;
-    int fw, maxF;
-    if (gap > kPanelMaxPairGap) gap = kPanelMaxPairGap;
-    fw = (clientW * 30) / 100;
-    if (fw < kPanelMinFieldW) fw = kPanelMinFieldW;
-    maxF = clientW - gap - kPanelMinLabelW;
-    if (maxF < 1) maxF = 1;
-    if (fw > maxF) fw = maxF;
-    p.fieldW = fw;
-    p.labelW = clientW - gap - fw;
-    p.fieldX = p.labelW + gap;
-    return p;
-}
-
-/* ui3 (ui3-title-panel-look item 2) - THE PANEL'S INNER MARGIN.  Every row is built inside a widget inset from the window's
-   client by this much, so no text starts on the frame art.  About 3% of the client width each side (Kenshi's message box
-   insets its text 2.9%), half that above and below - but NEVER so much that the inner area falls below PanelClientFits's
-   minimum: a client the pre-create test (PanelWindowAllowed) accepted must still hold the thirteen rows inside the margin,
-   or the prediction and the built panel would disagree.  Swept in test_main.cpp. */
-struct PanelInnerPad
-{
-    int x;
-    int y;
-};
-
-inline PanelInnerPad PanelInnerPadOf(int clientW, int clientH)
-{
-    PanelInnerPad p;
-    const int roomX = (clientW - kPanelMinClientW) / 2;
-    const int roomY = (clientH - kPanelMinRowH * kPanelRows) / 2;
-    p.x = (clientW * 3) / 100 + 2;
-    p.y = p.x / 2;
-    if (p.x > roomX) p.x = roomX;
-    if (p.y > roomY) p.y = roomY;
-    if (p.x < 0) p.x = 0;
-    if (p.y < 0) p.y = 0;
-    return p;
-}
+/* The narrowest a box beside its label may be: a five-character port, and "s1". */
+const int kPanelMinFieldW  = 60;
 
 /* =================================================================================================
    ui5 (panel-mockups.md, owner-approved 2026-09-27) - EACH SCREEN IS AS TALL AS ITS OWN ROWS.
@@ -251,10 +147,9 @@ inline PanelInnerPad PanelInnerPadOf(int clientW, int clientH)
    options list, and every screen repeated its name in a first row.  Each screen - and each dialog, which the panel shows
    as a screen - now has its own ROW LIST: slots in HALF-ROWS, top to bottom, the bottom button row always last.  The
    screen's name is the window's caption, so no list has a title row.
-   THE ROW HEIGHT IS STILL THE GRID'S: the largest rectangle PanelRectIn allows, less the ui3 margin, over kPanelRows - the
-   ui3 look the owner approved - and no list may be taller than kPanelRows rows, so every screen fits inside the rectangle
-   the pre-create test (PanelWindowAllowed) already accepted.  Only the window's HEIGHT follows the screen (centred again);
-   its width, margin and row height do not, so nothing jumps sideways between screens.  Swept in test_main.cpp. */
+   T-1631: the row height is 2.25 of the game font's lines (PanelRowHOfLine), each screen as wide as its own widest row
+   (PanelLayoutInnerW) and as tall as its rows and gaps (PanelLayoutInnerH); a list too tall for the screen gives up rows
+   (PanelListFitHalves).  Swept in test_main.cpp (t1631_tight_menus) and suite_part3.cpp (ui5). */
 enum PanelLayoutId
 {
     kLayLanding = 0, kLayHost = 1, kLayJoin = 2, kLayNewWorld = 3, kLayDeleteWorld = 4, kLayHosting = 5,
@@ -305,10 +200,27 @@ enum PanelSlotId
     kSlotKeepNote,                                        /* its note under the label - and, ticked, the home-network warning (PanelLive::keep) */
     kSlotOptNote,                                         /* GAME OPTIONS in a running world: "Only an admin can change these." over DEFAULTS / DONE */
     kSlotDlgTick2, kSlotDlgTick3,                         /* T-1383: RESET WORLD?'s keep-dead and keep-relations tick boxes, under keep-buildings */
-    kSlotImpTick1, kSlotImpTick2, kSlotImpNote            /* T-1383: IMPORT FROM SINGLE PLAYER's creator tick boxes and their note (PanelLive::creator / note) */
+    kSlotImpTick1, kSlotImpTick2, kSlotImpNote,           /* T-1383: IMPORT FROM SINGLE PLAYER's creator tick boxes and their note (PanelLive::creator / note) */
+    kSlotGapS                                             /* T-1631: the SMALL gap (PanelGapOf px, listed as 0 half-rows) between rows of one group */
 };
 struct PanelSlot { int slot; int halves; };
-const int kPanelMaxHalves = kPanelRows * 2;
+/* T-1631: a list shows 10 rows (owner 2156) - its column heads and ten of Kenshi's list rows (Kenshi_ListBoxItem, about 1.3 of
+   the font's lines at the page's scale: 19 px rows under 32 px boxes - Inferred from the approved pictures) are 14 half-rows -
+   and shrinks to no fewer than kPanelListMinHalves (its heads and about two rows) when the screen is too short; it scrolls. */
+const int kPanelListHalves    = 14;
+const int kPanelListMinHalves = 4;
+/* A LIST SHOWS WHOLE ROWS: its height is its skin's frame (the column heads, the borders and the row area's insets) plus a whole
+   number of its rows, both MEASURED on a list the panel made (ui.cpp UiListSkinRead) - Kenshi draws them at a scale of the window's
+   height (19 px rows at 1904x993, 14 px at 1280x720), which no share of the button row follows.  Ten rows (owner 2156), fewer on a
+   screen too short for them (PanelListFitPx), never under two.  With nothing measured (rowPx 0) the half-rows above stand. */
+const int kPanelListRows    = 10;
+const int kPanelListMinRows = 2;
+struct PanelListSkin
+{
+    int framePx;   /* the list's height less its rows' area */
+    int rowPx;     /* one row's height; 0 = not measured */
+    PanelListSkin(int f = 0, int r = 0) : framePx(f), rowPx(r) {}
+};
 
 /* The layout a screen shows: the panel's screen number (ui.cpp g_panelScreen: 0 MULTIPLAYER, 1 HOST GAME, 2 JOIN GAME,
    3 NEW WORLD, 4 DELETE WORLD?, 5 HOSTING, 6 GAME OPTIONS, 7 PROFILES, 8 PASSWORD REQUIRED) and, on PROFILES, which of its
@@ -347,7 +259,8 @@ const int kPanelTextCharW = 7;
 inline const PanelSlot* PanelRowsOf(int layout, int* count)
 {
     /* T-201 N1b (owner 166): MULTIPLAYER - HOST GAME, JOIN GAME and BACK only, a full row each (the bottom buttons' height). */
-    static const PanelSlot landing[]  = { { kSlotHostBtn, 2 }, { kSlotGap, 1 }, { kSlotJoinBtn, 2 }, { kSlotGap, 1 },
+    /* T-1631 (the tight-menus page): HOST GAME and JOIN GAME one group (the small gap), then the large gap above BACK. */
+    static const PanelSlot landing[]  = { { kSlotHostBtn, 2 }, { kSlotGapS, 0 }, { kSlotJoinBtn, 2 }, { kSlotGap, 1 },
                                           { kSlotButtons, 2 } };
     /* T-201 N1b (owner 166): PLAYER NAME the top row of HOST GAME and JOIN GAME; while the hint has a sentence its row (one
        line at the box's width, 1280x720 - swept in test_main.cpp) takes the gap under the box, as ui5b's MULTIPLAYER did.
@@ -362,12 +275,17 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
        the window has: the status area's own spare under its last line is the gap above BACK / HOST (as JOIN GAME's).  The note is
        kPanelKeepNoteHalves (three lines at 1280x720, rowH 34) and, ticked, borrows up to kPanelKeepBorrow more from the status area
        under it for the warning (PanelSlotHalves), so the two together never pass their listed sum. */
-    static const PanelSlot host[]     = { { kSlotNameRow, 2 }, { kSlotList, 4 },
-                                          { kSlotListBtns, 2 }, { kSlotPwRow, 2 }, { kSlotPortRow, 2 },
-                                          { kSlotProfRow, 2 }, { kSlotKeepTick, 2 }, { kSlotKeepNote, 3 }, { kSlotStatus, 5 }, { kSlotButtons, 2 } };
-    static const PanelSlot hostHint[] = { { kSlotNameRow, 2 }, { kSlotNameHint, 2 }, { kSlotList, 4 },
-                                          { kSlotListBtns, 2 }, { kSlotPwRow, 2 }, { kSlotPortRow, 2 },
-                                          { kSlotProfRow, 2 }, { kSlotKeepTick, 2 }, { kSlotKeepNote, 3 }, { kSlotStatus, 3 }, { kSlotButtons, 2 } };
+    /* T-1631 (the tight-menus page, version 2): the list shows 10 worlds (kPanelListHalves) with its buttons under it (one group);
+       PASSWORD, PORT, PROFILE and the keep-running tick box one group at the small gap, its note under its label; a large gap
+       between groups and above BACK / HOST.  The list shrinks (PanelLive::list, PanelListFitHalves) on a screen too short. */
+    static const PanelSlot host[]     = { { kSlotNameRow, 2 }, { kSlotGap, 1 }, { kSlotList, kPanelListHalves }, { kSlotGapS, 0 },
+                                          { kSlotListBtns, 2 }, { kSlotGap, 1 }, { kSlotPwRow, 2 }, { kSlotGapS, 0 }, { kSlotPortRow, 2 },
+                                          { kSlotGapS, 0 }, { kSlotProfRow, 2 }, { kSlotGapS, 0 }, { kSlotKeepTick, 2 }, { kSlotKeepNote, 3 },
+                                          { kSlotStatus, 5 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
+    static const PanelSlot hostHint[] = { { kSlotNameRow, 2 }, { kSlotNameHint, 2 }, { kSlotGap, 1 }, { kSlotList, kPanelListHalves }, { kSlotGapS, 0 },
+                                          { kSlotListBtns, 2 }, { kSlotGap, 1 }, { kSlotPwRow, 2 }, { kSlotGapS, 0 }, { kSlotPortRow, 2 },
+                                          { kSlotGapS, 0 }, { kSlotProfRow, 2 }, { kSlotGapS, 0 }, { kSlotKeepTick, 2 }, { kSlotKeepNote, 3 },
+                                          { kSlotStatus, 3 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
     /* JOIN GAME's rows: PLAYER NAME, the friends list (its heads and rows, or the line in its place - kSlotList) with REFRESH under it at
        the right (kSlotListBtns), JOIN BY ADDRESS, ADDRESS, PORT (T-793, decision 960: the PORT row took the half-row gap that sat
        above the status area, so the window is the 26 half-rows HOST GAME's is; the status area's first line sits under the PORT
@@ -375,11 +293,16 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
        half-rows; with the name's hint up the status ceiling is 7 - the opening line alone, JOIN is greyed while the hint shows.
        No gap row between the status area and BACK / JOIN: the status area's own spare under its last line is that gap, so the
        help line sits one gap above the bottom row and the window is no taller than its rows. */
-    static const PanelSlot join[]     = { { kSlotNameRow, 2 }, { kSlotList, 5 }, { kSlotListBtns, 2 }, { kSlotJoinByAddr, 2 },
-                                          { kSlotAddrRow, 2 }, { kSlotPortRow, 2 }, { kSlotStatus, 9 }, { kSlotButtons, 2 } };
-    static const PanelSlot joinHint[] = { { kSlotNameRow, 2 }, { kSlotNameHint, 2 }, { kSlotList, 5 }, { kSlotListBtns, 2 },
-                                          { kSlotJoinByAddr, 2 }, { kSlotAddrRow, 2 }, { kSlotPortRow, 2 }, { kSlotStatus, 7 },
-                                          { kSlotButtons, 2 } };
+    /* T-1631 (the tight-menus page, version 2): the games list shows 10 (kPanelListHalves) with REFRESH under it; JOIN BY ADDRESS
+       one line (half a row, 1.125 of the font's lines) over ADDRESS, PORT under it at the small gap; a large gap above BACK / JOIN. */
+    static const PanelSlot join[]     = { { kSlotNameRow, 2 }, { kSlotGap, 1 }, { kSlotList, kPanelListHalves }, { kSlotGapS, 0 },
+                                          { kSlotListBtns, 2 }, { kSlotGap, 1 }, { kSlotJoinByAddr, 1 }, { kSlotAddrRow, 2 }, { kSlotGapS, 0 },
+                                          { kSlotPortRow, 2 }, { kSlotStatus, 9 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
+    static const PanelSlot joinHint[] = { { kSlotNameRow, 2 }, { kSlotNameHint, 2 }, { kSlotGap, 1 }, { kSlotList, kPanelListHalves }, { kSlotGapS, 0 },
+                                          { kSlotListBtns, 2 }, { kSlotGap, 1 }, { kSlotJoinByAddr, 1 }, { kSlotAddrRow, 2 }, { kSlotGapS, 0 },
+                                          { kSlotPortRow, 2 }, { kSlotStatus, 7 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
+    /* NEW WORLD / RENAME WORLD / PASSWORD REQUIRED: with no line the window starts at the name row (a gap with nothing above
+       it is not drawn - PanelWalk). */
     static const PanelSlot nameDlg[]  = { { kSlotDlgText, 3 }, { kSlotGap, 1 }, { kSlotDlgName, 2 }, { kSlotGap, 1 },
                                           { kSlotButtons, 2 } };
     static const PanelSlot delWorld[] = { { kSlotDlgText, 10 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };   /* ui5b: one row more at 1280x720 */
@@ -388,21 +311,25 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
        runs - PanelLive::steam) - then the PLAYERS list, LOCAL ADDRESS, INTERNET ADDRESS (one row for an address, two while its sentence wraps -
        PanelLive::net), the status area and BACK.  No gap rows: each text area's spare under its last line is the gap.  22
        half-rows at the ceilings; the status ceiling is 6 (the profile line, the hosting line and the copy note at 1280x720). */
-    static const PanelSlot hosting[]  = { { kSlotSteamRow, 4 }, { kSlotPlayers, 4 }, { kSlotHomeAddr, 2 }, { kSlotNetAddr, 4 },
-                                          { kSlotStatus, 6 }, { kSlotButtons, 2 } };
+    /* T-1631: a large gap after the STEAM row and after PLAYERS, the address rows one group at the small gap, a large gap above BACK. */
+    static const PanelSlot hosting[]  = { { kSlotSteamRow, 4 }, { kSlotGap, 1 }, { kSlotPlayers, 4 }, { kSlotGap, 1 }, { kSlotHomeAddr, 2 },
+                                          { kSlotGapS, 0 }, { kSlotNetAddr, 4 }, { kSlotStatus, 6 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
     /* With a game VPN found, its RADMIN / HAMACHI ADDRESS row (one row, LOCAL ADDRESS's height) between LOCAL ADDRESS and INTERNET
        ADDRESS; the status ceiling is 4 there, so the window at its ceilings is as tall as HOSTING's. */
-    static const PanelSlot hostingVpn[] = { { kSlotSteamRow, 4 }, { kSlotPlayers, 4 }, { kSlotHomeAddr, 2 }, { kSlotVpnAddr, 2 },
-                                            { kSlotNetAddr, 4 }, { kSlotStatus, 4 }, { kSlotButtons, 2 } };
+    static const PanelSlot hostingVpn[] = { { kSlotSteamRow, 4 }, { kSlotGap, 1 }, { kSlotPlayers, 4 }, { kSlotGap, 1 }, { kSlotHomeAddr, 2 },
+                                            { kSlotGapS, 0 }, { kSlotVpnAddr, 2 }, { kSlotGapS, 0 }, { kSlotNetAddr, 4 }, { kSlotStatus, 4 },
+                                            { kSlotGap, 1 }, { kSlotButtons, 2 } };
     /* INVITE FRIENDS: the friends list (FRIEND / STATUS, or the line in its place), the status line, BACK / INVITE. */
-    static const PanelSlot invite[]   = { { kSlotList, 8 }, { kSlotGap, 1 }, { kSlotStatus, 3 }, { kSlotButtons, 2 } };
+    static const PanelSlot invite[]   = { { kSlotList, kPanelListHalves }, { kSlotGap, 1 }, { kSlotStatus, 3 }, { kSlotButtons, 2 } };   /* T-1631: 10 friends, as the other lists */
     static const PanelSlot options[]  = { { kSlotTabs, 2 }, { kSlotGap, 1 }, { kSlotOptRows, 20 }, { kSlotGap, 1 },
                                           { kSlotButtons, 2 } };
     /* GAME OPTIONS in a running world: the same window height, the two half-row gaps given to one full row for the admin line, so its
        words have a whole row (Kenshi's line height fits it at every row height the panel allows) under the option rows (the tenth
        slot's; the twelfth row's while MENUS AND BUILDING and LOADING AREAS are shown - PanelOptRowBand). */
     static const PanelSlot optionsWorld[] = { { kSlotTabs, 2 }, { kSlotOptRows, 20 }, { kSlotOptNote, 2 }, { kSlotButtons, 2 } };
-    static const PanelSlot profiles[] = { { kSlotList, 8 }, { kSlotGap, 1 }, { kSlotListBtns, 2 }, { kSlotGap, 1 },
+    /* T-1631: the list shows 10 profiles, NEW PROFILE / DELETE PROFILE under it at the small gap (with an empty status area the
+       two large gaps around it are one - PanelWalk). */
+    static const PanelSlot profiles[] = { { kSlotList, kPanelListHalves }, { kSlotGapS, 0 }, { kSlotListBtns, 2 }, { kSlotGap, 1 },
                                           { kSlotStatus, 8 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
     static const PanelSlot delProf[]  = { { kSlotDlgText, 4 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
     /* RESET WORLD?: its text down to what every player keeps, the keep-buildings tick box (one row, as GAME OPTIONS' ticks), the last
@@ -413,15 +340,18 @@ inline const PanelSlot* PanelRowsOf(int layout, int* count)
        window has.  Swept in test_main.cpp at 1280x720 and 1920x1080. */
     /* T-1383 (the approved page, version 3): the two sentences, the three tick boxes together (one row each), the old world's name and
        the players who aren't here, then CANCEL / RESET WORLD. */
-    static const PanelSlot resetWorld[] = { { kSlotDlgText, 8 }, { kSlotGap, 1 }, { kSlotDlgTick, 2 }, { kSlotDlgTick2, 2 }, { kSlotDlgTick3, 2 },
-                                            { kSlotGap, 1 }, { kSlotDlgTail, 6 }, { kSlotButtons, 2 } };
+    /* T-1631: the three tick boxes one group at the small gap; a large gap above CANCEL / RESET WORLD. */
+    static const PanelSlot resetWorld[] = { { kSlotDlgText, 8 }, { kSlotGap, 1 }, { kSlotDlgTick, 2 }, { kSlotGapS, 0 }, { kSlotDlgTick2, 2 },
+                                            { kSlotGapS, 0 }, { kSlotDlgTick3, 2 }, { kSlotGap, 1 }, { kSlotDlgTail, 6 }, { kSlotGap, 1 },
+                                            { kSlotButtons, 2 } };
     /* T-1096 part 3 (owner 1224; the approved page): NEW PROFILE - its line, PROFILE NAME, START WITH right under it with no gap (one
        label column, as HOST GAME's PASSWORD / PORT / PROFILE group), the hint's line while it has one (one line at the window's width),
        then CANCEL / CREATE or NEXT. */
-    static const PanelSlot newProf[]     = { { kSlotDlgText, 3 }, { kSlotGap, 1 }, { kSlotDlgName, 2 }, { kSlotStartRow, 2 }, { kSlotGap, 1 },
-                                             { kSlotButtons, 2 } };
-    static const PanelSlot newProfHint[] = { { kSlotDlgText, 3 }, { kSlotGap, 1 }, { kSlotDlgName, 2 }, { kSlotStartRow, 2 }, { kSlotStartHint, 2 },
+    /* T-1631: PROFILE NAME and START WITH one group at the small gap. */
+    static const PanelSlot newProf[]     = { { kSlotDlgText, 3 }, { kSlotGap, 1 }, { kSlotDlgName, 2 }, { kSlotGapS, 0 }, { kSlotStartRow, 2 },
                                              { kSlotGap, 1 }, { kSlotButtons, 2 } };
+    static const PanelSlot newProfHint[] = { { kSlotDlgText, 3 }, { kSlotGap, 1 }, { kSlotDlgName, 2 }, { kSlotGapS, 0 }, { kSlotStartRow, 2 },
+                                             { kSlotStartHint, 2 }, { kSlotGap, 1 }, { kSlotButtons, 2 } };
     /* IMPORT FROM SINGLE PLAYER: its line, the saves list (SAVE / LAST PLAYED - or the line in its place), COMES ALONG / STAYS BEHIND
        side by side (a head and up to five lines each), the arrival line, CANCEL / IMPORT. */
     /* T-1383 (the approved page, version 3): the two boxes became one sentence; the creator's two tick boxes (one row each) and their
@@ -507,7 +437,9 @@ struct PanelLive
     int carry;   /* T-1383: IMPORT FROM SINGLE PLAYER's sentence (kSlotImpCarry) */
     int creator; /* T-1383: its two creator tick rows (kSlotImpTick1 / 2): 0 = not the world's creator (no rows), else the list's value */
     int note;    /* T-1383: the creator note under them (kSlotImpNote): 0 with no boxes */
-    PanelLive(int textHalves = -1) : text(textHalves), players(-1), net(-1), steam(-1), tail(-1), keep(-1), carry(-1), creator(-1), note(-1) {}
+    int list;    /* T-1631: the list (kSlotList) shrunk to fit a short screen (PanelListFitHalves); -1 = the list's value */
+    int listPx;  /* the list's height in PIXELS, a whole number of its rows (PanelListFitPx); -1 = not measured: `list` stands */
+    PanelLive(int textHalves = -1) : text(textHalves), players(-1), net(-1), steam(-1), tail(-1), keep(-1), carry(-1), creator(-1), note(-1), list(-1), listPx(-1) {}
 };
 /* HOST GAME's keep-running note: its listed half-rows (both HOST GAME lists), and how many more it may take from the status area
    under it while the box is ticked (the warning's lines); the status area's ceiling shrinks by what is taken. */
@@ -530,19 +462,71 @@ inline int PanelSlotHalves(const PanelSlot& s, const PanelLive& live)
     else if (s.slot == kSlotImpCarry) v = live.carry;
     else if (s.slot == kSlotImpTick1 || s.slot == kSlotImpTick2) v = live.creator;
     else if (s.slot == kSlotImpNote) v = live.note;
+    else if (s.slot == kSlotList) { if (live.listPx >= 0) return 0; v = live.list; }   /* a measured list is pixels (PanelSlotPx) */
+    else if (s.slot == kSlotGapS) return 0;   /* the small gap is pixels, not half-rows (PanelWalk) */
     else if (s.slot == kSlotKeepNote) { v = live.keep; cap = s.halves + kPanelKeepBorrow; }
     if (s.slot == kSlotStatus) { cap -= PanelKeepOver(live); if (cap < 0) cap = 0; }
     if (v >= 0) return v < cap ? v : cap;
     return s.halves < cap ? s.halves : cap;
 }
+/* The pixels a slot has beside its half-rows: a measured list's height (PanelLive::listPx), else none. */
+inline int PanelSlotPx(const PanelSlot& s, const PanelLive& live) { return (s.slot == kSlotList && live.listPx > 0) ? live.listPx : 0; }
+/* T-1631 - THE ONE WALK DOWN A ROW LIST that the window's height and every slot's band come from.  A row is rowH, a half-row
+   rowH / 2, a small gap (kSlotGapS) PanelGapOf(rowH) pixels, a measured list its own pixels (PanelSlotPx).  A gap of either size is drawn only between two drawn rows: not at
+   the top (nothing drawn above it), not after another gap, and not before an empty slot (a text area with no text, rows not
+   shown) - so an empty status area between two large gaps leaves one, and a dialog with no line starts at its name row. */
+struct PanelWalk { int halves; int smalls; int px; int top; int h; };
+inline int PanelSlotIsGap(int slot) { return (slot == kSlotGap || slot == kSlotGapS) ? 1 : 0; }
+inline PanelWalk PanelWalkTo(const PanelSlot* s, int n, int upTo, int rowH, const PanelLive& live)
+{
+    PanelWalk w;
+    w.halves = 0; w.smalls = 0; w.px = 0; w.top = 0; w.h = 0;
+    const int gapS = PanelGapOf(rowH);
+    int lastDrawnGap = 1;   /* 1: nothing drawn above yet, or the last thing drawn was a gap */
+    for (int i = 0; i < n; ++i)
+    {
+        int hv = 0, sg = 0, px = 0;
+        if (PanelSlotIsGap(s[i].slot) != 0)
+        {
+            const int nextShown = (i + 1 < n && PanelSlotIsGap(s[i + 1].slot) == 0
+                                   && (PanelSlotHalves(s[i + 1], live) > 0 || PanelSlotPx(s[i + 1], live) > 0)) ? 1 : 0;
+            if (lastDrawnGap == 0 && nextShown != 0)
+            {
+                if (s[i].slot == kSlotGapS) sg = 1; else hv = s[i].halves;
+            }
+        }
+        else { hv = PanelSlotHalves(s[i], live); px = PanelSlotPx(s[i], live); }
+        const int top = (w.halves * rowH) / 2 + w.smalls * gapS + w.px;
+        w.halves += hv;
+        w.smalls += sg;
+        w.px += px;
+        if (i == upTo) { w.top = top; w.h = (w.halves * rowH) / 2 + w.smalls * gapS + w.px - top; return w; }
+        if (hv > 0 || sg > 0 || px > 0) lastDrawnGap = PanelSlotIsGap(s[i].slot);
+    }
+    w.top = (w.halves * rowH) / 2 + w.smalls * gapS + w.px;   /* upTo past the list: the bottom of the last row */
+    w.h = 0;
+    return w;
+}
+/* The layout's drawn half-rows (gaps that are not drawn count 0; small gaps are not half-rows), and its small gaps. */
 inline int PanelLayoutHalves(int layout, const PanelLive& live = PanelLive())
 {
-    int n = 0, sum = 0;
+    int n = 0;
     const PanelSlot* s = PanelRowsOf(layout, &n);
-    for (int i = 0; i < n; ++i) sum += PanelSlotHalves(s[i], live);
-    return sum;
+    return PanelWalkTo(s, n, n, 2, live).halves;
 }
-inline int PanelLayoutInnerH(int layout, int rowH, const PanelLive& live = PanelLive()) { return (PanelLayoutHalves(layout, live) * rowH) / 2; }
+inline int PanelLayoutSmallGaps(int layout, const PanelLive& live = PanelLive())
+{
+    int n = 0;
+    const PanelSlot* s = PanelRowsOf(layout, &n);
+    return PanelWalkTo(s, n, n, 2, live).smalls;
+}
+/* T-1631 rule 2: the window's inner height is the sum of its rows and gaps. */
+inline int PanelLayoutInnerH(int layout, int rowH, const PanelLive& live = PanelLive())
+{
+    int n = 0;
+    const PanelSlot* s = PanelRowsOf(layout, &n);
+    return PanelWalkTo(s, n, n, rowH, live).top;
+}
 
 /* A slot's band inside the inner area: its top and height in pixels (h 0 when the layout has no such slot).  The bands
    tile the inner height exactly: the last one ends at PanelLayoutInnerH. */
@@ -552,20 +536,53 @@ inline PanelBand PanelSlotBand(int layout, int slot, int rowH, const PanelLive& 
     PanelBand b;
     b.top = 0;
     b.h = 0;
-    int n = 0, before = 0;
+    int n = 0;
     const PanelSlot* s = PanelRowsOf(layout, &n);
+    if (PanelSlotIsGap(slot) != 0) return b;
     for (int i = 0; i < n; ++i)
     {
-        const int halves = PanelSlotHalves(s[i], live);
-        if (slot != kSlotGap && s[i].slot == slot)
-        {
-            b.top = (before * rowH) / 2;
-            b.h = ((before + halves) * rowH) / 2 - b.top;
-            return b;
-        }
-        before += halves;
+        if (s[i].slot != slot) continue;
+        const PanelWalk w = PanelWalkTo(s, n, i, rowH, live);
+        b.top = w.top;
+        b.h = w.h;
+        return b;
     }
     return b;
+}
+/* T-1631 (rule 2, and "keep every window inside the screen at 1280x720"): the list's half-rows that bring the layout's inner
+   height to at most maxInnerH - never fewer than kPanelListMinHalves (it scrolls), never more than its listed value.  -1 = no
+   shrink needed (or the layout has no list).  The other live heights in `live` are taken as they are: the text areas first. */
+inline int PanelListFitHalves(int layout, int rowH, const PanelLive& live, int maxInnerH)
+{
+    int n = 0, at = -1;
+    const PanelSlot* s = PanelRowsOf(layout, &n);
+    for (int i = 0; i < n; ++i) if (s[i].slot == kSlotList) { at = i; break; }
+    if (at < 0) return -1;
+    PanelLive v = live;
+    v.list = -1;
+    if (PanelLayoutInnerH(layout, rowH, v) <= maxInnerH) return -1;
+    for (v.list = s[at].halves - 1; v.list > kPanelListMinHalves; --v.list)
+        if (PanelLayoutInnerH(layout, rowH, v) <= maxInnerH) break;
+    return v.list < kPanelListMinHalves ? kPanelListMinHalves : v.list;
+}
+/* The list's height in pixels on this layout: its frame and a whole number of its rows - kPanelListRows on a list listed at
+   kPanelListHalves, on a shorter one (IMPORT FROM SINGLE PLAYER's) the whole number nearest to its half-rows' height - one row fewer at a time until the
+   layout is at most maxInnerH, never under kPanelListMinRows.  -1 = the layout has no list, or nothing was measured. */
+inline int PanelListFitPx(int layout, int rowH, const PanelLive& live, int maxInnerH, const PanelListSkin& skin)
+{
+    if (skin.rowPx <= 0 || skin.framePx < 0) return -1;
+    int n = 0, at = -1;
+    const PanelSlot* s = PanelRowsOf(layout, &n);
+    for (int i = 0; i < n; ++i) if (s[i].slot == kSlotList) { at = i; break; }
+    if (at < 0) return -1;
+    int rows = s[at].halves >= kPanelListHalves ? kPanelListRows : ((s[at].halves * rowH) / 2 - skin.framePx + skin.rowPx / 2) / skin.rowPx;
+    if (rows < kPanelListMinRows) rows = kPanelListMinRows;
+    PanelLive v = live;
+    for (;; --rows)
+    {
+        v.listPx = skin.framePx + rows * skin.rowPx;
+        if (rows <= kPanelListMinRows || PanelLayoutInnerH(layout, rowH, v) <= maxInnerH) return v.listPx;
+    }
 }
 /* T-1392 review fix 4: GAME OPTIONS' option row r. Every tab - and MULTIPLAYER while MENUS AND BUILDING and LOADING AREAS are hidden -
    has main's ten row slots: the option rows' band split in ten (kOptRowSlots). Only MULTIPLAYER with the two rows shown (`eleven`, the
@@ -597,18 +614,28 @@ inline PanelBand PanelOptRowBand(int layout, int rowH, int r, int eleven, int no
     return b;
 }
 
-/* A LABEL AND ITS BOX ON ONE ROW: the label a fixed share of the width (so every screen's boxes start in one column), the
-   box after it - `boxWant` wide when that fits (0 = to the edge), `rightReserve` kept free on the right for a side button
-   (PASTE, COPY).  Both take the band's top and height, so their vertical centres are the same by construction; ui.cpp
-   also centres the label's text vertically (Kenshi_TextboxPaintedText / StandardText carry no vertical align). */
-const int kPanelLabelPct = 33;
+/* A LABEL AND ITS BOX ON ONE ROW - T-1631 rule 3: the label column is as wide as the window's longest label plus one gap (ui.cpp
+   measures its labels' drawn widths - TextBox::getTextSize - and passes the longest to PanelLabelColOf), the box after it -
+   `boxWant` wide when that fits (0 = to the edge), `rightReserve` kept free on the right for a side button (PASTE, COPY).  Every
+   row of one window takes the same column, so its boxes start in one column.  Both take the band's top and height, so their
+   vertical centres are the same by construction; ui.cpp also centres the label's text vertically (Kenshi_TextboxPaintedText /
+   StandardText carry no vertical align). */
+/* The label column: the longest label's drawn width plus the large gap (half a row), never under one row nor over half the
+   window's inner width.  longestPx 0 or less (nothing measured): one row. */
+inline int PanelLabelColOf(int longestPx, int rowH, int innerW)
+{
+    int c = (longestPx > 0 ? longestPx : 0) + rowH / 2;
+    if (c < rowH) c = rowH;
+    if (c > innerW / 2) c = innerW / 2;
+    return c < 1 ? 1 : c;
+}
 struct PanelPairRect { int labelX; int labelW; int boxX; int boxW; int top; int h; };
-inline PanelPairRect PanelLabelBoxIn(int innerW, int gap, PanelBand band, int boxWant, int rightReserve)
+inline PanelPairRect PanelLabelBoxAt(int innerW, int labelCol, PanelBand band, int boxWant, int rightReserve)
 {
     PanelPairRect p;
     p.labelX = 0;
-    p.labelW = (innerW * kPanelLabelPct) / 100;
-    p.boxX = p.labelW + gap;
+    p.labelW = labelCol;
+    p.boxX = labelCol;
     const int room = innerW - rightReserve - p.boxX;
     p.boxW = (boxWant > 0 && boxWant < room) ? boxWant : room;
     if (p.boxW < 1) p.boxW = 1;
@@ -616,14 +643,24 @@ inline PanelPairRect PanelLabelBoxIn(int innerW, int gap, PanelBand band, int bo
     p.h = band.h;
     return p;
 }
-/* BACK / CANCEL (left) and the action (right) share one width; PASTE / COPY one; the port box a five-digit width. */
-inline int PanelBottomBtnW(int innerW) { return (innerW * 38) / 100; }
+/* T-1631 rule 4: BACK / CANCEL (left) and the action (right) share one width, a quarter of the window's inner width; PASTE /
+   COPY one; the port box a five-digit width. */
+inline int PanelBottomBtnW(int innerW) { return innerW / 4; }
 inline int PanelSideBtnW(int innerW)   { return (innerW * 20) / 100; }
-/* Four buttons in one row (GAME OPTIONS' four tabs): one width, a gap between each two. */
-inline int PanelQuarterBtnW(int innerW, int gap) { return (innerW - 3 * gap) / 4; }
-/* T-1505: HOST GAME's five world buttons (NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD): one width, a gap between
-   each two. */
-inline int PanelFifthBtnW(int innerW, int gap) { return (innerW - 4 * gap) / 5; }
+/* Button k (0-based) of `count` in one full row - GAME OPTIONS' four tabs, HOST GAME's five world buttons: a gap between each two, the
+   first at 0 and the last ending exactly at the row's right edge.  The pixels the division leaves over are spread, so no two widths
+   differ by more than one. */
+struct PanelSpan { int x; int w; };
+inline PanelSpan PanelRowBtnAt(int innerW, int gap, int count, int k)
+{
+    PanelSpan p;
+    p.x = 0;
+    p.w = innerW;
+    if (count < 1 || k < 0 || k >= count) return p;
+    p.x = ((innerW + gap) * k) / count;
+    p.w = ((innerW + gap) * (k + 1)) / count - gap - p.x;
+    return p;
+}
 /* T-510: HOSTING's address-row buttons - LOCAL ADDRESS's COPY and INTERNET ADDRESS's SHOW and COPY, one width - narrower than
    PanelSideBtnW so the internet row's value (between the label column and its two buttons) has room; never narrower than a
    four-letter caption (SHOW / HIDE / COPY) at kPanelTextCharW plus kPanelAddrBtnPadPx each side. */
@@ -659,45 +696,143 @@ inline int PanelSteamLineDy(int rowH) { return (rowH * 3) / 10; }
    saying Steam is not running wraps beside them (the list's value). */
 inline int PanelSteamRowHalves(int steamRunning) { return steamRunning != 0 ? 2 : 4; }
 inline int PanelPortBoxW(int innerW)   { const int w = (innerW * 20) / 100; return w < kPanelMinFieldW ? kPanelMinFieldW : w; }
-inline int PanelGapOf(int rowH)        { return rowH / 6 + 1; }
 /* T-510: the INTERNET ADDRESS row's value width - from the label column to its two buttons (SHOW, COPY). */
-inline int PanelNetAddrValueW(int innerW, int gap)
+inline int PanelNetAddrValueW(int innerW, int labelCol, int gap)
 {
     PanelBand b;
     b.top = 0;
     b.h = 1;
-    return PanelLabelBoxIn(innerW, gap, b, 0, 2 * (PanelAddrBtnW(innerW) + gap)).boxW;
+    return PanelLabelBoxAt(innerW, labelCol, b, 0, 2 * (PanelAddrBtnW(innerW) + gap)).boxW;
 }
 
-/* The geometry every screen shares, from the parent as the template predicts it (ui.cpp measures the real client and
-   fills the same fields). */
-struct PanelGeom { PanelRect maxRect; int padX; int padY; int innerW; int rowH; };
-inline PanelGeom PanelGeomIn(int parentW, int parentH)
+/* T-1631 rule 2 - EACH WINDOW AS WIDE AS ITS WIDEST ROW NEEDS, in quarter lines of the game font, so it follows the text size and
+   not the screen.  Each is the widest row of that window on the approved page (a 1904x993 window, 32 px rows = 2.25 lines of a
+   14.2 px line), less the frame and the side margins: HOST GAME's five world buttons, JOIN GAME's four list columns, HOSTING's
+   INTERNET ADDRESS row with SHOW and COPY, PROFILES' three columns (740 px windows); GAME OPTIONS' four tabs (600); NEW WORLD's
+   WORLD NAME row (440); DELETE WORLD?'s two-line sentence (734); MULTIPLAYER's HOST GAME / JOIN GAME buttons (380).  The windows
+   the page does not show take their family's: INVITE FRIENDS and IMPORT FROM SINGLE PLAYER the list windows', NEW PROFILE and
+   PASSWORD REQUIRED NEW WORLD's, DELETE PROFILE? and RESET / STOP WORLD? DELETE WORLD?'s. */
+inline int PanelLayoutWidthQ(int layout)
+{
+    switch (layout)
+    {
+    case kLayLanding:                                              return 96;
+    case kLayOptions: case kLayOptionsWorld:                       return 158;
+    case kLayNewWorld: case kLayPassword:
+    case kLayNewProfile: case kLayNewProfileHint:                  return 113;
+    case kLayDeleteWorld: case kLayResetWorld: case kLayDeleteProfile: return 196;
+    default:                                                       return 198;   /* HOST, JOIN, HOSTING, PROFILES, INVITE, IMPORT */
+    }
+}
+inline int PanelLayoutInnerW(int layout, int lineH) { return (PanelLayoutWidthQ(layout) * (lineH > 0 ? lineH : 1)) / 4; }
+
+/* The geometry every screen shares: the measured line height (lineH 0 = PanelLineHGuess, the fallback), the row height and the
+   margins from it, and the LARGEST window the screen allows - as wide as the widest layout needs (never more than 90% of the
+   parent), as tall as 90% of the parent - centred.  innerW is that largest window's inner width: every group is built that wide
+   and each screen uses its own width inside it (PanelLayoutInnerWIn). */
+struct PanelGeom { PanelRect maxRect; int padX; int padY; int innerW; int rowH; int lineH; };
+inline PanelGeom PanelGeomIn(int parentW, int parentH, int lineH = 0)
 {
     PanelGeom g;
-    g.maxRect = PanelRectIn(parentW, parentH);
-    const int cw = g.maxRect.w - kWindowCXChromeW;
-    const int ch = g.maxRect.h - kWindowCXChromeH;
-    const PanelInnerPad p = PanelInnerPadOf(cw, ch);
-    g.padX = p.x;
-    g.padY = p.y;
-    g.innerW = cw - 2 * p.x;
-    g.rowH = (ch - 2 * p.y) / kPanelRows;
+    g.lineH = lineH > 0 ? lineH : PanelLineHGuess(parentH);
+    g.rowH = PanelRowHOfLine(g.lineH);
+    g.padX = PanelPadXOf(g.rowH);
+    g.padY = PanelPadYOf(g.rowH);
+    int want = 0;
+    for (int lay = 0; lay < kLayCount; ++lay)
+    {
+        const int w = PanelLayoutInnerW(lay, g.lineH);
+        if (w > want) want = w;
+    }
+    const int capW = (parentW * kPanelMaxParentPct) / 100, capH = (parentH * kPanelMaxParentPct) / 100;
+    const int roomW = capW - kWindowCXChromeW - 2 * g.padX;
+    g.innerW = want < roomW ? want : roomW;
+    if (g.innerW < 1) g.innerW = 1;
+    g.maxRect.w = g.innerW + 2 * g.padX + kWindowCXChromeW;
+    g.maxRect.h = capH > 1 ? capH : 1;
+    g.maxRect.left = (parentW - g.maxRect.w) / 2;
+    g.maxRect.top  = (parentH - g.maxRect.h) / 2;
+    if (g.maxRect.left < 0) g.maxRect.left = 0;
+    if (g.maxRect.top  < 0) g.maxRect.top  = 0;
     return g;
 }
-/* The window for one layout: the widest rectangle's width and left, as tall as the layout's rows (ui5c/ui5d: its text areas
-   at `live`, PanelSlotHalves) plus the margin and the frame (chromeH: the template's 45, or the real window's measured
-   one), centred on the parent, never taller than the largest rectangle. */
+/* Does a layout - its text areas at their ceilings, its list shrunk as PanelListFitHalves shrinks it - fit the tallest window a
+   parentW x parentH screen allows, at the fallback line height (the offline suite's question; the game measures the font)? */
+inline int PanelMaxInnerH(const PanelGeom& g, int chromeH);
+inline bool PanelLayoutFits(int layout, int parentW, int parentH)
+{
+    const PanelGeom g = PanelGeomIn(parentW, parentH);
+    const int maxH = PanelMaxInnerH(g, kWindowCXChromeH);
+    PanelLive v;
+    v.list = PanelListFitHalves(layout, g.rowH, v, maxH);
+    return PanelLayoutInnerH(layout, g.rowH, v) <= maxH;
+}
+/* One screen's inner width: its own (PanelLayoutInnerW), never wider than the largest window's. */
+inline int PanelLayoutInnerWIn(const PanelGeom& g, int layout)
+{
+    const int w = PanelLayoutInnerW(layout, g.lineH);
+    return w < g.innerW ? w : g.innerW;
+}
+/* The tallest inner area the screen allows a layout (the largest window less its frame - chromeH: the template's 45, or the real
+   window's measured one - and its margins): PanelListFitHalves' limit. */
+inline int PanelMaxInnerH(const PanelGeom& g, int chromeH) { const int h = g.maxRect.h - chromeH - 2 * g.padY; return h > 0 ? h : 0; }
+/* The window for one layout: as wide as its own rows (PanelLayoutInnerWIn) and as tall as them (its text areas and list at `live`,
+   PanelSlotHalves) plus the margins and the frame, centred on the parent, never taller than the largest window. */
 inline PanelRect PanelScreenRect(const PanelGeom& g, int parentH, int layout, int chromeH, const PanelLive& live = PanelLive())
 {
     PanelRect r;
-    r.left = g.maxRect.left;
-    r.w = g.maxRect.w;
+    r.w = PanelLayoutInnerWIn(g, layout) + 2 * g.padX + kWindowCXChromeW;
+    r.left = g.maxRect.left + (g.maxRect.w - r.w) / 2;
+    if (r.left < 0) r.left = 0;
     r.h = PanelLayoutInnerH(layout, g.rowH, live) + 2 * g.padY + chromeH;
     if (r.h > g.maxRect.h) r.h = g.maxRect.h;
     r.top = (parentH - r.h) / 2;
     if (r.top < 0) r.top = 0;
     return r;
+}
+
+/* T-1634 - THE MODS QUESTION'S BOX (build/pages/mods-ask), sized to its text by T-1631's rules: the two lines at the left (each as tall as
+   its words wrap, line1H / line2H), the tick box with its words, NO at the left and YES at the right. Forty lines of the game font
+   wide (560 px at a 14 px line, the page's), wider only for the tick's words, never wider or taller than the screen leaves
+   (maxInnerW x maxInnerH, the margins taken off by the caller through padX / padY): too many lines of mod names give the first text
+   the height that is left, and `cut` says so. Everything is placed inside the margins: x from padX, y from padY. */
+struct ModsAskLayout
+{
+    int rowH, padX, padY, innerW, innerH;
+    PanelRect line1, line2, tick, label, no, yes;
+    int cut;
+    ModsAskLayout() : rowH(0), padX(0), padY(0), innerW(0), innerH(0), cut(0) {}
+};
+inline int ModsAskInnerW(int lineH, int labelPx, int maxInnerW)
+{
+    const int rowH = PanelRowHOfLine(lineH), tick = rowH * 4 / 5;
+    int w = lineH * 40;
+    const int need = tick + rowH / 2 + labelPx + PanelGapOf(rowH);
+    if (need > w) w = need;
+    return w > maxInnerW ? maxInnerW : w;
+}
+inline PanelRect ModsAskRect(int x, int y, int w, int h) { PanelRect r; r.left = x; r.top = y; r.w = w; r.h = h; return r; }
+inline ModsAskLayout ModsAskLayoutOf(int lineH, int line1H, int line2H, int labelPx, int maxInnerW, int maxInnerH)
+{
+    ModsAskLayout l;
+    l.rowH = PanelRowHOfLine(lineH);
+    l.padX = PanelPadXOf(l.rowH); l.padY = PanelPadYOf(l.rowH);
+    l.innerW = ModsAskInnerW(lineH, labelPx, maxInnerW);
+    const int tick = l.rowH * 4 / 5, gap = PanelGapOf(l.rowH), under = l.rowH * 3 / 4, over = l.rowH * 5 / 4;
+    const int rest = gap + line2H + under + tick + over + l.rowH;   /* everything but the first text */
+    int h1 = line1H;
+    if (h1 + rest > maxInnerH) { h1 = maxInnerH - rest; l.cut = 1; }
+    if (h1 < lineH) h1 = lineH;
+    int y = l.padY;
+    l.line1 = ModsAskRect(l.padX, y, l.innerW, h1);        y += h1 + gap;
+    l.line2 = ModsAskRect(l.padX, y, l.innerW, line2H);    y += line2H + under;
+    l.tick  = ModsAskRect(l.padX, y, tick, tick);
+    l.label = ModsAskRect(l.padX + tick + l.rowH / 2, y, l.innerW - tick - l.rowH / 2, tick);   y += tick + over;
+    const int btnW = l.innerW * 3 / 10;
+    l.no    = ModsAskRect(l.padX, y, btnW, l.rowH);
+    l.yes   = ModsAskRect(l.padX + l.innerW - btnW, y, btnW, l.rowH);
+    l.innerH = y + l.rowH - l.padY;
+    return l;
 }
 
 }   /* namespace coopui */

@@ -43,15 +43,13 @@ inline int UniqueMergeDecide(int haveLoadedRow, int loadedState, int deferredSta
 }
 
 /* THE WORLD'S CLOCK, when clock.txt is read at last and a game has already seeded a time into memory.
-   NEGATIVE MEANS "no clock" on either side. The rule is decision 46's, unchanged: this world's clock only
-   ever moves FORWARD, so the answer is the later of the two and never the earlier - the file's recorded
-   time is not thrown away by a joining game's save, and a game's newer time is not rolled back by a file
-   that was locked for a second. */
+   NEGATIVE MEANS "no clock" on either side. Owner 2078 (2026-12-09), superseding decision 46's "the later of
+   the two": THE WORLD'S STORED CLOCK WINS whenever it holds a day - a joining game's seeded time never beats
+   it, earlier or later. Only when the file has no usable day does the time in memory stand. */
 inline double ClockMergeHours(double fileHours, double memoryHours)
 {
-    if (!(fileHours >= 0.0))   return memoryHours;
-    if (!(memoryHours >= 0.0)) return fileHours;
-    return fileHours > memoryHours ? fileHours : memoryHours;
+    if (!(fileHours >= 0.0)) return memoryHours;
+    return fileHours;
 }
 
 /* review-p8l M-2. WHICH ROWS THE DEFERRED RETRY PUTS BACK ON THE WIRE WHEN uniques.txt FINALLY OPENS.

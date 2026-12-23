@@ -18,9 +18,13 @@
  * The line, in the outage journal's q1 shape (queuejournal.h; the ledger's pattern, ownrec.h LedgerLineFormat):
  *   q1 <TAB> 17 <TAB> p<other slot> <TAB> <request id> <TAB> <unix time> <TAB> <payload hex>
  * payload: x2|role|state|askerSlot|holderSlot|kind|where|section|x|y|squadKey|seqE|frozen|itemHex|bag|placed
+ *   x3: the same, then |holdId - a line born of a HOLD (kind hold, or a commit's line served from one; HandHoldLine below). A line
+ *   of no hold is still written x2, so the build before this one reads it.
  *   role src|dst; state held|in|closed|returned; kind take|give|ground|box; where c:S=<serial>;T=<type> (a character, by the engine's
  *   own handle serial and type - save-stable, the squad records' form; T-889 fold 3, F1) | c:? (a character whose id could not be
- *   read when the line was written: it never resolves - the line holds) | b:<box key> | g:<ground key>; section the inventory
+ *   read when the line was written: it never resolves - the line holds) | b:<box key> | g:<ground key> (T-1533 D1: a ground item's NAME - since
+ *   game protocol 257 written with its id tail, g:<key>^<16 hex>, groundkey.h; a line written before keeps its text form and is matched
+ *   to the item's id name by its key part, GroundNameSame); section the inventory
  *   section (a ground line: the position "x,y,z"); x,y the square; squadKey the receiver's squad record
  *   key ("" none); seqE the receiver's reserved sequence (0 on a holder line); frozen - (none) | 0 | 1 | 2; itemHex the item's
  *   bytes (an ITEM_CONFIRM body, net::EncodeItemConfirmBody), "" none; bag the pack path the item sat in (T-889 fold 1, review 9):
@@ -49,21 +53,26 @@ namespace hovrec {
 
 const int          kHandFamily   = 17;
 const unsigned int kHandCap      = 256;    /* lines the file keeps; only SETTLED lines (closed / returned) are dropped to fit */
+/* lines born of a hold (holdId != 0) are kept apart from kHandCap: settled ones stay kHoldLineKeepS (300 s) for the asker's retries, so
+   1024 holds a steady 3.4 holds a second for the whole 300 s; past it the OLDEST settled hold-born line goes first (an open one never) */
+const unsigned int kHoldLineCap = 1024;
 const unsigned int kHandPerOther = 64;     /* T-1181: OPEN lines (held / in) the file keeps with any one other player */
 const unsigned int kHandPerOtherOff = 0xFFFFFFFFu;   /* T-1181 review: no per-player limit - a give's receiver line (its item is already built; only the cap) */
 inline std::string HandFile() { return "pp.handover"; }
 /* T-1181: lines this build cannot read, moved out of pp.handover (same records folder) - kept, never read back, never deleted */
 inline std::string HandSideFile() { return "pp.handover.unread"; }
-const unsigned int kGameProtocol = 254;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it; 254 T-1533 the hand-over message's RETURN kinds 5 / 6 (itemreturn.h); 253 T-578 the INTENT's walk-end block; 252 T-1429 s14 lock keys in the s17 member list) */
+const unsigned int kGameProtocol = 264;    /* the game-to-game protocol of this build (net/session.cpp kProtocolVersion asserts it; 264 (unreleased): F2629 - a LAND's how 6 (holdwire.h kHowGround): the writer drops a held item on its ground for the asker, which a game of 263 refuses as out of range, so the pair SHIPS TOGETHER; 263 (unreleased): T-1579 - an item's game-data id (and its maker's, material's and colour's ids) is carried up to gameid.h kGameIdMax (255) characters in HAND (was 47), the capture block (was 48), the limb block (was 63), a pack path (was 95) and a shop request's strings (shopwire.h kMaxStr, was 96) and a worn kit's colour ids (garmentdetail.h kGarmentMaxColor, was 96; a longer one goes empty, never cut) - a game of 262 refuses such a message as malformed, so the pair SHIPS TOGETHER. 262 (unreleased): TAKEN_REFUSED answers a refused TAKEN with the refuser's gen and whether a body is live there or is its player character, which a game of 261 would never send, so the pair SHIPS TOGETHER; 261 (unreleased): TAKEN tells a character's previous runner the taker has its body, which a game of 260 would not answer, so the pair SHIPS TOGETHER; 260: message 75 (town prices) retired; a game of 259 sends it and waits for prices that never come; 259 T-1575 F2495 the dialogue lock key's index in CONTEXT; 258 T-1557 MSG_PRISON kind 13 OWNER ASK (prisonwire.h kPrisonOwnerAsk); 257 T-1533 D1 ground item ids in every ground name; 256 T-1533 F2434 a take commit's rest block (holdwire.h kHowRestKeep); 255 T-1533 design B step 1 the commit's dir flag (holdwire.h kDirCommitFlag); 254 T-1533 the hand-over message's RETURN kinds 5 / 6 (itemreturn.h); 253 T-578 the INTENT's walk-end block; 252 T-1429 s14 lock keys in the s17 member list) */
 
 
 const unsigned int kMsgHandover  = 79;     /* MSG_ITEM_HANDOVER (net/transport.h, liveenvelope.h kInnerItemHandover assert it) */
 
 const int kRoleSrc = 0, kRoleDst = 1;
 const int kStHeld = 0, kStIn = 1, kStClosed = 2, kStReturned = 3;
+const int kStGrounded = 4;   /* a hold line only: the hold ended with its item on the ground by its container */
 const int kKindTake = 0, kKindGive = 1, kKindGround = 2, kKindBox = 3;
 const int kKindTrade = 4;   /* T-1167 piece 3 build 2: an object a player trade's LOCK lifted (HandTradeLine, below) */
-const int kKindCount = 5;
+const int kKindHold = 5;    /* the writer of a container another player lifted an item out of: one line per HOLD (HandHoldLine, below) */
+const int kKindCount = 6;
 const int kVNone = -1, kVNot = 0, kVHolds = 1, kVUnknown = 2;
 
 struct HandLine
@@ -87,8 +96,9 @@ struct HandLine
     int                bagX, bagY;
     int                plHas, plPre, plGot;     /* T-889 fold 3 (F2): a receiver's placement as it really ended - x,y its square, plGot the
                                                    stack there after it, plPre what that square held before (0 empty); plHas 0 = not known */
+    unsigned int       holdId;                  /* the HOLD this line was born of (0 none): a hold line's own id, or the commit's line it became */
     HandLine() : role(kRoleSrc), state(kStHeld), kind(kKindTake), askerSlot(-1), holderSlot(-1), otherSlot(-1), reqId(0), atUnix(0),
-                 x(0), y(0), seqE(0), frozen(kVNone), bagHas(0), bagX(0), bagY(0), plHas(0), plPre(0), plGot(0) {}
+                 x(0), y(0), seqE(0), frozen(kVNone), bagHas(0), bagX(0), bagY(0), plHas(0), plPre(0), plGot(0), holdId(0u) {}
 };
 
 /* ---- small text helpers ---- */
@@ -191,8 +201,8 @@ inline int HrUnesc(const std::string& t, std::string* out)
     return 1;
 }
 inline const char* RoleName(int r) { return r == kRoleSrc ? "src" : (r == kRoleDst ? "dst" : 0); }
-inline const char* StateName(int s) { return s == kStHeld ? "held" : s == kStIn ? "in" : s == kStClosed ? "closed" : s == kStReturned ? "returned" : 0; }
-inline const char* KindName(int k) { return k == kKindTake ? "take" : k == kKindGive ? "give" : k == kKindGround ? "ground" : k == kKindBox ? "box" : k == kKindTrade ? "trade" : 0; }
+inline const char* StateName(int s) { return s == kStHeld ? "held" : s == kStIn ? "in" : s == kStClosed ? "closed" : s == kStReturned ? "returned" : s == kStGrounded ? "grounded" : 0; }
+inline const char* KindName(int k) { return k == kKindTake ? "take" : k == kKindGive ? "give" : k == kKindGround ? "ground" : k == kKindBox ? "box" : k == kKindTrade ? "trade" : k == kKindHold ? "hold" : 0; }
 inline int NameIndex(const std::string& t, const char* (*nameOf)(int), int n)
 {
     for (int i = 0; i < n; ++i) { const char* s = nameOf(i); if (s != 0 && t == s) return i; }
@@ -244,16 +254,26 @@ inline int PlacedOk(int role, int plHas, int pre, int got)
     return (role == kRoleDst && pre >= 0 && got > pre) ? 1 : 0;
 }
 inline int IsOpen(int state) { return (state == kStHeld || state == kStIn) ? 1 : 0; }
+/* a line's shape: a hold line is a holder's (src), held until it ends in / closed / returned / grounded; every other kind keeps
+   RoleStateOk (never grounded) */
+inline int HandShapeOk(int role, int state, int kind)
+{
+    if (kind == kKindHold) return (role == kRoleSrc && state >= kStHeld && state <= kStGrounded) ? 1 : 0;
+    return (state != kStGrounded && RoleStateOk(role, state) != 0) ? 1 : 0;
+}
+/* open: a hold line only while held (its `in` is a settled put-back); every other line by its state */
+inline int IsOpenLine(int state, int kind) { return (kind == kKindHold) ? ((state == kStHeld) ? 1 : 0) : IsOpen(state); }
 
 /* 0 (and *out untouched) for a role / state / kind out of range or in disagreement, a slot below 0, a negative time, a bad frozen
    value or a `where` that is not u: / b: / g:. The newline IS included. */
 inline int HandLineFormat(const HandLine& l, std::string* out)
 {
-    if (out == 0 || RoleStateOk(l.role, l.state) == 0 || KindName(l.kind) == 0 || WhereOk(l.where) == 0) return 0;
+    if (out == 0 || KindName(l.kind) == 0 || HandShapeOk(l.role, l.state, l.kind) == 0 || WhereOk(l.where) == 0) return 0;
+    if (l.kind == kKindHold && l.holdId == 0u) return 0;   /* a hold line names its hold */
     if (l.askerSlot < 0 || l.holderSlot < 0 || l.otherSlot < 0 || l.atUnix < 0 || l.frozen < kVNone || l.frozen > kVUnknown) return 0;
     if (l.bagHas != 0 && l.bagSection.empty()) return 0;   /* a pack path names the pack's section */
     if (PlacedOk(l.role, l.plHas, l.plPre, l.plGot) == 0) return 0;
-    std::string p = "x2|";
+    std::string p = (l.holdId != 0u) ? "x3|" : "x2|";
     p += RoleName(l.role); p += '|';
     p += StateName(l.state); p += '|';
     HrPutU(&p, (unsigned long long)l.askerSlot); p += '|';
@@ -274,6 +294,7 @@ inline int HandLineFormat(const HandLine& l, std::string* out)
     p += '|';
     if (l.plHas == 0) p += '-';
     else { HrPutI(&p, (long long)l.plPre); p += ','; HrPutI(&p, (long long)l.plGot); }
+    if (l.holdId != 0u) { p += '|'; HrPutU(&p, (unsigned long long)l.holdId); }
     std::string s = "q1\t";
     HrPutU(&s, (unsigned long long)kHandFamily);
     s += "\tp";
@@ -321,15 +342,16 @@ inline int HandLineParse(const std::string& line, HandLine* out)
         g.push_back(p.substr(at, b - at));
         at = b + 1;
     }
-    if (g.size() != 16 || g[0] != "x2") return 0;   /* T-889 fold 3: an earlier shape (x1, 15 fields) is never half-read */
+    const int x3 = (g.size() == 17 && g[0] == "x3") ? 1 : 0;   /* x3: a line born of a hold (holdId last) */
+    if (x3 == 0 && (g.size() != 16 || g[0] != "x2")) return 0;   /* T-889 fold 3: an earlier shape (x1, 15 fields) is never half-read */
     HandLine l;
     l.role = NameIndex(g[1], RoleName, 2);
-    l.state = NameIndex(g[2], StateName, 4);
-    if (l.role < 0 || l.state < 0 || RoleStateOk(l.role, l.state) == 0) return 0;
+    l.state = NameIndex(g[2], StateName, 5);
+    if (l.role < 0 || l.state < 0) return 0;
     unsigned long long a = 0ULL, h = 0ULL, e = 0ULL;
     if (HrGetU(g[3], 2147483647ULL, &a) == 0 || HrGetU(g[4], 2147483647ULL, &h) == 0) return 0;
     l.kind = NameIndex(g[5], KindName, kKindCount);   /* T-1167 piece 3: 5 kinds (trade); a build of 4 refuses a trade line (unread side file) */
-    if (l.kind < 0) return 0;
+    if (l.kind < 0 || HandShapeOk(l.role, l.state, l.kind) == 0) return 0;
     if (HrUnesc(g[6], &l.where) == 0 || WhereOk(l.where) == 0) return 0;
     if (HrUnesc(g[7], &l.section) == 0) return 0;
     if (HrGetInt(g[8], &l.x) == 0 || HrGetInt(g[9], &l.y) == 0) return 0;
@@ -358,6 +380,13 @@ inline int HandLineParse(const std::string& line, HandLine* out)
         l.plHas = 1;
         if (PlacedOk(l.role, l.plHas, l.plPre, l.plGot) == 0) return 0;
     }
+    if (x3 != 0)
+    {
+        unsigned long long hid = 0ULL;
+        if (HrGetU(g[16], 0xFFFFFFFFULL, &hid) == 0 || hid == 0ULL) return 0;
+        l.holdId = (unsigned int)hid;
+    }
+    if (l.kind == kKindHold && l.holdId == 0u) return 0;
     l.askerSlot = (int)a; l.holderSlot = (int)h; l.otherSlot = (int)other;
     l.reqId = (unsigned int)id; l.atUnix = (long long)when; l.seqE = e;
     *out = l;
@@ -407,18 +436,33 @@ inline int CapDrops(int state) { return (state == kStClosed) ? 1 : 0; }
 inline int HandFit(std::vector<std::string>* lines, unsigned int cap, int* dropped)
 {
     if (dropped != 0) *dropped = 0;
-    for (size_t i = 0; i < lines->size() && lines->size() > (size_t)cap; )
-    {
+    size_t plain = 0, born = 0;
+    for (size_t i = 0; i < lines->size(); ++i) { HandLine l; if (HandLineParse((*lines)[i], &l) != 0 && l.holdId != 0u) ++born; else ++plain; }
+    for (size_t i = 0; i < lines->size() && plain > (size_t)cap; )
+    {   /* the ordinary lines: kHandCap, the oldest closed first */
         HandLine l;
-        if (HandLineParse((*lines)[i], &l) != 0 && CapDrops(l.state) != 0)
+        if (HandLineParse((*lines)[i], &l) != 0 && l.holdId == 0u && CapDrops(l.state) != 0)
         {
             lines->erase(lines->begin() + (std::vector<std::string>::difference_type)i);
+            --plain;
             if (dropped != 0) ++*dropped;
             continue;
         }
         ++i;
     }
-    return (lines->size() <= (size_t)cap) ? 1 : 0;
+    for (size_t i = 0; i < lines->size() && born > (size_t)kHoldLineCap; )
+    {   /* the lines born of a hold: their own room, the oldest settled first (a hold line not held, a commit's line closed) */
+        HandLine l;
+        if (HandLineParse((*lines)[i], &l) != 0 && l.holdId != 0u && (l.kind == kKindHold ? l.state != kStHeld : l.state == kStClosed))
+        {
+            lines->erase(lines->begin() + (std::vector<std::string>::difference_type)i);
+            --born;
+            if (dropped != 0) ++*dropped;
+            continue;
+        }
+        ++i;
+    }
+    return (plain <= (size_t)cap && born <= (size_t)kHoldLineCap) ? 1 : 0;
 }
 /* T-1181: the OPEN lines (held / in) with other player `otherSlot`, the line at index `skip` not counted (-1 none) */
 inline unsigned int HandOpenWith(const std::vector<std::string>& lines, int otherSlot, int skip)
@@ -427,7 +471,7 @@ inline unsigned int HandOpenWith(const std::vector<std::string>& lines, int othe
     for (size_t i = 0; i < lines.size(); ++i)
     {
         HandLine l;
-        if ((int)i != skip && HandLineParse(lines[i], &l) != 0 && l.otherSlot == otherSlot && IsOpen(l.state) != 0) ++n;
+        if ((int)i != skip && HandLineParse(lines[i], &l) != 0 && l.otherSlot == otherSlot && IsOpenLine(l.state, l.kind) != 0) ++n;
     }
     return n;
 }
@@ -443,7 +487,7 @@ inline int HandUpsert(std::vector<std::string>* lines, const HandLine& l, unsign
     std::vector<std::string> v = *lines;
     HandLine was;
     const int at = HandFind(v, l.askerSlot, l.reqId, l.holderSlot, l.role, &was);
-    if (IsOpen(l.state) != 0 && (at < 0 || IsOpen(was.state) == 0) && HandOpenWith(v, l.otherSlot, at) >= perOther) return -2;
+    if (IsOpenLine(l.state, l.kind) != 0 && (at < 0 || IsOpenLine(was.state, was.kind) == 0) && HandOpenWith(v, l.otherSlot, at) >= perOther) return -2;
     if (at >= 0) v[(size_t)at] = s; else v.push_back(s);
     if (HandFit(&v, cap, 0) == 0) return -1;
     lines->swap(v);
@@ -456,6 +500,117 @@ inline int HandRemove(std::vector<std::string>* lines, int asker, unsigned int r
     if (at < 0) return 0;
     lines->erase(lines->begin() + (std::vector<std::string>::difference_type)at);
     return 1;
+}
+/* ---- THE HOLD LINE: the writer of a container another player lifted an item out of (a HOLD, holdwire.h) writes ONE line per hold,
+   kind hold, keyed by the hold's id (asker slot, hold id, holder slot), BEFORE its grant goes out, and settles it in the same step as
+   every road that ends the hold: in (handed back into a container - its own square, another box of a land, the box at a save),
+   grounded (on the ground at the feet or at the box), closed (a keep land: the asker's own copy is the item), returned (a commit's
+   serve rolled back while the line was still the hold's). A commit SERVED from the whole hold turns the line into the commit's own
+   `held` line (its request id, the hold id kept in holdId) in one write - one line, settled after by the hand-over's own roads
+   (closed / returned). A commit's answer for a hold with no row is read from this line (HandHoldOutcome). No QUERY, VERDICT or CLOSED
+   is ever sent for a hold line. ---- */
+inline int HandIsHold(const HandLine& l) { return (l.kind == kKindHold) ? 1 : 0; }
+inline HandLine HandHoldLine(int asker, unsigned int holdId, int holder, long long atUnix, const std::string& where, const std::string& section, int x, int y)
+{
+    HandLine l;
+    l.role = kRoleSrc; l.state = kStHeld; l.kind = kKindHold;
+    l.askerSlot = asker; l.holderSlot = holder; l.otherSlot = asker; l.reqId = holdId; l.holdId = holdId; l.atUnix = atUnix;
+    l.where = where; l.section = section; l.x = x; l.y = y;
+    return l;
+}
+/* the line of hold `holdId` (asker, holder): the commit's line it became first, else the hold line; its index, -1 none */
+inline int HandFindHold(const std::vector<std::string>& lines, int asker, unsigned int holdId, int holder, HandLine* out)
+{
+    int hold = -1;
+    HandLine hl;
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        HandLine l;
+        if (holdId == 0u || HandLineParse(lines[i], &l) == 0 || l.role != kRoleSrc || l.holdId != holdId || l.askerSlot != asker || l.holderSlot != holder) continue;
+        if (HandIsHold(l) == 0) { if (out != 0) *out = l; return (int)i; }
+        if (hold < 0) { hold = (int)i; hl = l; }
+    }
+    if (hold >= 0 && out != 0) *out = hl;
+    return hold;
+}
+/* the hold line set to a settled `state` (in / closed / returned / grounded) at `atUnix` (the prune counts from it). 1 changed; 0 no
+   hold line, or it is settled already (its first end is the one that happened - never rewritten); -1 it would not format */
+inline int HandHoldSettle(std::vector<std::string>* lines, int asker, unsigned int holdId, int holder, int state, long long atUnix)
+{
+    for (size_t i = 0; i < lines->size(); ++i)
+    {
+        HandLine l;
+        if (HandLineParse((*lines)[i], &l) == 0 || HandIsHold(l) == 0 || l.holdId != holdId || l.askerSlot != asker || l.holderSlot != holder) continue;
+        if (l.state != kStHeld) return 0;
+        if (state == kStHeld) return -1;
+        l.state = state; l.atUnix = atUnix;
+        std::string s;
+        if (HandLineFormat(l, &s) == 0) return -1;
+        while (!s.empty() && (s[s.size() - 1] == '\n' || s[s.size() - 1] == '\r')) s.erase(s.size() - 1);
+        (*lines)[i] = s;
+        return 1;
+    }
+    return 0;
+}
+/* A COMMIT SERVED FROM THE WHOLE HOLD: the hold line goes and the commit's line `c` (holdId set) is written in the same change of
+   `lines` - one line. HandUpsert's answers (1, 0, -1, -2); on any but 1 `lines` is as it was. */
+inline int HandHoldToCommit(std::vector<std::string>* lines, const HandLine& c, unsigned int cap, unsigned int perOther = kHandPerOther)
+{
+    std::vector<std::string> v = *lines;
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        HandLine l;
+        if (HandLineParse(v[i], &l) != 0 && HandIsHold(l) != 0 && l.holdId == c.holdId && l.askerSlot == c.askerSlot && l.holderSlot == c.holderSlot)
+        { v.erase(v.begin() + (std::vector<std::string>::difference_type)i); break; }
+    }
+    const int u = HandUpsert(&v, c, cap, perOther);
+    if (u == 1) lines->swap(v);
+    return u;
+}
+/* THE PRUNE: a settled line born of a hold (a hold line not held; a commit's line closed) is kept `keepS` seconds from its time - the
+   asker's retry window (holdwire.h kHoldLineKeepS) - then dropped; the cap never drops one sooner (HandFit). A hold line still held
+   that was written before `openedBefore` (this process's start) belongs to a process that is gone with its row: every save that
+   process wrote holds the item in its container (HdSaveBegin puts a held item back for the save), so it is settled in at `nowUnix`.
+   Returns the lines changed. */
+inline int HandHoldPrune(std::vector<std::string>* lines, long long nowUnix, long long keepS, long long openedBefore)
+{
+    int n = 0;
+    for (size_t i = 0; i < lines->size(); )
+    {
+        HandLine l;
+        if (HandLineParse((*lines)[i], &l) == 0 || l.holdId == 0u) { ++i; continue; }
+        const int settled = (HandIsHold(l) != 0) ? ((l.state != kStHeld) ? 1 : 0) : ((l.state == kStClosed) ? 1 : 0);
+        if (settled != 0 && nowUnix - l.atUnix >= keepS)
+        {
+            lines->erase(lines->begin() + (std::vector<std::string>::difference_type)i);
+            ++n;
+            continue;
+        }
+        if (HandIsHold(l) != 0 && l.state == kStHeld && l.atUnix < openedBefore)
+        {
+            l.state = kStIn; l.atUnix = nowUnix;
+            std::string s;
+            if (HandLineFormat(l, &s) != 0)
+            {
+                while (!s.empty() && (s[s.size() - 1] == '\n' || s[s.size() - 1] == '\r')) s.erase(s.size() - 1);
+                (*lines)[i] = s;
+                ++n;
+            }
+        }
+        ++i;
+    }
+    return n;
+}
+/* what the line of a hold says about its end, for a commit's answer (holdwire.h CommitAnswerFromLine, the same values) */
+const int kHoNone = 0, kHoOpen = 1, kHoServed = 2, kHoReturned = 3, kHoGrounded = 4;
+inline int HandHoldOutcome(int found, const HandLine& l)
+{
+    if (found == 0) return kHoNone;
+    if (HandIsHold(l) == 0) return (l.state == kStReturned) ? kHoReturned : kHoServed;   /* the commit's line: held / closed = served */
+    if (l.state == kStHeld) return kHoOpen;
+    if (l.state == kStGrounded) return kHoGrounded;
+    if (l.state == kStClosed) return kHoServed;   /* a keep land: the asker's own copy is the item */
+    return kHoReturned;   /* in / returned: the item is in its container here */
 }
 /* T-1181: THE LINES THIS BUILD CANNOT READ leave the file (an earlier shape, a later format, a damaged line): they never settle, so
    kept here they only count toward the caps. Moved, in their order, from *lines to *unread (appended); returns how many. */
@@ -601,7 +756,7 @@ inline std::string HandTallyText(const std::vector<std::string>& lines)
         if (HandLineParse(lines[i], &l) == 0) { ++bad; continue; }
         if (HandIsTest(l) != 0) ++test;
         if (l.role == kRoleDst) ++in; else if (l.state == kStHeld) ++held; else if (l.state == kStClosed) ++closed; else ++ret;
-        if (IsOpen(l.state) == 0) continue;
+        if (IsOpenLine(l.state, l.kind) == 0) continue;
         size_t k = 0;
         while (k < slot.size() && slot[k] < l.otherSlot) ++k;
         if (k < slot.size() && slot[k] == l.otherSlot) { ++open[k]; continue; }
@@ -631,10 +786,13 @@ inline std::string HandTallyText(const std::vector<std::string>& lines)
    was written at or after E, or the save was ASKED FOR at or after E (markSeq: the save mark, g_ownSeq at the save request). E is
    reserved (++seq) at the placement, so a save asked for after the placement and before any record has mark == E: it counts. E 0 =
    none known: 0. The P14 fold 1 pattern (store.cpp OwnOverlayAppliedSeq; build.cpp BdMatsLedgerApply). */
+/* T-1578 fold M3 (owner: the server always wins): a record applied at this load is what the loaded state is - it decides alone; the
+   save's mark is read only when no record was applied (the save is the backup). */
 inline int HoldsAfterLoad(unsigned long long appliedSeq, unsigned long long markSeq, unsigned long long E)
 {
     if (E == 0ULL) return 0;
-    return (appliedSeq >= E || markSeq >= E) ? 1 : 0;
+    if (appliedSeq != 0ULL) return appliedSeq >= E ? 1 : 0;
+    return markSeq >= E ? 1 : 0;
 }
 /* THE RECEIVER'S ANSWER to a QUERY about one transfer.
    haveIn: an `in` line of that transfer; frozen: its frozen verdict (kVNone none); liveSinceLoad: the line was written in this process
@@ -686,9 +844,9 @@ inline int HolderStateAfterLoad(int lineLive, unsigned long long eh, int squadKn
 {
     if (lineLive != 0) return kHsLacks;
     if (eh == 0ULL || squadKnown == 0) return kHsUnknown;
-    if (appliedSeq >= eh) return kHsLacks;
-    if (markRule != 0) return (markSeq >= eh) ? kHsLacks : kHsHas;
-    return (appliedSeq != 0ULL) ? kHsHas : kHsUnknown;
+    if (appliedSeq != 0ULL) return appliedSeq >= eh ? kHsLacks : kHsHas;   /* T-1578 fold M3: an applied record decides alone */
+    if (markRule != 0) return (markSeq >= eh) ? kHsLacks : kHsHas;       /* no record applied: the save (its mark) */
+    return kHsUnknown;
 }
 /* THE HOLDER'S ACTION on a verdict for its `held` line. haveLiveObject: a row still keeps the object (in no inventory: no reload since);
    holderState: HolderStateAfterLoad; liveHere: -1 the line's place is not loaded here, 0 the item is not there, 1 it is (looked at
@@ -1020,7 +1178,7 @@ inline int LiftLook(int loaded, int squareKnown, int squareRead, int itemThere, 
    then, only when those cannot tell, the lift's square (LiftLook) */
 inline int HolderStateTrade(int hs, int haveBack, unsigned long long eb, int backLive, unsigned long long applied, int markRule, unsigned long long markSeq, int liftLook)
 {
-    if (haveBack != 0 && eb != 0ULL && (backLive != 0 || applied >= eb || (markRule != 0 && markSeq >= eb))) return kHsHas;
+    if (haveBack != 0 && eb != 0ULL && (backLive != 0 || applied >= eb || (applied == 0ULL && markRule != 0 && markSeq >= eb))) return kHsHas;   /* T-1578 fold M3: the mark only with no record applied */
     if (hs != kHsUnknown) return hs;
     return (liftLook == kHsHas || liftLook == kHsLacks) ? liftLook : kHsUnknown;
 }
@@ -1286,6 +1444,39 @@ inline int PlacedWhere(const std::vector<PlStack>& before, const std::vector<PlS
     if (found != 1 || bad != 0) return 0;
     *x = fx; *y = fy; *pre = fp; *got = fg;
     return 1;
+}
+/* T-1611 fold MED-1: does a taken item's add use the engine's merge? Only while a merge that fails part way can be taken back - the
+   section's stacks of the item were read before the add (snapRead) - or it carries one unit (one unit merges whole or not at all,
+   decomp_74bd70). Otherwise it is placed as one object, all or nothing (ItPlace), so a no can never leave units here. */
+inline int MergeAdd(int mergeOnto, int qty, int snapRead)
+{
+    return (mergeOnto != 0 && (qty <= 1 || snapRead != 0)) ? 1 : 0;
+}
+/* T-1611 (3): WHAT AN ADD LEFT IN A SECTION, to take it off again after a merged add that failed part way (HovTakerAddTakeBack). The
+   section's stacks of the item before and after the add: a new object - all its units; one grown on its square - its rise; one the same
+   - nothing. A stack gone, moved or smaller is a change the add did not make, and more than `qty` units is more than it carried: -1,
+   nothing is taken off. Otherwise the units left here, and *out names each stack with the units to take off it (qty = those units). */
+inline int AddedSince(const std::vector<PlStack>& before, const std::vector<PlStack>& after, int qty, std::vector<PlStack>* out)
+{
+    out->clear();
+    int sum = 0;
+    for (size_t j = 0; j < before.size(); ++j)
+    {
+        const PlStack* a = 0;
+        for (size_t i = 0; i < after.size(); ++i) if (after[i].id == before[j].id) { a = &after[i]; break; }
+        if (a == 0 || a->x != before[j].x || a->y != before[j].y || a->qty < before[j].qty) { out->clear(); return -1; }
+        if (a->qty > before[j].qty) { PlStack s = *a; s.qty = a->qty - before[j].qty; out->push_back(s); sum += s.qty; }
+    }
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        int had = 0;
+        for (size_t j = 0; j < before.size(); ++j) if (before[j].id == after[i].id) { had = 1; break; }
+        if (had != 0) continue;
+        if (after[i].qty <= 0) { out->clear(); return -1; }
+        out->push_back(after[i]); sum += after[i].qty;
+    }
+    if (sum > qty) { out->clear(); return -1; }
+    return sum;
 }
 
 /* F3: A GROUND HOLDER'S REMOVAL of its reloaded copy - GrRemoveLocal's answer: 1 removed, 0 not removed (no key to claim, or not / not

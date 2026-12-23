@@ -10,8 +10,8 @@
      - LiveProtoDecide: the game-to-game protocol the STORE_HELLO carries, refused when it differs from the games already
        admitted (an empty world accepts the first) - manager decision 1(a);
      - LiveProtoJudge (T-1158 step 7b, owner 1378): every game is judged against the world server's own built-in number;
-     - the wires: the STORE_HELLO's tail {u32 live protocol, u32 road, u32 len + name, f32 view distance} (after the profile
-       u32), PLAYERS (54, down) {u32 n, n x {u32 slot, u32 stage, u32 operator, u32 len + name, f32 view distance}} and
+     - the wires: the STORE_HELLO's tail {u32 live protocol, u32 road, u32 len + name, f32 view distance, u32 mod major, u32 mod
+       minor, u32 mod patch} (after the profile u32; the mod version since world-server protocol 215, T-1578), PLAYERS (54, down) {u32 n, n x {u32 slot, u32 stage, u32 operator, u32 len + name, f32 view distance}} and
        JOIN_STAGE (55, up) {u32 stage: LOADING or IN_WORLD}.
    OLD-ROAD COMPATIBILITY: a game that joined by the session link sends road 0 and counts as IN_WORLD from its first AREAS, so
    two-game runs are unchanged; a world-road game (road 1) sends JOIN_STAGE IN_WORLD on its first running tick after the load
@@ -187,23 +187,29 @@ inline bool JsGetStr(const char* p, size_t n, size_t* at, std::string* s)
 inline void JsPutF32(std::vector<char>* b, float f) { unsigned u = 0; std::memcpy(&u, &f, 4); JsPut32(b, u); }
 inline bool JsGetF32(const char* p, size_t n, size_t* at, float* f) { unsigned u = 0; if (!JsGet32(p, n, at, &u)) return false; std::memcpy(f, &u, 4); return true; }
 
-/* The STORE_HELLO's tail, after the profile u32. */
+/* The STORE_HELLO's tail, after the profile u32. T-1578 (world-server protocol 215; owner decisions 2095 / 2099): it ends with this game's
+   mod version (src/common/modversion.h), which the world server compares with its own - any difference is refused (storelink.h
+   kRefuseModVersion). The version is part of the tail: a tail without it does not decode (a game of 214 is refused by the store
+   protocol before the tail is read). */
 struct HelloTail
 {
     unsigned liveProto;   /* the game-to-game protocol this build speaks (net/session.cpp kProtocolVersion) */
     unsigned road;        /* kRoadSession / kRoadWorld */
     std::string name;     /* the player's name (shared_wastelands.cfg playername=), "" = none */
     float viewDist;       /* this game's view distance, 0 = "I cannot tell you" */
-    HelloTail() : liveProto(0), road(0), viewDist(0.0f) {}
+    unsigned modMajor, modMinor, modPatch;   /* T-1578: this game's mod version (modversion::kMajor / kMinor / kPatch) */
+    HelloTail() : liveProto(0), road(0), viewDist(0.0f), modMajor(0), modMinor(0), modPatch(0) {}
 };
 inline void HelloTailEncode(const HelloTail& t, std::vector<char>* b)
 {
     JsPut32(b, t.liveProto); JsPut32(b, t.road); JsPutStr(b, t.name); JsPutF32(b, t.viewDist);
+    JsPut32(b, t.modMajor); JsPut32(b, t.modMinor); JsPut32(b, t.modPatch);
 }
 inline bool HelloTailDecode(const char* p, size_t n, size_t at, HelloTail* t)
 {
     HelloTail r;
     if (!JsGet32(p, n, &at, &r.liveProto) || !JsGet32(p, n, &at, &r.road) || !JsGetStr(p, n, &at, &r.name) || !JsGetF32(p, n, &at, &r.viewDist)) return false;
+    if (!JsGet32(p, n, &at, &r.modMajor) || !JsGet32(p, n, &at, &r.modMinor) || !JsGet32(p, n, &at, &r.modPatch)) return false;
     if (r.road != (unsigned)kRoadSession && r.road != (unsigned)kRoadWorld) return false;
     *t = r;
     return true;

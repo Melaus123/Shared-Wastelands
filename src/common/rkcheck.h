@@ -65,7 +65,7 @@ inline std::string Line(const char* road, int rkLoaded, int klLoaded, int noRk, 
         + (rkLoaded ? "1" : "0") + " KenshiLib.dll loaded=" + (klLoaded ? "1" : "0") + " --norekenshi=" + (noRk ? "1" : "0");
     if (name.empty()) s += " game file=unknown";
     else s += " game file=" + name + " in " + FolderWord(exePath);
-    s += " - RE_Kenshi's state when this mod started (T-1476)";
+    s += " - RE_Kenshi's state when this mod started";
     return s;
 }
 

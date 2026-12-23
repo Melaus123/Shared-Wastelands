@@ -54,9 +54,26 @@ struct OwnerId
     OwnerId() : kind(0), uid(0) {}
 };
 
+/* byte for byte: the very same bytes (a round trip's check). Whether two marks name ONE owner is OwnerSame below (F2499). */
 inline bool OwnerEqual(const OwnerId& a, const OwnerId& b)
 {
     return a.kind == b.kind && a.uid == b.uid && a.factionSid == b.factionSid;
+}
+/* F2499: THE COMPARISON FORM OF A MARK'S FACTION. A player faction is one slot however it is spelt: the owner's own game writes
+   "@slot:<n>:<name>" (relations.cpp SidOf), another game reads "@slot:<n>". So a mark is compared by "@slot:<n>" alone (SlotWireKey,
+   slotwire.h); any other faction name as it is. For COMPARING only: a mark that is written, sent or applied keeps its name. */
+inline std::string OwnerFactionKey(const std::string& sid) { return coopslot::SlotWireKey(sid); }
+/* the mark in its comparison form */
+inline OwnerId OwnerKeyForm(const OwnerId& o)
+{
+    OwnerId k = o;
+    k.factionSid = OwnerFactionKey(o.factionSid);
+    return k;
+}
+/* do two marks name one owner, whatever spelling each faction came in? */
+inline bool OwnerSame(const OwnerId& a, const OwnerId& b)
+{
+    return a.kind == b.kind && a.uid == b.uid && OwnerFactionKey(a.factionSid) == OwnerFactionKey(b.factionSid);
 }
 
 /* The raw 5-word hand as the plugin reads it: {type, container, containerStamp, index, serial} (hand +0x8 .. +0x1C). An owner is
@@ -80,9 +97,9 @@ inline const char* OwnerKindName(unsigned char kind)
 }
 
 /* A sid is printable ASCII with no tab / newline / control byte (it also rides a tab-separated journal line). */
-inline bool OwnerSidOk(const std::string& s)
+inline bool OwnerSidOk(const std::string& s, unsigned int sidMax = kOwnMaxSid)
 {
-    if (s.size() > kOwnMaxSid) return false;
+    if (s.size() > sidMax) return false;
     for (size_t i = 0; i < s.size(); ++i)
     {
         const unsigned char c = (unsigned char)s[i];
@@ -91,11 +108,11 @@ inline bool OwnerSidOk(const std::string& s)
     return true;
 }
 /* The one aliveStamp rule both ends apply. kind 0 carries nothing. */
-inline bool OwnerValid(const OwnerId& o)
+inline bool OwnerValid(const OwnerId& o, unsigned int sidMax = kOwnMaxSid)
 {
     if (o.kind > kOwnOther) return false;
     if (o.kind == kOwnNone) return o.uid == 0 && o.factionSid.empty();
-    return OwnerSidOk(o.factionSid);
+    return OwnerSidOk(o.factionSid, sidMax);
 }
 
 inline void OwnPutU32(std::vector<char>* b, unsigned int v)
@@ -220,7 +237,7 @@ inline unsigned int OwnFnv(unsigned int h, const char* p, size_t n)
     return h;
 }
 /* Design Q1 step 3: the deterministic ticket of an "unknown owner" (tombstone) hand - container 0xFFFFFFFF, index and serial from
-   (kind, uid, sid). Equal identities give equal tickets, so two stacks from the same unknown owner still merge. The index has its
+   (kind, uid, sid; a player slot's sid by the slot alone, OwnerKeyForm - F2499). Equal identities give equal tickets, so two stacks from the same unknown owner still merge. The index has its
    top bit set and the serial is never 0. GATED: the plugin does not write tombstones until resolver 0x2844D0 is read on such a hand. */
 inline void OwnerTombstone(const OwnerId& o, unsigned int* index, unsigned int* serial)
 {
@@ -228,7 +245,8 @@ inline void OwnerTombstone(const OwnerId& o, unsigned int* index, unsigned int* 
     const unsigned char k = o.kind;
     h = OwnFnv(h, (const char*)&k, 1);
     h = OwnFnv(h, (const char*)&o.uid, 4);
-    h = OwnFnv(h, o.factionSid.data(), o.factionSid.size());
+    const std::string fk = OwnerFactionKey(o.factionSid);   /* F2499: one owner gives one ticket, whatever the spelling */
+    h = OwnFnv(h, fk.data(), fk.size());
     unsigned int s = OwnFnv(h ^ 0x9E3779B9u, "tomb", 4);
     if (s == 0u) s = 1u;
     if (index) *index = h | 0x80000000u;
@@ -240,7 +258,7 @@ inline std::string OwnerDigestTerm(const OwnerId& o)
     if (o.kind == kOwnNone) return std::string();
     char b[16];
     std::sprintf(b, "|o%u:", (unsigned int)o.kind);
-    return std::string(b) + o.factionSid;
+    return std::string(b) + OwnerFactionKey(o.factionSid);   /* F2499: compared across games, so by the slot */
 }
 
 /* ---- phase 2 (protocol 73): the OWNER TAIL after a list ---- */
@@ -266,15 +284,16 @@ inline unsigned int OwnerTailUnknown(const std::vector<OwnerId>& owners)
 /* Appends the tail for the marked, valid entries of `owners` (index = position in the list). NOTHING when none is marked, or when the
    list is over kOwnTailMax (every entry then travels clean). Returns the number of entries written; `*invalid` (may be 0) counts
    marked entries whose identity is not valid - they travel clean. */
-inline unsigned int EncodeOwnerTail(std::vector<char>* b, const std::vector<OwnerId>& owners, unsigned int* invalid)
+inline unsigned int EncodeOwnerTail(std::vector<char>* b, const std::vector<OwnerId>& owners, unsigned int* invalid, unsigned int tailMax = kOwnTailMax,
+                                    unsigned int sidMax = kOwnMaxSid)   /* sidMax: a box record's faction names go to 255 (boxrec.h) */
 {
     if (invalid) *invalid = 0;
-    if (b == 0 || owners.size() > (size_t)kOwnTailMax) return 0;
+    if (b == 0 || owners.size() > (size_t)tailMax) return 0;
     unsigned int n = 0;
     for (size_t i = 0; i < owners.size(); ++i)
     {
         if (owners[i].kind == kOwnNone) continue;
-        if (!OwnerValid(owners[i])) { if (invalid) ++*invalid; continue; }
+        if (!OwnerValid(owners[i], sidMax)) { if (invalid) ++*invalid; continue; }
         ++n;
     }
     if (n == 0) return 0;
@@ -283,7 +302,7 @@ inline unsigned int EncodeOwnerTail(std::vector<char>* b, const std::vector<Owne
     for (size_t i = 0; i < owners.size(); ++i)
     {
         const OwnerId& o = owners[i];
-        if (o.kind == kOwnNone || !OwnerValid(o)) continue;
+        if (o.kind == kOwnNone || !OwnerValid(o, sidMax)) continue;
         OwnPutU32(b, (unsigned int)i);
         b->push_back((char)o.kind);
         OwnPutU32(b, o.uid);
@@ -303,14 +322,15 @@ inline bool OwnerTailAt(const char* p, size_t size, size_t at)
 /* Reads the tail at `at` for a list of `count` entries. kOwnAbsent: no bytes, or not an OWNL marker (*out untouched). kOwnBad: the
    marker is there but the tail is cut, n is 0 or over the cap or the count, an index is not strictly rising or not below `count`, or an
    identity is invalid (*out untouched). kOwnOk: *out holds `count` entries (clean where the tail names none), *end the offset after. */
-inline int DecodeOwnerTail(const char* p, size_t size, size_t at, size_t count, std::vector<OwnerId>* out, size_t* end)
+inline int DecodeOwnerTail(const char* p, size_t size, size_t at, size_t count, std::vector<OwnerId>* out, size_t* end, unsigned int tailMax = kOwnTailMax,
+                           unsigned int sidMax = kOwnMaxSid)
 {
     if (!OwnerTailAt(p, size, at)) return kOwnAbsent;
     size_t off = at + 4;
     unsigned int n = 0;
     if (size - off < 4) return kOwnBad;
     std::memcpy(&n, p + off, 4); off += 4;
-    if (n == 0 || n > kOwnTailMax || (size_t)n > count) return kOwnBad;
+    if (n == 0 || n > tailMax || (size_t)n > count) return kOwnBad;
     std::vector<OwnerId> v(count);
     long long last = -1;
     for (unsigned int k = 0; k < n; ++k)
@@ -322,10 +342,10 @@ inline int DecodeOwnerTail(const char* p, size_t size, size_t at, size_t count, 
         o.kind = (unsigned char)p[off]; off += 1;
         std::memcpy(&o.uid, p + off, 4); off += 4;
         std::memcpy(&len, p + off, 4); off += 4;
-        if (len > kOwnMaxSid || size - off < (size_t)len) return kOwnBad;
+        if (len > sidMax || size - off < (size_t)len) return kOwnBad;
         o.factionSid.assign(p + off, len); off += len;
         if ((long long)idx <= last || (size_t)idx >= count) return kOwnBad;
-        if (o.kind == kOwnNone || !OwnerValid(o)) return kOwnBad;
+        if (o.kind == kOwnNone || !OwnerValid(o, sidMax)) return kOwnBad;
         last = (long long)idx;
         v[idx] = o;
     }

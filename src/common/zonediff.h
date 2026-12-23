@@ -43,7 +43,7 @@ const size_t kLineCap = 1536;               /* the whole line, its "[ZONE] ..." 
 const int kShow = 3;                        /* keys shown per list */
 const int kShowFields = 4;                  /* field names shown per changed key */
 const char* const kItemList = "1-itemlist"; /* the area's ground items: instances naming item records, at their positions */
-const char* const kLineHead = "[ZONE] T-1351 refused copy differs from newest record ";
+const char* const kLineHead = "[ZONE] refused copy differs from newest record ";
 
 typedef std::map<std::string, std::string> Fields;   /* field name -> value as text */
 typedef std::map<std::string, Fields> Things;        /* key -> its fields */
@@ -358,11 +358,11 @@ inline std::string SideText(const char* name, const Side& s, int writerSlot)
    (FailLine: the refusal's "T-1351", "refused copy", "newest record"). */
 inline std::string FailLineAs(const char* tag, const char* aName, const char* bName, const std::string& area, const std::string& which, const std::string& why)
 {
-    return CapLine("[ZONE] " + std::string(tag) + " " + aName + " of " + Clean(area) + " not compared with the " + bName + ": " + which + " cannot be read - " + Clean(why), kLineCap);
+    return CapLine("[ZONE] " + (*tag ? std::string(tag) + " " : std::string()) + aName + " of " + Clean(area) + " not compared with the " + bName + ": " + which + " cannot be read - " + Clean(why), kLineCap);
 }
 inline std::string FailLine(const std::string& area, const std::string& which, const std::string& why)
 {
-    return FailLineAs("T-1351", "refused copy", "newest record", area, which, why);
+    return FailLineAs("", "refused copy", "newest record", area, which, why);
 }
 /* T-1391 (F1577 / F1578): THE COMPARISON with its outcome. Copy a (this game's, written by aWriter) against copy b (a record's,
    written by bWriter), the line named by tag / aName / bName. *outcome (may be 0): zonerec kZcSame (no difference in the kinds
@@ -392,7 +392,7 @@ inline std::string CompareLine(const char* tag, const char* aName, const char* b
         any = true;
     }
     if (outcome != 0) *outcome = any ? zonerec::kZcDiffers : zonerec::kZcSame;
-    std::string o = "[ZONE] " + std::string(tag) + " " + aName + " differs from " + bName + " " + Clean(area) + ": " + SideText(aName, a, refusedWriter) + " vs " + SideText(bName, b, newestWriter)
+    std::string o = "[ZONE] " + (*tag ? std::string(tag) + " " : std::string()) + aName + " differs from " + bName + " " + Clean(area) + ": " + SideText(aName, a, refusedWriter) + " vs " + SideText(bName, b, newestWriter)
                   + "; which game made each change cannot be told (no common base copy is kept); record ids and engine handles are not compared";
     if (a.noKey != 0 || b.noKey != 0) o += "; entries with no key, not compared " + Num(a.noKey) + "/" + Num(b.noKey);
     o += any ? std::string(". ") : std::string(". No difference in the kinds compared (the copies differ only in what is not compared). ");
@@ -404,7 +404,7 @@ inline std::string CompareLine(const char* tag, const char* aName, const char* b
 inline std::string DiffLine(const std::string& area, const unsigned char* refused, size_t refusedN, int refusedWriter,
                             const unsigned char* newest, size_t newestN, int newestWriter, size_t cap)
 {
-    return CompareLine("T-1351", "refused copy", "newest record", area, refused, refusedN, refusedWriter, newest, newestN, newestWriter, cap, 0, 0);
+    return CompareLine("", "refused copy", "newest record", area, refused, refusedN, refusedWriter, newest, newestN, newestWriter, cap, 0, 0);
 }
 
 /* ---- T-1391 (F1611, 2026-11-20): THIS GAME'S OWN WORK ----
@@ -761,24 +761,42 @@ inline const char* OwnCheckName(int label)
     return label == kOcNothing ? "nothing of this game's own since its base" : label == kOcCarried ? "CARRIED - every own thing by its own record"
          : label == kOcFault ? "FAULT - own work no record carries" : "NOT KNOWN - the base copy or the save could not be read";
 }
-/* THE OWN-WORK LINE: mine (this game's copy, named mineName, written by mineWriter) against this game's loaded copy (loadedFrom says
-   where it came from; written by loadedWriter). *outcome: kZcDiffers (own work: *kinds names the kinds), kZcSame (none), kZcUnread (a
-   copy could not be read). Per kind with work: added / changed counts and the first kShow keys; then what is gone since the load. */
-inline std::string OwnWorkLine(const char* tag, const char* mineName, const std::string& area, const std::string& loadedFrom,
-                               const unsigned char* mine, size_t mineN, int mineWriter, const unsigned char* loaded, size_t loadedN, int loadedWriter,
-                               size_t cap, int* outcome, std::string* kinds)
+/* T-1587 (T3476, 2026-12-14): THE BASE own work is measured from. A game's first loaded copy of an area can be older than a copy another
+   game wrote since (T3476: A loaded its own save, seq 0; B held the area while A was away and wrote seq 8565 with a ground item of its
+   own; A's refused save at quit carried that item, and the line measured from A's first copy named it as A's work). The base is the
+   newest record this game holds for the area (its mirror file holds exactly that record's bytes): everything in it is carried by the
+   world's copy, whoever made it, so only what this game's copy adds or changes beyond it is this game's own. This game's loaded copy is
+   the base only when that record's copy cannot be read (or it names no file); neither = not known. Accepted (review 2026-12-14, log
+   only): a thing another game REMOVED since that record, which this game's copy still holds, is named as this game's work (added
+   beyond the record). */
+enum { kOwnBaseLoaded = 0, kOwnBaseRecord = 1, kOwnBaseNone = 2 };
+inline int OwnWorkBasePick(int recordRead, int loadedKnown)
+{
+    return recordRead != 0 ? (int)kOwnBaseRecord : loadedKnown != 0 ? (int)kOwnBaseLoaded : (int)kOwnBaseNone;
+}
+inline const char* OwnBaseWhich(int base) { return base == kOwnBaseRecord ? "the newest record this game holds" : "this game's loaded copy"; }
+inline const char* OwnBaseShort(int base) { return base == kOwnBaseRecord ? "newest record" : "loaded copy"; }
+inline const char* OwnBaseSince(int base) { return base == kOwnBaseRecord ? "beyond the newest record this game holds" : "since this game's loaded copy"; }
+inline const char* OwnBaseGone(int base) { return base == kOwnBaseRecord ? "in the newest record and not in this copy" : "gone since the load"; }
+/* THE OWN-WORK LINE: mine (this game's copy, named mineName, written by mineWriter) against the base (OwnWorkBasePick: the newest
+   record this game holds, else this game's loaded copy; loadedFrom says where the base came from; written by loadedWriter). *outcome:
+   kZcDiffers (own work: *kinds names the kinds), kZcSame (none), kZcUnread (a copy could not be read). Per kind with work: added /
+   changed counts and the first kShow keys; then what the base has that mine has not. */
+inline std::string OwnWorkLineFrom(const char* tag, const char* mineName, const std::string& area, int base, const std::string& loadedFrom,
+                                   const unsigned char* mine, size_t mineN, int mineWriter, const unsigned char* loaded, size_t loadedN, int loadedWriter,
+                                   size_t cap, int* outcome, std::string* kinds)
 {
     Side a, b;
     std::string why;
     if (outcome != 0) *outcome = zonerec::kZcUnread;
     if (kinds != 0) kinds->clear();
-    const std::string head = "[ZONE] " + std::string(tag) + " own work in the " + mineName + " of " + Clean(area);
+    const std::string head = "[ZONE] " + (*tag ? std::string(tag) + " " : std::string()) + "own work in the " + mineName + " of " + Clean(area);
     if (!ReadSide(mine, mineN, mineWriter, &a, &why)) return CapLine(head + " NOT KNOWN: the " + mineName + " cannot be read - " + Clean(why), cap);
-    if (!ReadSide(loaded, loadedN, loadedWriter, &b, &why)) return CapLine(head + " NOT KNOWN: this game's loaded copy (" + Clean(loadedFrom) + ") cannot be read - " + Clean(why), cap);
+    if (!ReadSide(loaded, loadedN, loadedWriter, &b, &why)) return CapLine(head + " NOT KNOWN: " + std::string(OwnBaseWhich(base)) + " (" + Clean(loadedFrom) + ") cannot be read - " + Clean(why), cap);
     OwnWork w;
     const int oc = OwnWorkOf(a, b, &w);
     if (outcome != 0) *outcome = oc;
-    std::string o = head + " since this game's loaded copy (" + Clean(loadedFrom) + "; " + SideText("loaded copy", b, loadedWriter) + " vs " + SideText(mineName, a, mineWriter) + "): ";
+    std::string o = head + " " + OwnBaseSince(base) + " (" + Clean(loadedFrom) + "; " + SideText(OwnBaseShort(base), b, loadedWriter) + " vs " + SideText(mineName, a, mineWriter) + "): ";
     if (oc != zonerec::kZcDiffers) o += "none - nothing added or changed in the kinds compared";
     else
     {
@@ -796,8 +814,15 @@ inline std::string OwnWorkLine(const char* tag, const char* mineName, const std:
     }
     std::string gone;
     for (int k = 0; k < kKinds; ++k) if (w.gone[k] != 0) gone += (gone.empty() ? "" : ", ") + std::string(KindName(k)) + " " + Num((long long)w.gone[k]);
-    o += "; gone since the load, never counted as this game's work: " + (gone.empty() ? std::string("none") : gone);
+    o += "; " + std::string(OwnBaseGone(base)) + ", never counted as this game's work: " + (gone.empty() ? std::string("none") : gone);
     return CapLine(o, cap);
+}
+/* the line against this game's loaded copy (the only base before T-1587; its words unchanged) */
+inline std::string OwnWorkLine(const char* tag, const char* mineName, const std::string& area, const std::string& loadedFrom,
+                               const unsigned char* mine, size_t mineN, int mineWriter, const unsigned char* loaded, size_t loadedN, int loadedWriter,
+                               size_t cap, int* outcome, std::string* kinds)
+{
+    return OwnWorkLineFrom(tag, mineName, area, kOwnBaseLoaded, loadedFrom, mine, mineN, mineWriter, loaded, loadedN, loadedWriter, cap, outcome, kinds);
 }
 
 }   /* namespace zonediff */

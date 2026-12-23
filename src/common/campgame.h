@@ -276,8 +276,10 @@ inline int CampDebrisPoint(int onMain, int listCamp, int campCentre, float listX
        piece that is not destroyed (+0x1A1) answers 'yes'; it is written with its flags (bit value 4 = +0x241, 0x551890:174) and comes
        back as a camp piece on load (0x5520E0:132). Every other answer is the engine's.
    (2) STEP: design (b) (camplaid.h, F1600) decides each furniture step by its nest entry's key and the area's camp mark - A1's
-       250-unit 'pieces stand near the point' stand-in is gone (review F1597). A step that makes nothing sets only the camp maker's
-       count to 0 (its debris and loot-spawn parts still run; the maker frees its list as usual, decomp_92f250:392-397). */
+       250-unit 'pieces stand near the point' stand-in is gone (review F1597). A step that makes nothing sets the camp maker's count
+       to 0 (the maker frees its list as usual, decomp_92f250:392-397) and, on the main thread, holds the area's first-load byte at 0
+       for the call, so the engine leaves out its loose 'debris' and 'loot spawn' items (camplaid.h CampStepMakesLoose); only its
+       ground meshes are made. */
 /* x / z within r (inclusive) - the step line's count of the pieces a step made around its point */
 inline int CampPieceNear(float px, float pz, float bx, float bz, float r)
 {

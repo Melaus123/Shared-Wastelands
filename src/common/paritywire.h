@@ -42,6 +42,15 @@ const size_t       kParityStrMax   = 255;    /* every string rides behind a u8 l
 const unsigned int kParityMaxBoxes = 1024;   /* rows in one REQ; the sender splits a larger sector */
 const unsigned int kParityMaxItems = 1024;   /* items in one BOX; a larger box is answered UNREADABLE */
 const unsigned int kParityMaxGroundKeys = 256;   /* ground keys in one REQ's PRQG listing; the asker leaves the rest out (counted) */
+/* THE LIMITS A BOX'S ITEM LIST IS HELD TO. The defaults are a PARITY_BOX answer's; a box record passes its own (boxrec.h BoxLimits).
+   maxItems is at most 65535 (the u16 count); every string rides behind a u8 length, so kParityStrMax bounds the item names in both. The
+   items' owner, uniform and crafter names are held to bag.markMax / bag.crafterMax. */
+struct ParityLimits
+{
+    unsigned int maxItems, tailMax;
+    coopbag::BagLimits bag;
+    ParityLimits() : maxItems(kParityMaxItems), tailMax(coopmark::kOwnTailMax), bag() {}
+};
 
 const int kParityStatusContents   = 0;   /* the digests differ: the holder's whole contents follow */
 const int kParityStatusEqual      = 1;   /* the holder's digest and count match the asker's */
@@ -85,6 +94,28 @@ inline int ServeQueueStep(int found, size_t queued, size_t cap)
 {
     if (found != 0) return kSqReplace;
     return (queued >= cap) ? kSqFull : kSqAdd;
+}
+/* THE HOLDER'S ANSWER TO A GROUND LISTING, one look at a waiting request. The asker asks once per load of the area, so an answer read from a
+   ground the stored record is not laid on yet would leave it without those items for that whole load. mine / heldByOther: who holds the area
+   by this game's map (both 0 = nobody named, or no map now); loaded / settled: the area and its ground on this game; recordOpen 1 = the stored record is still to be applied here (not given up);
+   unlaid 1 = items built here a moment ago are not in the engine's list yet; heldMs: how long another game has been the holder; readyMs:
+   how long this game has been the holder with the area loaded. Another holder: dropped after kGroundAskHeldMs - the asker asks a holder its
+   map names newly by itself, and this game's own map may be the one behind until then. Nobody named, or the area not loaded here: kept, as
+   the asker does not ask again when the same holder is named again. Past kGroundAskMaxMs a held, loaded area answers as it stands
+   (kGakAsIs: nothing the asker lists is called gone). */
+const int kGakAnswer = 0, kGakAsIs = 1, kGakDrop = 2, kGakWaitHolder = 3, kGakWaitGround = 4, kGakWaitRecord = 5, kGakWaitLaid = 6;
+const unsigned int kGroundAskHeldMs = 10000u, kGroundAskMaxMs = 120000u;
+inline int GroundAskWaits(int step) { return (step >= kGakWaitHolder) ? 1 : 0; }
+/* 1 = the answer may call a listed item gone: only from a whole ground with the area's stored record applied (applied 0: given up, or no link) */
+inline int GroundAskRemoves(int step, int applied) { return (step == kGakAnswer && applied != 0) ? 1 : 0; }
+inline int GroundAskStep(int mine, int heldByOther, int loaded, int settled, int recordOpen, int unlaid, unsigned int heldMs, unsigned int readyMs)
+{
+    if (heldByOther != 0) return (heldMs < kGroundAskHeldMs) ? kGakWaitHolder : kGakDrop;
+    if (mine == 0) return kGakWaitHolder;
+    if (loaded == 0) return kGakWaitGround;
+    if (settled != 0 && recordOpen == 0 && unlaid == 0) return kGakAnswer;
+    if (readyMs >= kGroundAskMaxMs) return kGakAsIs;
+    return settled == 0 ? kGakWaitGround : recordOpen != 0 ? kGakWaitRecord : kGakWaitLaid;
 }
 /* one ground item in a sector (a `G|` key): a row of the asker's listing, or one of the holder's own items for ParityGroundPlan.
    q100 = quality in hundredths (coopground::GroundQ100); road 1 = an item the ground road put down there, 0 = the world's own
@@ -246,6 +277,31 @@ inline int ParityArrivalStep(int settled, int ticks, int limit, int longSaid)
 {
     if (settled != 0) return kParityArrDecide;
     return (ticks > limit && longSaid == 0) ? kParityArrWaitLong : kParityArrWait;
+}
+/* T-1587 (F2575, T3476, 2026-12-14): THE CATCH-UP FOLLOWS THE MAP THAT NAMES THE HOLDER. An arrival is decided once, from the area map
+   of that moment; after a link drop the re-arm (ARRIVAL) can run before the map naming the new holder lands (T3476: 0.6 s before), so a
+   sector another game now held was decided 'mine' and never asked. On each new area map: a sector loaded here (active), not waiting to
+   be decided (pending), whose last verdict the catch-up decided or a map showed was not 'another game holds it' (heldSeen 0), and which
+   the map now names held by another game (heldNow) is queued for the catch-up again (1). A decided arrival sets heldSeen from its own
+   verdict and each map drain from the map.
+   Review fold (2026-12-14): what was seen is kept per sector as THE HOLDER NAMED (ParitySeenCode: kSeenNone nothing yet, kSeenMine,
+   else 3 + the holder's slot, 2 = held by a slot not known), so a hand-over B -> C while the sector is loaded here re-asks C (B would
+   answer 'not holder'); a map with no answer or nobody named yet (kPmvUnsettled) changes nothing, so the next naming of the same holder
+   does not ask it again. A sector a map queued and decided shortly before a re-arm is asked twice (the map's ask, then the re-arm's) -
+   harmless per the review: the holder's answer matches items by id. */
+const int kPmvMine = 0, kPmvHeld = 1, kPmvUnsettled = 2;   /* a verdict: this game holds it / another game does / no answer, nobody named, loading */
+const int kSeenNone = 0, kSeenMine = 1;
+inline int ParitySeenCode(int verdict, int holderSlot)
+{
+    if (verdict == kPmvMine) return kSeenMine;
+    if (verdict == kPmvHeld) return holderSlot < 0 ? 2 : 3 + holderSlot;
+    return -1;   /* unsettled: nothing to record */
+}
+inline int ParitySeenNext(int seen, int verdict, int holderSlot) { const int c = ParitySeenCode(verdict, holderSlot); return c < 0 ? seen : c; }
+inline int ParityMapRequeue(int active, int pending, int seen, int verdict, int holderSlot)
+{
+    if (active == 0 || pending != 0 || verdict != kPmvHeld) return 0;
+    return (seen != ParitySeenCode(verdict, holderSlot)) ? 1 : 0;
 }
 /* P109 R1: a marked sector this game has loaded pulls its never-received boxes ONCE per holding - when its verdict reads
    mine and this LOAD of the sector has not pulled yet (pulled is cleared only when the sector leaves; a re-holding within the
@@ -559,6 +615,17 @@ inline size_t ParityGroundPlan(const std::vector<ParityGroundRow>& holder, const
     std::vector<int> hOk(hn, 0), aOk(an, 0), hUsed(hn, 0), aUsed(an, 0);
     for (size_t i = 0; i < hn; ++i) { std::memset(&hp[i], 0, sizeof hp[i]); hOk[i] = (coopground::GroundKeyParse(holder[i].key.c_str(), &hp[i]) == 1) ? 1 : 0; }
     for (size_t j = 0; j < an; ++j) { std::memset(&ap[j], 0, sizeof ap[j]); aOk[j] = (coopground::GroundKeyParse(asked[j].key.c_str(), &ap[j]) == 1) ? 1 : 0; }
+    /* T-1533 D1: a listed name carrying an id (groundkey.h GroundNameIdOf) is that one item: paired with the holder's item of the same id
+       first; two items that both carry ids are never paired by key or by nearness - only rows with no id are (by quantity / quality) */
+    std::vector<unsigned long long> hId(hn, 0ull), aId(an, 0ull);
+    for (size_t i = 0; i < hn; ++i) hId[i] = coopground::GroundNameIdOf(holder[i].key.c_str());
+    for (size_t j = 0; j < an; ++j) aId[j] = coopground::GroundNameIdOf(asked[j].key.c_str());
+    for (size_t j = 0; j < an; ++j)
+    {
+        if (aOk[j] == 0 || aId[j] == 0) continue;
+        for (size_t i = 0; i < hn; ++i)
+            if (hOk[i] != 0 && hUsed[i] == 0 && hId[i] == aId[j]) { hUsed[i] = 1; aUsed[j] = 1; if (pairsOut != 0) pairsOut->push_back(std::make_pair(i, j)); break; }
+    }
     std::vector<size_t> order;   /* the listed road rows first, then the others, each in listing order */
     order.reserve(an);
     for (size_t j = 0; j < an; ++j) if (asked[j].road != 0) order.push_back(j);
@@ -576,6 +643,7 @@ inline size_t ParityGroundPlan(const std::vector<ParityGroundRow>& holder, const
             for (size_t i = 0; i < hn; ++i)
             {
                 if (hOk[i] == 0 || hUsed[i] != 0) continue;
+                if (hId[i] != 0 && aId[j] != 0) continue;   /* T-1533 D1: two ids that differ are two items */
                 const int rk = coopground::GroundBagRank(holder[i].qty, holder[i].q100, asked[j].qty, asked[j].q100);
                 const int isRoad = (holder[i].road != 0) ? 1 : 0;
                 if (step == 0)
@@ -609,12 +677,26 @@ inline size_t ParityGroundPlan(const std::vector<ParityGroundRow>& holder, const
     return held;
 }
 
+/* TEST-ONLY (`groundtest unhookedtwin`, T-1636): how many of a listing's rows with no id lie at the very key in the name of a listed
+   row that carries an id - the clash of T3754 */
+inline int ParityBareAtSharedKey(const std::vector<ParityGroundRow>& rows)
+{
+    int c = 0;
+    for (size_t j = 0; j < rows.size(); ++j)
+    {
+        if (coopground::GroundNameIdOf(rows[j].key.c_str()) != 0) continue;
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (coopground::GroundNameIdOf(rows[i].key.c_str()) != 0 && coopground::GroundNameSame(rows[i].key.c_str(), rows[j].key.c_str()) != 0) { ++c; break; }
+    }
+    return c;
+}
+
 /* false (nothing appended) for a bad status, an empty or long key, a long string, too many items, or items on a
    status other than CONTENTS. */
-inline bool EncodeParityBox(std::vector<char>* b, const ParityBox& m)
+inline bool EncodeParityBox(std::vector<char>* b, const ParityBox& m, const ParityLimits& L = ParityLimits())
 {
     if (b == 0 || m.status < 0 || m.status > kParityStatusMax || m.key.empty()) return false;
-    if (m.items.size() > kParityMaxItems) return false;
+    if (m.items.size() > L.maxItems || m.items.size() > 65535u) return false;
     if (m.status != kParityStatusContents && !m.items.empty()) return false;
     std::vector<char> o;
     o.push_back((char)(unsigned char)m.status);
@@ -633,21 +715,21 @@ inline bool EncodeParityBox(std::vector<char>* b, const ParityBox& m)
         ParityPutI32(&o, it.functionKind); ParityPutI32(&o, it.level);
         o.push_back((char)(unsigned char)(it.unique != 0 ? 1 : 0));
     }
-    coopmark::EncodeOwnerTail(&o, ParityOwners(m.items), 0);   /* inv6 phase 2: nothing when no item is marked */
-    gearwire::EncodeGearTail(&o, ParityGear(m.items), 0);   /* the items' uniforms and crafters after the owner tail: nothing when none has one */
+    coopmark::EncodeOwnerTail(&o, ParityOwners(m.items), 0, L.tailMax, L.bag.markMax);   /* inv6 phase 2: nothing when no item is marked */
+    gearwire::EncodeGearTail(&o, ParityGear(m.items), 0, L.tailMax, L.bag.markMax, L.bag.crafterMax);   /* the items' uniforms and crafters after the owner tail: nothing when none has one */
     {   /* bag23 part 2 (protocol 81): packs' contents LAST, in the kit's BAGK form keyed by item index - nothing when no pack holds
            anything. A block that will not encode (a pack over the cap, a bad row) refuses the whole answer: a box whose pack would
            be rebuilt EMPTY is the loss this block exists to end. The digest is unchanged (packs' rows are not in it). */
         std::vector<coopbag::KitBag> kb;
         for (size_t i = 0; i < m.items.size(); ++i)
             if (!m.items[i].bag.empty()) { coopbag::KitBag k; k.kitIndex = (unsigned int)i; k.rows = m.items[i].bag; kb.push_back(k); }
-        if (!coopbag::EncodeKitBags(&o, kb, m.items.size())) return false;
+        if (!coopbag::EncodeKitBags(&o, kb, m.items.size(), L.bag)) return false;
     }
     b->insert(b->end(), o.begin(), o.end());
     return true;
 }
 /* Nothing is written on a refusal. An item with an empty base sid is refused as short: nothing can be made from it. */
-inline int DecodeParityBox(const char* p, size_t size, ParityBox* out)
+inline int DecodeParityBox(const char* p, size_t size, ParityBox* out, const ParityLimits& L = ParityLimits())
 {
     if (out == 0) return kParityDecodeTooShort;
     ParityCur c(p, size);
@@ -657,7 +739,7 @@ inline int DecodeParityBox(const char* p, size_t size, ParityBox* out)
     if (m.status > kParityStatusMax) return kParityDecodeBadStatus;
     if (!c.Str(&m.key) || !c.U32(&m.digest) || !c.U16(&n)) return kParityDecodeTooShort;
     if (m.key.empty()) return kParityDecodeBadKey;
-    if (n > kParityMaxItems) return kParityDecodeTooMany;
+    if (n > L.maxItems) return kParityDecodeTooMany;
     if (m.status != kParityStatusContents && n != 0) return kParityDecodeTooMany;
     for (unsigned int i = 0; i < n; ++i)
     {
@@ -673,14 +755,14 @@ inline int DecodeParityBox(const char* p, size_t size, ParityBox* out)
     if (n != 0 && c.at < size && coopmark::OwnerTailAt(p, size, c.at))   /* inv6 phase 2: the owner tail */
     {
         std::vector<coopmark::OwnerId> own; size_t oe = 0;
-        if (coopmark::DecodeOwnerTail(p, size, c.at, m.items.size(), &own, &oe) != coopmark::kOwnOk) return kParityDecodeBadOwner;
+        if (coopmark::DecodeOwnerTail(p, size, c.at, m.items.size(), &own, &oe, L.tailMax, L.bag.markMax) != coopmark::kOwnOk) return kParityDecodeBadOwner;
         for (size_t i = 0; i < own.size(); ++i) m.items[i].owner = own[i];
         c.at = oe;
     }
     if (n != 0 && c.at < size && gearwire::GearTailAt(p, size, c.at))   /* the gear tail, after the owner tail */
     {
         std::vector<gearwire::GearMarks> gear; size_t ge = 0;
-        if (gearwire::DecodeGearTail(p, size, c.at, m.items.size(), &gear, &ge) != gearwire::kGearOk) return kParityDecodeBadGear;
+        if (gearwire::DecodeGearTail(p, size, c.at, m.items.size(), &gear, &ge, L.tailMax, L.bag.markMax, L.bag.crafterMax) != gearwire::kGearOk) return kParityDecodeBadGear;
         for (size_t i = 0; i < gear.size(); ++i) m.items[i].gear = gear[i];
         c.at = ge;
     }
@@ -693,7 +775,7 @@ inline int DecodeParityBox(const char* p, size_t size, ParityBox* out)
             std::vector<coopbag::KitBag> kb;
             size_t ke = 0;
             int rowWhy = coopbag::kBagOk;
-            if (coopbag::DecodeKitBags(p, size, c.at, m.items.size(), &kb, &ke, &rowWhy) != coopbag::kKitBagOk)
+            if (coopbag::DecodeKitBags(p, size, c.at, m.items.size(), &kb, &ke, &rowWhy, L.bag) != coopbag::kKitBagOk)
                 return ParityBagRowWhy(rowWhy);   /* a pack's rows' bad gear tail or bad BAGN tail has its own reason */
             for (size_t i = 0; i < kb.size(); ++i) m.items[kb[i].kitIndex].bag.swap(kb[i].rows);
             c.at = ke;

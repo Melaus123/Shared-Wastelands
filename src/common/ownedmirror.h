@@ -48,7 +48,7 @@
  * counted in `full` and `refusedSinceRebuild`; until the rebuild re-inserts it, a lookup answers "not mine" for
  * it.  A rebuild that itself runs out of slots (more than kOwnedMirrorCap uids owned at once) counts the uids it
  * could not hold in `full` but NOT in `refusedSinceRebuild`, so it does not rebuild every tick for nothing.  That
- * is a fixed ceiling of kOwnedMirrorCap live owned uids - `full` on the [M1] line says whether it was reached.
+ * is a fixed ceiling of kOwnedMirrorCap live owned uids - `full` on the [LIFE] line says whether it was reached.
  *
  * C++03 (VS2010 v100): no auto, no nullptr, no range-for, no <atomic>.
  */

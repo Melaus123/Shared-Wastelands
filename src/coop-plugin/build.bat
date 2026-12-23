@@ -126,7 +126,7 @@ rem game\decl_check.cpp static_asserts OUR declarations (game\*.h) against the n
 rem list is game\layout_asserts.inl). Compiled with the DLL's flags plus /c; the object goes to obj\layout\ and is
 rem NEVER linked. A declaration that drifts from its number stops the build here, before the DLL step.
 if not exist obj\layout mkdir obj\layout
-cl /nologo /c /O2 /EHsc /MD /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /wd4482 %SWDEV% ^
+cl /nologo /c /O2 /EHsc /MD /DNDEBUG /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /wd4482 %SWDEV% ^
    /DWINVER=0x0501 /D_WIN32_WINNT=0x0501 /Foobj\layout\ game\decl_check.cpp
 if errorlevel 1 (
     echo BUILD FAILED ^(layout check: our declarations disagree with game\gamelayout.h^)
@@ -142,13 +142,13 @@ rem the linker: /DLL (from /LD), /OUT (from /Fe), the objects in the order the s
 rem MinHook's, and the same map, machine and libraries. A source
 rem added to PLUGIN_SRC is compiled and linked; nothing else lists it.
 set PLUGIN_SRC=coop.cpp hooks.cpp coop_log.cpp config.cpp addresses.cpp command_channel.cpp ai_spike.cpp spawn.cpp replicate.cpp combat.cpp medical.cpp ^
-   identity.cpp soak.cpp appearance.cpp appearance_record.cpp clothing.cpp worldgen.cpp worldsync.cpp zones.cpp handoff.cpp hire.cpp store.cpp ownupload.cpp playerfaction.cpp relations.cpp peace.cpp towngen.cpp worldstate.cpp townver.cpp camp.cpp items.cpp policy.cpp ui.cpp doors.cpp speech.cpp stats.cpp crime.cpp build.cpp farm.cpp tags.cpp settings.cpp ownstore.cpp gamecalls.cpp effect.cpp bugreport.cpp titleart.cpp fontguard.cpp upnp.cpp team.cpp playerstab.cpp resurrect.cpp fallentab.cpp tradewin.cpp chat.cpp money.cpp admin.cpp kapi.cpp u8file.cpp teammap.cpp ping.cpp crashwatch.cpp navlist.cpp dlglock.cpp ^
+   identity.cpp soak.cpp appearance.cpp appearance_record.cpp clothing.cpp worldgen.cpp worldsync.cpp zones.cpp handoff.cpp hire.cpp store.cpp ownupload.cpp playerfaction.cpp relations.cpp peace.cpp towngen.cpp worldstate.cpp townver.cpp camp.cpp items.cpp policy.cpp ui.cpp doors.cpp speech.cpp stats.cpp crime.cpp build.cpp farm.cpp tags.cpp settings.cpp ownstore.cpp gamecalls.cpp effect.cpp bugreport.cpp titleart.cpp fontguard.cpp upnp.cpp team.cpp playerstab.cpp resurrect.cpp fallentab.cpp tradewin.cpp chat.cpp money.cpp admin.cpp kapi.cpp u8file.cpp teammap.cpp ping.cpp crashwatch.cpp navlist.cpp wayout.cpp dlglock.cpp dlgsaid.cpp perf.cpp ^
    net\enet_transport.cpp net\session.cpp net\homeaddr.cpp net\routerask.cpp net\steam_probe.cpp net\steam_transport.cpp net\relay_test.cpp net\relay_bridge.cpp net\steam_friends.cpp ^
    ..\common\clockmath.cpp ..\common\storemeta.cpp ..\common\addrtable.cpp ..\common\sigtable.cpp ..\common\writerladder.cpp ..\common\cfgtext.cpp ..\common\steamprobe.cpp ^
    ..\common\fileprobe.cpp
 if not exist obj\plugin mkdir obj\plugin
 echo [STEP] plugin compile %time%
-cl /nologo /MP8 /c /bigobj /LD /O2 /EHsc /MD /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /wd4482 %SWDEV% ^
+cl /nologo /MP8 /c /bigobj /LD /O2 /EHsc /MD /DNDEBUG /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /wd4482 %SWDEV% ^
    /DWINVER=0x0501 /D_WIN32_WINNT=0x0501 ^
    /I third_party\enet\include /I third_party\minhook\include ^
    /Foobj\plugin\ %PLUGIN_SRC%
@@ -232,6 +232,22 @@ findstr /c:"startPlugin" "%GATETMP%_ownexports.txt" >nul
 if errorlevel 1 (
     echo BUILD FAILED ^(export gate: startPlugin is not exported^)
     exit /b 1
+)
+
+rem --- Step 4b: THE WORK-NUMBER GATE (T-1583, decision 2111) ---------------------------------------
+rem No internal work number (task, finding, decision, probe, run, review or step code) may reach a player or host: the
+rem numbers are kept out of the message texts themselves, and nothing filters a line at write time. tools\worknum_check.py
+rem reads every text string of the built DLL; one hit fails the release build. The DEV build only reports: its test-only
+rem probe texts (the SW_DEV_BUILD blocks) may still carry numbers, and no player gets that build.
+echo [STEP] work-number gate %time%
+python -I "%~dp0..\..\tools\worknum_check.py" SharedWastelands.dll
+if errorlevel 1 (
+    if "%SWDEV%"=="/DSW_DEV_BUILD" (
+        echo work-number gate: the DEV build's texts above carry work numbers - reported only, a DEV build is not for players
+    ) else (
+        echo BUILD FAILED ^(work-number gate: a text in SharedWastelands.dll carries an internal work number - see above^)
+        exit /b 1
+    )
 )
 
 rem --- Step 5: SharedWastelandsLoader.dll (mig6, RE_Kenshi migration stage 6) - its own build.bat, the same VS2010 toolset -----

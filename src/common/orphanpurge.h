@@ -80,8 +80,19 @@ enum {
     kActDropOwn     = 4,   /* it puts down what it carries first */
     kActSkip        = 5,   /* left standing, counted (*why); re-judged on a later pass */
     kActLater       = 6,   /* not now (*why = kWhyInCombatWithPlayer); a later pass removes it */
-    kActCageOut     = 7    /* a caged duplicate of a live copy: setPrisonMode(false) is queued for the K2 safe point; removed on a later pass */
+    kActCageOut     = 7,   /* a caged duplicate of a live copy: setPrisonMode(false) is queued for the K2 safe point; removed on a later pass */
+    kActKeepWriter  = 8    /* T-1552: this game is the registered writer of its squad - not an orphan; kept and dropped from the queue (an [ORPHAN] kept line) */
 };
+
+/* T-1552 (F2517, run T3378 Starving Bandits_6: 7 people refused by the sweep and removed here after this game's relaunch made it the
+   squad's registered writer): the squad's registered writer runs that squad's people wherever they stand - an area another game holds
+   included; the squad moves to the holder only through the ordinary hand-over (the forced XFER / the RELEASE). heldByOther: the area
+   read (1 another game holds it); squadWriter: 1 = the world server's grant names this game the writer of the person's squad now
+   (store.cpp StoreSquadWriterHere, read live). listedFree (fold, review MED: the duplicate test): 1 = the squad's record lists a uid for the
+   person and that uid names no other body here (spawn.cpp UidKeepListedFreeHere, the ordinary adoption's busy test) - else the adoption
+   would take a fresh uid and announce a second copy of someone two squads list (T3378 log-store: a person listed by two squads).
+   1 = the sweep adopts the person instead of refusing and noting it; the clean-up's Seen.squadWriter is the same pair of facts. */
+inline int WriterKeepsInOtherArea(int heldByOther, int squadWriter, int listedFree) { return (heldByOther == 1 && squadWriter == 1 && listedFree == 1) ? 1 : 0; }
 
 /* WHY it was skipped. */
 enum {
@@ -102,7 +113,8 @@ enum {
     kWhyCageNoAddr        = 14,  /* a caged duplicate, and setPrisonMode has no address in this build's table - never destroyed in its cage */
     kWhyCageWait          = 15,  /* a caged duplicate whose cage-out is queued and has not run yet - a later pass */
     kWhyCageStuck         = 16,  /* a caged duplicate still caged after its cage-out ran - left standing, the call is never made twice */
-    kWhyCount             = 17
+    kWhyWriterAskOut      = 17,  /* T-1552: this game's take or ask for the person's squad is unanswered on a live link - a later pass (the answer may name this game the writer) */
+    kWhyCount             = 18
 };
 
 /* Everything the decision needs about one queued character, read by the caller. */
@@ -126,6 +138,8 @@ struct Seen
     int cageAddr;         /* 1 = setPrisonMode has an address */
     int cageQueued;       /* 1 = its cage-out is queued and the K2 safe point has not run it yet */
     int cageTried;        /* 1 = its cage-out ran (called or faulted) */
+    int squadWriter;      /* T-1552: 1 = this game is the registered writer of its squad AND the squad's record lists a uid for it that names no other body here, read live at this judgement (the grant can come after the note) */
+    int squadAskOut;      /* T-1552: 1 = this game's take or ask for its squad is out and unanswered on a live link (store.cpp StoreSquadWriterAskOut, read live) */
     unsigned long notedMs;   /* how long the adoption pass has noted it CONTINUOUSLY */
     unsigned long linkedMs;  /* how long since another player last arrived in this world (spawn.cpp OrphanPurgeTick's arrival clock) */
 };
@@ -141,6 +155,8 @@ inline Seen SeenNone()
     s.carrying = 0; s.ownDropTried = 0;
     s.nearPlayer = 0; s.dupOfLiveCopy = 0; s.notedMs = kNotedMinMs; s.linkedMs = kLinkedMinMs;
     s.cageAddr = 1; s.cageQueued = 0; s.cageTried = 0;
+    s.squadWriter = 0;
+    s.squadAskOut = 0;
     return s;
 }
 
@@ -153,6 +169,10 @@ inline int Decide(const Seen& s, int* why)
     if (s.areaOther != 1) return kActNone;       /* unclaimed, mine, or no live map: not an orphan */
     if (s.known != 0) return kActNone;           /* registered: someone announces it */
     if (s.standIn != 0) return kActNone;         /* the stand-in purge's (inv7a), not ours */
+    /* T-1552: a person of a squad this game is the registered writer of is this game's to run, not an orphan - unless another game's
+       registered copy of the same person stands on it (dupOfLiveCopy: the holder already shows that person; this body is the double) */
+    if (s.squadWriter != 0 && s.dupOfLiveCopy == 0) return kActKeepWriter;
+    if (s.squadAskOut != 0 && s.dupOfLiveCopy == 0) { *why = kWhyWriterAskOut; return kActLater; }   /* T-1552: the answer may name this game the writer - not removed before it comes (the answer or a dropped link ends the wait) */
     if (s.guarded != 0) { *why = kWhyPlayerTied; return kActSkip; }
     if (s.beingCarried != 0 && s.carrierIsPlayer != 0) { *why = kWhyCarriedByPlayer; return kActSkip; }
     if (s.inSomething == 2 && s.dupOfLiveCopy == 0) { *why = kWhyCaged; return kActSkip; }   /* a caged body that duplicates no live copy may be a player's prisoner */
@@ -243,7 +263,7 @@ inline int PickPairedCopy(const float* dx, const float* dz, const int* match, co
    abandoned (left standing, or no longer an orphan) so the copy can justify another body. A removal keeps it: the copy justified
    that body. A wait (kActLater) keeps whatever is recorded. */
 inline int PairRecordOnAct(int act) { return act == kActCageOut ? 1 : 0; }
-inline int PairReleaseOnAct(int act) { return (act == kActNone || act == kActSkip) ? 1 : 0; }
+inline int PairReleaseOnAct(int act) { return (act == kActNone || act == kActSkip || act == kActKeepWriter) ? 1 : 0; }
 
 /* T-304 (1), fold 1: a noted character is held (its decisions suppressed) ONLY while it waits for the link or the noted clock -
    the waits that end in its removal (a duplicate near a player lands here, Decide skips the near-player wait for it). Never
@@ -278,6 +298,7 @@ inline const char* WhyToken(int why)
     case kWhyCageNoAddr:         return "cageNoAddr";
     case kWhyCageWait:           return "cageWait";
     case kWhyCageStuck:          return "cageStuck";
+    case kWhyWriterAskOut:       return "writerAskOut";
     default:                     return "none";
     }
 }

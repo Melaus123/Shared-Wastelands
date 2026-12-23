@@ -72,12 +72,44 @@ std::string NameOf(unsigned slot)
 }
 bool Work() { return !g_waiting.empty() || !g_acked.empty() || !g_refused.empty(); }
 
+/* T-965 (owner decision 2175): WHAT THE PLAYER'S SHOPS EARNED WHILE THE PLAYER WAS OUT OF THE WORLD - deliveries with a shop slot (moneywire.h
+   kShopSlot): each is added as any delivery is, and one chat line says the sum of them once the last of a join's is in (or the link they
+   came on is gone). What they earned while the player was in the world (kShopSlotLive) is added with no line and is never in that sum */
+long long g_shopSum = 0;
+void ShopsSay()
+{
+    if (g_shopSum <= 0) return;
+    coop::ChatMoneyLine(-1, std::string(), moneyw::ShopsLine(g_shopSum));
+    DebugLog("[MONEY] shops earned " + N(g_shopSum) + " while this player was away - said in one line");
+    g_shopSum = 0;
+}
+/* a delivery now in the balance: its chat line */
+void SayAdded(const moneyw::Deliver& d)
+{
+    if (d.fromSlot == moneyw::kShopSlotLive)
+    {
+        DebugLog("[MONEY] inbox " + U(d.inbox) + ": " + N(d.amount) + " from this player's own shops added, earned while in the world - no chat line");
+        return;
+    }
+    if (moneyw::IsShopSlot(d.fromSlot))
+    {
+        g_shopSum += d.amount;
+        DebugLog("[MONEY] inbox " + U(d.inbox) + ": " + N(d.amount) + " from this player's own shops added" + (d.fromSlot == moneyw::kShopSlotLast ? " (the last of this join)" : ""));
+        if (d.fromSlot == moneyw::kShopSlotLast) ShopsSay();
+        return;
+    }
+    const std::string name = NameOf(d.fromSlot);
+    coop::ChatMoneyLine(d.fromSlot == 0xFFFFFFFFu ? -1 : (int)d.fromSlot, name, moneyw::GotLine(name, d.amount));
+    DebugLog("[MONEY] inbox " + U(d.inbox) + ": " + N(d.amount) + " from slot " + N((long long)d.fromSlot) + " added");
+}
+
 /* a new edge (a WELCOME, the link going down, a profile pick): what came before it is dropped - and with it the sends made before
    it, so every outbox row and the applied number go again after it */
 void EdgeSync()
 {
     const size_t w = g_waiting.size(), a = g_acked.size(), r = g_refused.size();
     if (!moneyw::InboundSync(&g_in, coop::StoreMoneyEdge())) return;
+    ShopsSay();
     g_outSentOn.clear(); g_retryAt.clear(); g_appliedSentOn = -1; g_roomSaid = false; g_waitSaid.clear();
     if (w + a + r > 0)
         DebugLog("[MONEY] a new world-server WELCOME, link or profile pick: " + N((long long)w) + " delivery(ies), " + N((long long)a) + " acknowledgement(s) and "
@@ -198,14 +230,12 @@ void Apply(moneyw::Ledger* l)
     {
         if (w[i].inbox <= before.applied || w[i].inbox > upTo) continue;
         g_waiting.erase(w[i].inbox); ++g_applied;
-        const std::string name = NameOf(w[i].fromSlot);
         if (g_tradeInbox.count(w[i].inbox) != 0 || coop::TradeWinQuietMoney(w[i].fromSlot, w[i].amount, w[i].inbox))
         {   /* T-1167 piece 3 build 3: a trade's money - the trade's own chat line names it */
             DebugLog("[MONEY] inbox " + U(w[i].inbox) + ": " + N(w[i].amount) + " from slot " + N((long long)w[i].fromSlot) + " added - a player trade's money (no 'sent you' line)");
             continue;
         }
-        coop::ChatMoneyLine(w[i].fromSlot == 0xFFFFFFFFu ? -1 : (int)w[i].fromSlot, name, moneyw::GotLine(name, w[i].amount));
-        DebugLog("[MONEY] inbox " + U(w[i].inbox) + ": " + N(w[i].amount) + " from slot " + N((long long)w[i].fromSlot) + " added");
+        SayAdded(w[i]);
     }
     DebugLog("[MONEY] " + N((long long)taken) + " delivery(ies) added: " + N(money) + " -> " + N(money + sum) + ", applied inbox " + U(upTo)
              + (wrote ? " written with the balance (pp.money seq " + U(seq) + ")" : std::string(" moved with the balance, its write owed")) + "; MONEY_APPLIED waits for that write to be on disk (added " + N(g_applied) + ")");
@@ -385,7 +415,7 @@ std::string MoneyTestCommand(const std::string& args)
     }
     DebugLog(moneyw::TestLeverLine(before, after));
     DebugLog("[TEST] money " + N(target) + ": the game's Ownerships::takeMoney(" + N(pay) + ")" + (after == target ? std::string() : " - NOT the asked " + N(target))
-             + (wrote ? ", pp.money written (seq " + U(seq) + ")" : std::string(", its pp.money write owed (could not be made nor put back)")) + " (TEST-ONLY, T-478)");
+             + (wrote ? ", pp.money written (seq " + U(seq) + ")" : std::string(", its pp.money write owed (could not be made nor put back)")) + " (TEST-ONLY)");
     return "ok money before=" + N(before) + " after=" + N(after);
 }
 
@@ -431,8 +461,7 @@ int MoneyTradeSettle(unsigned long long tradeId, unsigned long long inbox, int c
             if (w[i].inbox <= before.applied || w[i].inbox > l->applied) continue;
             g_waiting.erase(w[i].inbox); ++g_applied;
             if (w[i].inbox == inbox) continue;
-            const std::string name = NameOf(w[i].fromSlot);
-            coop::ChatMoneyLine(w[i].fromSlot == 0xFFFFFFFFu ? -1 : (int)w[i].fromSlot, name, moneyw::GotLine(name, w[i].amount));
+            SayAdded(w[i]);
         }
     }
     DebugLog("[MONEY] trade " + U(tradeId) + ": " + (dropped ? "the held " + N(h.amount) + " c. dropped (the other side's now)" : std::string("no held row"))

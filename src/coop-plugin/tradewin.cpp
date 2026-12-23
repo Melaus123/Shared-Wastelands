@@ -840,6 +840,8 @@ void LockTry()
     void* me = g_mineUid != 0 ? (void*)coop::FindSpawned(g_mineUid) : 0;
     std::vector<coop::TradeInvRow> rows; std::vector<void*> items;
     if (me == 0 || coop::ItemsTradeRows(me, &rows, &items) != 1 || items.size() != rows.size()) { LockRefuse(m.id, tradew::kNoRow, "this character's items could not be read"); return; }
+    if (coop::OwnSqServerWinsFor(me) != 0)   /* F2578 re-check fold: the squad's record is held this load - APPLIED would wait for it for ever; refused as money that cannot move is */
+    { LockRefuse(m.id, tradew::kNoRow, "this character's squad record is held this load (the world server's copy wins until the next load)"); return; }
     int money = 0;
     const long long purse = coop::StoreMoneyRead(&money) == 1 ? (long long)money : -1;
     std::vector<tradel::Stack> inv(rows.size());
@@ -988,7 +990,7 @@ int AppliedReady(unsigned long long id, unsigned long long moneySeq, unsigned lo
     {
         *said = true;
         Say("[TRADE] trade " + IdText(id) + ": APPLIED waits for this game's own record of the trading character's squad at or past E " + tradew::N(e)
-            + " (T-889's rule) - the trade's lines stay open until then");
+            + " - the trade's lines stay open until then");
     }
     if (gate == tradel::kGateCloseLines) { int closed = 0; if (coop::ItemsTradeLinesClose(id, &closed) == 1) gate = tradel::kGateSend; }
     return gate == tradel::kGateSend ? 1 : 0;
@@ -1134,7 +1136,8 @@ void GiveBackStep()
 }
 void LockTick()
 {
-    if (g_refundOwed) { unsigned long long s = 0; if (coop::StoreMoneyWriteNow(&s)) { g_refundOwed = false; if (g_lock.phase == tradel::kLkBackWaitDisk) g_lock.seq = s; } }
+    std::string rw;
+    if (g_refundOwed && coop::StoreMoneyReady(&rw) == 1) { unsigned long long s = 0; if (coop::StoreMoneyWriteNow(&s)) { g_refundOwed = false; if (g_lock.phase == tradel::kLkBackWaitDisk) g_lock.seq = s; } }
     if (tradel::PhaseOpen(g_lock.phase) && g_lock.gen != coop::OwnLoadGen()) LockForgetWorld("a load since the lift");
     LockTry();
     if (g_lock.phase == tradel::kLkWaitDisk && coop::StoreMoneyOnDisk(g_lock.seq)) { g_lock.phase = tradel::kLkLocked; LockedSend(); }
@@ -1304,7 +1307,7 @@ void ActOn(const tradew::Msg& m)
             ++g_ready;
             g_readyId = g_tr.id;   /* piece 3: no change from READY on - LOCK_NOW follows */
             g_noRoomLine.clear();
-            DebugLog("[TRADE] both sides accepted the same offers (serials " + S(g_tr.offer[0].serial) + "/" + S(g_tr.offer[1].serial) + ") - READY for the lock; piece 2 moves nothing");
+            DebugLog("[TRADE] both sides accepted the same offers (serials " + S(g_tr.offer[0].serial) + "/" + S(g_tr.offer[1].serial) + ") - READY for the lock; nothing moves until the lock");
         }
         break;
     case tradew::kArrAcceptsOld:

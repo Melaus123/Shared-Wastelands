@@ -16,6 +16,7 @@
 #include <vector>
 #include "modlist.h"   /* T-246 (store protocol 57): the world's mod list rides in a kModsDiffers WELCOME */
 #include "relaybridge.h"   /* AddrForLog: a reason names a steam:<id> host without its id */
+#include "modversion.h"   /* T-1578: the version refusal's words name the two mod versions (modversion::Pack) */
 
 namespace coopstore {
 
@@ -97,8 +98,54 @@ enum StoreRefuseReason
     kRefuseNotOnList      = 13, /* access.txt in allow-list mode: this player is not on the list (an address joiner has no Steam-checked id, so never is) - accessrule.h */
     kRefuseAccessUnreadable = 14, /* access.txt is there but could not be read: nobody but the owner is let in until it can be (it fails closed) */
     kRefuseKicked         = 15, /* an admin removed this player from the world (the kick verb); a game that does not know 15 reads it as the protocol refusal */
-    kRefuseBanned         = 16  /* this player is in the world's bans.txt (the ban verb, and every later HELLO of that player); a game that does not know 16 reads it as the protocol refusal */
+    kRefuseBanned         = 16, /* this player is in the world's bans.txt (the ban verb, and every later HELLO of that player); a game that does not know 16 reads it as the protocol refusal */
+    kRefuseModVersion     = 17  /* T-1578 (owner decisions 2095 / 2099; store protocol 215): this game's mod version (the STORE_HELLO's tail, joinstage.h HelloTail) is not the world server's own - any of major, minor or patch; words 4-5 = the world's version, this game's (modversion::Pack). A game that does not know 17 reads it as the protocol refusal */
 };
+/* T-1578: the mod version the HELLO carries, judged against the world server's own (modversion::Packed()). Any difference refuses. */
+enum ModVersionVerdict { kModVersionAdmit = 0, kModVersionRefuse = 1 };
+inline int ModVersionJudge(unsigned int gameVersion, unsigned int worldVersion)
+{
+    return gameVersion == worldVersion ? kModVersionAdmit : kModVersionRefuse;
+}
+/* T-1578 review fold (1): THE WORLD'S MOD VERSION ON THE PROTOCOL REFUSAL TOO. A release normally moves the store protocol, so a game of
+   another release is refused by the protocol check before its tail is read. From world-server protocol 215 the protocol refusal carries
+   the world server's own version as its fourth word with kRefuseVersionPresent set (the fifth word is 0). A game of 214 or older reads
+   that word as n1 and ignores it - its protocol sentence names only the two protocol numbers - so it shows its old words. */
+const unsigned int kRefuseVersionPresent = 0x80000000u;   /* above modversion::Pack's 30 bits */
+inline unsigned int ProtocolRefuseVersionWord(unsigned int packed) { return packed | kRefuseVersionPresent; }
+/* The world's mod version a REFUSE names: reason 17's fourth word, or the protocol refusal's fourth word when kRefuseVersionPresent is
+   set. false = it names none (an older world server's protocol refusal, or any other reason). */
+inline bool RefuseWorldModVersion(unsigned int reason, unsigned int n1, unsigned int* world)
+{
+    if (reason == (unsigned int)kRefuseModVersion) { if (world) *world = n1; return true; }
+    if (reason == (unsigned int)kRefuseProtocol && (n1 & kRefuseVersionPresent) != 0) { if (world) *world = n1 & ~kRefuseVersionPresent; return true; }
+    return false;
+}
+/* A packed version (modversion::Pack) as major.minor.patch text. */
+inline std::string ModVersionText(unsigned int packed)
+{
+    char b[48];
+    std::sprintf(b, "%u.%u.%u", modversion::PackedMajor(packed), modversion::PackedMinor(packed), modversion::PackedPatch(packed));
+    return std::string(b);
+}
+/* THE VERSION REFUSAL, IN THE OWNER'S WORDS (owner decision 2099, approved word for word): this game's version first, the world's second.
+   The one place of the sentence - the game's join screen (panelstatus.h PanelRefusalText reason 17, handed it by store.cpp) and both
+   logs say it. */
+inline std::string ModVersionRefusalText(unsigned int gameVersion, unsigned int worldVersion)
+{
+    return "Could not join: this game runs Shared Wastelands " + ModVersionText(gameVersion) + " and the world runs " + ModVersionText(worldVersion)
+           + " - every player needs the same version of the mod.";
+}
+/* The joining game's sentence for a REFUSE (fold 1): reason 17 always (this game's version as the world server read it, n2, or this
+   build's own when that word is 0); the protocol refusal when it names the world's version and that differs from this build's own;
+   "" otherwise - the join screen then says what it always said. */
+inline std::string RefuseModVersionSentence(unsigned int reason, unsigned int n1, unsigned int n2, unsigned int ownVersion)
+{
+    unsigned int world = 0;
+    if (!RefuseWorldModVersion(reason, n1, &world)) return std::string();
+    if (reason == (unsigned int)kRefuseModVersion) return ModVersionRefusalText(n2 != 0 ? n2 : ownVersion, world);
+    return world != ownVersion ? ModVersionRefusalText(ownVersion, world) : std::string();
+}
 /* T-247 (owner 1692; protocol 158): a mods REFUSE's fourth word - what a login password shown at the door did, for the JOIN AS ADMIN box */
 /* kModsLoginLocked (T-247 review fold, FIX 2): the login road is locked out for this address - word 5 is the wait (s); the box says /login's own lockout line */
 enum ModsLoginNote { kModsLoginNone = 0, kModsLoginWrong = 1, kModsLoginNotListed = 2, kModsLoginLocked = 3 };
@@ -127,6 +174,7 @@ inline std::string StoreRefuseReasonText(unsigned int reason, unsigned int store
     if (reason == (unsigned int)kRefuseAccessUnreadable) return std::string("the host's player list could not be read - the host must host again");
     if (reason == (unsigned int)kRefuseKicked)         return std::string("an admin removed this game from the world");
     if (reason == (unsigned int)kRefuseBanned)         return std::string("this player is banned from this world (the world's ban list)");
+    if (reason == (unsigned int)kRefuseModVersion)     return ModVersionRefusalText(n2, n1);   /* T-1578: n1 the world's version, n2 this game's */
     if (reason == (unsigned int)kRefuseFull)
     {
         const unsigned int lim = n2 ? n2 : 256u;
@@ -158,7 +206,7 @@ inline std::string StoreRefuseReasonText(unsigned int reason, unsigned int store
                            " settings file; each install needs its own. Delete the playerid line from one of the two"
                            " shared_wastelands.cfg files and that game will write itself a new one at its next start. (A"
                            " connection this same player left behind is silent, and the notebook drops it for the"
-                           " new one instead of refusing - B13-c.)");
+                           " new one instead of refusing.)");
     return StoreHandshakeRefusalText(storeProtocol, gameProtocol);
 }
 

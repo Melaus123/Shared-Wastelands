@@ -33,6 +33,7 @@
 #include <vector>
 #include <utility>
 #include "storemeta.h"   /* coopstore::Crc32 - CRC-32 IEEE, the zip definition */
+#include "panelfit.h"    /* T-1631: the panel's row and gap sizes (coopui::PanelGapOf) */
 
 namespace coopbug {
 
@@ -76,7 +77,7 @@ inline int RelayPlainOk(int isHttp, const std::string& host) { return isHttp != 
 /* ---------------------------------------------------------------------------------------------------------------------
    LIMITS
    ------------------------------------------------------------------------------------------------------------------ */
-const unsigned int kDescMaxChars   = 1000;              /* 371: the description's length, in characters */
+const unsigned int kDescMaxChars   = 4000;              /* the description's length, in characters (owner 371; raised from 1000 by 2149) */
 const unsigned int kPackLimit      = 8000000u;          /* 372: the zip is kept under this many bytes (under 8 MB either way it is counted) */
 const unsigned int kSegRaw         = 1024u * 1024u;     /* a log is compressed in segments of about this many raw bytes, cut at line ends */
 const unsigned int kRawLogWindow   = 64u * 1024u * 1024u;   /* only the newest this-many bytes of a log are read: older ones could never fit */
@@ -101,15 +102,13 @@ const char* const kButtonCaption   = "REPORT A BUG";    /* the pause-menu button
 const char* const kLabelText       = "WHAT HAPPENED?";
 /* the title screen's note, right side (owner 425) */
 const char* const kTitleNoteHead   = "SHARED WASTELANDS - EXPERIMENTAL";
-const char* const kTitleNoteBody   = "This multiplayer mod is still in testing, so expect bugs.\n"
-                                     "If something goes wrong, please report it:\n"
-                                     "press Esc in game and choose REPORT A BUG,\n"
-                                     "or use the REPORT A BUG button on this screen.";
+const char* const kTitleNoteBody   = "Still in testing - expect bugs.\n"
+                                     "Report them with REPORT A BUG: below, or Esc in game.";
 const char* const kCancelCaption   = "CANCEL";
 const char* const kSendCaption     = "SEND";
 const char* const kPreparingLine   = "Preparing your report...";
 const char* const kSentTitle       = "REPORT SENT";
-const char* const kSentText        = "Thank you. Your report has been sent to the Shared Wastelands modder.";
+const char* const kSentText        = "Thanks. Your report was sent.";
 const char* const kOkCaption       = "OK";
 const char* const kFailTitle       = "CAN'T SEND REPORT";
 const char* const kBackCaption     = "BACK";
@@ -124,7 +123,56 @@ inline std::string SendingLine(int pct)
     std::sprintf(b, "Sending your report... %d%%", pct);
     return b;
 }
-/* "{n} / 1000" */
+/* ---------------------------------------------------------------------------------------------------------------------
+   THE REPORT WINDOW'S ROWS (owner 2148: a six-row box; owner 2150: a size grip). One placement for the window's first build and
+   for every size the grip gives it (bugreport.cpp LayoutWindow): WHAT HAPPENED? and the counter on the top row, CANCEL - the
+   status line - SEND on the bottom row, and the text box taking all the room between them. rowH, pad and btnW are fixed when
+   the window opens, so a bigger window gives its extra width and height to the box alone.
+   ------------------------------------------------------------------------------------------------------------------ */
+const int kTextRows = 6;    /* the box's height at the window's opening (and smallest) size, in rows (owner 2148) */
+const int kGripPx   = 14;   /* the size grip's square, in the client area's bottom-right corner (owner 2150) */
+struct WinRect { int l, t, w, h; };
+struct WinPlaces { WinRect label, counter, text, status, cancel, send, grip; };
+/* T-1631 (the tight-menus page): rowH is the panel's row - 2.25 of the font's lines (bugreport.cpp BuildWindow) - and CANCEL / SEND
+   are one row tall; WHAT HAPPENED? and the counter take a line row (three quarters of a row); the box sits under it and the small
+   gap (coopui::PanelGapOf) separates it from the buttons. */
+inline int WinLabelH(int rowH) { return rowH - rowH / 4; }
+/* The client area's height the rows need with the box kTextRows rows tall: the window's opening height, less its frame. */
+inline int WinRowsH(int rowH, int pad) { return pad + WinLabelH(rowH) + rowH * kTextRows + coopui::PanelGapOf(rowH) + rowH + pad; }
+inline void WinR(WinRect* r, int l, int t, int w, int h) { r->l = l; r->t = t; r->w = w > 1 ? w : 1; r->h = h > 1 ? h : 1; }
+/* Fills *p (never returned by value: VS2010's /O2 wrote a returned WinPlaces with 16-byte-aligned stores into an 8-byte-aligned
+   return slot, an access violation in the offline runner, 2026-12-21). */
+inline void WinPlace(int clW, int clH, int rowH, int pad, int btnW, WinPlaces* p)
+{
+    const int innerW = clW - 2 * pad;
+    const int btnH = rowH;
+    const int btnY = clH - pad - btnH;               /* CANCEL / SEND keep to the bottom */
+    const int textY = pad + WinLabelH(rowH);
+    WinR(&p->label,   pad, pad, innerW, WinLabelH(rowH));
+    WinR(&p->counter, pad, pad, innerW, WinLabelH(rowH));   /* right-aligned on the label's row: it keeps to the top right */
+    WinR(&p->text,    pad, textY, innerW, btnY - coopui::PanelGapOf(rowH) - textY);
+    WinR(&p->cancel,  pad, btnY, btnW, btnH);
+    WinR(&p->send,    pad + innerW - btnW, btnY, btnW, btnH);
+    WinR(&p->status,  pad + btnW + pad / 2, btnY, innerW - 2 * (btnW + pad / 2), btnH);   /* between CANCEL and SEND, as tall */
+    WinR(&p->grip,    clW - kGripPx, clH - kGripPx, kGripPx, kGripPx);
+}
+inline int WinClampI(int v, int lo, int hi) { if (hi < lo) hi = lo; return v < lo ? lo : (v > hi ? hi : v); }
+/* The grip's drag: the size at the press plus the pointer's move, never under the opening size (minW x minH) and never past the
+   screen (roomW x roomH: from the window's top-left to the screen's right and bottom edges). */
+inline void WinDragSize(int fromW, int fromH, int dx, int dy, int minW, int minH, int roomW, int roomH, int* w, int* h)
+{
+    *w = WinClampI(fromW + dx, minW, roomW);
+    *h = WinClampI(fromH + dy, minH, roomH);
+}
+/* The window's size at an opening: the size kept from the last grip drag (0 x 0 = none), at least the opening size, at most the
+   screen (viewW x viewH). */
+inline void WinOpenSize(int keptW, int keptH, int minW, int minH, int viewW, int viewH, int* w, int* h)
+{
+    *w = WinClampI(keptW > 0 ? keptW : minW, minW, viewW);
+    *h = WinClampI(keptH > 0 ? keptH : minH, minH, viewH);
+}
+
+/* "{n} / {kDescMaxChars}" */
 inline std::string CounterText(unsigned int used)
 {
     char b[48];

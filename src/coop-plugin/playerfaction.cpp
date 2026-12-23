@@ -592,7 +592,7 @@ void InstallLoadRaidStandInHook()
     const unsigned long long fn = coop::AddrAbs(kPfWarMgrLoadRva);
     if (fn == 0 || kPfSdataIndexRva == 0) { ErrorLog("[PF] saved-raid stand-in NOT installed - the address table has no FactionWarMgrLoad / StringFieldIndex row (a saved raid on an offline teammate's base still empties at load)"); return; }
     if (coop::AddHook((void*)fn, (void*)&detour_pfWarMgrLoad, (void**)&orig_pfWarMgrLoad) != coop::SUCCESS) { ErrorLog("[PF] AddHook war manager load FAILED - a saved raid on an offline teammate's base still empties at load"); return; }
-    DebugLog("[PF] saved-raid stand-in installed: the war manager's load is hooked (T-1477 A1) - a running raid's missing stand-in target gets its placeholder before the game's lookup");
+    DebugLog("[PF] saved-raid stand-in installed: the war manager's load is hooked - a running raid's missing stand-in target gets its placeholder before the game's lookup");
 }/* THE player number -> this game's faction lookup (pure half: coopslot::OwnerSlotOfId / OwnerIdForSlot). MAIN THREAD. My number ->
    my player faction; another -> its stand-in in the table. makePlaceholder (engine writes allowed): a coop-p<slot> record the loaded
    world carries enters the table under its own name, else a placeholder is made through MakeAreaWriterStandIn (the one placeholder

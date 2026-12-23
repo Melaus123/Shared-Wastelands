@@ -23,12 +23,13 @@ namespace coopclock {
 enum ClockActKind
 {
     kClockNothing      = 0,   /* inside the dead band, or the engine advanced nothing since the last pass */
-    kClockJump         = 1,   /* THE ONE JOIN JUMP - either direction; BACKWARD bounded by joinBoundMinutes, forward any size (decision 46 + 46b + 46c) */
+    kClockJump         = 1,   /* THE ONE JOIN JUMP - either direction, any size: the world server's day decides (owner 2078, 2026-12-09) */
     kClockThrottle     = 2,   /* forward, bounded by a fraction of the MEASURED engine advance */
     kClockForwardSet   = 3,   /* behind by more than the throttle band - one forward set */
     kClockAheadNoWrite = 4,   /* this game is ahead of the shared clock: nothing is written, ever */
-    kClockOverBound    = 5,   /* a forward set past the 24-hour bound - refused and reported */
-    kClockJumpOverBound = 6   /* P8a (F637) + clock1 (46c): the join jump is BACKWARD past the seven-day bound (this game AHEAD) - refused, nothing written */
+    kClockOverBound    = 5    /* a forward set past the 24-hour bound - refused and reported */
+    /* 6 was kClockJumpOverBound, the seven-day refusal of a BACKWARD join jump; retired by owner 2078 (2026-12-09): the save is
+       only a backup, so a joining game ahead of the world takes the world's day at any distance. */
 };
 
 struct ClockAct
@@ -47,14 +48,8 @@ struct ClockTuning
     double throttleFraction;     /* 0.5   - "gentle": the sun moves at most 1.5x while a gap is open */
     double forwardSetMinutes;    /* 30.0  - above this a behind-gap is SET rather than throttled */
     double forwardBoundHours;    /* 24.0  - review-p7j H-3: a forward set beyond this is refused, not made */
-    /* P8a, folding F637 / review-p7y HIGH-1.  SEVEN IN-GAME DAYS, THE SAME WIDTH THE NOTEBOOK REFUSES A SEED
-       OFFER AT (amendment 46b), AND IT BINDS THE JOIN JUMP IN BOTH DIRECTIONS.  P7y made the notebook refuse an
-       offer wider than this and wrote, in the relay's own line, "that game keeps <h>" - which was false: the
-       join jump was headed "either direction, no bound" and, one second later, took the refused game to the
-       world's clock anyway.  A 299-day BACKWARD jump parks every stamped deadline in that world until the clock
-       climbs back past it (read-e40 2c), so the repair the amendment's own text describes is to refuse the jump
-       at the same width: the two games then run on their own clocks and BOTH sides say so. */
-    double joinBoundMinutes;     /* 10080.0 = 7 * 24 * 60.  clock1 (user 2026-09-26, amendment 46c): binds the BACKWARD join jump ONLY - a joiner behind the world takes its clock at any distance */
+    /* joinBoundMinutes (seven in-game days, P8a / amendment 46c) is retired with kClockJumpOverBound: owner 2078
+       (2026-12-09) - the world server's day always decides and the seven-day gap has no meaning any more. */
 };
 ClockTuning ClockDefaultTuning();
 
@@ -170,38 +165,24 @@ int  ClockParseDown(const char* p, std::size_t n, double* hours, float* speed,
                     unsigned char* modeByte, unsigned char* seedState);
 
 /* THE NOTEBOOK'S SIDE. What one game's reported clock does to this world's clock - and it only ever moves it
-   FORWARD (decision 46). */
+   FORWARD (decision 46). Owner 2078 (2026-12-09): only an UNSEEDED world takes a game's clock at a join; after
+   that the world's day decides, and only a running game's live clock (play-time drift) moves it forward. */
 enum ClockPullKind
 {
-    kPullIgnore        = 0,   /* the game is behind this world, or level with it: this world does not move */
+    kPullIgnore        = 0,   /* a join-time clock into a seeded world, or a game behind / level with this world: this world does not move */
     kPullSeed          = 1,   /* this world had no clock at all: take that game's */
-    kPullWindowAdvance = 2,   /* inside the seed window and ahead: move forward to the furthest of the first linkers */
+    /* 2 was kPullWindowAdvance (the seed window's forward advance to a joiner) - retired by owner 2078, 2026-12-09 */
     kPullPlayForward   = 3,   /* during play and ahead by less than the bound: move forward by that much */
     kPullOverBound     = 4,   /* ahead by more than the 24-hour MISMATCH width - refused (review-p7j H-3) */
-    kPullRateLimited   = 5,   /* P7w (F583): ahead by more than the per-pass bound - move forward BY the bound */
-    kPullSeedOverBound = 6    /* P7y (amendment 46b): ahead by more than SEVEN in-game days - refused OUTSIDE the seed window (clock1/46c: inside it the furthest wins) */
+    kPullRateLimited   = 5    /* P7w (F583): ahead by more than the per-pass bound - move forward BY the bound */
+    /* 6 was kPullSeedOverBound (the seven-day seed bound) - retired by owner 2078, 2026-12-09 */
 };
-/* P7w, folding F583 / review-p7u H-2. THE PER-PASS BOUND IS A RATE LIMIT, NOT A REFUSAL.
-   Before this, a game more than pullBoundMinutes ahead was refused outright - and decision 46 also
-   forbids that game from writing its own clock backward, so the gap had NO CLOSER IN EITHER DIRECTION
-   for the life of the session. The notebook's own dt > 60 clamp on a suspended machine produces exactly
-   that state with no operator error. Above the bound this world now advances BY the bound each pass, so
-   each individual write stays bounded and the total is unbounded: the gap closes at pullBoundMinutes per
-   pass and converges. An outright refusal is kept only at mismatchBoundMinutes (24 in-game hours), where
-   the diagnosis is "two saves, one notebook folder" rather than drift, and the two are counted apart. */
-/* P7y, folding amendment 46b (user, 2026-09-05) and F612 / review-p7w M-2. TWO THINGS CHANGE HERE.
-   (a) THE SEED WINDOW NO LONGER SUSPENDS A REFUSAL. Until P7y the windowOpen arm was tested BEFORE any
-       width test, so inside the window an offer of ANY size was adopted - two players, one notebook
-       folder, one of them pointed at a day-300 save, and the shared world moved forward 299 days on the
-       first three seconds with nothing refusing it (F612). The width test now comes FIRST.
-   (b) THE WIDTH THAT REFUSES INSIDE THE WINDOW IS seedBoundMinutes - SEVEN in-game days. Outside the
-       window the 24-in-game-hour mismatchBoundMinutes still refuses, and it is the narrower of the two,
-       so the seed bound only ever decides a case the window would otherwise have waved through.
-   A refused offer writes NOTHING: the offering game keeps its own clock, which is what the amendment
-   says should happen, and the relay counts and logs it as a world mismatch. */
-int ClockPullDecide(double shared, int seeded, int windowOpen, double fromGame,
-                    double pullBoundMinutes, double mismatchBoundMinutes, double seedBoundMinutes,
-                    double* newSharedOut);
+/* P7w, folding F583 / review-p7u H-2. THE PER-PASS BOUND IS A RATE LIMIT, NOT A REFUSAL: above it this world
+   advances BY the bound each pass, so each write stays bounded and the gap converges. An outright refusal is
+   kept only at mismatchBoundMinutes (24 in-game hours), where the diagnosis is "two saves, one notebook folder".
+   joinTime = 1 for a clock a game brings to a join (the HELLO-carried one): it can only seed. */
+int ClockPullDecide(double shared, int seeded, int joinTime, double fromGame,
+                    double pullBoundMinutes, double mismatchBoundMinutes, double* newSharedOut);
 
 /* THE NOTEBOOK'S PACE, decision 45's two modes. ENetPeer* becomes void* - the peers are identities in this
    function and nothing else, so this compiles with no ENet header in sight. `consensus` is 1 for timemode
@@ -292,6 +273,13 @@ std::string SpeedChangedLine(int kind, const std::string& name, float speed);
                        arrived on THIS link yet, so it is not known whether it is a RESUME (re-check fold 2: an unpause whose send
                        failed while the old link was dropping would otherwise go up on the new link as the player's own speed). */
 int UnpauseSendsResume(int linked, int clockSeenThisLink, int mode);
+/* A player's unpause or speed press lifts a stray pause flag, as one press does in single player. While linked a press is only a vote
+   and the speed sync acts only when the engine's speed differs from the world's, so a pause flag left set at the world's speed stays up
+   with nothing to clear it. 1 = the press also sets the world's speed in the engine (which clears the flag): linked, a world live, the
+   flag read set (1; 0 clear, -1 unreadable), the world's speed above 0 (a world at 0 is a real pause), the zone manager's loading field
+   0 (1..5 a load's steps hold the pause; -1 unreadable counts as a hold) and no host-left pause held. 0 otherwise - not linked, the
+   press goes to the engine itself, as in single player. */
+int PressLiftsPauseFlag(int linked, int inWorld, int flag, float srvSpeed, int loadField, int hostLeftHold);
 int SpeedChangedShown(int mode, int worldOpen);
 int MenuRestoreSends(int mode);
 int LatestLeftRepublish(int oldMode, int newMode);

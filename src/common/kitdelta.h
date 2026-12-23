@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 #include <utility>
-#include "garmentdetail.h"   /* GarmentDetail, OwnerEqual, GearEqual, GearEmpty */
+#include "garmentdetail.h"   /* GarmentDetail, OwnerSame, GearEqual, GearEmpty */
 #include "bagwire.h"   /* BagRow - a kept pack's contents compared with the kit's (review fold 3) */
 
 namespace coopkitdelta {
@@ -123,7 +123,7 @@ inline int InPlaceWrites(const coopgarment::GarmentDetail& have, const coopgarme
     int w = 0;
     if (have.quality != want.quality || have.charges != want.charges || have.quantity != want.quantity
         || have.functionKind != want.functionKind || (have.unique != 0) != (want.unique != 0)) w |= kWriteFields;
-    if (want.owner.kind != coopmark::kOwnNone && !coopmark::OwnerEqual(have.owner, want.owner)) w |= kWriteOwner;
+    if (want.owner.kind != coopmark::kOwnNone && !coopmark::OwnerSame(have.owner, want.owner)) w |= kWriteOwner;   /* F2499: by the slot, not the spelling */
     if (!gearwire::GearEmpty(want.gear) && !gearwire::GearEqual(have.gear, want.gear)) w |= kWriteGear;
     return w;
 }
@@ -167,7 +167,7 @@ inline bool BagRowSame(const coopbag::BagRow& a, const coopbag::BagRow& b)
     return a.section == b.section && a.x == b.x && a.y == b.y && a.qty == b.qty && a.baseSid == b.baseSid && a.companySid == b.companySid
         && a.materialSid == b.materialSid && a.colorSid == b.colorSid && a.quality == b.quality && a.charges == b.charges
         && a.functionKind == b.functionKind && a.level == b.level && (a.unique != 0) == (b.unique != 0) && a.parent == b.parent
-        && coopmark::OwnerEqual(a.owner, b.owner) && gearwire::GearEqual(a.gear, b.gear);
+        && coopmark::OwnerSame(a.owner, b.owner) && gearwire::GearEqual(a.gear, b.gear);   /* F2499: a mark by its slot, not its spelling */
 }
 inline bool BagRowsSame(const std::vector<coopbag::BagRow>& have, const std::vector<coopbag::BagRow>& want)
 {

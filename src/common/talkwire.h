@@ -475,7 +475,7 @@ inline int TalkBusyCapStep(long k)
 inline std::string TalkBusyCapLine()
 {
     char b[96];
-    std::sprintf(b, "[TALK] P25 busy refusal lines: cap reached - no more this launch (%ld)", kTalkBusyLogCap);
+    std::sprintf(b, "[TALK] busy refusal lines: cap reached - no more this launch (%ld)", kTalkBusyLogCap);
     return std::string(b);
 }
 
@@ -497,7 +497,7 @@ inline std::string TalkBusyLine(unsigned int reqId, unsigned int npcUid, int npc
                                 int ev, int ended, int hasLine, const std::string& partner, int partnerIs, int startedBy)
 {
     char b[160];
-    std::sprintf(b, "[TALK] P25 request req=%u npc uid=%u refused busy by=", reqId, npcUid);
+    std::sprintf(b, "[TALK] request req=%u npc uid=%u refused busy by=", reqId, npcUid);
     std::string s = b;
     s += TalkBusyWhich(npcInTalk, windowShowsNpc, npcMarked, talkerInTalk);
     std::sprintf(b, " npcConv[ev=%d ended=%d line=%d partner='", ev, ended, hasLine ? 1 : 0);

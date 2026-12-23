@@ -16,7 +16,14 @@
      with its GONE; every other row (the base, a drop hook's ADD, an ADD taken here) without one: the area file, or the road that took
      the item, tells the other games. A walk that was not whole counts nothing.
    - The base (BaseStep / BaseDue): listed from a whole walk only; after a cut walk the area is tried again at the next pass.
-     Items the engine made on the area before that first whole walk become base rows: taken as shared, they are never announced.
+     Items lying on the area at that first whole walk become base rows: taken as shared, they are never announced - except the loose
+     items a camp step of this load made here (BaseLists): no area file, record or message has told another game of them, so they are
+     left out and the next compare sends them. Such an item is known by what it carries, not by when or where it is seen: no shared
+     name and no id from a record, and the engine's own link to the town whose step laid here (LinkIsLaid). The town's own area was
+     loaded without a saved area file then; a neighbouring area the items can land in (LaidAreas) may have one. An item out of that file
+     has its record's id when a ground record was written before the file; one without an id is sent as well, and a game that read the
+     same file adopts its own copy by the exact key or the near match below: no second copy. An item the map places without that
+     town's link stays a base row.
    - The mark (IsDiffAdd): the compare's GROUND ADD carries kDiffAddMark in the message's slot column (ItemMoveMsg::x) - every other
      ground ADD writes 0 there and no receiving road of a ground move reads it, so no message or protocol changes.
    - The receiving game's near match (NearAdopt): for a MARKED ADD only (a drop hook's ADD keeps the exact-key road), after the name and
@@ -212,11 +219,66 @@ inline int RowStep(SharedRow* r, int present, int walkWhole)
     if (r->missed < kGoneMisses) return kRowKeep;
     return (r->fromDiff != 0 && r->name[0] != 0) ? kRowGone : kRowDrop;
 }
+/* the words of a town's own handle (type, container, stamp, index, serial): the engine copies them into the link of every loose item the
+   town's camp step makes */
+struct LinkWords { int w[5]; };
+const int kLinkNone = 0xB;   /* a link's type word when the item is tied to nothing (every item made during play) */
+/* 1 = an item's link names one of the towns whose camp step laid in the area during this load */
+inline int LinkIsLaid(const int* link, const std::vector<LinkWords>& laid)
+{
+    if (link == 0 || link[0] == kLinkNone || (link[1] | link[2] | link[3] | link[4]) == 0) return 0;
+    for (size_t i = 0; i < laid.size(); ++i)
+    {
+        int same = 1;
+        for (int k = 0; k < 5; ++k) if (laid[i].w[k] != link[k]) same = 0;
+        if (same != 0) return 1;
+    }
+    return 0;
+}
+/* one town once; 1 = added */
+inline int LaidAdd(std::vector<LinkWords>* laid, const int* town)
+{
+    if (town == 0 || town[0] == kLinkNone || (town[1] | town[2] | town[3] | town[4]) == 0 || LinkIsLaid(town, *laid) != 0) return 0;
+    LinkWords t;
+    for (int k = 0; k < 5; ++k) t.w[k] = town[k];
+    laid->push_back(t);
+    return 1;
+}
+/* the areas a camp step's loose items can land in: its point's own area (px, py), always, and each of the eight around it that is loaded
+   on this game. loaded[(dx + 1) * 3 + (dy + 1)] for the neighbour at (dx, dy); out = up to 9 area numbers (x * 64 + y), the own one
+   first. Returns the count */
+inline int LaidAreas(int px, int py, const unsigned char* loaded, int* out)
+{
+    if (px < 0 || px >= 64 || py < 0 || py >= 64) return 0;
+    int n = 0;
+    out[n++] = px * 64 + py;
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            const int x = px + dx, y = py + dy;
+            if ((dx == 0 && dy == 0) || x < 0 || x >= 64 || y < 0 || y >= 64 || loaded[(dx + 1) * 3 + (dy + 1)] == 0) continue;
+            out[n++] = x * 64 + y;
+        }
+    return n;
+}
+/* one item the base listing meets that no shared row stands for: 1 = it becomes a base row (taken as shared), 0 = left out for the next
+   compare to send. named: it carries a shared name or an id a record gave it; laid: LinkIsLaid */
+inline int BaseLists(int named, int laid) { return (named != 0 || laid == 0) ? 1 : 0; }
 /* 1 = a synced holding whose base is not listed yet: its base is tried (again) at this pass */
 inline int BaseDue(int synced, int baseHave)
 {
     return (synced != 0 && baseHave == 0) ? 1 : 0;
 }
+/* THE SCAN'S COMPARE OF ONE HELD AREA: the engine lays a camp step's loose items one at a time, up to seconds after the step, so some land
+   after the area's base was listed and its asked compare ran - over a border no other compare is asked. DiffScanWhy: due = the compare asked
+   for; otherLoaded 1 = another game has the area loaded; campNoted 1 = a camp step of this load is noted in the area. kDiffScanLook = compared
+   only when a loose item of that camp lies there that no other game was told of (once told it is named, so it asks for no more). */
+enum { kDiffScanNone = 0, kDiffScanCompare = 1, kDiffScanLook = 2 };
+inline int DiffScanWhy(int due, int otherLoaded, int campNoted) { return (due != 0 || otherLoaded == 1) ? kDiffScanCompare : campNoted != 0 ? kDiffScanLook : kDiffScanNone; }
+/* the look ends once this many in a row (one a second) told nothing new; a new camp step in the area, or an item told, starts the count again.
+   An item landing after that goes out at the area's next compare: another game loading it, the leave, or the area file's write */
+const int kDiffLookQuiet = 60;
+inline int DiffLookOpen(int noted, int quiet) { return (noted != 0 && quiet < kDiffLookQuiet) ? 1 : 0; }
 /* the base listing of one pass: a cut walk lists nothing (kBaseCut, *cuts counted - tried again at the next pass); a whole walk lists
    it - kBaseListedRetried when earlier passes were cut (its one line), else kBaseListed; *cuts starts again */
 inline int BaseStep(int walkWhole, int* cuts)

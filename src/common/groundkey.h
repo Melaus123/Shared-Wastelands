@@ -15,7 +15,9 @@
 
 namespace coopground {
 
-const int kGroundKeyCap = 128;          /* room for any key this header composes (the sid is hashed past kGroundSidRoom-ish) */
+const int kGroundKeyCap = 160;          /* room for any NAME (a key and its id tail, below); T-1533 D1: was 128, the key alone */
+const int kGroundKeyBodyCap = 128;      /* room for any KEY this header composes (the sid is hashed past kGroundSidRoom-ish) - unchanged by
+                                           T-1533 D1, so every key composes exactly as before and an old record's names still match */
 const int kGroundSidRoom = 96;
 const long kGroundNearTenths = 5;       /* 0.5 world units */
 
@@ -84,6 +86,7 @@ inline int GroundKeyCompose(char* out, int cap, const char* sid, int sx, int sy,
 {
     if (out == 0 || cap <= 0) return 0;
     out[0] = 0;
+    if (cap > kGroundKeyBodyCap) cap = kGroundKeyBodyCap;   /* T-1533 D1: a key never grows past the room it had, whatever the buffer */
     if (sid == 0 || sid[0] == 0) return 0;
     int okx = 0, oky = 0, okz = 0;
     GroundKeyParts p;
@@ -154,9 +157,64 @@ inline int GroundParseLong(const char* s, int* i, long* out, char stop)
     *out = neg ? (long)(0 - (long long)v) : (long)v;
     return 1;
 }
+/* ---- T-1533 D1: THE GROUND ITEM'S OWN ID ----
+   Every ground item a game drops gets its own 64-bit id at the drop, minted by the dropping game from a block of numbers the world
+   server granted it (src/common/groundid.h): (the game's seat << 32) | a counter from 1 - never 0. The item's NAME (groundname.h) is
+   then its first published key with the id as a tail - "<key>^<16 lower-case hex>" - and every message, record row, gone row and
+   hand-over line that carries the name carries the id. Matching is by the id; the key part only routes (its sector), places the item
+   (its tenths) and checks the sid. A name with no tail is an item named before ids (an old record's row, an old gone row) or never
+   named (world loot its area's holder has not yet published): only those are matched by key and by quantity / quality. */
+const char kGroundIdMark = '^';
+const int kGroundIdHex = 16;
+inline int GroundHexVal(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    return -1;
+}
+inline int GroundStrLen(const char* s) { int n = 0; if (s != 0) while (s[n] != 0) ++n; return n; }
+/* the length of the name's key part: the whole text when it carries no well-formed id tail ('^' + 16 lower-case hex, not all zero) */
+inline int GroundNameBaseLen(const char* n)
+{
+    const int len = GroundStrLen(n);
+    if (len < kGroundIdHex + 2 || n[len - kGroundIdHex - 1] != kGroundIdMark) return len;
+    int nonZero = 0;
+    for (int i = len - kGroundIdHex; i < len; ++i) { const int v = GroundHexVal(n[i]); if (v < 0) return len; if (v != 0) nonZero = 1; }
+    return nonZero != 0 ? len - kGroundIdHex - 1 : len;
+}
+/* the name's id, 0 = it carries none */
+inline unsigned long long GroundNameIdOf(const char* n)
+{
+    const int len = GroundStrLen(n);
+    if (GroundNameBaseLen(n) == len) return 0;
+    unsigned long long v = 0;
+    for (int i = len - kGroundIdHex; i < len; ++i) v = (v << 4) | (unsigned long long)GroundHexVal(n[i]);
+    return v;
+}
+/* "^" + 16 hex appended at `at`; the new length or -1 (id 0 is never written) */
+inline int GroundNameAppendId(char* out, int cap, int at, unsigned long long id)
+{
+    if (at < 0 || id == 0) return -1;
+    at = GroundAppendStr(out, cap, at, "^");
+    at = GroundAppendHex8(out, cap, at, (unsigned int)(id >> 32));
+    return GroundAppendHex8(out, cap, at, (unsigned int)(id & 0xFFFFFFFFull));
+}
+/* ONE ITEM? Two names with ids: the same id. Otherwise (one or both from before ids): the same key part - the carry-over match of an
+   old name to the name its item was given an id under. 1 same, 0 not. */
+inline int GroundNameSame(const char* a, const char* b)
+{
+    if (a == 0 || b == 0) return 0;
+    const unsigned long long ia = GroundNameIdOf(a), ib = GroundNameIdOf(b);
+    if (ia != 0 && ib != 0) return ia == ib ? 1 : 0;
+    const int la = GroundNameBaseLen(a), lb = GroundNameBaseLen(b);
+    if (la != lb || la == 0) return 0;
+    for (int i = 0; i < la; ++i) if (a[i] != b[i]) return 0;
+    return 1;
+}
 inline int GroundKeyParse(const char* key, GroundKeyParts* out)
 {
     if (key == 0 || out == 0 || key[0] != 'G' || key[1] != '|') return 0;
+    const char endAt = (key[GroundNameBaseLen(key)] != 0) ? kGroundIdMark : (char)0;   /* T-1533 D1: a name's id tail ends the key part */
     int i = 2, n = 0;
     while (key[i] != 0 && key[i] != '@') { if (n >= kGroundSidRoom - 1) return 0; out->sid[n++] = key[i++]; }
     out->sid[n] = 0;
@@ -167,7 +225,7 @@ inline int GroundKeyParse(const char* key, GroundKeyParts* out)
     if (!GroundParseLong(key, &i, &sy, '@')) return 0; ++i;
     if (!GroundParseLong(key, &i, &out->x10, ',')) return 0; ++i;
     if (!GroundParseLong(key, &i, &out->z10, ',')) return 0; ++i;
-    if (!GroundParseLong(key, &i, &out->y10, 0)) return 0;
+    if (!GroundParseLong(key, &i, &out->y10, endAt)) return 0;
     out->sx = (int)sx; out->sy = (int)sy;
     return 1;
 }
@@ -321,6 +379,14 @@ inline int GroundSpillSource(int bldSrc, int itemsApplying) { return (bldSrc == 
 /* ground5 fold 1 (F3): ANY copy's spill is removed here (its owner's game spills the real items) - a wall run's deferred flush, or the
    engine taking a copy apart, spills outside the mod's own REMOVE apply too */
 inline int GroundSrcRemovedHere(int bldSrc) { return (bldSrc == kGroundSrcCopy || bldSrc == kGroundSrcCopyApplying) ? 1 : 0; }
+/* T-1615 review fold 1: a copy this game dismantles as the copy's writer (a member's dismantle while the owner's game is away, this game
+   the area's holder - build.cpp BdDismantleAskDrain) drops its refund and spill as this game's own: announced to every game, the one drop
+   of those items (the other games' copies and the owner's later take-down go by the removal road, which empties the materials first) */
+inline int GroundCopyDismantledHereSource(int bldSrc, int writerDismantles) { return (writerDismantles != 0 && bldSrc == kGroundSrcCopy) ? kGroundSrcOwn : bldSrc; }
+/* T-1615 re-check fold A: this game's own piece taken down under a removal mark (build.cpp's REMOVE road, PcaOwnRemoveQueue) - the mark's
+   writer dropped its contents when it dismantled the piece (its refund and box spill announced as that game's own), so this game's
+   spill of it is removed here, as its delivered materials are zeroed first: the items are never dropped twice */
+inline int GroundOwnMarkRemovalSource(int bldSrc, int markRemoval) { return (markRemoval != 0 && bldSrc == kGroundSrcOwn) ? kGroundSrcCopyApplying : bldSrc; }
 /* the character roads (CharacterHuman::dropItem 0x5C9CB0, CharacterAnimal::dropItem 0x5C9A10): an item that was NOT listed in
    the dropper's own inventory before the drop is the full-inventory overflow - giveItem (vt +0x168, 0x5CA970) with dropOnFail ->
    Inventory::addItem 0x745140 -> Inventory::dropItem 0x745250 -> the owner's dropItem (build/decomp_5ca970.txt, decomp_745140.txt) */
@@ -334,6 +400,11 @@ inline int GroundCharDropFrom(int animal, int wasInOwnInv)
    (decomp_745250:6,10). 1 = the spill left the item physical in the world but still flagged in an inventory: it waits for that
    removal; 0 = noted at once, as before. */
 inline int GroundSpillWaitsRemoval(int physical, int inInv) { return (physical == 1 && inInv != 0) ? 1 : 0; }
+/* F2629 re-check fold (b): the mod's own call of a building's spill (items.cpp GrBuildingSpillPod) notes the drop itself only when the
+   engine's call noted none - the spill may hand the item to its owner's drop (a trader's building: a character's dropItem, hooked), whose
+   note already announced it; each note names the item anew, so a second would be a second ground add. notedInCall: the drop-seen count
+   rose during the call. 1 = note it here. */
+inline int SpillNoteHere(int notedInCall) { return (notedInCall == 0) ? 1 : 0; }
 /* the one spill waiting for its removal (main thread; one window drop at a time). Take: 1 = the removal of THE waiting item - the slot
    is emptied, so the drop is noted once; any other item leaves it waiting. Clear: 1 = an entry was waiting and is given up (the next
    spill, or the next ground drain, came before its removal). */
@@ -357,9 +428,10 @@ inline int GroundSpillWaitClear(GroundSpillWait* w)
    announced or PUT. world (ground5 fold 1 F2): an NPC's / the world's building. worldRemovable (ground5 fold 2, the re-check of
    fold 1 HIGH a/b): the holder spills that same item too - ANOTHER game definitely holds the area AND it is the engine taking the
    building apart (the spill road, the piece dismantled or destroyed); only then is this game's spill removed. Every other world
-   spill - a player's drag out of an NPC box or a full NPC box's overflow (the same spill road, the piece whole), a world piece's
-   dismantle refund, ground nobody holds or no answer - is one only this game made: PUT with no taker (worst case a duplicate,
-   never a loss). */
+   spill - a player's drag out of an NPC box or mine node that no hold names (not paired yet, not nameable, an item in a pack, no
+   ground hooks), a full NPC box's overflow (the same spill road, the piece whole), a world piece's dismantle refund, ground nobody
+   holds or no answer - is one only this game made: PUT with no taker (worst case a duplicate, never a loss). A drag a box hold names
+   makes no spill here (F2629: items.cpp HdGroundReleaseSkip) - the writer drops it on its ground for a ground LAND. */
 inline int GroundNewItemRoute(int holderMine, int own, int selfApply, int world, int worldRemovable)
 {
     if (selfApply != 0) return kGroundRouteRemoveLocal;

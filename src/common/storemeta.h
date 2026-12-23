@@ -152,6 +152,7 @@ struct MetaLine
     int          birth;       /* the squad's birth flag (squadbirth.h): 1 born kept, 0 born not kept, -1 unknown (optional field 16 of a v7 line) */
     int          wslot;       /* the squad's registered writer slot, -1 unregistered (optional field 17 of a v7 line, squadwriterreg.h) */
     unsigned int wgen;        /* its generation */
+    int          set;         /* 1 = the record's file is a stored shell, one record set (personrec.h kRecSet; optional field 18 of a v7 line, "set") */
     MetaLine();
 };
 

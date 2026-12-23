@@ -39,6 +39,9 @@
        when n is kPrCraftMax) | n x (u32 length + the product's record id 1..kPrCraftSidMax | u32 length + the row record's id 0..
        kPrCraftSidMax | f32 progress | u32 mode 0..kPrCraftModeMax). A part without bit 7 leaves the list NOT KNOWN; a peer before 141
        refuses a part with bit 7, and a work state of 3.
+       T-1558 (world-server protocol 222): craft flag 16 (kPrCraftSmith) adds, after the finish count, u32 THE BENCH'S SMITH - the uid of
+       the character the bench's smith hand (+0x4D0, which only the engine's work step writes) names on the game that runs the bench, 0 =
+       none. A craft part without flag 16 leaves the smith NOT KNOWN (each game keeps its own). A peer before 222 refuses craft flag 16.
        T-1427 fold 1 (world-server protocol 165): flags bit 8 (kPrLiveFlagTownFact) adds, after the craft part, THE BUILDER'S TOWN when it is
        no player outpost: u32 kind (kPrTownFactWorld: a world town, then u32 length + its game-data stringID 1..kPrTownSidMax bytes, no
        control byte; kPrTownFactNowhere: the wilderness town 'Nowhere', nothing more). Never with bit 5 (an outpost is named by bit 5). A
@@ -82,7 +85,7 @@
 
 namespace piecerec {
 
-const unsigned int kProtocol = 187;               /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries piece records and PIECE_REFUSE (116: the LIVE part's outpost link, bit 5; a player farm's crop, bit 6) */
+const unsigned int kProtocol = 227;               /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries piece records and PIECE_REFUSE (116: the LIVE part's outpost link, bit 5; a player farm's crop, bit 6) */
 
 
 
@@ -112,10 +115,14 @@ const unsigned int kPrCraftMax = 16u;              /* entries carried: the list'
 const unsigned int kPrCraftSidMax = 64u;           /* a carried record id's length (the save's "current" / "currentExtraData" words) */
 const unsigned int kPrCraftMaxInputs = 16u;        /* input sections whose switch is carried */
 const unsigned int kPrCraftTotalMax = 65535u;      /* a list's size carried */
-const unsigned int kPrCraftRepeat = 1u, kPrCraftOutOn = 2u, kPrCraftOutHas = 4u, kPrCraftFlagsAll = 7u;   /* repeat; the output section on; there is one */
+const unsigned int kPrCraftRepeat = 1u, kPrCraftOutOn = 2u, kPrCraftOutHas = 4u, kPrCraftCount = 8u, kPrCraftSmith = 16u, kPrCraftFlagsAll = 31u;   /* repeat; the output section on; there is one; T-1587: the finish count follows the list; T-1558: the smith's uid ends the part */
+const unsigned int kPrCraftFlagsBeforeCount = 7u;   /* T-1587: the bits a peer before world-server protocol 220 reads: it refuses a part with a count */
+const unsigned int kPrCraftFlagsBeforeSmith = 15u;  /* T-1558: the bits a peer before world-server protocol 222 reads: it refuses a part with a smith */
 const int kPrCraftModeMax = 2;                     /* an entry's mode +0x64 as the save writes it: 0, 1, else 2 */
 const unsigned int kPrCraftFixedBytes = 20u;       /* flags | inputs | input switches | total | entries */
 const unsigned int kPrCraftEntryMaxBytes = 4u + kPrCraftSidMax + 4u + kPrCraftSidMax + 8u;
+const unsigned int kPrCraftCountBytes = 4u;         /* T-1587: the finish count's bytes in a craft part */
+const unsigned int kPrCraftSmithBytes = 4u;         /* T-1558: the smith's uid's bytes in a craft part */
 const float kPrLiveFarmLimit = 1000.0f;           /* a crop's growth, death and plant start: finite and under this in size (farmwire.h kFarmAgeLimit) */
 const int kPrLiveFarmMaxHarvested = 512;          /* plants harvested carried: 0..this (farmwire.h kFarmMaxPlants) */
 const int kPieceLiveFarmBands = 100;              /* THE STEP COUNT: a growing crop's record is written at each hundredth (1%) of its growth, and of its death (a player farm's crop travels on its record alone) */
@@ -124,7 +131,7 @@ const unsigned int kPrLiveMaxDoors = 16u;         /* a piece's doors carried, by
 const unsigned int kPrLiveDoorBroken = 1u, kPrLiveDoorLockBroken = 2u, kPrLiveDoorHasLock = 4u, kPrLiveDoorFlagsAll = 7u;   /* a door's flags word */
 const int kPrLiveLockLevelMax = 100;              /* a lock level carried: 0..100 */
 const unsigned int kPrLiveMaxBytes = 12u + 4u * kPrLiveMaxStocks + 8u + 4u + 12u * kPrLiveMaxDoors + 4u + 20u
-                                    + kPrCraftFixedBytes + kPrCraftMax * kPrCraftEntryMaxBytes + 4u + kPrTownSidMax + 4u;   /* T-1427 fold 1: a world town's fact (8 + its id) in place of the 4-byte outpost link - never both */   /* 20: a farm's crop and its clock minute; then a bench's craft part */
+                                    + kPrCraftFixedBytes + kPrCraftMax * kPrCraftEntryMaxBytes + kPrCraftCountBytes + kPrCraftSmithBytes + 4u + kPrTownSidMax + 4u;   /* T-1427 fold 1: a world town's fact (8 + its id) in place of the 4-byte outpost link - never both */   /* 20: a farm's crop and its clock minute; then a bench's craft part */
 const int kPieceLiveDoorBands = 20;               /* a door's health is written when it crosses a twentieth of its max */
 const float kPrLiveBarLimit = 2.0f;               /* T-1047 step 2b: a production bar carried: [0, 2] */
 const int kPrLiveStateMax = 3;                    /* T-1047 step 2b: a work state +0x468 carried: 0..3 (2 working, 1 blocked; T-1192: 3 a crafting bench with an empty list, 0x2B5640) */
@@ -137,9 +144,13 @@ const int kPieceLiveBarBandsIdle = 4;             /* T-1047 step 2b: else when i
 const unsigned int kPieceLiveStateHoldMs = 1000u; /* T-1047 step 2b review fold 2: a work-state-only change is written once the state has
                                                      held this long - MINE_STATE's own gap (farmwire.h kMineStateGapMs) */
 const unsigned int kPrMaxBytes = 4096u;           /* one pp.build row is a few hundred bytes (ownrec.h kBuildRecMaxBytes) */
-const unsigned int kPrFlagSeed = 1u, kPrFlagRemoved = 2u, kPrFlagHanded = 4u, kPrFlagsAll = 7u;   /* T-23 (world-server protocol 144): kPrFlagHanded = a HAND-OVER SEED -
+const unsigned int kPrFlagSeed = 1u, kPrFlagRemoved = 2u, kPrFlagHanded = 4u, kPrFlagHandOff = 8u, kPrFlagsAll = 15u;   /* T-23 (world-server protocol 144): kPrFlagHanded = a HAND-OVER SEED -
                                                    the placer's first record of a piece it placed in another player's outpost or house, naming that player
                                                    (not the sender) the owner; only with kPrFlagSeed (PieceHandSeedOk) */
+/* T-1459 (world-server protocol 224): kPrFlagHandOff = A HAND-OFF WRITE - the last LIVE values of another player's piece, sent by the game
+   whose writer answer for the piece turned from yes to no (PieceHandOffMark). The world server takes it ahead of the writer rule while the
+   stored record is that game's own write directly below it and not itself a hand-off (PieceHandOffOk). Only on an update: never with
+   kPrFlagSeed, kPrFlagRemoved or kPrFlagHanded */
 const unsigned int kPrKeyMax = coopbuild::kBuildMaxKey;   /* the build messages' key room */
 const unsigned int kPrFixedBytes = 24u;           /* marker, format, generation, writer, owner, key length */
 const unsigned int kPrHeaderMaxBytes = kPrFixedBytes + kPrKeyMax + 12u;   /* the longest header: what the server reads back from a file */
@@ -156,7 +167,8 @@ const int kPrAccept = 0, kPrRefuseBadId = 1, kPrRefuseUnreadable = 2, kPrRefuseW
           kPrRefuseOwnerChange = 10, kPrRefuseSameGen = 11,
           kPrRepeat = 12,                     /* not a refusal: the very same bytes again at the stored generation - nothing is written */
           kPrRefuseSeedNotOwner = 13, kPrRefuseOverRemoval = 14, kPrRefuseGone = 15, kPrRefuseSeedNotLoaded = 16,
-          kPrJudgeMax = 16;
+          kPrRefuseHandOff = 17,              /* T-1459: a hand-off write whose stored record is not the sender's own write directly below it */
+          kPrJudgeMax = 17;
 
 struct PieceHeader
 {
@@ -201,11 +213,15 @@ struct PieceLive
     unsigned int craftFlags, craftInOn;       /* kPrCraftRepeat | kPrCraftOutOn | kPrCraftOutHas; bit i = input section i switched on */
     int craftIn, craftTotal;                  /* the input sections; the entries the bench holds (the first kPrCraftMax carried) */
     std::vector<PieceCraftEntry> craft;
+    unsigned int craftCount;                  /* T-1587: the bench's finish count (craft flag kPrCraftCount exactly when not 0) - raised by each
+                                                 finished order, written only once the box's stored record holds it (build.cpp PccListStep) */
+    unsigned int craftSmith;                  /* T-1558 (craft flag kPrCraftSmith = known): the uid of the character the bench's smith hand
+                                                 (+0x4D0) names on the game that runs it, 0 = none; 0 when not known */
     int hasPause, paused;                     /* T-1429 s3 (flag bits 9 / 10): 1 = the building's construction pause (+0x161) is known; then paused 0 / 1 */
     int hasLock, lockLevel;                   /* flag bit 11: 1 = the piece's own lock level (its DoorLock +0x00) is known; then 0..kPrLiveLockLevelMax */
     PieceLive() : have(0), hasPower(1), on(0), gets(0), n(0), battery(0.0f), hasBar(0), state(0), bar(0.0f), hasDoors(0), nd(0), hasTown(0), town(0u), townFact(0u),
                   hasFarm(0), farmGrowth(0.0f), farmDeath(0.0f), farmStart(0.0f), farmHarvested(0), farmAt(0u),
-                  hasCraft(0), craftFlags(0u), craftInOn(0u), craftIn(0), craftTotal(0), hasPause(0), paused(0), hasLock(0), lockLevel(0)
+                  hasCraft(0), craftFlags(0u), craftInOn(0u), craftIn(0), craftTotal(0), craftCount(0u), craftSmith(0u), hasPause(0), paused(0), hasLock(0), lockLevel(0)
     {
         for (unsigned int i = 0; i < kPrLiveMaxStocks; ++i) stock[i] = 0.0f;
         for (unsigned int i = 0; i < kPrLiveMaxDoors; ++i) { doorHealth[i] = 0.0f; doorLevel[i] = 0; doorFlags[i] = 0u; }
@@ -256,8 +272,10 @@ inline bool PrCraftSidOk(const std::string& s, int empty)
    with a product id, a row id or none, a progress in [0, kPrLiveValueLimit] and a mode 0..kPrCraftModeMax */
 inline bool PieceCraftValid(const PieceLive& l)
 {
-    if (l.hasCraft == 0) return l.craftFlags == 0u && l.craftInOn == 0u && l.craftIn == 0 && l.craftTotal == 0 && l.craft.empty();
+    if (l.hasCraft == 0) return l.craftFlags == 0u && l.craftInOn == 0u && l.craftIn == 0 && l.craftTotal == 0 && l.craft.empty() && l.craftCount == 0u && l.craftSmith == 0u;
     if (l.hasCraft != 1 || (l.craftFlags & ~kPrCraftFlagsAll) != 0u) return false;
+    if (((l.craftFlags & kPrCraftCount) != 0u) != (l.craftCount != 0u)) return false;   /* T-1587: the count's flag exactly when it is not 0 */
+    if ((l.craftFlags & kPrCraftSmith) == 0u && l.craftSmith != 0u) return false;   /* T-1558: a smith not known carries none (known: any uid, 0 = none) */
     if ((l.craftFlags & kPrCraftOutOn) != 0u && (l.craftFlags & kPrCraftOutHas) == 0u) return false;
     if (l.craftIn < 0 || l.craftIn > (int)kPrCraftMaxInputs || (l.craftInOn >> (unsigned int)l.craftIn) != 0u) return false;
     if (l.craftTotal < 0 || l.craftTotal > (int)kPrCraftTotalMax) return false;
@@ -339,6 +357,8 @@ inline void PieceLivePut(std::vector<char>* out, const PieceLive& l)
             coopbrec::BrPutU32(out, (unsigned int)e.extra.size()); out->insert(out->end(), e.extra.begin(), e.extra.end());
             PrPutF32(out, e.prog); coopbrec::BrPutU32(out, (unsigned int)e.mode);
         }
+        if ((l.craftFlags & kPrCraftCount) != 0u) coopbrec::BrPutU32(out, l.craftCount);   /* T-1587: the finish count after the list */
+        if ((l.craftFlags & kPrCraftSmith) != 0u) coopbrec::BrPutU32(out, l.craftSmith);   /* T-1558: the smith's uid ends the craft part */
     }
     if (l.townFact != 0u)
     {   /* T-1427 fold 1: the builder's town when it is no outpost ends the part */
@@ -420,6 +440,12 @@ inline int PieceLiveGet(const char* p, size_t size, PieceLive* out)
             e.mode = (md <= (unsigned int)kPrCraftModeMax) ? (int)md : -1;   /* -1: refused by PieceLiveValid below */
             l.craft.push_back(e);
         }
+        unsigned int cc = 0u;
+        if ((cf & kPrCraftCount) != 0u && (!coopbrec::BrGet4(p, size, &at, &cc) || cc == 0u)) return 0;   /* T-1587: the finish count */
+        l.craftCount = cc;
+        unsigned int sm = 0u;
+        if ((cf & kPrCraftSmith) != 0u && !coopbrec::BrGet4(p, size, &at, &sm)) return 0;   /* T-1558: the smith's uid (0 = none) */
+        l.craftSmith = sm;
         l.hasCraft = 1; l.craftFlags = cf; l.craftIn = (int)ci; l.craftInOn = con; l.craftTotal = (int)tot;
     }
     if (factAt != 0)
@@ -461,12 +487,14 @@ inline int PieceCraftSameOf(const PieceLive& a, const PieceLive& b)
     if ((a.hasCraft != 0) != (b.hasCraft != 0)) return 0;
     if (a.hasCraft == 0) return 1;
     if (a.craftFlags != b.craftFlags || a.craftIn != b.craftIn || a.craftInOn != b.craftInOn || a.craftTotal != b.craftTotal) return 0;
+    if (a.craftCount != b.craftCount) return 0;   /* T-1587: a new finish count is a change to write */
+    if (a.craftSmith != b.craftSmith) return 0;   /* T-1558: a new smith is a change to write (its known flag is in craftFlags, compared above) */
     return PieceCraftListSame(a.craft, b.craft);
 }
 inline void PieceCraftClear(PieceLive* l)
 {
     if (l == 0) return;
-    l->hasCraft = 0; l->craftFlags = 0u; l->craftInOn = 0u; l->craftIn = 0; l->craftTotal = 0; l->craft.clear();
+    l->hasCraft = 0; l->craftFlags = 0u; l->craftInOn = 0u; l->craftIn = 0; l->craftTotal = 0; l->craft.clear(); l->craftCount = 0u; l->craftSmith = 0u;
 }
 /* T-1192: WHAT A GAME DOES WITH A RECORD'S CRAFT PART (build.cpp PwCraftApply). The bench's writer runs its work from its own list - the
    part's one source - and never takes it back (kPcpNone); so is a part not known on either side (here: the bench here unreadable). Any
@@ -478,6 +506,66 @@ inline int PieceCraftApplyPlan(int runnerHere, const PieceLive& rec, const Piece
     if (runnerHere != 0 || rec.hasCraft == 0 || here.hasCraft == 0) return kPcpNone;
     if (here.craftTotal == (int)here.craft.size() && PieceCraftListSame(rec.craft, here.craft) != 0) return kPcpKeep;
     return kPcpRebuild;
+}
+/* T-1558: WHAT A GAME DOES WITH A RECORD'S SMITH (build.cpp PccSmithApply). The bench's smith hand (+0x4D0) is what the crafting window
+   reads for the smith, material costs, predicted result and critical-success chance; only the engine's work step writes it, from its
+   worker, and only the game that runs the bench runs that step. The game that runs the bench never takes the record's smith (its own
+   step writes the hand, as the engine does) - kPcsNone; so is a part with no craft part or no smith (a record before protocol 222: no
+   change). Any other game: the hand names its own character of the record's uid when it has one (kPcsSet), else it is emptied
+   (kPcsEmpty: uid 0 = no smith, or no such character on this game) - the field copied as the running game holds it, never cleared
+   when work stops */
+const int kPcsNone = 0, kPcsSet = 1, kPcsEmpty = 2;
+inline int PieceCraftSmithPlan(int runnerHere, const PieceLive& rec, int charHere)
+{
+    if (runnerHere != 0 || rec.hasCraft == 0 || (rec.craftFlags & kPrCraftSmith) == 0u) return kPcsNone;
+    return (rec.craftSmith != 0u && charHere != 0) ? kPcsSet : kPcsEmpty;
+}
+/* T-1558 review fold 1: the uid a bench whose hand an apply emptied waits for (build.cpp PccSmithWaitNote) - the record's smith when its
+   character is not on this game yet, else 0 (no wait: the hand is as the record says) */
+inline unsigned int PieceCraftSmithWaitFor(int plan, const PieceLive& rec)
+{
+    return (plan == kPcsEmpty && rec.craftSmith != 0u) ? rec.craftSmith : 0u;
+}
+/* T-1558 review fold 1: WHAT A WAITING BENCH DOES when a character comes to this game (build.cpp PccSmithWaitRun): the bench not here
+   now, or run by this game now (its own step writes the hand) - the wait is dropped; its character here - the hand names it; else it
+   keeps waiting */
+const int kPcwKeep = 0, kPcwSet = 1, kPcwDrop = 2;
+inline int PieceCraftSmithWaitPlan(int benchHere, int runnerHere, int charHere)
+{
+    if (benchHere == 0 || runnerHere != 0) return kPcwDrop;
+    return charHere != 0 ? kPcwSet : kPcwKeep;
+}
+/* T-1558 second review fold 1: THE WAITING BENCHES DECIDED NOW (build.cpp PccSmithWaitRun after a character registered here, with
+   charHere; PccSmithWaitPrune at a bench record and before a new wait meets the cap, with charHere 0): a bench whose character is on this
+   game now, or a bench that no longer resolves here (unloaded or gone - PieceCraftSmithWaitPlan drops its wait); 1 = decided now, 0 =
+   it keeps waiting untouched */
+inline int PieceCraftSmithWaitDue(int benchHere, int charHere)
+{
+    return (benchHere == 0 || charHere != 0) ? 1 : 0;
+}
+/* T-1558 review fold 2: THE SMITH A CRAFT NOTE CARRIES on the game that runs the bench (build.cpp PccSmithAttach). read: the hand read
+   (items.cpp CraftSmithRead) - kPcsReadYes: its uid (0 = it names no character); kPcsReadEmpty: the empty hand (type 0xB), which the
+   engine's work step never writes - only a game's apply of a record before it ran the bench - and kPcsReadGone as PieceCraftSmithGoneOf
+   leaves it: a hand still holding the copy this game's own apply or wait set, a copy that has since gone from this game - so both are
+   read as not known, like kPcsReadNo (unreadable): the stored record's smith is carried, or none known when the stored record has
+   none. 1 = known (*uid, 0 = none), 0 = not known */
+const int kPcsReadNo = 0, kPcsReadYes = 1, kPcsReadEmpty = 2, kPcsReadGone = 3;
+inline int PieceCraftSmithNoteOf(int read, unsigned int readUid, const PieceLive& stored, unsigned int* uid)
+{
+    *uid = 0u;
+    if (read == kPcsReadYes) { *uid = readUid; return 1; }
+    if (stored.hasCraft == 0 || (stored.craftFlags & kPrCraftSmith) == 0u) return 0;
+    *uid = stored.craftSmith;
+    return 1;
+}
+/* T-1558 second review fold 2: A HAND NAMING NO CHARACTER HERE on the game that runs the bench (build.cpp PccSmithAttach). kPcsReadGone
+   says only that this game's character lookup found none. handIsApplied 1: the hand still holds the numbers this game's own apply or
+   wait last wrote into it (a copy of another game's smith, since gone from this game) - the smith is not known here: kPcsReadGone is
+   kept (PieceCraftSmithNoteOf carries the stored record's smith). handIsApplied 0: the hand is one this game's own work step wrote (its
+   own worker, since gone) - the plain game's window shows no smith: kPcsReadYes with uid 0. Any other read is returned as it is */
+inline int PieceCraftSmithGoneOf(int read, int handIsApplied)
+{
+    return (read == kPcsReadGone && handIsApplied == 0) ? kPcsReadYes : read;
 }
 /* T-1192 review fold: the record's craft part with only the entries whose ids are records on this game (known[i] != 0) - what a copy can
    hold, so a missing id is not a difference at every record (the total less the entries left out) */
@@ -593,7 +681,8 @@ inline bool PrSlotOk(int slot) { return slot >= 0 && slot <= kPrMaxSlot; }
 inline bool PieceHeaderValid(const PieceHeader& h)
 {
     return (h.format == kPrFormat || (h.format == kPrFormatLive && (h.flags & kPrFlagRemoved) == 0)) && (h.flags & ~kPrFlagsAll) == 0 && PrSlotOk(h.writerSlot) && PrSlotOk(h.ownerSlot) && !MakePieceRecId(h.key).empty()
-        && ((h.flags & kPrFlagHanded) == 0 || ((h.flags & kPrFlagSeed) != 0 && (h.flags & kPrFlagRemoved) == 0 && h.ownerSlot != h.writerSlot));   /* T-23: a hand-over seed names another player */
+        && ((h.flags & kPrFlagHanded) == 0 || ((h.flags & kPrFlagSeed) != 0 && (h.flags & kPrFlagRemoved) == 0 && h.ownerSlot != h.writerSlot))   /* T-23: a hand-over seed names another player */
+        && ((h.flags & kPrFlagHandOff) == 0 || (h.flags & (kPrFlagSeed | kPrFlagRemoved | kPrFlagHanded)) == 0);   /* T-1459: a hand-off is an update only */
 }
 /* the body's own test against its header: a removal mark carries one known reason; a live piece a PLACE of the header's key and
    placement number and a STATE of the same key, each decoding whole */
@@ -749,10 +838,22 @@ inline int PieceHandSeedOk(int senderSlot, int holderSlot, int ownerSlot, int ow
     if (PieceMayWrite(senderSlot, holderSlot, ownerSlot, ownerLoaded) != 0 || holderSlot < 0) return 1;
     return senderLoaded != 0 ? 1 : 0;
 }
-/* handed / senderLoaded (T-23): the write is a hand-over seed (kPrFlagHanded); the sender's game has the area loaded */
+/* T-1459: A HAND-OFF WRITE (kPrFlagHandOff) is taken ahead of the writer rule only when the sender wrote the stored record (storedWriter),
+   its generation is the stored one + 1 (nobody wrote since, no gap), the stored record is live and not itself a hand-off (no chains), the
+   write is no removal mark and it names the stored owner. 1 = take it */
+inline int PieceHandOffOk(int senderSlot, int storedWriter, unsigned int storedGen, int storedRemoved, int storedHandOff, unsigned int gen,
+                          int removed, int sentOwner, int storedOwner)
+{
+    if (senderSlot < 0 || storedWriter != senderSlot) return 0;
+    if (storedHandOff != 0 || storedRemoved != 0 || removed != 0) return 0;
+    if (storedGen == 0xFFFFFFFFu || gen != storedGen + 1u) return 0;
+    return sentOwner == storedOwner ? 1 : 0;
+}
+/* handed / senderLoaded (T-23): the write is a hand-over seed (kPrFlagHanded); the sender's game has the area loaded. handOff (T-1459): the
+   write is a hand-off (kPrFlagHandOff); storedWriter / storedHandOff: the stored record's writer slot (-1 not known) and its hand-off flag */
 inline int PieceAcceptRule(int exists, unsigned int storedGen, int storedOwner, int storedOwnerLoaded, int storedRemoved, int sameBytes,
                            int seed, int removed, unsigned int gen, int sentOwner, int sentOwnerLoaded, int senderSlot, int holderSlot,
-                           int handed = 0, int senderLoaded = 0)
+                           int handed = 0, int senderLoaded = 0, int handOff = 0, int storedWriter = -1, int storedHandOff = 0)
 {
     if (exists != 0 && gen == storedGen && sameBytes != 0) return kPrRepeat;   /* the very same bytes again: nothing to write */
     if (seed != 0 && handed != 0)
@@ -771,6 +872,8 @@ inline int PieceAcceptRule(int exists, unsigned int storedGen, int storedOwner, 
         return PieceSeedPlaceOk(senderSlot, holderSlot, sentOwner, sentOwnerLoaded) != 0 ? kPrAccept : kPrRefuseSeedNotLoaded;
     }
     if (exists == 0) return kPrRefuseNoRecord;
+    if (handOff != 0)   /* T-1459: decided before the writer rule - the sender may no longer be the writer */
+        return PieceHandOffOk(senderSlot, storedWriter, storedGen, storedRemoved, storedHandOff, gen, removed, sentOwner, storedOwner) != 0 ? kPrAccept : kPrRefuseHandOff;
     if (PieceMayWrite(senderSlot, holderSlot, storedOwner, storedOwnerLoaded) == 0) return kPrRefuseNotWriter;
     if (gen < storedGen) return kPrRefuseOlder;
     if (gen == storedGen) return kPrRefuseSameGen;
@@ -781,9 +884,10 @@ inline int PieceAcceptRule(int exists, unsigned int storedGen, int storedOwner, 
 /* A whole write judged: the id must parse, the bytes decode, the header's key name this id's piece and its writer slot be the
    sender's, then PieceAcceptRule. loadedSlots: the slots whose games the area map shows with the piece's area loaded now. *hOut (may
    be 0): the decoded header (left default when the bytes do not decode). kPrAccept: store it; kPrRepeat: taken, nothing to store;
-   anything else: refused. */
+   anything else: refused. storedWriter / storedHandOff (T-1459): the stored record's writer slot (-1 not known) and hand-off flag */
 inline int PieceJudgeWrite(const std::string& id, const char* p, size_t size, int senderSlot, int holderSlot, const std::vector<int>& loadedSlots,
-                           int exists, unsigned int storedGen, int storedOwner, int storedRemoved, int sameBytes, PieceHeader* hOut)
+                           int exists, unsigned int storedGen, int storedOwner, int storedRemoved, int sameBytes, PieceHeader* hOut,
+                           int storedWriter = -1, int storedHandOff = 0)
 {
     if (PieceRecIdParse(id, 0, 0, 0, 0, 0, 0) == 0) return kPrRefuseBadId;
     PieceHeader h;
@@ -794,7 +898,8 @@ inline int PieceJudgeWrite(const std::string& id, const char* p, size_t size, in
     return PieceAcceptRule(exists, storedGen, storedOwner, coopbrec::BrSlotIn(loadedSlots, storedOwner), storedRemoved, sameBytes,
                            (h.flags & kPrFlagSeed) != 0 ? 1 : 0, (h.flags & kPrFlagRemoved) != 0 ? 1 : 0, h.generation, h.ownerSlot,
                            coopbrec::BrSlotIn(loadedSlots, h.ownerSlot), senderSlot, holderSlot,
-                           (h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot));   /* T-23: a hand-over seed, and the sender's own loaded bit */
+                           (h.flags & kPrFlagHanded) != 0 ? 1 : 0, coopbrec::BrSlotIn(loadedSlots, senderSlot),   /* T-23: a hand-over seed, and the sender's own loaded bit */
+                           (h.flags & kPrFlagHandOff) != 0 ? 1 : 0, storedWriter, storedHandOff);   /* T-1459: a hand-off write */
 }
 inline const char* PieceRefuseWhy(int why)
 {
@@ -815,6 +920,7 @@ inline const char* PieceRefuseWhy(int why)
          : why == kPrRefuseOverRemoval ? "an update over a removal mark - only a new placement's seed replaces it"
          : why == kPrRefuseSeedNotLoaded ? "a seed while another game holds the piece's area and the owner's game does not have it loaded"
          : why == kPrRefuseGone ? "a removal of the record - a piece record is never removed, a removal is a mark"
+         : why == kPrRefuseHandOff ? "a hand-off write, and the stored record is not the sending game's own write directly below it (another game wrote since, a gap, a removal mark, a hand-off already, or another owner)"
          : "refused";
 }
 
@@ -1077,6 +1183,12 @@ inline int PieceFlyTaken(std::vector<PieceFly>* f, int hasStamp, long long stamp
     f->erase(f->begin(), f->begin() + (std::vector<PieceFly>::difference_type)(k + 1));
     return 1;
 }
+/* T-1615 re-check fold B: the refused write (generation sentGen) is a removal mark still in flight. 1 = it is */
+inline int PieceFlyRemovalRefused(const std::vector<PieceFly>& f, unsigned int sentGen)
+{
+    for (size_t i = 0; i < f.size(); ++i) if (f[i].gen == sentGen && f[i].removed != 0) return 1;
+    return 0;
+}
 /* PIECE_REFUSE: the refused write (the generation it names) and every older write are dropped. 1 = a write matched. */
 inline int PieceFlyRefused(std::vector<PieceFly>* f, unsigned int sentGen)
 {
@@ -1192,6 +1304,10 @@ inline int PieceWriterSlotOf(int ownerSlot, int ownerLoaded, int holderSlot)
     if (ownerLoaded != 0 || holderSlot < 0 || holderSlot == kPieceHolderUnknown) return ownerSlot;
     return holderSlot;
 }
+/* T-1615 (owner 2131): the owner a removal mark names - this game for its own piece (rmOwner -1), the piece's owner for another player's
+   piece this game writes and took down (a team member's dismantle while the owner's game is away: the world server takes it from the
+   area's holder, PieceAcceptRule; the owner's game takes its own piece down on its return) */
+inline int PieceRemovalOwner(int rmOwner, int mySlot) { return rmOwner >= 0 ? rmOwner : mySlot; }
 /* T-23: another player's piece this game writes (its owner's game away): its state after a build step is written at a change a player
    notices - progress crossing a tenth of needed (PieceWriteDue), finished, ruined - and at the first step noted (haveLast 0) */
 inline int PieceWorkWriteDue(int haveLast, float lastP, int lastC, int lastD, float p, int c, int d, float needed)
@@ -1346,10 +1462,32 @@ inline int PieceApplyPresent(int own, int ownRow, int copyRow, int removed, int 
 }
 /* is the standing (or waiting) piece the placement a removal mark ends? An own piece only when both placement numbers are known and
    equal (it is taken down by this game's engine); another player's piece unless both are known and differ (its REMOVE road checks again) */
+/* T-1587 LOW-3 (manager ruling: stable ids per object; owner "the server always wins"): a removal mark over a standing piece whose
+   placement it does not name. An own piece with both numbers known and different is another object (a later rebuild) the server holds no
+   record of: shared as a piece with no record - its PLACE + STATE owed and a seed written over the mark (PieceSeedDecide) - never
+   removed (kRmoShare). An own piece with a number not known is left (kRmoUnknown): a scan-registered own row carries placement 0 until
+   its pp.build PLACE gives it back (buildwire.h BuildOwnNonceRestore), current copies included. Another player's piece: left (kRmoLeft) */
+const int kRmoLeft = 0, kRmoShare = 1, kRmoUnknown = 2;
+inline int PieceRemovalOtherAct(int own, unsigned int recPlacement, unsigned int livePlacement)
+{
+    if (own == 0) return kRmoLeft;
+    if (recPlacement == 0u || livePlacement == 0u) return kRmoUnknown;
+    return (recPlacement != livePlacement) ? kRmoShare : kRmoLeft;
+}
 inline int PieceApplySamePlacement(int own, unsigned int recPlacement, unsigned int livePlacement)
 {
     if (own != 0) return (recPlacement != 0u && livePlacement != 0u && recPlacement == livePlacement) ? 1 : 0;
     return (recPlacement == 0u || livePlacement == 0u || recPlacement == livePlacement) ? 1 : 0;
+}
+/* T-1620 (F2633): this game's own live piece at a key whose write state still owes (or wrote) a removal mark - 1 = the piece standing
+   there now is a NEW placement (its placement number is not the one the removal mark ends: an upgrade's cancel or a re-upgrade re-keys
+   the piece onto a key removed earlier), so its record is written as a placement (a seed), not the removal mark again. 0 = unchanged:
+   another player's piece, a row taken down, no removal owed, the same placement, or either placement number unknown (0). */
+inline int PieceOwnPlacedAgain(int own, int rowLive, int markRemoved, unsigned int markPlacement, unsigned int livePlacement)
+{
+    if (own == 0 || rowLive == 0 || markRemoved == 0) return 0;
+    if (markPlacement == 0u || livePlacement == 0u) return 0;
+    return (markPlacement != livePlacement) ? 1 : 0;
 }
 /* a held pp.build row's last word: a live record whose body does not decode lays the row (nothing could be made from it); a removal
    mark of another (or an unknown) placement lays it too - only the row of the very placement it ends is retired */
@@ -1369,22 +1507,25 @@ inline int PieceRecordAhead(float recProgress, int recComplete, float liveProgre
     const float tol = 0.001f * (needed > 1.0f ? needed : 1.0f);
     return (recProgress > liveProgress + tol) ? 1 : 0;
 }
-/* an own standing piece: the area holder's record is written whole where it differs; this game's own record only at the area's first
-   apply since the world loaded and only where it is ahead - its progress / finished part, the save's materials kept (the save rolled the
-   inventory back: no item is duplicated). After a reconnect in the same world, or a record behind or equal, the live piece wins (its newer
-   state is written by the normal change road). */
-const int kPoNone = 0, kPoWhole = 1, kPoAheadKeepMats = 2;
-inline int PieceOwnStateRule(int writerMine, int firstAfterLoad, int recordAhead, int stateSame)
+/* an own standing piece: the area holder's record is written whole where it differs; this game's own record at the area's first apply
+   since the world loaded wherever it differs - ahead, behind or tied (owner 2074 "the server always wins", superseding decision 1067's
+   'only where ahead'; T-1587) - its progress / finished part, the save's materials kept (the save rolled the inventory back: no item is
+   duplicated). After a reconnect in the same world the live piece wins (its newer state is written by the normal change road). */
+const int kPoNone = 0, kPoWhole = 1, kPoOwnKeepMats = 2;
+/* an apply is its area's first since the world loaded (areaFirst: the area not yet applied on this load), or carries that flag (carried: a
+   piece no apply met with a row - T-1587 PcaLookAgainNow - keeps it whenever its record is applied, the area's own apply included) */
+inline int PieceApplyFresh(int areaFirst, int carried) { return (areaFirst != 0 || carried != 0) ? 1 : 0; }
+inline int PieceOwnStateRule(int writerMine, int firstAfterLoad, int stateSame)
 {
     if (writerMine == 0) return stateSame != 0 ? kPoNone : kPoWhole;
-    if (firstAfterLoad == 0 || recordAhead == 0) return kPoNone;
-    return kPoAheadKeepMats;
+    if (firstAfterLoad == 0 || stateSame != 0) return kPoNone;
+    return kPoOwnKeepMats;
 }
-/* the first look also yields to this game's own record where it is ahead of the save (the apply lays it) */
-inline int PieceFirstLookYieldAhead(int event, int haveKept, int keptWriterMine, int keptRemoved, int samePlacement, int recordAhead)
+/* the first look also yields to this game's own record (owner 2074, T-1587: whether or not it is ahead of the save - the apply lays it) */
+inline int PieceFirstLookYieldOwn(int event, int haveKept, int keptWriterMine, int keptRemoved, int samePlacement)
 {
     if (PieceFirstLookYield(event, haveKept, keptWriterMine, keptRemoved, samePlacement) != 0) return 1;
-    return (event == kPeFirst && haveKept != 0 && keptRemoved == 0 && keptWriterMine != 0 && recordAhead != 0) ? 1 : 0;
+    return (event == kPeFirst && haveKept != 0 && keptRemoved == 0 && keptWriterMine != 0) ? 1 : 0;
 }
 
 /* THE SEEN GENERATION: per piece, the highest generation this game applied or wrote in this world. Every apply but an area's first
@@ -1421,20 +1562,19 @@ inline int PieceApplyPresentLive(int own, int ownRow, int copyRow, int removed, 
     if (own != 0) return ownRow == 0 ? 0 : (lookFound != 0 ? 1 : (lookNone != 0 ? 0 : -1));
     return PieceApplyPresent(own, ownRow, copyRow, removed, lookFound, lookNone);
 }
-/* an own piece made from its record (decision 1067). At the area's first apply after a world load the player's items came back from the
-   mod's own continuous records (pp.squad), the same kind of snapshot as the piece's pp.build row: with that row at hand, a record ahead
-   of it gives its progress / finished part with the row's materials (kPmRecordSaveMats), a record behind or equal gives the row's state
-   (kPmSave); own rows read and none for the piece (placed and gone within the write gap - its materials left the inventory snapshot
+/* an own piece made from its record (decision 1067; owner 2074 "the server always wins", T-1587: the record's state whether or not it is
+   ahead of the row). At the area's first apply after a world load the player's items came back from the mod's own continuous records
+   (pp.squad), the same kind of snapshot as the piece's pp.build row: with that row at hand the record gives its progress / finished part
+   with the row's materials (kPmRecordSaveMats); own rows read and none for the piece (placed and gone within the write gap - its materials left the inventory snapshot
    too): the record whole (kPmRecord). Own rows not read (own records off, or the row record unreadable): the items came from the game
    save - the record's progress / state with no materials, so no item is doubled (kPmRecordNoMats). A reload in the same session (no
    world load since the write): the record whole */
-const int kPmRecord = 0, kPmRecordSaveMats = 1, kPmSave = 2, kPmRecordNoMats = 3;
-inline int PieceOwnMakeMats(int firstAfterLoad, int rowsRead, int haveSaveRow, int recordAhead)
+const int kPmRecord = 0, kPmRecordSaveMats = 1, kPmRecordNoMats = 3;   /* 2 (the save's state) retired by T-1587 */
+inline int PieceOwnMakeMats(int firstAfterLoad, int rowsRead, int haveSaveRow)
 {
     if (firstAfterLoad == 0) return kPmRecord;
     if (rowsRead == 0) return kPmRecordNoMats;
-    if (haveSaveRow == 0) return kPmRecord;
-    return recordAhead != 0 ? kPmRecordSaveMats : kPmSave;
+    return (haveSaveRow == 0) ? kPmRecord : kPmRecordSaveMats;
 }
 /* the held pp.build row is the piece's when its key matches - unless both placement numbers are known and differ (an older row carries
    no number: it is still the piece's row, and its materials are the snapshot's) */
@@ -1464,6 +1604,16 @@ inline int PieceApplyLookUnknown(int own, int choice, int present, int rowsState
 /* an own record's state done on the STATE road: 1 = it landed - the piece is marked for a look (its first look when no baseline is
    booked); 2 = dropped - no look (the piece's old state would be written over a newer record); 0 = another game's copy */
 inline int PieceStateDoneNote(int ownRec, int landed) { return ownRec == 0 ? 0 : (landed != 0 ? 1 : 2); }
+/* T-1587 (T3390): an own FINISHED piece's record state lays the record's broken flag as well as its materials (the engine's setBroken,
+   vt+0x310) - its progress stays its own; a wall keeps its own flag, as on the copy road. 1 = set the flag */
+inline int PieceOwnFinishedBrokenGoes(int wall, int liveBroken, int recBroken) { return (wall == 0 && (liveBroken != 0) != (recBroken != 0)) ? 1 : 0; }
+/* ... and it has landed only when the materials were written and the piece's flag reads the record's (a wall's is its own): a lay that
+   did not take is no first look - the piece's old state is never written over its record from here */
+inline int PieceOwnFinishedLanded(int matsOk, int wall, int liveBroken, int recBroken)
+{
+    if (matsOk == 0) return 0;
+    return (wall != 0 || (liveBroken != 0) == (recBroken != 0)) ? 1 : 0;
+}
 /* kPmRecordNoMats on a record's STATE: every carried material written as 0, progress and the finished part kept */
 inline void PieceOwnMakeNoMats(coopbuild::BuildMsg* st)
 {
@@ -1818,10 +1968,123 @@ inline int PieceLiveBarTakeOf(int moment, int runnerHere, int recHasBar, int pie
     if (PieceLiveBarTake(moment, runnerHere, recHasBar, pieceHasBar, other, PieceLiveNewerThanMine(haveSent, sentGen, takenGen, gen)) == 0) return 0;
     return ageWins != 0 ? 1 : 0;
 }
+/* T-1459: the record's stocks (fuel) and battery (charge) are written onto the piece by the same test as the bar (PieceLiveBarWrite or a
+   take): only on a game that does not run the piece's engine steps, or at a take-over (take: PieceLiveBarTakeOf over the kept record's
+   header) - so a late record from the old writer never lands on the game that runs the piece now */
+inline int PieceLiveStockWrite(int runnerHere, int take)
+{
+    return (runnerHere == 0 || take != 0) ? 1 : 0;
+}
+/* T-1459 review fold 1: the moment a piece record's LIVE apply asks the take at (PieceLiveBarTakeOf) - the first apply in this load of
+   the piece's area (first): kBarTakeAtLoad; the take-over window open (open), or this game's live runner answer already 'here' while
+   the power row's verdict (asked every second) is not yet (runnerHere, rowHere - the old writer's hand-off landing before the row turns,
+   which would else keep its fuel and charge out and never apply them again): kBarTakeInPlay; else kBarTakeNone */
+inline int PieceLiveTakeMoment(int first, int open, int runnerHere, int rowHere)
+{
+    if (first != 0) return kBarTakeAtLoad;
+    return (open != 0 || (runnerHere != 0 && rowHere == 0)) ? kBarTakeInPlay : kBarTakeNone;
+}
+/* T-1459: THE HAND-OFF MARK - asked when the area map (or a taken loaded report) moves, for another player's piece this game wrote as its
+   writer (saidBefore: the per-piece writer answer, PcrW.writerSaid, before this event; writerNow: PieceWriterRule now). Only a turn from
+   yes to no is a hand-off; its LIVE values noted here since the last write (haveNow / haveSnap / same: liveNow against liveSnap) are
+   written on it - a new mark (kPhoMark), or on the write already marked (kPhoRides). Else the reason it is skipped. */
+const int kPhoNone = 0, kPhoMark = 1, kPhoRides = 2, kPhoSkipSame = 3, kPhoSkipNoValues = 4, kPhoSkipRemoved = 5, kPhoSkipOwn = 6;
+inline int PieceHandOffMark(int saidBefore, int writerNow, int removed, int ownPiece, int haveNow, int haveSnap, int same, int marked)
+{
+    if (saidBefore == 0 || writerNow != 0) return kPhoNone;   /* stays yes, or no already: no turn */
+    if (removed != 0) return kPhoSkipRemoved;
+    if (ownPiece != 0) return kPhoSkipOwn;                  /* this game's own piece: its owner writes it at the unload (PcrLiveUnload) */
+    if (haveNow == 0 || haveSnap == 0) return kPhoSkipNoValues;
+    if (same != 0) return kPhoSkipSame;
+    return marked != 0 ? kPhoRides : kPhoMark;
+}
+inline const char* PieceHandOffMarkWhy(int r)
+{
+    return r == kPhoMark ? "marked: the last LIVE values noted here differ from those written"
+         : r == kPhoRides ? "rides the write already marked"
+         : r == kPhoSkipSame ? "skipped: the values noted here equal those written"
+         : r == kPhoSkipNoValues ? "skipped: no LIVE values noted here since the last write"
+         : r == kPhoSkipRemoved ? "skipped: the piece is taken down"
+         : r == kPhoSkipOwn ? "skipped: this game's own piece"
+         : "no turn";
+}
+/* T-1459: THE HAND-OFF'S SEND - a marked hand-off write goes ahead of the send gate (the writer rule now names another game) only while
+   the kept record is this game's own last write: its writer slot is this game's (keptWriter), its generation is the one this game last
+   sent (sentGen) and nothing newer is known stored (srvHave / srvGen), it is live and not itself a hand-off (the world server takes no
+   chain). A write of this game's still unanswered (flying): its answer decides - wait. kPhdPass: send it with kPrFlagHandOff; kPhdWait:
+   asked again next drain; else the reason it is dropped (the send gate then holds it as before) */
+const int kPhdPass = 0, kPhdWait = 1, kPhdDropNoSent = 2, kPhdDropNoKept = 3, kPhdDropWriter = 4, kPhdDropGen = 5, kPhdDropChain = 6;
+inline int PieceHandOffDrain(int mySlot, int haveSent, unsigned int sentGen, int flying, int haveKept, int keptWriter, unsigned int keptGen,
+                             int keptRemoved, int keptHandOff, int srvHave, unsigned int srvGen)
+{
+    if (mySlot < 0 || haveSent == 0) return kPhdDropNoSent;
+    if (flying != 0) return kPhdWait;
+    if (haveKept == 0 || keptRemoved != 0) return kPhdDropNoKept;
+    if (keptWriter != mySlot) return kPhdDropWriter;
+    if (keptGen != sentGen || (srvHave != 0 && srvGen > keptGen)) return kPhdDropGen;
+    if (keptHandOff != 0) return kPhdDropChain;
+    return kPhdPass;
+}
+inline const char* PieceHandOffDrainWhy(int r)
+{
+    return r == kPhdPass ? "sent ahead of the writer rule (the stored record is this game's own last write)"
+         : r == kPhdWait ? "waits: this game's last write is not answered yet"
+         : r == kPhdDropNoSent ? "dropped: this game sent no write of the piece"
+         : r == kPhdDropNoKept ? "dropped: no live record of the piece is kept here"
+         : r == kPhdDropWriter ? "dropped: another game wrote the stored record"
+         : r == kPhdDropGen ? "dropped: the stored generation is not this game's last write"
+         : r == kPhdDropChain ? "dropped: the stored record is a hand-off already"
+         : "dropped";
+}
+/* T-1459 (design i): THE TAKE-OVER WRITE - asked at each power decide (every kPwDecideMs) of another player's power piece on the game
+   that runs it now (runsHere: the live runner answer). Due when the stored record's writer (keptWriter, the kept live record) is not this
+   game, the record's LIVE apply has landed here this load (landed - else the load's take of the record's bar, fuel and charge would see
+   this game's own write), the take-over window is closed or never opened (windowOpen - an old writer's hand-off that lands first is still
+   taken; written before it, the hand-off would be refused), no write of this game is unanswered (flying - its answer decides), and no
+   take-over write was asked over this stored generation yet (askedHave / askedGen). The write carries the current LIVE values (or the
+   stored ones), so this game is the stored writer and a later hand-off from it passes PieceHandOffDrain. A stored record this game wrote
+   stops it (kPtoMine) unless that record is this game's own hand-off (keptHandOff, kPrFlagHandOff on the kept record): the drain drops a
+   hand-off over a hand-off (kPhdDropChain), so the write is due again (kPtoDueHandOff) by the same waits. kPtoDue or kPtoDueHandOff
+   (PieceTakeOverDue): mark it; else why not */
+const int kPtoDue = 0, kPtoNotRunner = 1, kPtoOwn = 2, kPtoNoKept = 3, kPtoMine = 4, kPtoNotLanded = 5, kPtoWindow = 6, kPtoFlying = 7, kPtoAsked = 8,
+          kPtoDueHandOff = 9;
+inline int PieceTakeOverWrite(int mySlot, int runsHere, int ownPiece, int haveKept, int keptRemoved, int keptWriter, unsigned int keptGen,
+                              int keptHandOff, int landed, int windowOpen, int flying, int askedHave, unsigned int askedGen)
+{
+    if (mySlot < 0 || runsHere == 0) return kPtoNotRunner;
+    if (ownPiece != 0) return kPtoOwn;   /* this game's own piece: no hand-off is sent for it (PieceHandOffMark kPhoSkipOwn) */
+    if (haveKept == 0 || keptRemoved != 0) return kPtoNoKept;
+    if (keptWriter == mySlot && keptHandOff == 0) return kPtoMine;
+    if (landed == 0) return kPtoNotLanded;
+    if (windowOpen != 0) return kPtoWindow;
+    if (flying != 0) return kPtoFlying;
+    if (askedHave != 0 && askedGen == keptGen) return kPtoAsked;
+    return (keptWriter == mySlot) ? kPtoDueHandOff : kPtoDue;
+}
+/* 1 = PieceTakeOverWrite's answer marks the write (kPtoDue or kPtoDueHandOff) */
+inline int PieceTakeOverDue(int r)
+{
+    return (r == kPtoDue || r == kPtoDueHandOff) ? 1 : 0;
+}
+inline const char* PieceTakeOverWriteWhy(int r)
+{
+    return r == kPtoDue ? "due: this game runs it and another game wrote the stored record"
+         : r == kPtoNotRunner ? "not this game's to run"
+         : r == kPtoOwn ? "this game's own piece"
+         : r == kPtoNoKept ? "no live record of the piece is kept here"
+         : r == kPtoMine ? "this game wrote the stored record"
+         : r == kPtoNotLanded ? "waits: the record's LIVE apply has not landed here"
+         : r == kPtoWindow ? "waits: the take-over window is open"
+         : r == kPtoFlying ? "waits: this game's last write is not answered yet"
+         : r == kPtoAsked ? "asked already over this stored generation"
+         : r == kPtoDueHandOff ? "due: this game runs it and the stored record is this game's own hand-off"
+         : "not due";
+}
 /* fold 1: 1 = another player's piece's LIVE write goes on the box rule's answer at its last LIVE book or mark (wallLast) instead of asking
    it now - its area unloaded here (unload, no piece here to ask), or the writing left this game (handOff: asked now the box rule names the
    next runner, so the last values run here would never go). Never a hit's write (hit), and only a LIVE write (liveHolder). The world
-   server's writer rule still judges the write */
+   server's writer rule judges the write - except a hand-off write (kPrFlagHandOff, let through by PieceHandOffDrain), which it takes
+   from the stored record's writer at the stored generation + 1 instead (PieceHandOffOk) */
 inline int PieceLiveWallLast(int pieceHere, int hit, int liveHolder, int unload, int handOff, int wallLast)
 {
     if (hit != 0 || liveHolder == 0 || wallLast == 0) return 0;
@@ -2296,43 +2559,16 @@ inline int PieceFarmLayOwed(int single, int haveSlot, int areaDone, int pending,
     return (recHasFarm != 0 && laidThisLoad == 0 && listFull == 0) ? 1 : 0;
 }
 
-/* ---- T-1429 (H-T1429-machineprog; F1719 / F1720 / F1721): THE RECORD'S AGE AGAINST THE LOADED SAVE ----
-   A machine's work (a producer's bar and work state, its stocks and battery, a bench order's progress) reaches its record only in bands,
-   so after EXIT GAME the record can be older than the area copy this game saved and loads again - and the apply wrote it over the save,
-   then sent the older value out as the new record (T2712). Both are numbered by the world server's one counter (a piece record's seq: as
-   it arrived, or as this game's own write was stored - RECORD_SEQ; the area copy loaded: its content base). 1 = the record's machine values
-   are taken: its age is not known (recSeq 0 - the rule before), the loaded copy is not this game's own save (areaMine 0: another game's
-   upload, uploaded late, can carry an old bar - F1705 / T-1391 - and its age says nothing of this game's piece), or the record is newer
-   than the loaded copy (recSeq > areaSeq). 0 = the save's are kept. T-1429 machine age fold 1 (review MEDIUM): a seq not known on
-   either side (the copy's upload never confirmed before the process closed - the link down at exit) is no answer by seq; when the
-   copy is this game's own upload AND the record this game's own write, both carry this game's own clock stamp (recAt / areaAt, the
-   writtenAt each was sent with) and the later one wins (a tie keeps the save: the leave save's flush sends before the save is asked);
-   else the record wins (the rule before). */
-inline int PieceLiveRecordWins(unsigned long long recSeq, unsigned long long areaSeq, int areaMine, int recMine = 0, long long recAt = 0, long long areaAt = 0)
+/* ---- T-1429 (H-T1429-machineprog; F1719 / F1720 / F1721) -> T-1587 rule 14 (owner 2026-12-09 "the server always wins"; F2526): THE
+   RECORD AGAINST THE LOADED SAVE ----
+   A machine's work (a producer's bar and work state, its stocks and battery, a bench order's progress) reaches its record in bands; the
+   values noted since the last band are flushed to the record before every save that uploads an area (a plain save, an area's own write,
+   the created save, the leave save - build.cpp PcrFlushMark). The record wins whenever it exists: 1 = the record's machine values are
+   taken. The age comparison that kept the save on an older or tied seq, or by this game's clock with no seqs, is gone (recordKept 0: no
+   record here - nothing to take). */
+inline int PieceLiveRecordWins(int recordKept)
 {
-    if (areaMine == 0) return 1;
-    if (recSeq != 0ULL && areaSeq != 0ULL) return recSeq > areaSeq ? 1 : 0;
-    if (recMine != 0 && recAt > 0 && areaAt > 0) return recAt > areaAt ? 1 : 0;   /* the same game's clock */
-    return 1;
-}
-/* 1 = the piece's power, bar and craft values now differ from the kept record's (each within kPrLiveEps; a bench order's progress too) -
-   the doors and a crop are left out (each has its own baseline) */
-inline int PieceLiveSaveDiffers(const PieceLive& kept, const PieceLive& now)
-{
-    PieceLive k = kept, n = now;
-    PieceDoorsClear(&k); PieceDoorsClear(&n); PieceFarmClear(&k); PieceFarmClear(&n);
-    if (PieceLiveSame(k, n) == 0) return 1;
-    for (size_t i = 0; k.hasCraft != 0 && i < k.craft.size() && i < n.craft.size(); ++i)
-        if (std::fabs(k.craft[i].prog - n.craft[i].prog) > kPrLiveEps) return 1;
-    return 0;
-}
-/* the save kept over an older record (PieceLiveRecordWins 0): this game's first look as the machine's runner writes the piece's values once
-   when they differ from that record's at all (differs: PieceLiveSaveDiffers) - never booked from that record as its baseline - so the
-   record catches up with the save. saveKept / saveKeptGen: the save was kept over the record of that generation; keptGen: the generation
-   kept now (a newer record ends it) */
-inline int PieceLiveSaveKeptRewrite(int saveKept, unsigned int saveKeptGen, unsigned int keptGen, int differs)
-{
-    return (saveKept != 0 && saveKeptGen == keptGen && differs != 0) ? 1 : 0;
+    return recordKept != 0 ? 1 : 0;
 }
 /* THE LEAVE SAVE'S PIECE FLUSH (T-1429 B). Each piece the leave save marked (as an area unload marks it - PcrLiveUnload, PcrWorkFlush,
    PcrDoorsUnload, the build stopped) is, at each drain tick: sent and its write stored (kPlfConfirmed: no mark left, no write unanswered),

@@ -150,4 +150,20 @@ inline int PickOuterRoad(Reader& r, void* piece, void** host)
     return kOuterRoadInside;
 }
 
+/* WHAT THE ENGINE SAYS OF A PIECE'S BUILDING, 'none' told apart from 'not known now'. road = PickOuterRoad's answer; layoutThere: the
+ * piece's layout link +0x238 is set (-1 = unread); handRead / f: its inside-building hand's five words. No road, and a hand that names
+ * nothing (type kHandTypeNone, or a building hand with neither index nor serial): it stands inside nothing. */
+const int kOuterAskNone   = 0;
+const int kOuterAskFound  = 1;
+const int kOuterAskNotYet = 2;   /* a building is named and does not answer */
+const int kOuterAskUnread = 3;
+inline int OuterAskOf(int road, int layoutThere, int handRead, const unsigned int* f)
+{
+    if (road != kOuterRoadNone) return kOuterAskFound;
+    if (layoutThere < 0 || handRead == 0) return kOuterAskUnread;
+    if (layoutThere > 0) return kOuterAskNotYet;
+    if (f[0] == kHandTypeNone || (f[0] == kHandTypeBuilding && f[3] == 0 && f[4] == 0)) return kOuterAskNone;
+    return kOuterAskNotYet;
+}
+
 }   /* namespace coopbed */

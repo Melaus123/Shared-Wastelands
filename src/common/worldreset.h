@@ -7,15 +7,17 @@
    loads in it, until the host deletes it from the world list. The reset world takes the usual name and folder with a new id
    (coopworld::WorldTxtAfterReset) and only what ResetWorldGets gives it. Each entry at the top of a world folder is one of:
      KEEP    - the players and the host's choices: world.txt, format.txt, slots.txt, profiles.txt, aliases.txt, owner.txt, options.txt,
-               mods.txt, uid_seats.txt (each seat's highest uid: going back could hand a kept character's uid out again), fallen.txt,
-               teams.txt, own_high.txt, world.gen (a number it has seen is never issued again), auth.txt (the world password's lock), admin-auth.txt (0.4.0's admin password lock),
+               mods.txt, uid_seats.txt (each seat's highest uid: going back could hand a kept character's uid out again), ground_seats.txt (each
+               seat's highest ground item id - T-1533 D1: the same reason), fallen.txt,
+               teams.txt, money.txt (money waiting for a player, with what the old world's counters still owed booked in), trade.txt (a
+               decided trade stays until both sides applied it), own_high.txt, world.gen (a number it has seen is never issued again), auth.txt (the world password's lock), admin-auth.txt (0.4.0's admin password lock),
                access.txt (who may enter), lookalike_list.txt (the world's look-alike copy ids: a kept profile's characters are built from them), the world lock, the logs, server-refused.txt and a keep-buildings-<time>\ folder (the area
                records an earlier build's reset kept). A ".1" backup or a ".tmp" leftover is what its file is. The old world keeps each; the
                reset world gets a copy of each but world.txt (written new) and the world lock (made by its first start).
      MOVE    - the world's state: every squad record (<id>.platoon and <id>.meta, with their .prev and .refused; the ground, box and
                piece records - ground.<...>, box.<...>, piece.<...> - are files of this form too), the deleted-number
                bitmaps (deleted.<faction>.bits), uniques.txt, world_relations.txt, town_losses.txt, town_bars.txt, owed_people.txt, owed_done.txt, owed_meta.txt, owed_lived.txt,
-               research_boxes.txt, research_takes.txt, clock.txt, areas.txt, pendingpos.txt, repair.txt, queue.txt, kept-pieces.txt and
+               research_boxes.txt, research_takes.txt, shop-owed.txt (T-965: booked into the reset world's money.txt first), clock.txt, areas.txt, pendingpos.txt, repair.txt, queue.txt, kept-pieces.txt and
                kept-state.txt (the players' pieces an earlier reset kept and how far each was laid back, zonekeep.h), player-towns.txt and kept-towns.txt (the outposts the players' games said they hold,
                and the ones a reset kept - townkeep.h), and the folders
                repair\, recycle\ and mirror-<pid>\ (a host game's mirror copies of the world's records, src/coop-plugin/store.cpp
@@ -117,12 +119,13 @@ inline int ResetClassify(const std::string& name, int isDir)
     const std::string b = ResetBaseName(name);
     if (worldkeep::EndsWith(l, ".log") || worldkeep::EndsWith(b, ".log")) return kResetKeep;
     static const char* const keep[] = { "world.txt", "format.txt", "slots.txt", "profiles.txt", "aliases.txt", "owner.txt", "options.txt", "rules.txt",
-                                        "mods.txt", "uid_seats.txt", "fallen.txt", "teams.txt", "own_high.txt", "world.gen", "server.lock",
-                                        "auth.txt", "admin-auth.txt", "access.txt", "lookalike_list.txt", worldkeep::kRefusedFile, "owner-proven.txt" };   /* worldpw::kOwnerProvenFile (T-247 owner 1706 b), authproof::kAuthFile, adminauth::kAuthFile (T-1255 F), accessrule::kAccessFile, lalist::kListFile */
+                                        "mods.txt", "uid_seats.txt", "ground_seats.txt", "fallen.txt", "teams.txt", "own_high.txt", "world.gen", "server.lock",
+                                        "auth.txt", "admin-auth.txt", "access.txt", "lookalike_list.txt", worldkeep::kRefusedFile, "owner-proven.txt",
+                                        "money.txt", "trade.txt" };   /* T-965: money waiting for a player (moneywire.h; store_main.cpp ResetSettleMoney books what the old world's counters still owe into the copy), and a finished trade not yet applied on both sides (tradebook.h) */   /* worldpw::kOwnerProvenFile (T-247 owner 1706 b), authproof::kAuthFile, adminauth::kAuthFile (T-1255 F), accessrule::kAccessFile, lalist::kListFile */
     static const char* const move[] = { "uniques.txt", "world_relations.txt", "town_losses.txt", "town_bars.txt", "owed_people.txt",
                                         "owed_done.txt", "owed_meta.txt", "owed_lived.txt", "research_boxes.txt", "research_takes.txt", "clock.txt", "areas.txt", "pendingpos.txt", "repair.txt",
                                         "queue.txt", "kept-pieces.txt", "kept-state.txt", "player-towns.txt", "kept-towns.txt",
-                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); owed_lived.txt: the old world's 'people lived here' marks (T-1367, owedpop.h LivedSet); world_creator.txt: the
+                                        "recorded_areas.txt", "area_holders.txt", "town_versions.txt", "camps.txt", "world_creator.txt", "shop-owed.txt" };   /* town_versions.txt: the old world's town versions (store_main.cpp TownVersFile); camps.txt: the old world's camp list (T-929, campwire.h); owed_lived.txt: the old world's 'people lived here' marks (T-1367, owedpop.h LivedSet); world_creator.txt: the
                                         old world's creator claim (T-1383, worldhist.h - a reset world has profiles, so it never has a creator); T-1084 step 3: the area-recorded marks (store_main.cpp RecordedAreasFile) and the holder history (AreaHoldersFile) belong to the old world's records */
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); ++i) if (b == keep[i]) return kResetKeep;
     for (size_t i = 0; i < sizeof(move) / sizeof(move[0]); ++i) if (b == move[i]) return kResetMove;
@@ -266,6 +269,12 @@ inline bool ResetStageFinishes(const std::string& stageTxt, const std::string& o
     if (!coopworld::WorldTxtParse(stageTxt, &stageName, 0) || !coopworld::WorldTxtParse(oldTxt, &oldName, 0)) return false;
     return ResetStageIsThisReset(stageTxt, oldTxt) && ResetOldWorldNameOf(oldName, stageName) > 0;
 }
+/* T-1592 fold B: WHAT A RESET DOES WITH <world folder>.resetting\ BEFORE IT MAKES THE RESET WORLD - every try starts from an EMPTY stage,
+   so nothing a failed try wrote (an unticked try's emptied standings records, its teams.txt) reaches a later try: none there = make it;
+   a folder there (this world's own stopped reset or anything else) = move it aside (ResetStaleName, kept) and make a fresh one; anything
+   else there = refuse. */
+enum { kStageMake = 0, kStageAside = 1, kStageRefuse = 2 };
+inline int ResetStageRoad(bool exists, bool isDir) { return !exists ? kStageMake : isDir ? kStageAside : kStageRefuse; }
 /* THE NAME A STALE STAGE IS MOVED ASIDE TO: "<stage>.stale-<unix seconds>", with "-<k>" after it for try k (from 1) when that is taken.
    Never deleted. */
 inline std::string ResetStaleName(const std::string& stage, long long unixNow, unsigned int k)

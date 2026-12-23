@@ -544,28 +544,48 @@ void t_t600_bail_and_slave_ask()
             for (int k = 0; k < nOc; ++k)
             {
                 int oh = 99;
-                const bool ref = SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], oc[k].type, oc[k].ch, oc[k].sq, &oh);
+                const bool ref = SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], oc[k].type, oc[k].ch, oc[k].sq, true, &oh);
                 const bool expect = a != 0 && (oc[k].want == kOwnerEmpty || oc[k].want == kOwnerNotHere || oc[k].want == kOwnerUnreadable);
                 if (oh != oc[k].want) Fail("T-1225: the detour's owner answer differs for " + std::string(oc[k].what));
                 if (ref != expect)
                     Fail("T-1225: the slave's own 1 -> 2 was " + std::string(ref ? "refused" : "let through") + " for " + oc[k].what + " (area case " + I(a) + ")");
                 for (int cur = 0; cur <= kSlaveStateMax; ++cur)
                     for (int want = 0; want <= kSlaveStateMax; ++want)
-                        if (!(cur == 1 && want == 2) && SlaveOwnEscapeDecide(cur, want, area[a][0], area[a][1], oc[k].type, oc[k].ch, oc[k].sq, 0))
+                        if (!(cur == 1 && want == 2) && SlaveOwnEscapeDecide(cur, want, area[a][0], area[a][1], oc[k].type, oc[k].ch, oc[k].sq, true, 0))
                             Fail("T-1225: the slave's own " + I(cur) + " -> " + I(want) + " was refused (" + oc[k].what + ")");
             }
     }
     /* the named cases. T2019 (B's slave, A runs the area, B lacks the owner): refused. The map gap / the other player's loading /
        a reload before the first map (fold 1): refused too. This game runs the area: the engine decides as alone. An unshared NPC
        slaver standing on this game (uid 0, its hand resolves), a 0x5b owner, a lookup that could not run: the escape goes through. */
-    if (!SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandChar, 0, 0, 0)) Fail("T-1225: the T2019 case (owner not on B, A runs the area) went through");
-    if (!SlaveOwnEscapeDecide(1, 2, -1, 1, kSlaveHandChar, 0, 0, 0) || !SlaveOwnEscapeDecide(1, 2, -2, 1, kSlaveHandNone, -1, -1, 0))
+    if (!SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandChar, 0, 0, true, 0)) Fail("T-1225: the T2019 case (owner not on B, A runs the area) went through");
+    if (!SlaveOwnEscapeDecide(1, 2, -1, 1, kSlaveHandChar, 0, 0, true, 0) || !SlaveOwnEscapeDecide(1, 2, -2, 1, kSlaveHandNone, -1, -1, true, 0))
         Fail("T-1225: an unknown or frozen area map let a 1 -> 2 through with the owner missing");
-    if (SlaveOwnEscapeDecide(1, 2, 1, 1, kSlaveHandChar, 0, 0, 0) || SlaveOwnEscapeDecide(1, 2, 1, 1, kSlaveHandNone, 0, 0, 0))
+    if (SlaveOwnEscapeDecide(1, 2, 1, 1, kSlaveHandChar, 0, 0, true, 0) || SlaveOwnEscapeDecide(1, 2, 1, 1, kSlaveHandNone, 0, 0, true, 0))
         Fail("T-1225: the slave's own 1 -> 2 was refused in this game's own area");
-    if (SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandChar, 1, 1, 0)) Fail("T-1225: an owner present with no uid blocked a real escape");
-    if (SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandOther, 1, 0, 0)) Fail("T-1225: a 0x5b owner the engine resolves blocked a real escape");
-    if (SlaveOwnEscapeDecide(1, 2, -1, 1, kSlaveHandChar, -1, 0, 0)) Fail("T-1225: a lookup that could not run blocked a real escape");
+    if (SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandChar, 1, 1, true, 0)) Fail("T-1225: an owner present with no uid blocked a real escape");
+    if (SlaveOwnEscapeDecide(1, 2, 0, 1, kSlaveHandOther, 1, 0, true, 0)) Fail("T-1225: a 0x5b owner the engine resolves blocked a real escape");
+    if (SlaveOwnEscapeDecide(1, 2, -1, 1, kSlaveHandChar, -1, 0, true, 0)) Fail("T-1225: a lookup that could not run blocked a real escape");
+    /* T-1565: the empty hand. Without the capture road's note (a start slave the game made ownerless) the engine's own 1 -> 2
+       stands, in every area case; with the note (the mod's capture gap) it is refused where it was before; 'owner not here'
+       and an unreadable hand are refused as before, note or not. */
+    {
+        const int area[4][2] = { { 0, 1 }, { -1, 1 }, { -2, 1 }, { 1, -1 } };
+        for (int a = 0; a < 4; ++a)
+        {
+            int oh = 99;
+            if (SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], kSlaveHandNone, -1, -1, false, &oh) || oh != kOwnerEmpty)
+                Fail("T-1565: a start slave's empty owner (no capture note) refused the engine's escape, area case " + I(a));
+            if (!SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], kSlaveHandNone, -1, -1, true, 0))
+                Fail("T-1565: the mod's capture gap (noted) let the escape through, area case " + I(a));
+            if (!SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], kSlaveHandChar, 0, 0, false, 0)
+                || !SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], kSlaveHandChar, 0, 0, true, 0))
+                Fail("T-1565: 'owner not here' no longer refused, area case " + I(a));
+            if (!SlaveOwnEscapeDecide(1, 2, area[a][0], area[a][1], -1, -1, -1, false, 0))
+                Fail("T-1565: an unreadable hand no longer refused, area case " + I(a));
+        }
+        if (SlaveOwnEscapeDecide(1, 2, 1, 1, kSlaveHandNone, -1, -1, true, 0)) Fail("T-1565: a noted gap refused the escape in this game's own area");
+    }
     /* two engines, through the shipped decisions only. A runs the area (B's map unknown for the first 5 steps); B owns the
        slave. A's copy engine wants ESCAPING from step 2 (no owner on A, T2019), EX_SLAVE once it reads ESCAPING (its own clock)
        and NOT_SLAVE once it reads EX_SLAVE; B's engine wants ESCAPING from step 4, EX_SLAVE 3 steps after its escape and
@@ -583,7 +603,7 @@ void t_t600_bail_and_slave_ask()
             const int runnerOnB = step < 5 ? -1 : 0;
             const int ownerChar = step < 9 ? 0 : 1;
             const int ownWants = (own == 1 && step >= 4) ? 2 : (own == 2 && step >= escAt + 3) ? 3 : (own == 3 && step >= exAt + 6) ? 0 : own;
-            if (ownWants != own && !SlaveOwnEscapeDecide(own, ownWants, runnerOnB, 1, kSlaveHandChar, ownerChar, ownerChar, 0))
+            if (ownWants != own && !SlaveOwnEscapeDecide(own, ownWants, runnerOnB, 1, kSlaveHandChar, ownerChar, ownerChar, true, 0))
             {
                 if (ownWants == 2) escAt = step;
                 if (ownWants == 3) exAt = step;
@@ -654,7 +674,7 @@ void t_arrest2_prison_wire()
         Fail("a prison message with no outer key did not survive");
     for (size_t n = 0; n < b.size(); ++n)
         if (cooprison::DecodePrison(&b[0], n, &o) == cooprison::kPrisonDecodeOk) { Fail("a cut prison message decoded at " + I((int)n)); break; }
-    std::vector<char> k(b); k[4] = 13;   /* T-980: 10-12 are FREED / JOIN ASK / JOIN NO */
+    std::vector<char> k(b); k[4] = 14;   /* T-980: 10-12 are FREED / JOIN ASK / JOIN NO; T-1557: 13 OWNER ASK */
     if (cooprison::DecodePrison(&k[0], k.size(), &o) != cooprison::kPrisonDecodeBadKind) Fail("a bad prison kind was accepted");
     std::vector<char> e(b); e[5] = 0;
     if (cooprison::DecodePrison(&e[0], e.size(), &o) != cooprison::kPrisonDecodeBadKey) Fail("an empty cage key was accepted");
@@ -693,8 +713,8 @@ void t_arrest2_prison_wire()
             || ro.uid != 79u || ro.kind != cooprison::kPrisonDeath || ro.cageKey != "deathCheck" || !ro.outerKey.empty())
             Fail("a prison DEATH request did not survive");
     }
-    std::vector<char> bk(b); bk[4] = 13;   /* P42: 7 and 8 are SHACKLE LOCK / CAGE LOCK; 9 is SLAVE ASK; T-980: 10-12 FREED / JOIN ASK / JOIN NO */
-    if (cooprison::DecodePrison(&bk[0], bk.size(), &o) != cooprison::kPrisonDecodeBadKind) Fail("prison kind 13 was accepted");
+    std::vector<char> bk(b); bk[4] = 14;   /* P42: 7 and 8 are SHACKLE LOCK / CAGE LOCK; 9 is SLAVE ASK; T-980: 10-12 FREED / JOIN ASK / JOIN NO; T-1557: 13 OWNER ASK */
+    if (cooprison::DecodePrison(&bk[0], bk.size(), &o) != cooprison::kPrisonDecodeBadKind) Fail("prison kind 14 was accepted");
 }
 
 /* P42: MSG_PRISON kinds SHACKLE LOCK (7) / CAGE LOCK (8) and the restraint-lock decisions (prisonwire.h). */
@@ -2145,13 +2165,14 @@ void t_t368_format_owed_reply()
             Fail("T-368: a '#' faction field is one the display-name rule (the format-1 row reader) refuses");
         unsigned n = 0;
         const int rs = swformat::FormatParse(true, swformat::FormatText(swformat::kKindWorld, swformat::kWorldFolderFormat), swformat::kKindWorld, &n);
-        if (swformat::kWorldFolderFormat != 3 || rs != swformat::kFormatRead || swformat::FormatDecide(rs, n, 1) != swformat::kFormatRefuseNewer
+        if (swformat::kWorldFolderFormat != 4 || rs != swformat::kFormatRead || swformat::FormatDecide(rs, n, 1) != swformat::kFormatRefuseNewer
             || !swformat::FormatRefuses(swformat::FormatDecide(rs, n, 1)))
             Fail("T-368: a build at world format 1 refuses a folder this build wrote");
         if (swformat::FormatDecide(swformat::kFormatRead, 1, swformat::kWorldFolderFormat) != swformat::kFormatConvert
-            || swformat::FormatSteps(1, swformat::kWorldFolderFormat).size() != 2 || swformat::FormatSteps(2, swformat::kWorldFolderFormat).size() != 1)
-            Fail("T-368 / T-811: this build converts a format-1 world in two steps and a format-2 world in one");
+            || swformat::FormatSteps(1, swformat::kWorldFolderFormat).size() != 3 || swformat::FormatSteps(2, swformat::kWorldFolderFormat).size() != 2 || swformat::FormatSteps(3, swformat::kWorldFolderFormat).size() != 1)
+            Fail("T-368 / T-811 / T-1584: this build converts a format-1 world in three steps, a format-2 world in two and a format-3 world in one");
         if (!swformat::FormatRefuses(swformat::FormatDecide(rs, n, 2))) Fail("T-811: a build at world format 2 does not refuse a format-3 folder");
+        if (!swformat::FormatRefuses(swformat::FormatDecide(rs, n, 3))) Fail("T-1584: a build at world format 3 does not refuse an updated folder");
     }
     /* 2: an accepted judgement clears what was owed; a changed name is owed instead; a refusal keeps it */
     if (FactionOwedAfter(kFacSet) != kFacOwedClear || FactionOwedAfter(kFacSame) != kFacOwedClear) Fail("T-368: an accepted name clears the owed answer");
@@ -2643,19 +2664,85 @@ void t_slave1_slave_wire()
 void t_p11f6_slave_gate()
 {
     const int R = coopcapture::kCapGateRefuse, P = coopcapture::kCapGateProcess, C = coopcapture::kCapGateRechain;
-    if (coopcapture::CapSlaveGate(false, true, 1, 1) != P) Fail("a 182 from the victim's own slaver is not processed");
-    if (coopcapture::CapSlaveGate(false, true, 0, 0) != P) Fail("a 182 from the victim's own slaver (unshackled) is not processed");
-    if (coopcapture::CapSlaveGate(false, false, 0, 0) != R) Fail("a 182 from another slaver is not refused");
-    if (coopcapture::CapSlaveGate(true, true, 0, 0) != C) Fail("a CHAIN on the slaver's own unchained, unshackled slave is not applied");
-    if (coopcapture::CapSlaveGate(true, true, 1, 0) != C) Fail("a CHAIN on the slaver's own chained but unshackled slave is not applied");
-    if (coopcapture::CapSlaveGate(true, true, 0, 1) != C) Fail("a CHAIN on the slaver's own shackled but unchained slave is not applied");
-    if (coopcapture::CapSlaveGate(true, true, -1, 0) != C) Fail("a CHAIN on an unshackled slave (byte unreadable) is not applied");
-    if (coopcapture::CapSlaveGate(true, true, 0, -1) != C) Fail("a CHAIN on an unchained slave (shackles unreadable) is not applied");
-    if (coopcapture::CapSlaveGate(true, true, 1, 1) != R) Fail("a CHAIN on the slaver's own chained, shackled slave is not refused");
-    if (coopcapture::CapSlaveGate(true, true, -1, 1) != R) Fail("a CHAIN on a shackled slave (byte unreadable) is not refused");
-    if (coopcapture::CapSlaveGate(true, true, 1, -1) != R) Fail("a CHAIN on a chained slave (shackles unreadable) is not refused");
-    if (coopcapture::CapSlaveGate(true, true, -1, -1) != R) Fail("a CHAIN on a slave with nothing readable is not refused");
-    if (coopcapture::CapSlaveGate(true, false, 0, 0) != R) Fail("a CHAIN on another slaver's slave is not refused");
+    if (coopcapture::CapSlaveGate(false, true, 1, 1, 1) != P) Fail("a 182 from the victim's own slaver is not processed");
+    if (coopcapture::CapSlaveGate(false, true, 0, 0, 1) != P) Fail("a 182 from the victim's own slaver (unshackled) is not processed");
+    if (coopcapture::CapSlaveGate(false, false, 0, 0, 1) != P || coopcapture::CapSlaveGate(false, false, 1, 1, 1) != P)
+        Fail("T-1565: a 182 from another slaver is not processed (the engine processes it, keeping the owner)");
+    if (coopcapture::CapSlaveGate(true, true, 0, 0, 1) != C) Fail("a CHAIN on the slaver's own unchained, unshackled slave is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 1, 0, 1) != C) Fail("a CHAIN on the slaver's own chained but unshackled slave is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 0, 1, 1) != C) Fail("a CHAIN on the slaver's own shackled but unchained slave is not applied");
+    if (coopcapture::CapSlaveGate(true, true, -1, 0, 1) != C) Fail("a CHAIN on an unshackled slave (byte unreadable) is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 0, -1, 1) != C) Fail("a CHAIN on an unchained slave (shackles unreadable) is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 1, 1, 1) != R) Fail("a CHAIN on the slaver's own chained, shackled slave is not refused");
+    if (coopcapture::CapSlaveGate(true, true, -1, 1, 1) != R) Fail("a CHAIN on a shackled slave (byte unreadable) is not refused");
+    if (coopcapture::CapSlaveGate(true, true, 1, -1, 1) != R) Fail("a CHAIN on a chained slave (shackles unreadable) is not refused");
+    if (coopcapture::CapSlaveGate(true, true, -1, -1, 1) != R) Fail("a CHAIN on a slave with nothing readable is not refused");
+    if (coopcapture::CapSlaveGate(false, false, 1, 1, 2) != P) Fail("T-1565: a 182 on an escaping slave is not processed");
+    /* T-1565 (T3551): a CHAIN is applied as the engine's setChainedMode applies it - the live state decides, not 'chained + shackled' */
+    if (coopcapture::CapSlaveGate(true, false, 0, 0, 2) != C || coopcapture::CapSlaveGate(true, false, 1, 1, 2) != C)
+        Fail("T-1565: a CHAIN by another slaver on an escaping slave is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 1, 1, 2) != C || coopcapture::CapSlaveGate(true, true, -1, -1, 2) != C)
+        Fail("T-1565: a CHAIN by her named owner on an escaping slave still chained and shackled is not applied");
+    if (coopcapture::CapSlaveGate(true, true, 0, 0, 2) != C) Fail("T-1565: a CHAIN by her named owner on an unchained escaping slave is not applied");
+    if (coopcapture::CapSlaveGate(true, false, 0, 0, 1) != C || coopcapture::CapSlaveGate(true, false, 1, 1, 1) != C)
+        Fail("T-1565: a CHAIN on another slaver's slave is not applied (the engine writes the chaining slaver as owner)");
+    /* T-1565 (T3547): the down gate (coopcapture::CapDownGate) - ko, inside something, the engine's lying state (pose 0 standing,
+       3 playing dead, 4 knocked out, -1 unreadable), slave now (0..3 / -1), and whether the asking game's own slaver asks */
+    {
+        const int PD = coopcapture::kCapPosePlayingDead, KO = coopcapture::kCapPoseKnockedOut;
+        if (!coopcapture::CapDownGate(0, 0, 0, 2, true) || !coopcapture::CapDownGate(0, 0, PD, 2, true))
+            Fail("T-1565: an escaping slave asked for by the asking game's own slaver is not processed");
+        if (coopcapture::CapDownGate(0, 0, PD, 2, false)) Fail("T-1565: an escaping slave is processed with no slaver of the asker named");
+        if (coopcapture::CapDownGate(0, 0, 0, 0, true)) Fail("T-1565: a standing free character is processed");
+        if (coopcapture::CapDownGate(0, 0, 1, 0, true) || coopcapture::CapDownGate(0, 0, 2, 0, true))
+            Fail("T-1565: a free character in a pose other than knocked out / playing dead is processed");
+        if (!coopcapture::CapDownGate(0, 0, PD, 0, true)) Fail("T-1565: a free character playing dead (knocked-out byte off) is not processed");
+        if (!coopcapture::CapDownGate(0, 0, KO, 0, true) || !coopcapture::CapDownGate(1, 0, 0, 0, true))
+            Fail("T-1565: a knocked-out free character is not processed");
+        if (coopcapture::CapDownGate(0, 0, -1, 0, true)) Fail("T-1565: a free character with an unreadable pose is processed");
+        if (coopcapture::CapDownGate(0, 0, PD, -1, true) || coopcapture::CapDownGate(0, 0, 0, -1, true))
+            Fail("T-1565: a character with an unreadable slave state is processed");
+        if (!coopcapture::CapDownGate(0, 0, PD, 3, true)) Fail("T-1565: an ex-slave playing dead (knocked-out byte off) is not processed");
+        if (coopcapture::CapDownGate(0, 0, 0, 3, true)) Fail("T-1565: a standing ex-slave is processed");
+        if (!coopcapture::CapDownGate(0, 0, 0, 1, false)) Fail("T-1565: a standing slave is not processed");
+        if (!coopcapture::CapDownGate(1, 0, -1, -1, false) || !coopcapture::CapDownGate(1, 0, 0, 3, false))
+            Fail("T-1565: a knocked-out character (byte set) is not processed");
+        if (!coopcapture::CapDownGate(0, 1, 0, 0, false) || !coopcapture::CapDownGate(0, 1, -1, -1, false)) Fail("T-1565: a caged character is not processed");
+    }
+    /* T-1565 review fold 2: the owner step reads the hand's own type - a named owner (loaded or not) is kept, only an empty hand filled */
+    {
+        const int E = coopslave::kSlaveHandNone;
+        if (coopcapture::CapOwnerStep(E, E) != coopcapture::kCapOwnerFill) Fail("T-1565 fold 2: an empty owner hand is not filled");
+        if (coopcapture::CapOwnerStep(0, E) != coopcapture::kCapOwnerKeep || coopcapture::CapOwnerStep(E + 1, E) != coopcapture::kCapOwnerKeep)
+            Fail("T-1565 fold 2: an owner hand naming somebody (not loaded here) is overwritten");
+        if (coopcapture::CapOwnerStep(-1, E) != coopcapture::kCapOwnerLeave) Fail("T-1565 fold 2: an unreadable owner hand is written");
+        /* the apply's gate and step 3 both decide from it; the gap note is set on every fill road that left the hand empty (fold 1)
+           and forgotten on the direct-write free, the body's removal and a hand-over (fold 3) */
+        const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+        const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+        const std::string se = T313ReadFile("../coop-plugin/net/session.cpp");
+        const size_t gate = it.find("else if ((stNow == 1 || stNow == 2) && coopcapture::CapOwnerStep(CapOwnerHandTypePod(c), coopslave::kSlaveHandNone) != coopcapture::kCapOwnerFill)");
+        if (gate == std::string::npos) Fail("T-1565 fold 2: the gate does not read 'has an owner' from the hand's type (a slave or, T3547, an escaping slave)");
+        const size_t s3 = it.find("const int step = coopcapture::CapOwnerStep(CapOwnerHandTypePod(c), coopslave::kSlaveHandNone);");
+        const size_t hf = it.find("if (CapHandBuildPod(hbuf, slaverCopy) != 1) ++g_capHandFault;", s3);
+        const size_t cf = it.find("else ++g_capOwnerCallFault;", s3);
+        const size_t note = it.find("if (step == coopcapture::kCapOwnerFill && named == 0 && SlaveStateOfCharacter(c) == 1) CapGapNote(q.victimUid);", s3);
+        const size_t job = it.find("if (named != 0 && CapSlaveJobPod(c) != 1) ++g_capJobFault;", s3);
+        if (s3 == std::string::npos || hf == std::string::npos || cf == std::string::npos || note == std::string::npos || job == std::string::npos
+            || !(hf < note && cf < note && note < job))
+            Fail("T-1565 fold 1: the gap note does not follow both fault roads of step 3");
+        if (it.find("CapOwnerHandCharPod(c, &cur) == 1 && cur != 0") != std::string::npos) Fail("T-1565 fold 2: step 3 still asks getCharacter whether the hand names nobody");
+        const size_t per = sp.find("void detour_sbPeriodicUpdate(void* sb)");
+        if (per == std::string::npos || sp.find("if (after == 0) CapGapForget(uid);", per) == std::string::npos) Fail("T-1565 fold 3: the direct-write free keeps the gap note");
+        const size_t sf = sp.find("void SlaveForgetUid(unsigned int uid)");
+        const size_t sfEnd = (sf == std::string::npos) ? sf : sp.find("void SlaveForgetPeer(int slot)", sf);
+        const size_t sfNote = (sf == std::string::npos) ? sf : sp.find("CapGapForget(uid);", sf);
+        if (sf == std::string::npos || sfNote == std::string::npos || sfEnd == std::string::npos || sfNote > sfEnd) Fail("T-1565 fold 3: a removed body keeps its gap note");
+        const size_t rl = se.find("void ReleaseLocalOwner(unsigned int uid, unsigned int toPeer, unsigned int gen, const char* why)");
+        const size_t tl = se.find("void TakeLocalOwner(unsigned int uid, unsigned int gen, const char* why)");
+        const size_t rlNote = (rl == std::string::npos) ? rl : se.find("coop::CapGapForget(uid);", rl);
+        if (rl == std::string::npos || tl == std::string::npos || rlNote == std::string::npos || rlNote > tl) Fail("T-1565 fold 3: a handed-over character keeps its gap note");
+    }
     int idx[4] = { 0, 1, 2, 3 }; long seq[4] = { 7, 5, 6, 4 };
     if (coopcapture::CapOrderBySeq(idx, seq, 4) != 1 || idx[0] != 3 || idx[1] != 1 || idx[2] != 2 || idx[3] != 0)
         Fail("the ready records are not sent in the order they became ready");
@@ -2741,8 +2828,8 @@ void t_p11f5_chain_wire()
     if (coopcapture::EncodeCaptureDone(&be, bad) || !be.empty()) Fail("chainedNow 2 was encoded");
     bad = d; bad.shacklesLocked = 2;
     if (coopcapture::EncodeCaptureDone(&be, bad) || !be.empty()) Fail("shacklesLocked 2 was encoded");
-    bad = d; bad.shacklesSid = std::string(49, 'x');
-    if (coopcapture::EncodeCaptureDone(&be, bad) || !be.empty()) Fail("a 49-byte shackles sid was encoded");
+    bad = d; bad.shacklesSid = std::string(256, 'x');   /* T-1579: the cap is gameid::kGameIdMax (255) */
+    if (coopcapture::EncodeCaptureDone(&be, bad) || !be.empty()) Fail("a 256-byte shackles sid was encoded");
     bad = d; bad.shacklesSection = std::string(33, 'x');
     if (coopcapture::EncodeCaptureDone(&be, bad) || !be.empty()) Fail("a 33-byte shackles section was encoded");
     coopcapture::CaptureDone none;
@@ -2757,8 +2844,12 @@ void t_p11f5_chain_wire()
     if (coopcapture::DecodeCaptureDone(&c2[0], c2.size(), &keep) != coopcapture::kCapDecodeBadValue) Fail("chainedNow 2 was accepted");
     std::vector<char> l2 = nb; l2[20] = (char)2;   /* shacklesLocked 2 */
     if (coopcapture::DecodeCaptureDone(&l2[0], l2.size(), &keep) != coopcapture::kCapDecodeBadValue) Fail("shacklesLocked 2 was accepted");
-    std::vector<char> s49 = nb; s49[18] = (char)49; s49.insert(s49.begin() + 19, 49, 'x');   /* a 49-byte sid */
-    if (coopcapture::DecodeCaptureDone(&s49[0], s49.size(), &keep) != coopcapture::kCapDecodeBadValue) Fail("a 49-byte shackles sid was accepted");
+    std::vector<char> s49 = nb; s49[18] = (char)49; s49.insert(s49.begin() + 19, 49, 'x');   /* T-1579: a 49-byte sid is carried (cap gameid::kGameIdMax) */
+    coopcapture::CaptureDone got;
+    if (coopcapture::DecodeCaptureDone(&s49[0], s49.size(), &got) != coopcapture::kCapDecodeOk || got.shacklesSid != std::string(49, 'x'))
+        Fail("t1579: a 49-byte shackles sid was refused");
+    std::vector<char> sCut = nb; sCut[18] = (char)(unsigned char)255;   /* a sid length past the bytes present */
+    if (coopcapture::DecodeCaptureDone(&sCut[0], sCut.size(), &keep) == coopcapture::kCapDecodeOk) Fail("a shackles sid past the payload was accepted");
     if (keep.reqId != 99) Fail("a refused chained CAPTURE_DONE wrote its fields");
 }
 
@@ -2791,8 +2882,8 @@ void t_p11_capture_wire()
     if (coopcapture::EncodeCapture(&e, big) || !e.empty()) Fail("33+ strip rows were encoded");
     big = q; big.dress.push_back("a"); big.dress.push_back("b"); big.dress.push_back("c");
     if (coopcapture::EncodeCapture(&e, big) || !e.empty()) Fail("5 dress sids were encoded");
-    big = q; big.strip[0].sid = std::string(49, 'x');
-    if (coopcapture::EncodeCapture(&e, big) || !e.empty()) Fail("a 49-byte sid was encoded");
+    big = q; big.strip[0].sid = std::string(256, 'x');   /* T-1579: the cap is gameid::kGameIdMax (255) */
+    if (coopcapture::EncodeCapture(&e, big) || !e.empty()) Fail("a 256-byte sid was encoded");
     big = q; big.wantState = 4;
     if (coopcapture::EncodeCapture(&e, big) || !e.empty()) Fail("want state 4 was encoded");
     coopcapture::CaptureReq none = q; none.wantState = -1; none.dress.clear(); none.strip.clear();
@@ -3360,7 +3451,7 @@ void t_t1285_area_charge()
         if (on == std::string::npos || lz == std::string::npos || el == std::string::npos || rep_ == std::string::npos || !(lz < el && el < rep_) || sw == std::string::npos || st == std::string::npos
             || sw > nx || st > nx || rep_ > nx)
             Fail("d1556 wiring: OnAreas marks a player reported, stamps the listing and decides the charge only on a report without the loading mark");
-        if (sm.find("const unsigned int kProtocol = 187;") == std::string::npos) Fail("d1556 wiring: the world server speaks protocol 187");
+        if (sm.find("const unsigned int kProtocol = 227;") == std::string::npos) Fail("d1556 wiring: the world server speaks protocol 211");
     }
     /* the game's own step-aside (fold 1, review M3) */
     if (loadedzones::LoadedHereGrants(1) != 0) Fail("t1285 fold 1: another player beside an unheld loaded area - not mine until the server names a holder");
@@ -4589,25 +4680,68 @@ void t_refill1_bar_decisions()
         if (!coopbar::RefillNearAny(bx, bz, 2, -5100.0f, 100.0f, coopbar::kRefillNearUnits)) Fail("near the second bar");
         if (coopbar::RefillNearAny(bx, bz, 0, 100.0f, 200.0f, coopbar::kRefillNearUnits)) Fail("no bars -> never near");
     }
-    /* the record's merge: the largest usual size wins (review-refill1), last-filled only forward */
+    /* T-1590 piece 2 (c) (#33): THE WORLD SERVER'S RULE - only the holder of the row's area writes, naming itself, at the stored
+       generation + 1; the row is stored whole (the old larger / later-wins merge is gone) */
     {
-        coopbar::BarTable t; coopbar::BarRow a; a.usualSet = 1; a.usualPeople = 20; a.usualSquads = 6; a.lastFilled = 10.0;
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", a) != 1) Fail("a new row is stored");
-        coopbar::BarRow b; b.usualSet = 1; b.usualPeople = 3; b.usualSquads = 1; b.lastFilled = 5.0;
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", b) != 0 || t["18919-Newwworld.mod"].usualPeople != 20 || t["18919-Newwworld.mod"].lastFilled != 10.0) Fail("a smaller usual size never replaces a larger one and an older fill never wins");
-        coopbar::BarRow c; c.lastFilled = 130.0;
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", c) != 1 || t["18919-Newwworld.mod"].lastFilled != 130.0 || t["18919-Newwworld.mod"].usualPeople != 20) Fail("a later fill moves the stamp and keeps the usual size");
-        coopbar::BarTable u; coopbar::BarRow d; d.lastFilled = 7.0;
-        coopbar::BarMerge(&u, "x", d);
-        coopbar::BarRow e; e.usualSet = 1; e.usualPeople = 9; e.usualSquads = 3; e.lastFilled = 7.0;
-        if (coopbar::BarMerge(&u, "x", e) != 1 || u["x"].usualPeople != 9) Fail("a stamp-only row takes a usual size later");
+        const std::string sid = "18919-Newwworld.mod";
+        coopbar::BarRow a; a.usualSet = 1; a.usualPeople = 20; a.usualSquads = 6; a.lastFilled = 10.0; a.sx = 30; a.sy = 41;
+        const coopbar::BarRow w1 = coopbar::BarNextWrite(0, a, 2, 30, 41);
+        if (w1.generation != 1 || w1.writer != 2 || w1.sx != 30 || w1.sy != 41 || w1.usualPeople != 20) Fail("t1590b bars: the first write is not generation 1 naming its writer and square");
+        const coopbar::BarRow none;
+        if (coopbar::BarJudgeWrite(sid, 0, none, w1, 2, 2) != coopbar::kBarAccept) Fail("t1590b bars: the holder's first row is refused");
+        if (coopbar::BarJudgeWrite(sid, 0, none, w1, 2, 3) != coopbar::kBarRefuseNotHolder) Fail("t1590b bars: a non-holder's row is taken");
+        if (coopbar::BarJudgeWrite(sid, 0, none, w1, 2, -1) != coopbar::kBarRefuseNotHolder) Fail("t1590b bars: a row is taken while nobody holds the area");
+        if (coopbar::BarJudgeWrite(sid, 0, none, w1, 3, 3) != coopbar::kBarRefuseWriter || coopbar::BarJudgeWrite(sid, 0, none, w1, -1, -1) != coopbar::kBarRefuseWriter)
+            Fail("t1590b bars: a row naming another writer is taken");
+        { coopbar::BarRow ns = w1; ns.sx = -1; if (coopbar::BarJudgeWrite(sid, 0, none, ns, 2, 2) != coopbar::kBarRefuseBad) Fail("t1590b bars: a row with no area square is taken"); }
+        if (coopbar::BarJudgeWrite("", 0, none, w1, 2, 2) != coopbar::kBarRefuseBad || coopbar::BarJudgeWrite("a\tb", 0, none, w1, 2, 2) != coopbar::kBarRefuseBad) Fail("t1590b bars: a bad key is taken");
+        /* stored at 1: a smaller usual size and an earlier fill from the holder at generation 2 are the fact now (no larger-wins) */
+        coopbar::BarRow small = a; small.usualPeople = 3; small.usualSquads = 1; small.lastFilled = 5.0;
+        const coopbar::BarRow w2 = coopbar::BarNextWrite(1, small, 2, 30, 41);
+        if (coopbar::BarJudgeWrite(sid, 1, w1, w2, 2, 2) != coopbar::kBarAccept || w2.usualPeople != 3 || w2.lastFilled != 5.0) Fail("t1590b bars: the holder's next row is not stored whole");
+        if (coopbar::BarJudgeWrite(sid, 1, w1, w1, 2, 2) != coopbar::kBarRepeat) Fail("t1590b bars: the same row again is not a harmless repeat");
+        { coopbar::BarRow d = w1; d.lastFilled = 99.0; if (coopbar::BarJudgeWrite(sid, 1, w1, d, 2, 2) != coopbar::kBarRefuseSameGen) Fail("t1590b bars: a different row at the stored generation is taken"); }
+        if (coopbar::BarJudgeWrite(sid, 1, w2, w1, 2, 2) != coopbar::kBarRefuseOlder) Fail("t1590b bars: a row below the stored generation is taken");
+        { coopbar::BarRow st = w2; st.generation = 5; if (coopbar::BarJudgeWrite(sid, 1, st, w2, 2, 2) != coopbar::kBarRefuseOlder) Fail("t1590b bars: an older row is taken"); }
+        { coopbar::BarRow far = coopbar::BarNextWrite(3, a, 2, 30, 41); if (coopbar::BarJudgeWrite(sid, 1, w1, far, 2, 2) != coopbar::kBarRefuseNotNext) Fail("t1590b bars: a row that skips generations is taken"); }
+        /* a v1 row (generation 0) is written over at generation 1 */
+        { coopbar::BarRow v1 = a; v1.writer = -1; v1.sx = -1; v1.sy = -1; if (coopbar::BarJudgeWrite(sid, 1, v1, w1, 2, 2) != coopbar::kBarAccept) Fail("t1590b bars: a v1 row is not written over at generation 1"); }
+        /* the game takes the server's row (the server always wins), except its own newer unsent row */
+        coopbar::BarTable t; unsigned sg = 0;
+        t[sid] = w2;
+        if (coopbar::BarTakeStored(&t, &sg, sid, w1, 0) != 1 || sg != 1 || coopbar::BarSame(t[sid], w1) != 1) Fail("t1590b bars: the server's stored row does not replace this game's");
+        if (coopbar::BarTakeStored(&t, &sg, sid, w1, 2) != 0 || sg != 1 || coopbar::BarSame(t[sid], w1) != 1) Fail("t1590b bars: the generation is not learned, or the row replaced, while this game's own newer row waits");
+        t[sid] = w2;
+        if (coopbar::BarTakeStored(&t, &sg, sid, w1, 2) != 0 || coopbar::BarSame(t[sid], w2) != 1) Fail("t1590b bars: this game's own unsent newer row is overwritten");
+        if (coopbar::BarTakeStored(&t, &sg, sid, w2, 2) != 1 || sg != 2) Fail("t1590b bars: the server's row at the unsent row's generation is not taken");
         coopbar::BarRow bad; bad.usualSet = 2;
-        if (coopbar::BarMerge(&u, "y", bad) != 0 || coopbar::BarMerge(&u, "", a) != 0 || coopbar::BarMerge(&u, "a\tb", a) != 0) Fail("bad rows and bad keys are refused");
-        coopbar::BarRow big; big.usualSet = 1; big.usualPeople = 26; big.usualSquads = 8; big.lastFilled = 1.0;
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", big) != 1 || t["18919-Newwworld.mod"].usualPeople != 26 || t["18919-Newwworld.mod"].usualSquads != 8 || t["18919-Newwworld.mod"].lastFilled != 130.0) Fail("a larger usual size replaces the stored one, squads with it; the stamp stays");
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", big) != 0) Fail("the same usual size again changes nothing");
-        coopbar::BarRow unset; unset.usualPeople = 99; unset.lastFilled = 1.0;
-        if (coopbar::BarMerge(&t, "18919-Newwworld.mod", unset) != 0 || t["18919-Newwworld.mod"].usualPeople != 26) Fail("a row with no usual size never moves it");
+        if (coopbar::BarTakeStored(&t, &sg, "y", bad, 0) != 0 || coopbar::BarTakeStored(&t, &sg, "", w1, 0) != 0 || t.find("y") != t.end()) Fail("t1590b bars: bad rows and bad keys are taken");
+        /* review M2: a town keeps the square its stored row names - a write naming another square (to pass that square's holder test) is refused */
+        { const coopbar::BarRow moved = coopbar::BarNextWrite(1, small, 2, 31, 41), movedY = coopbar::BarNextWrite(1, small, 2, 30, 40);
+          if (coopbar::BarJudgeWrite(sid, 1, w1, moved, 2, 2) != coopbar::kBarRefuseSquare || coopbar::BarJudgeWrite(sid, 1, w1, movedY, 2, 2) != coopbar::kBarRefuseSquare) Fail("t1590b M2: a write naming another square than the stored row's is taken");
+          if (std::string(coopbar::BarJudgeName(coopbar::kBarRefuseSquare)) != "square") Fail("t1590b M2: the square refusal's name");
+          coopbar::BarRow v1 = a; v1.writer = -1; v1.sx = -1; v1.sy = -1;
+          if (coopbar::BarJudgeWrite(sid, 1, v1, coopbar::BarNextWrite(0, small, 2, 31, 41), 2, 2) != coopbar::kBarAccept) Fail("t1590b M2: a v1 row's unknown square is not taken over");
+          if (coopbar::BarJudgeWrite(sid, 1, w1, w2, 2, 2) != coopbar::kBarAccept) Fail("t1590b M2: the same square's next row is refused"); }
+        /* review L1: the empty row (the answer to a refused write of a town with no stored row) - the game drops its own guess */
+        { coopbar::BarTable t2; unsigned g2 = 7; t2[sid] = w1;
+          if (coopbar::BarIsNone(coopbar::BarRow()) != 1 || coopbar::BarIsNone(w1) != 0) Fail("t1590b L1: the empty row is not told from a stored one");
+          if (coopbar::BarTakeStored(&t2, &g2, sid, coopbar::BarRow(), 0) != 1 || t2.find(sid) != t2.end() || g2 != 0) Fail("t1590b L1: the empty answer does not drop this game's row");
+          t2[sid] = w2; if (coopbar::BarTakeStored(&t2, &g2, sid, coopbar::BarRow(), 2) != 0 || t2.find(sid) == t2.end()) Fail("t1590b L1: the empty answer drops this game's own unsent row");
+          std::vector<coopbar::BarWireRow> one(1); one[0].sid = sid; std::vector<char> eb; std::vector<coopbar::BarWireRow> back;
+          if (!coopbar::EncodeBarRows(&eb, one) || coopbar::DecodeBarRows(&eb[0], eb.size(), &back) != 1 || back.size() != 1 || coopbar::BarIsNone(back[0].row) != 1) Fail("t1590b L1: the empty row does not cross the wire"); }
+        /* review check (i): a second write before the answer goes one above the write in flight, not to the same generation */
+        { coopbar::BarInflight f;
+          if (coopbar::BarWriteBase(4, f) != 4) Fail("t1590b (i): with nothing in flight the base is not the server's generation");
+          coopbar::BarInflightSent(&f, 5);
+          if (coopbar::BarWriteBase(4, f) != 5) Fail("t1590b (i): a second write before the answer is made at the in-flight generation (refused as the same generation)");
+          coopbar::BarInflightSent(&f, 6);
+          coopbar::BarInflightOnArrive(&f, 5); if (f.hi != 6 || f.lo != 6 || coopbar::BarWriteBase(5, f) != 6) Fail("t1590b (i): the first write's answer ends the chain while the second is in flight");
+          coopbar::BarInflightOnArrive(&f, 6); if (f.hi != 0 || coopbar::BarWriteBase(6, f) != 6) Fail("t1590b (i): the last answer does not end the in-flight chain");
+          coopbar::BarInflight r; coopbar::BarInflightSent(&r, 5); coopbar::BarInflightSent(&r, 6);
+          coopbar::BarInflightOnArrive(&r, 4); if (r.hi != 0 || coopbar::BarWriteBase(4, r) != 4) Fail("t1590b (i): a refusal (the stored row below the chain) leaves writes in flight - the next write would skip generations");
+          coopbar::BarInflight z; coopbar::BarInflightSent(&z, 3); coopbar::BarInflightOnArrive(&z, 0); if (z.hi != 0) Fail("t1590b (i): the empty answer leaves the write in flight");
+          if (coopbar::BarJudgeWrite(sid, 1, w1, coopbar::BarNextWrite(coopbar::BarWriteBase(0, coopbar::BarInflight()), small, 2, 30, 41), 2, 2) != coopbar::kBarRefuseSameGen) Fail("t1590b (i): the old base would not have been refused - the test no longer shows the loss"); }
     }
     /* the expected roll (review-refill1 item 3; R4: floor int(p x 0.5 x 0.01 x c) when c > 2, then d100s at or under p to the first miss) */
     {
@@ -4645,13 +4779,16 @@ void t_refill1_bar_decisions()
     /* the wire: round trip, a short or long payload refused whole, an empty list is not a message */
     {
         std::vector<coopbar::BarWireRow> rows; coopbar::BarWireRow w;
-        w.sid = "18919-Newwworld.mod"; w.row.usualSet = 1; w.row.usualPeople = 20; w.row.usualSquads = 6; w.row.lastFilled = 1234.5; rows.push_back(w);
+        w.sid = "18919-Newwworld.mod"; w.row.usualSet = 1; w.row.usualPeople = 20; w.row.usualSquads = 6; w.row.lastFilled = 1234.5; w.row.generation = 7; w.row.writer = 2; w.row.sx = 30; w.row.sy = 41; rows.push_back(w);
         w.sid = "42-rebirth.mod"; w.row = coopbar::BarRow(); rows.push_back(w);
         std::vector<char> m;
         if (!coopbar::EncodeBarRows(&m, rows)) Fail("encode");
         std::vector<coopbar::BarWireRow> back;
         if (m.empty() || coopbar::DecodeBarRows(&m[0], m.size(), &back) != 1 || back.size() != 2 || back[0].sid != rows[0].sid || back[0].row.usualPeople != 20
             || back[0].row.usualSquads != 6 || back[0].row.lastFilled != 1234.5 || back[1].row.usualSet != 0 || back[1].row.lastFilled != -1.0) Fail("round trip");
+        if (back.size() != 2 || back[0].row.generation != 7 || back[0].row.writer != 2 || back[0].row.sx != 30 || back[0].row.sy != 41 || back[1].row.writer != -1 || back[1].row.sx != -1)
+            Fail("t1590b bars: the round trip loses the generation, the writer or the area square");
+        if (m.size() != 4 + 2 * 4 + 19 + 14 + 2 * coopbar::kBarRowFixedBytes) Fail("t1590b bars: a wire row is not its sid and 36 bytes");
         if (m.size() < 2 || coopbar::DecodeBarRows(&m[0], m.size() - 1, &back) != 0 || !back.empty()) Fail("a short payload is refused whole");
         std::vector<char> m2(m); m2.push_back(0);
         if (coopbar::DecodeBarRows(&m2[0], m2.size(), &back) != 0) Fail("a trailing byte is refused");
@@ -4660,10 +4797,15 @@ void t_refill1_bar_decisions()
     }
     /* the file line */
     {
-        coopbar::BarTable t; coopbar::BarRow a; a.usualSet = 1; a.usualPeople = 20; a.usualSquads = 6; a.lastFilled = 1234.5;
+        coopbar::BarTable t; coopbar::BarRow a; a.usualSet = 1; a.usualPeople = 20; a.usualSquads = 6; a.lastFilled = 1234.5; a.generation = 3; a.writer = 1; a.sx = 30; a.sy = 41;
         const std::string line = coopbar::BarLine("18919-Newwworld.mod", a);
-        if (line != "v1\t18919-Newwworld.mod\t1\t20\t6\t1234.500000\n") Fail("the file line");
-        if (coopbar::BarParseLine(line, &t) != 1 || t["18919-Newwworld.mod"].usualPeople != 20 || t["18919-Newwworld.mod"].lastFilled != 1234.5) Fail("the file line reads back");
+        if (line != "v2\t18919-Newwworld.mod\t1\t20\t6\t1234.500000\t3\t1\t30\t41\n") Fail("t1590b bars: the v2 file line");
+        if (coopbar::BarParseLine(line, &t) != 1 || coopbar::BarSame(t["18919-Newwworld.mod"], a) != 1) Fail("t1590b bars: the v2 file line reads back whole");
+        if (coopbar::BarParseLine("v1\tw\t1\t20\t6\t1234.500000\n", &t) != 1 || t["w"].usualPeople != 20 || t["w"].generation != 0 || t["w"].writer != -1 || t["w"].sx != -1)
+            Fail("t1590b bars: a v1 line does not read at generation 0 with writer and square unknown");
+        { coopbar::BarRow u; u.lastFilled = 5.0; if (coopbar::BarParseLine(coopbar::BarLine("w", u), &t) != 1 || t["w"].usualSet != 0 || t["w"].lastFilled != 5.0) Fail("t1590b bars: a stored line does not replace the row whole"); }
+        if (coopbar::BarParseLine("v2\tx\t1\t2\t3\t4.0\t1\t-1\t64\t0\n", &t) != 0 || coopbar::BarParseLine("v2\tx\t1\t2\t3\t4.0\t-1\t1\t1\t1\n", &t) != 0
+            || coopbar::BarParseLine("v2\tx\t1\t2\t3\t4.0\t1\t1\t1\n", &t) != 0 || coopbar::BarParseLine("v2\tx\t1\t2\t3\t4.0\t1\t1x\t1\t1\n", &t) != 0) Fail("t1590b bars: bad v2 lines are refused");
         if (coopbar::BarParseLine("v1\tx\t1\t2\n", &t) != 0 || coopbar::BarParseLine("v2\tx\t1\t2\t3\t4\n", &t) != 0 || coopbar::BarParseLine("v1\tx\t1\t-2\t3\t4\n", &t) != 0) Fail("bad lines are refused");
         if (coopbar::BarParseLine("v1\tz\t0\t0\t0\t-1.000000\r\n", &t) != 1 || t["z"].lastFilled != -1.0) Fail("a CRLF line and a never-filled stamp read back");
     }
@@ -8455,49 +8597,49 @@ void t_p25_talkwire_request_and_new_fields()
     TalkMsg q;
     q.kind = kTalkRequest; q.convId = 0; q.npcUid = 0x00400001u; q.targetUid = 0x00800002u; q.reqId = 77; q.event = 1;
     std::vector<char> b;
-    if (!EncodeTalk(&b, q) || b.size() != 23) { Fail("P25: a REQUEST must encode to 23 bytes (the purse, then T-898's empty talker block)"); return; }
+    if (!EncodeTalk(&b, q) || b.size() != 23) { Fail("a REQUEST must encode to 23 bytes (the purse, then T-898's empty talker block)"); return; }
     TalkMsg r;
     if (DecodeTalk(&b[0], b.size(), &r) != kTalkDecodeOk || r.kind != kTalkRequest || r.reqId != 77 || r.event != 1
         || r.npcUid != 0x00400001u || r.targetUid != 0x00800002u || r.convId != 0)
-        Fail("P25: a REQUEST must round-trip every field");
+        Fail("a REQUEST must round-trip every field");
     for (size_t n = 0; n < b.size(); ++n)
     {
         TalkMsg t;
         const int want = n < 13 ? kTalkDecodeTooShort : (n == 22 ? kTalkDecodeOk : kTalkDecodeTrunc);   /* 22: without the talker block (T-898), the older layout */
-        if (DecodeTalk(n ? &b[0] : "", n, &t) != want) { Fail("P25: a cut REQUEST must decode as Trunc (TooShort under 13 bytes; ok at 22, the older layout)"); break; }
+        if (DecodeTalk(n ? &b[0] : "", n, &t) != want) { Fail("a cut REQUEST must decode as Trunc (TooShort under 13 bytes; ok at 22, the older layout)"); break; }
     }
     TalkMsg qb = q;
     qb.event = 256;
     std::vector<char> bb;
-    if (EncodeTalk(&bb, qb)) Fail("P25: a REQUEST event over 255 must be refused");
+    if (EncodeTalk(&bb, qb)) Fail("a REQUEST event over 255 must be refused");
     std::vector<char> k7 = b;
     k7[0] = 9;
     TalkMsg q7;
-    if (DecodeTalk(&k7[0], k7.size(), &q7) != kTalkDecodeBadKind) Fail("P25: kind 9 must decode as BadKind");
+    if (DecodeTalk(&k7[0], k7.size(), &q7) != kTalkDecodeBadKind) Fail("kind 9 must decode as BadKind");
     TalkMsg e;
     e.kind = kTalkEnd; e.convId = 0; e.npcUid = 1; e.targetUid = 2; e.reason = kTalkEndNotStarted; e.reqId = 77; e.why = kTalkWhyFar;
     std::vector<char> eb;
     TalkMsg qe;
     if (!EncodeTalk(&eb, e) || eb.size() != 22 || DecodeTalk(&eb[0], eb.size(), &qe) != kTalkDecodeOk || qe.reason != kTalkEndNotStarted
         || qe.reqId != 77 || qe.why != kTalkWhyFar || qe.endsType != 0 || qe.convId != 0)
-        Fail("P25: END NOT_STARTED must carry its reqId and why");
+        Fail("END NOT_STARTED must carry its reqId and why");
     for (size_t n = 13; n < eb.size(); ++n)
     {
         TalkMsg t;
-        if (DecodeTalk(&eb[0], n, &t) != kTalkDecodeTrunc) { Fail("P25: an END cut inside reqId / why / endsType must be Trunc"); break; }
+        if (DecodeTalk(&eb[0], n, &t) != kTalkDecodeTrunc) { Fail("an END cut inside reqId / why / endsType must be Trunc"); break; }
     }
     TalkMsg et;
     et.kind = kTalkEnd; et.convId = 5; et.npcUid = 1; et.targetUid = 2; et.reason = kTalkEndEngine; et.endsType = 1;
     std::vector<char> tb;
     TalkMsg qt;
     if (!EncodeTalk(&tb, et) || DecodeTalk(&tb[0], tb.size(), &qt) != kTalkDecodeOk || qt.endsType != 1 || qt.reason != kTalkEndEngine || qt.reqId != 0)
-        Fail("P25: an END must carry endsType 1 (TRADE)");
+        Fail("an END must carry endsType 1 (TRADE)");
     et.endsType = 256;
     std::vector<char> tb2;
-    if (EncodeTalk(&tb2, et)) Fail("P25: an endsType over 255 must be refused");
+    if (EncodeTalk(&tb2, et)) Fail("an endsType over 255 must be refused");
     et.endsType = 0; et.why = -1;
     std::vector<char> tb3;
-    if (EncodeTalk(&tb3, et)) Fail("P25: a negative why must be refused");
+    if (EncodeTalk(&tb3, et)) Fail("a negative why must be refused");
     TalkMsg p;
     p.kind = kTalkPrompt; p.convId = 3; p.npcUid = 1; p.targetUid = 2; p.event = 1; p.lineSid = "l1"; p.npcText = "Hi.";
     p.replyIds.push_back("r1"); p.replyTexts.push_back("Hello.");
@@ -8505,40 +8647,40 @@ void t_p25_talkwire_request_and_new_fields()
     std::vector<char> pb;
     TalkMsg qp;
     if (!EncodeTalk(&pb, p) || DecodeTalk(&pb[0], pb.size(), &qp) != kTalkDecodeOk || qp.reqId != 77 || qp.deadlineMs != 0)
-        Fail("P25: a PROMPT must carry the reqId it answers");
+        Fail("a PROMPT must carry the reqId it answers");
     TalkMsg qp2;
-    if (DecodeTalk(&pb[0], pb.size() - 1, &qp2) != kTalkDecodeTrunc) Fail("P25: a PROMPT cut inside its reqId must be Trunc");
+    if (DecodeTalk(&pb[0], pb.size() - 1, &qp2) != kTalkDecodeTrunc) Fail("a PROMPT cut inside its reqId must be Trunc");
     if (std::string(TalkKindName(kTalkRequest)) != "REQUEST" || std::string(TalkEndName(kTalkEndNotStarted)) != "NOT_STARTED")
-        Fail("P25: the REQUEST / NOT_STARTED names");
+        Fail("the REQUEST / NOT_STARTED names");
     for (int w = 1; w < kTalkWhyCount; ++w)
-        if (std::string(TalkWhyName(w)) == "?") { Fail("P25: every why 1..12 has a name"); break; }
-    if (std::string(TalkWhyName(0)) != "?" || std::string(TalkWhyName(kTalkWhyCount)) != "?") Fail("P25: why 0 / 13 are not names");
+        if (std::string(TalkWhyName(w)) == "?") { Fail("every why 1..12 has a name"); break; }
+    if (std::string(TalkWhyName(0)) != "?" || std::string(TalkWhyName(kTalkWhyCount)) != "?") Fail("why 0 / 13 are not names");
 }
 
 /* P25: the pure decisions - B's intercept, A's refusal order, B's own window after an END. */
 void t_p25_intercept_request_order_and_local_windows()
 {
     using namespace cooptalk;
-    if (TalkP25Intercept(1, 1, 0, 0, 0) != 1) Fail("P25: this game's own player talking to a copy the other game drives must become a REQUEST");
-    if (TalkP25Intercept(0, 1, 0, 0, 0) != 0) Fail("P25: with the road off the engine runs the talk");
-    if (TalkP25Intercept(1, 0, 0, 0, 0) != 0) Fail("P25: a talker that is not this game's own player character is left to the engine");
-    if (TalkP25Intercept(1, 1, 1, 0, 0) != 0) Fail("P25: an NPC this game drives is talked to here");
-    if (TalkP25Intercept(1, 1, -1, 0, 0) != 0) Fail("P25: an NPC with no uid (the other game has no copy) is talked to here");
-    if (TalkP25Intercept(1, 1, 0, 1, 0) != 0) Fail("P25: the other player's own character is left to the engine (leftover)");
-    if (TalkP25Intercept(1, 1, 0, 0, 1) != 0) Fail("P25: our own apply of a PROMPT is never intercepted");
-    if (TalkP25RequestWhy(1, 1, 0, 1, 0, 1, 1) != 0) Fail("P25: a request that passes every check starts");
-    if (TalkP25RequestWhy(0, 0, 1, 0, 1, 0, 0) != kTalkWhyOff) Fail("P25: off is the first reason");
-    if (TalkP25RequestWhy(1, 0, 1, 0, 1, 0, 0) != kTalkWhyNotOurs) Fail("P25: an NPC not this game's comes before down");
-    if (TalkP25RequestWhy(1, 1, 1, 0, 1, 0, 0) != kTalkWhyDown) Fail("P25: a dead / knocked-out NPC comes before the copy");
-    if (TalkP25RequestWhy(1, 1, 0, 0, 1, 0, 0) != kTalkWhyNoCopy) Fail("P25: no copy of the talker comes before the event");
-    if (TalkP25RequestWhy(1, 1, 0, 1, 1, 0, 0) != kTalkWhyEngine) Fail("P25: an event other than 1 comes before busy");
-    if (TalkP25RequestWhy(1, 1, 0, 1, 1, 0, 1) != kTalkWhyBusy) Fail("P25: busy comes before far");
-    if (TalkP25RequestWhy(1, 1, 0, 1, 0, 0, 1) != kTalkWhyFar) Fail("P25: a talker beyond the talk gate of the NPC is far");
+    if (TalkP25Intercept(1, 1, 0, 0, 0) != 1) Fail("this game's own player talking to a copy the other game drives must become a REQUEST");
+    if (TalkP25Intercept(0, 1, 0, 0, 0) != 0) Fail("with the road off the engine runs the talk");
+    if (TalkP25Intercept(1, 0, 0, 0, 0) != 0) Fail("a talker that is not this game's own player character is left to the engine");
+    if (TalkP25Intercept(1, 1, 1, 0, 0) != 0) Fail("an NPC this game drives is talked to here");
+    if (TalkP25Intercept(1, 1, -1, 0, 0) != 0) Fail("an NPC with no uid (the other game has no copy) is talked to here");
+    if (TalkP25Intercept(1, 1, 0, 1, 0) != 0) Fail("the other player's own character is left to the engine (leftover)");
+    if (TalkP25Intercept(1, 1, 0, 0, 1) != 0) Fail("our own apply of a PROMPT is never intercepted");
+    if (TalkP25RequestWhy(1, 1, 0, 1, 0, 1, 1) != 0) Fail("a request that passes every check starts");
+    if (TalkP25RequestWhy(0, 0, 1, 0, 1, 0, 0) != kTalkWhyOff) Fail("off is the first reason");
+    if (TalkP25RequestWhy(1, 0, 1, 0, 1, 0, 0) != kTalkWhyNotOurs) Fail("an NPC not this game's comes before down");
+    if (TalkP25RequestWhy(1, 1, 1, 0, 1, 0, 0) != kTalkWhyDown) Fail("a dead / knocked-out NPC comes before the copy");
+    if (TalkP25RequestWhy(1, 1, 0, 0, 1, 0, 0) != kTalkWhyNoCopy) Fail("no copy of the talker comes before the event");
+    if (TalkP25RequestWhy(1, 1, 0, 1, 1, 0, 0) != kTalkWhyEngine) Fail("an event other than 1 comes before busy");
+    if (TalkP25RequestWhy(1, 1, 0, 1, 1, 0, 1) != kTalkWhyBusy) Fail("busy comes before far");
+    if (TalkP25RequestWhy(1, 1, 0, 1, 0, 0, 1) != kTalkWhyFar) Fail("a talker beyond the talk gate of the NPC is far");
     if (TalkEndsLocal(1) != kTalkLocalTrade || TalkEndsLocal(11) != kTalkLocalEditor || TalkEndsLocal(0) != kTalkLocalNone
         || TalkEndsLocal(4) != kTalkLocalNone || TalkEndsLocal(43) != kTalkLocalBail || TalkEndsLocal(42) != kTalkLocalBuy || TalkEndsLocal(44) != kTalkLocalNone)
-        Fail("P25: END endsType 1 opens the trade window, 11 the editor, 43 the bail window, 42 the buying window (T-478), anything else nothing");
+        Fail("END endsType 1 opens the trade window, 11 the editor, 43 the bail window, 42 the buying window (T-478), anything else nothing");
     if (TalkActSide(1) == kTalkSideNpc || TalkActSide(18) == kTalkSideNpc || TalkActSide(4) == kTalkSideNpc)
-        Fail("P25: the first-line hold needs 1 / 18 / 4 to be target-side");
+        Fail("the first-line hold needs 1 / 18 / 4 to be target-side");
 }
 
 /* P25 fold 2: B's no-line talk click goes to the NPC's owner; A's 'not started' reason split (noLine / engine / gate). */
@@ -8617,10 +8759,10 @@ void t_p25_talktest_nearcopy_parse()
     using namespace coopsay;
     unsigned int n = 9, t = 9;
     int e = 0, nc = 9;
-    if (!TalkTestParse("nearcopy 5 1", &n, &t, &e, &nc) || n != 0 || t != 5 || e != 1 || nc != 1) Fail("P25: nearcopy <uid> 1 must parse");
-    if (!TalkTestParse("near 5", &n, &t, &e, &nc) || nc != 0 || n != 0 || t != 5) Fail("P25: near must leave nearcopy 0");
-    if (TalkTestParse("5 nearcopy", &n, &t, &e, &nc)) Fail("P25: nearcopy names only the NPC");
-    if (TalkTestParse("nearcopy 5", &n, &t, &e)) Fail("P25: without the out flag nearcopy is refused (the old callers)");
+    if (!TalkTestParse("nearcopy 5 1", &n, &t, &e, &nc) || n != 0 || t != 5 || e != 1 || nc != 1) Fail("nearcopy <uid> 1 must parse");
+    if (!TalkTestParse("near 5", &n, &t, &e, &nc) || nc != 0 || n != 0 || t != 5) Fail("near must leave nearcopy 0");
+    if (TalkTestParse("5 nearcopy", &n, &t, &e, &nc)) Fail("nearcopy names only the NPC");
+    if (TalkTestParse("nearcopy 5", &n, &t, &e)) Fail("without the out flag nearcopy is refused (the old callers)");
 }
 
 /* The carried hand-in fixture's TEST-ONLY levers: crimetest bountyset, koself name, capturetest carry name, talkcarriers ev/act and
@@ -9063,7 +9205,7 @@ void t_t1038_editor_reset_population()
         { "populateX", false }, { "0000_populateX", false }, { "x_y_populate", false }, { "", false }, { "_populate", true } };
     for (size_t i = 0; i < sizeof(n) / sizeof(n[0]); ++i)
         if (EditorResetButtonName(n[i].name) != n[i].want) Fail(std::string("editor reset button name: '") + n[i].name + "'");
-    if (std::string(kEditorResetRefusedText) != "Reset Population is turned off in a multiplayer world. It deletes your own squad, and the other players would keep the old townspeople.")
+    if (std::string(kEditorResetRefusedText) != "Reset Population is off in multiplayer. It deletes your squad, and other players would keep the old townspeople.")
         Fail("editor reset: the hover note's words are not the approved text");
     /* T-1414 (owner 1763 / 1764): the whole Level Editor is closed when shown in a multiplayer world; single player, a hide and the
        TEST-ONLY lever's own open are left; fed by the same HandSaveBlockedDecide; the message word for word as approved. */
@@ -9081,7 +9223,7 @@ void t_t1038_editor_reset_population()
     if (EditorOpenDecide(HandSaveBlockedDecide(0, false), true, false) != kEditorOpenLeave) Fail("editor off: title down in single player: untouched");
     if (EditorOpenDecide(HandSaveBlockedDecide(1, true), true, false) != kEditorOpenLeave || EditorOpenDecide(HandSaveBlockedDecide(-1, true), true, false) != kEditorOpenLeave)
         Fail("editor off: title up or unreadable: untouched");
-    if (std::string(kEditorOffText) != "The Level Editor is turned off in a multiplayer world.")
+    if (std::string(kEditorOffText) != "The Level Editor is off in multiplayer.")
         Fail("editor off: the message's words are not the approved text");
 }
 
@@ -9254,7 +9396,7 @@ void t_t478_sell()
             || t65.find("TradingWindowCurrent                           var  02131BE0 02131BE0 -") == std::string::npos
             || t68.find("TradingWindowCurrent                           var  02132C30 02132C30 -") == std::string::npos)
             Fail("T-478 sell: an address table lacks the selling confirm or the trading window row");
-        if (t65.find("!count 863") == std::string::npos || t68.find("!count 863") == std::string::npos) Fail("T-478 sell: both address tables declare 863 rows (T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction; T-1122 cursorjoin: + PlacementPieceTown, PlacementRegionAdd, TownListNearestPlayer, PlacementGroupTownRange, TerrainHeightAt; decision 1556: + ZoneActivationDefaults (the fold reads it); T-1250: - the nine rows only its use-filter probe read (BuildingScorer and the eight MayUseRet* caller returns); T-1250 fix attempt 2: + TownUpdateOwnSearchRet, GetFoodTownGateTest; T-918 (main): + Character_setupAI; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1122: - the four rows only its assault-start probe read; T-1260: + RClickAutoTradeEnd; T-1150: + HaulStoreSearchOwnerTest, HaulCandidatesGather, OwnershipsMayUse, HaulSearchGatherRet; T-1242: + ResearchBenchList, ResearchCanPay, ResearchHasItems, ResearchPay; T-478 step 6: + the two buying confirms; T-1131 design A: + PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet; T-1131 fold 1: + TheftCaughtNotifyRet; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: + BuildingCreatePhysical; T-1294: + WalkMapDeferInterior (its box queue binds PlacementRegionAdd, the same function); T-1082: + UnlockDoorTaskStep; T-1309: + TaskObjectMineFactionTest; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce; T-1343: + BuildingAtPoint; T-1381 probe P294: + MayUseRetSpecialFinder; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal; T-1411 fold 2: + CharacterKeepUpdatedTest; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861");
+        if (t65.find("!count 889") == std::string::npos || t68.find("!count 889") == std::string::npos) Fail("T-478 sell: both address tables declare 889 rows (T-1635: + TownAreaAtSpot, TownListWilderness, both hooked; T-1633: + GetFoodCheck (0x59B140 / 1.0.68 0x59BBD0, hooked - the [FOOD] line, optional:foodlog), FoodNeedHungerLimit (ro 0x16EECA0 / 1.0.68 0x16EFDD0, the hunger need's limit, optional:foodlog), 889; T-1617: + Inventory_dtor; T-1561: + Item_saveToRecord, Item_loadFromRecord (0x75FEA0 / 1.0.68 0x7609E0, 0x760A10 / 1.0.68 0x761550 - the item's own save and load, hooked: a ground item's id in its own saved record, optional:groundid), 881; the font rebuild's table headers: + ForgottenGui_changeFontSize (0x3E8060 / 1.0.68 0x3E81A0, hooked, optional:fontheaders), 878; T-1549 merge: + ItemStackCompat, GuiSplitNote, GuiSplitMap (0x75C930, 0x70E500, var 0x2131BC8 - the drop's match test and split note, optional:shopdrop), 877; T-1549 wear: + WearRulesGet (0x5935C0 / 1.0.68 by gen_table_1068 - the drop's wear test, optional:shopdrop), 874; T-1549 cover: + MouseTakeItem, LockIsLocked (0x712990 / 1.0.68 0x713560, 0x2AA550 / 1.0.68 0x2AA590 - the drop's swap and its lock test, optional:shopdrop), 873; T-1549: + ShopDropCellAt, ShopDropCellFit (0x70CB60 / 1.0.68 0x70D730, 0x74B380 / 1.0.68 0x74BEC0 - a buy's drop square, optional:shopdrop), 871; T-1552: + BlackboardSetPackage (0x2723F0 / 1.0.68 0x272430 - the split's prisoner package), 869; T-1535: + DoorSenseHandRead (0x33D6D5 / 1.0.68 0x33D735 - the door step's sensing-list guard, a patch site, optional:doorsense), 868; T-1568 probe P343 removed (cause proven, F2580): - NavPassFileStep, NavPassRetPass, 867; T-1568: + NavStitchJobMake, NavPartialJobMake (0x3C7080 / 1.0.68 0x3C71C0, 0x3C68E0 / 1.0.68 0x3C6A20 - the navtest stitchrace lever, optional:navlist), 869; T-1569 D3: + MedicalSystem_periodicUpdate (0x64CFE0 / 1.0.68 0x64DA70, hooked - the join re-base of the medical fed-check stamp), 867; T-1027 D2: + ActivePlatoon_saveToFile, ActivePlatoon_serialiseCharacterData (0x4FEB10 / 0x4FE980, hooked - an unread squad kept as loaded), 866; T-1555: + WarCampaignUpdate, WarCampaignRemove; T-1462: + LevelEditorFixStuff; T-540 D1: + Character_isItSafeToGetUp; T-1429 design b: + DelayedSpawnQueue, optional:campkeep; T-1429 A1: + CampPieceMake, BuildingNeedsSaving, optional:campkeep; T-1122 roller: + FactionWarMgrUpdate, TownsOfFaction; T-1122 cursorjoin: + PlacementPieceTown, PlacementRegionAdd, TownListNearestPlayer, PlacementGroupTownRange, TerrainHeightAt; decision 1556: + ZoneActivationDefaults (the fold reads it); T-1250: - the nine rows only its use-filter probe read (BuildingScorer and the eight MayUseRet* caller returns); T-1250 fix attempt 2: + TownUpdateOwnSearchRet, GetFoodTownGateTest; T-918 (main): + Character_setupAI; T-1250: - the seven rows only its food-search probe read; T-1250: + FoodStoreSearchOwnerTest, BedCostMayUseRet; T-1122: - the four rows only its assault-start probe read; T-1260: + RClickAutoTradeEnd; T-1150: + HaulStoreSearchOwnerTest, HaulCandidatesGather, OwnershipsMayUse, HaulSearchGatherRet; T-1242: + ResearchBenchList, ResearchCanPay, ResearchHasItems, ResearchPay; T-478 step 6: + the two buying confirms; T-1131 design A: + PlatoonMemoryNote, TheftCaughtEv2FRet, TheftCaughtEv8Ret, TheftCaughtMemoryRet; T-1131 fold 1: + TheftCaughtNotifyRet; T-1145: + DialogueListPlayerReplies; T-1294 fold 2: + BuildingCreatePhysical; T-1294: + WalkMapDeferInterior (its box queue binds PlacementRegionAdd, the same function); T-1082: + UnlockDoorTaskStep; T-1309: + TaskObjectMineFactionTest; T-1046 fix 1: + ScythePhysicsJunk, ScythePhysicsFirstReady; T-1199 fold 1: + DoorOpenTaskAction, DoorOpenLockTestTaskAction, DoorOpenButtonOpenRet; T-1372: + BuildingPlaceGround; T-1372 removal: + LevelEditorDeleteSelected, PlayerInterfaceToggleEditor; T-1355 attempt 2 (main): + AbstractMovementBaseVt; T-1374 (main): + KenshiCrashFilter, KenshiSaveRootText; T-1379: + CampaignArrivalAnnounce; T-1343: + BuildingAtPoint; T-1381 probe P294: + MayUseRetSpecialFinder; T-1381 P294 removed: - MayUseRetSpecialFinder; T-1381 probe P295: + ShopGoalTargetPick, ShopFindForItem, ShopFallbackRandom; T-1381 P295 removed: - ShopGoalTargetPick, ShopFindForItem (ShopFallbackRandom kept, the fix's row); T-1167 piece 1: + LektorIntPushBack, ContextMenu_orderLabel, Character_orderPreCheck, TradeRangeSq; T-1167 piece 3 build 4: + MouseReleaseNoWindow; T-1167 v3: + RightReleaseItem; merge of effort/t1167b and main: both sides' rows, 774; T-1406: + PlayerInterface_newPlayerTask, StdString_assign, ForgottenGui_refreshSelected; merge of effort/t1167b into effort/t1406a: 777; T-1411 probe P306 c: + CarryFollowGateGlobal; T-1411 fold 2: + CharacterKeepUpdatedTest; T-1430: + NodeListDestroyByBuilding, TownForgetBuilding: 779; T-1430 fold 2: + BuildingGetTownStrict (0x296900, the purchase's own town lookup): 780; T-1437: + InputHandlerInit, InputHandlerAddCommand, InputHandlerFind, InputHandlerBind, InputHandlerParseKey, InputHandlerKeyBound, InputHandlerKeyName, InputHandlerGlobal, KeyConfigLineCtor, DatapanelAddLine, DatapanelAddSpacer, OptionsControlsEndRet (the Ping key and its Controls row): 792; T-1437 fold 1: + InputHandlerKeyDown (the key-down dispatch, hooked - a quick tap is not lost): 793; merge of main into effort/t1437a: both sides' rows, 795; T-1437 fold 2: + GameFreeStub (the game's own free, for the key word): 796; merge of main into effort/t1437a again (T-1427 fix: + TownFloorStoreRemove, TownFloorStoreAddPart): 798; merge of main into effort/t1437a a third time (T-1428 attempt 2: + ZoneWalkMapRebuild, NavMeshManagerPtr): 800; merge of main into effort/t1408a a fourth time: + WallEndPoint, PreviewRotate (T-1408 chain lever), 802; T-1408 fold 13: + WallJoinArea (0x29AC10, the engine's wall join - hooked: held for a wall whose record carries its owner's group), WallJoinTo (0x29A850, the engine's join of one wall to a lead - called in the owner's order), 804; merge of main into effort/t1408a a fifth time: + ZoneMapUpdate (T-1442 step 1b): 805; T-1422 window floor step: + NavClosestFaceQuery, HavokCharacterSetPosition: 807; merge of main into effort/t1422b again: + GuiKeyCommandGuard (T-1414 editorkey, 0x6E1C80), 808; merge of main into effort/t1422b a third time: + SetCrimeTimeLeft (0x851070, the time-left setter, hooked - T-1442 step 5), both sides' rows, 809; merge of main into effort/t1442g: + ActivePlatoon_removeMember (0x794C00, hooked - T-1442 step 6), both sides' rows, 810; merge of main into effort/t1442g again: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 812; T-1442 step 6 fix attempt 3: + Character_getPickedUp, SleepOnFloorStop, SleepOnFloorEnd, TaskGetOutOfBedStep (the engine's other writers of a leader's held / carried facts, hooked), 816; T-1442 attempt 3 review fold: + AnimationClass_ragdollModeUT (0x5B8F80, the physics ragdoll on / off, hooked), 817; merge of main into effort/t1429h: + BuildingPauseToggle, BuildingFinishConstruction (T-1429 s3, the construction pause), both sides' rows, 811; T-1429 s12 fold 5: + Platoon_declareDead (0x7964F0, the dead-body squad's rebuild), 812; merge of main into effort/t1453a: both sides' rows, 818; T-1453 step 3: - FactionDirectory_allFactions, GameDataContainer_allRecords, RootObjectBase_getRecordDirect, Character_poseState, MedicalSystem_countBodyParts, SavedObjectState_stateCount (one-field getters, read as fields now), 812; T-1449: + AppearanceBase_setupItemMaterial (the item look-maker, watched read-only for the [ITEMLOOK] line; optional:itemlook), 819; merge of main into effort/t1449b (T-1453 step 3 had removed six rows): 813; T-1416 fix attempt 1: + PlatoonPlanTemplateSetup (0x2715E0, the squad plan's template setup - a copy squad's package list), 819); T-1429 review fold F1612: - DelayedSpawnQueue (nothing reads it since the camp note design); T-1455 (main): + BuildingSetTown (0x926190, the merge's re-town, hooked - the town carry), 817; T-1422 nudge floor (owner 1868 a): + NavClosestFaceQuery, HavokCharacterSetPosition again, 819; T-1422 attempt 7 (owner 1878 a): - NavClosestFaceQuery, HavokCharacterSetPosition, + NavPlaceOnFloor, NavWalkPlaceReach, 819; merge of main into effort/t1422k: both sides' rows (T-1470 revert's removal of NavClosestFaceQuery, HavokCharacterSetPosition; T-1477 A1: + FactionWarMgrLoad), 820; T-1480: + NavPieceEmpty, NavResultFile, NavJobRemoveBuilding, NavJobUnloadArea, NavInteriorJobMake (the [NAVLIST] release log lines, optional:navlist), 825; T-1480 scan fold: + the twelve caller return rows NavEmptyRet* / NavFileRet* / NavJobRet* (optional:navlist), 837; T-1480 probe P343: + NavPassFileStep (0x3C8B70, the pass filing step, hooked), NavPassRetPass (the pass caller return), optional:navlist, 839; T-1497: + TaskMakeAnnouncement_update, GameWorld_cameraCenter (the raid announcement's camera test), 842; T-1498 class fix: + FactionRelations_isAlly, FactionRelations_treatsAsEnemy (isTrue's standing tests outside the chooser), RaidKind_mayStart, RaidKind_findTarget (the raid readers' ranges), 846; T-1501 fold: + FactionScreen_setup, RaidEndedNotice, RaidDefeatedNotice, GameWorld_showMessage (the shown faction name's box and raid lines, optional:teamshown), 850; T-1501 b: GameWorld_showMessage replaced by LocaleFormat_addArg (the raid lines' argument, every language), 850; T-1429 s14 (merge with main): + DialogueLockMapIndex (0x6A3AA0 / 1.0.68 0x6A32B0, the Dialogue lock table row insert; optional:dlglock), 847; merge of main into effort/t1429r: both sides' rows, 851; T-1501 c: + CharacterPanel_build, TownHover_build, TownHover_tooltip, String_concat, Dialogue_wordSwap, PrisonerBailout_ctor (the engine's own faction displays, optional:teamshown), 856; merge of main into effort/t1501c: both sides' rows, 857; T-1008: + SquadKeepCheck (0x4FE140 / 1.0.68 0x4FEBD0, the squad keep check, hooked), 858; T-1551: + TownListAddCoverage (0x928E70 / 1.0.68 0x929D40, the per-cell town list add, optional:townmove), 859; T-1384 design (b): + AbstractMovementBase_planRoad (0x65EEB0 / 1.0.68 0x65F940, the sleeping squad's road planner; optional:sleeproad), 860; T-1550: + LoaderPauseRet (0xA0EF0A / 1.0.68 0xA0FDDA, the area loader's own pause press, optional:loadpause), 861; T-1555 queued campaigns: + WarCampaignQueue (0x9C8540 / 1.0.68 0x9C9410, the campaign queue, hooked), 864");
         if (sw.find("AddrReg kSellConfirmRva_reg(\"SlaveSellingConfirm\"") == std::string::npos || sw.find("AddrReg kTradingWindowRva_reg(\"TradingWindowCurrent\"") == std::string::npos)
             Fail("T-478 sell: spawn.cpp does not bind the two rows");
         const size_t tk = sw.find("void SellWindowTick()\n{"), tkEnd = (tk == std::string::npos) ? tk : sw.find("\n}\n", tk);
@@ -9263,7 +9405,7 @@ void t_t478_sell()
         {
             const std::string t = sw.substr(tk, tkEnd - tk);
             if (t.find("coop::GameWorldPtr() == 0 || StoreTearingDown() != 0") == std::string::npos || t.find("cooptalk::TalkSellNoteEnded(") == std::string::npos
-                || t.find("std::memset(&g_sellArm, 0, sizeof(g_sellArm));") == std::string::npos || t.find("DebugLog(\"[TALK] T478 sell window ended without a sale") == std::string::npos)
+                || t.find("std::memset(&g_sellArm, 0, sizeof(g_sellArm));") == std::string::npos || t.find("DebugLog(\"[TALK] sell window ended without a sale") == std::string::npos)
                 Fail("T-478 sell: the note's clear on a window end (closed / cancelled / replaced / world gone) and its line are missing");
         }
         const size_t st = sw.find("void SlaveTick()\n{\n    SellWindowTick();"), blk = sw.find("    if (EngineWritesBlocked()) return;   // marks wait", st == std::string::npos ? 0 : st);
@@ -9427,7 +9569,7 @@ void t_t478_buy()
             Fail("T-478 buy: a REQ with join type 42 / 48 must round-trip");
     }
     /* the protocol */
-    if (hovrec::kGameProtocol != 254u) Fail("T-478 buy: the game-to-game protocol is not 254");
+    if (hovrec::kGameProtocol != 264u) Fail("T-478 buy: the game-to-game protocol is not 264");
     /* the address rows (1.0.68 from tools/gen_table_1068.py, forward and --reverse 'same'; signatures regenerated and proven) */
     {
         std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt");
@@ -9456,5 +9598,182 @@ void t_t478_buy()
         Fail("T-478 buy: the buyer's game opens its window only with the confirms hooked; an unforwarded buy is logged");
 }
 
+
+/* T-1557 (F2471 / F2472 design C): a slave-owner change made on a copy outside a slaver's processing is refused there and asked of
+   the captive's own game (MSG_PRISON kind 13 OWNER ASK), which applies it only while its own owner is of the old owner's squad;
+   a new owner with no body there yet waits for its SPAWN. */
+void t_t1557_owner_ask()
+{
+    using namespace coopslave;
+    /* the wire: T3336's hand-over - captive 1025, A's copy named 4194546 of 'Slave Traders_1', A's engine set 'Slaver Boss' 4194619 */
+    cooprison::PrisonMsg m; m.uid = 1025u; m.kind = cooprison::kPrisonOwnerAsk; m.cageKey = "Slave Traders_1"; m.ownerOld = 4194546u; m.ownerNew = 4194619u;
+    std::vector<char> b;
+    if (!cooprison::EncodePrison(&b, m)) Fail("t1557 wire: the owner ask does not encode");
+    cooprison::PrisonMsg o;
+    if (b.empty() || cooprison::DecodePrison(&b[0], b.size(), &o) != cooprison::kPrisonDecodeOk || o.uid != 1025u || o.kind != cooprison::kPrisonOwnerAsk
+        || o.cageKey != "Slave Traders_1" || !o.outerKey.empty() || o.ownerOld != 4194546u || o.ownerNew != 4194619u)
+        Fail("t1557 wire: the owner ask did not survive");
+    if (b.size() != 4 + 1 + 1 + 15 + 1 + 8) Fail("t1557 wire: the owner ask is not uid, kind, squad key, empty outer key and two uids");
+    if (cooprison::kPrisonOwnerAsk != 13 || !cooprison::PrisonKindOk(13) || cooprison::PrisonKindOk(14)) Fail("t1557 wire: OWNER ASK is not prison kind 13");
+    for (size_t cut = 0; cut < b.size(); ++cut)
+        if (cooprison::DecodePrison(&b[0], cut, &o) == cooprison::kPrisonDecodeOk) Fail("t1557 wire: a cut owner ask decoded");
+    {   /* nobody -> somebody and somebody -> nobody are changes; an unknown old owner with its squad is one too */
+        cooprison::PrisonMsg n(m); n.ownerOld = 0; n.cageKey.clear();
+        std::vector<char> nb;
+        if (!cooprison::EncodePrison(&nb, n) || cooprison::DecodePrison(&nb[0], nb.size(), &o) != cooprison::kPrisonDecodeOk || o.ownerOld != 0 || !o.cageKey.empty())
+            Fail("t1557 wire: an ask from the empty hand did not survive");
+        cooprison::PrisonMsg z(m); z.ownerNew = 0; nb.clear();
+        if (!cooprison::EncodePrison(&nb, z)) Fail("t1557 wire: an ask to the empty hand does not encode");
+        cooprison::PrisonMsg u(m); u.ownerOld = cooprison::kOwnerAskUnknown; nb.clear();
+        if (!cooprison::EncodePrison(&nb, u)) Fail("t1557 wire: an ask from an unreplicated old owner (with its squad) does not encode");
+    }
+    {   /* refused: a new owner no game can name, the captive as its own owner, no change, an outer key */
+        std::vector<char> nb;
+        cooprison::PrisonMsg x(m); x.ownerNew = cooprison::kOwnerAskUnknown;
+        if (cooprison::EncodePrison(&nb, x)) Fail("t1557 wire: an unknown new owner encodes");
+        x = m; x.ownerNew = m.uid;
+        if (cooprison::EncodePrison(&nb, x)) Fail("t1557 wire: the captive as its own owner encodes");
+        x = m; x.ownerNew = x.ownerOld;
+        if (cooprison::EncodePrison(&nb, x)) Fail("t1557 wire: an ask with no change encodes");
+        x = m; x.outerKey = "B1";
+        if (cooprison::EncodePrison(&nb, x)) Fail("t1557 wire: an owner ask with an outer key encodes");
+        if (!nb.empty()) Fail("t1557 wire: a refused encode appended bytes");
+        std::vector<char> bad(b);
+        std::memcpy(&bad[bad.size() - 4], &m.uid, 4);   /* the new owner = the captive */
+        if (cooprison::DecodePrison(&bad[0], bad.size(), &o) != cooprison::kPrisonDecodeBadOwner) Fail("t1557 wire: the captive as its own new owner decoded");
+        bad = b; std::memcpy(&bad[bad.size() - 4], &m.ownerOld, 4);   /* no change */
+        if (cooprison::DecodePrison(&bad[0], bad.size(), &o) != cooprison::kPrisonDecodeBadOwner) Fail("t1557 wire: an ask with no change decoded");
+    }
+
+    /* the road of one changeSlaveOwner call */
+    if (OwnerChangeRoad(true, 1025u, false, false) != kOwnRoadApply || OwnerChangeRoad(true, 0u, true, true) != kOwnRoadApply)
+        Fail("t1557 road: the mod's own apply pass is not let through");
+    if (OwnerChangeRoad(false, 0u, false, true) != kOwnRoadNoUid) Fail("t1557 road: a character no game replicates is not the engine's own");
+    if (OwnerChangeRoad(false, 1025u, true, false) != kOwnRoadOwn || OwnerChangeRoad(false, 1025u, true, true) != kOwnRoadOwn)
+        Fail("t1557 road: our own character's change is not made and sent");
+    if (OwnerChangeRoad(false, 1025u, false, true) != kOwnRoadCapture) Fail("t1557 road: a copy inside a slaver's processing left the capture road");
+    if (OwnerChangeRoad(false, 1025u, false, false) != kOwnRoadAsk) Fail("t1557 road: a copy's change outside a slaver's processing is not refused and asked (T3336)");
+
+    /* the sender (copyHere, copy, uid, old, oldSquadKnown, new, runner, mine, linked) */
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, 0, 0, true) != kOaSend) Fail("t1557 sender: T3336's hand-over is not asked");
+    if (OwnerAskSenderDecide(false, true, 1025u, 4194546u, true, 4194619u, 0, 0, true) != kOaGone) Fail("t1557 sender: a gone copy was asked about");
+    if (OwnerAskSenderDecide(true, false, 1025u, 4194546u, true, 4194619u, 0, 0, true) != kOaNotCopy) Fail("t1557 sender: our own character was asked about");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, kOwnerUidUnknown, 0, 0, true) != kOaNewUnknown
+        || OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 1025u, 0, 0, true) != kOaNewUnknown)
+        Fail("t1557 sender: a new owner the owner cannot name was asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194546u, 0, 0, true) != kOaSame) Fail("t1557 sender: no change was asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, kOwnerUidUnknown, false, 4194619u, 0, 0, true) != kOaOldUnknown) Fail("t1557 sender: an unrecognisable old owner was asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, kOwnerUidUnknown, true, 4194619u, 0, 0, true) != kOaSend) Fail("t1557 sender: an unreplicated old owner with its squad was not asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, false, 4194619u, 0, 0, true) != kOaSend) Fail("t1557 sender: a replicated old owner with no squad read was not asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, 0u, false, 4194619u, 0, 0, true) != kOaSend || OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 0u, 0, 0, true) != kOaSend)
+        Fail("t1557 sender: a change from or to the empty hand was not asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, -1, 0, true) != kOaNoMap || OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, 0, -1, true) != kOaNoMap
+        || OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, -2, 0, true) != kOaNoMap)
+        Fail("t1557 sender: an unknown or frozen area runner was taken as this game");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, 1, 0, true) != kOaNotRunner) Fail("t1557 sender: a game that does not run the area asked");
+    if (OwnerAskSenderDecide(true, true, 1025u, 4194546u, true, 4194619u, 0, 0, false) != kOaNotLinked) Fail("t1557 sender: an ask went to a game that is not connected");
+
+    /* the stale check: by the old owner's SQUAD (T3336: A named 4194546, B 4194556, one squad) */
+    const std::string st1("Slave Traders_1"), st14("Slave Traders_14"), none;
+    if (!OwnerAskFresh(4194556u, st1, 4194546u, st1)) Fail("t1557 stale: T3336's two names for one squad's owner were judged stale");
+    if (OwnerAskFresh(4194556u, st14, 4194546u, st1)) Fail("t1557 stale: an owner of another squad was not stale");
+    if (!OwnerAskFresh(4194546u, none, 4194546u, st1)) Fail("t1557 stale: the same owner by uid (its squad unread) was judged stale");
+    if (OwnerAskFresh(4194556u, none, 4194546u, none)) Fail("t1557 stale: two different owners with no squad read matched");
+    if (!OwnerAskFresh(kOwnerUidUnknown, st1, kOwnerUidUnknown, st1)) Fail("t1557 stale: an unreplicated owner of the same squad was judged stale");
+    if (OwnerAskFresh(kOwnerUidUnknown, none, kOwnerUidUnknown, none)) Fail("t1557 stale: two unknown owners with no squad matched");
+    if (!OwnerAskFresh(0u, none, 0u, none)) Fail("t1557 stale: nobody -> nobody was judged stale");
+    if (OwnerAskFresh(4194556u, st1, 0u, none)) Fail("t1557 stale: an ask from the empty hand matched an owner");
+    if (OwnerAskFresh(0u, none, 4194546u, st1)) Fail("t1557 stale: an owner named on the copy matched the empty hand");
+
+    /* review F2: the squad compared is the RECORD id both games share. On B, a copy squad of A's 'Dust Bandits_65538' is bound to that
+       id (store.cpp StoreBindPlatoon, from CONTEXT) while its engine id is B's own, e.g. 'Dust Bandits_70001': the engine id would
+       judge a fresh ask stale. */
+    {
+        const std::string sharedA("Dust Bandits_65538"), engineB("Dust Bandits_70001");
+        if (!OwnerAskFresh(4194556u, sharedA, 4194546u, sharedA)) Fail("t1557 F2: two games' record ids of one squad were judged stale");
+        if (OwnerAskFresh(4194556u, engineB, 4194546u, sharedA)) Fail("t1557 F2: a copy squad's own engine id matched the owner's record id");
+    }
+
+    /* review F3 / F4: decided at the change, before refusing (uid, old, oldSquadKnown, new, runner, mine, linkKnown, linked) */
+    if (OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, 0, 0, true, true) != kOaSend || !OwnerAskAtChangeRefuses(kOaSend))
+        Fail("t1557 F3: T3336's hand-over is not refused for the ask");
+    if (OwnerAskAtChangeDecide(1025u, 4194546u, true, kOwnerUidUnknown, 0, 0, true, true) != kOaNewUnknown || OwnerAskAtChangeRefuses(kOaNewUnknown)
+        || OwnerAskAtChangeDecide(1025u, 4194546u, true, 1025u, 0, 0, true, true) != kOaNewUnknown)
+        Fail("t1557 F3: a change to an owner with no copy id was refused (it would happen on no game)");
+    if (OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194546u, 0, 0, true, true))) Fail("t1557 F3: no change was refused");
+    if (OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, kOwnerUidUnknown, false, 4194619u, 0, 0, true, true))) Fail("t1557 F3: an unrecognisable old owner's change was refused unasked");
+    if (OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, -1, 0, true, true))
+        || OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, 0, -1, true, true)))
+        Fail("t1557 F3: a change with no area map was refused unasked");
+    if (OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, 0, 0, true, false) != kOaNotLinked || OwnerAskAtChangeRefuses(kOaNotLinked))
+        Fail("t1557 F4: a change while the captive's own game is not connected was refused (it would happen on no game)");
+    if (!OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, 1, 0, true, true)))
+        Fail("t1557 F3: a change where another game runs the area (and asks) ran on the copy");
+    if (OwnerAskAtChangeDecide(1025u, 4194546u, true, 4194619u, 0, 0, false, false) != kOaSend)
+        Fail("t1557 F4: a change off the main thread (link not readable there) was not refused for the drain's ask");
+    if (!OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 0u, false, 4194619u, 0, 0, true, true))
+        || !OwnerAskAtChangeRefuses(OwnerAskAtChangeDecide(1025u, 4194546u, true, 0u, 0, 0, true, true)))
+        Fail("t1557 F3: a change from or to the empty hand was not refused for the ask");
+    for (int d = 0; d < kOaSenderCodes; ++d)
+        if (OwnerAskAtChangeRefuses(d) != (d == kOaSend || d == kOaNotRunner)) Fail("t1557 F3: a refusal is not exactly 'an ask goes' or 'the runner asks'");
+    if (kOwnerAskNoteCap < 256) Fail("t1557 F5: the note store does not hold every captive of a hand-over");
+
+    /* the owner (mine, alive, cur, curSquad, old, oldSquad, new, newHere, holder, sender) */
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, true, 0, 0) != kOoApply) Fail("t1557 owner: T3336's hand-over was not applied");
+    if (OwnerAskOwnDecide(false, true, 4194556u, st1, 4194546u, st1, 4194619u, true, 0, 0) != kOoNotOurs) Fail("t1557 owner: an ask about a copy was applied");
+    if (OwnerAskOwnDecide(true, false, 4194556u, st1, 4194546u, st1, 4194619u, true, 0, 0) != kOoGone) Fail("t1557 owner: a dead captive was re-owned");
+    if (OwnerAskOwnDecide(true, true, 4194619u, st14, 4194546u, st1, 4194619u, true, 0, 0) != kOoAlready) Fail("t1557 owner: an owner already set was not 'already so'");
+    if (OwnerAskOwnDecide(true, true, 4194700u, st14, 4194546u, st1, 4194619u, true, 0, 0) != kOoStale) Fail("t1557 owner: an ask made before another change here was applied");
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, false, 0, 0) != kOoPending) Fail("t1557 owner: a new owner with no body here was not kept until its SPAWN");
+    if (OwnerAskOwnDecide(true, true, 4194700u, st14, 4194546u, st1, 4194619u, false, 0, 0) != kOoStale) Fail("t1557 owner: a stale ask was kept waiting");
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 0u, false, 0, 0) != kOoApply) Fail("t1557 owner: a change to nobody waited for a body");
+    if (OwnerAskOwnDecide(true, true, kOwnerUidUnknown, none, 4194546u, st1, 4194619u, true, 0, 0) != kOoStale) Fail("t1557 owner: an unreadable owner here was taken as the old one");
+    /* review R1: the asking game runs the captive's area (as SlaveAskOwnerDecide) - decided before the wait for a body */
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, true, -1, 0) != kOoHolderUnknown
+        || OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, true, 0, -1) != kOoHolderUnknown)
+        Fail("t1557 R1: an ask was applied with the area's runner unknown");
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, true, 1, 0) != kOoNotHolder
+        || OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, false, 1, 0) != kOoNotHolder)
+        Fail("t1557 R1: an ask from a game that does not run the area was applied or kept");
+    if (OwnerAskOwnDecide(true, true, 4194556u, st1, 4194546u, st1, 4194619u, true, 2, 2) != kOoApply) Fail("t1557 R1: the runner's ask was not applied");
+    if (OwnerAskOwnDecide(true, true, 4194700u, st14, 4194546u, st1, 4194619u, true, 1, 0) != kOoStale) Fail("t1557 R1: a stale ask was not stale first");
+
+    /* the waiting list: one row per captive, bounded */
+    if (OwnerAskPendingPlace(true, kOwnerAskPendingCap, kOwnerAskPendingCap) != 1) Fail("t1557 pending: a captive's newer ask did not replace its row on a full list");
+    if (OwnerAskPendingPlace(false, kOwnerAskPendingCap - 1, kOwnerAskPendingCap) != 2) Fail("t1557 pending: a row was not added below the cap");
+    if (OwnerAskPendingPlace(false, kOwnerAskPendingCap, kOwnerAskPendingCap) != 0) Fail("t1557 pending: the list grew past its cap");
+    for (int d = 0; d < kOaSenderCodes; ++d) if (std::string(OwnerAskWhy(d, false)) == "?") Fail("t1557: a sender code has no reason text");
+    for (int d = 0; d < kOoOwnerCodes; ++d) if (std::string(OwnerAskWhy(d, true)) == "?") Fail("t1557: an owner code has no reason text");
+
+    /* the wiring: the detour takes the road, the drain asks, the receiver keeps, the safe point applies, a made body re-decides */
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp"), sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    if (it.find("const int road = coopslave::OwnerChangeRoad(applyThread, uid, mine, uid != 0 && !mine && CapCtxMine() >= 0);") == std::string::npos
+        || it.find("    if (!SlaveOwnerAskAtChange(c, uid, oldOwner, squad[0] != 0, newOwner)) { g_capOwnerOrig(c, hand); return; }") == std::string::npos
+        || it.find("    if (!SlaveOwnerAskNote(uid, oldOwner, newOwner, squad)) { SlaveOwnerAskLetNoNote(); g_capOwnerOrig(c, hand); }") == std::string::npos
+        || it.find("g_capOwnerOrig(c, hand);   // outside a slaver's processing: unchanged") != std::string::npos)
+        Fail("t1557 wiring: detour_capOwner does not refuse a copy's change outside a slaver's processing and note the ask");
+    if (sp.find("if (m.kind == cooprison::kPrisonOwnerAsk) { OwnerAskRecv(m, fromPeer); return; }") == std::string::npos
+        || sp.find("SlaveOwnerAskDrain();   /* T-1557") == std::string::npos
+        || sp.find("if (!g_ownerAskIn.empty() && !EngineWritesBlocked()) SlaveOwnerAskApplyOwn();") == std::string::npos
+        || sp.find("SlaveOwnerAskMade(arrived);   /* T-1557") == std::string::npos
+        || sp.find("SlaveOwnerAskWorldTeardown();   // T-1557") == std::string::npos
+        || sp.find("if (d == coopslave::kOoApply && CaptureApplyOwnerToOwn(uid, c, a.newOwner) != 1) d = coopslave::kOoApplyFailed;") == std::string::npos)
+        Fail("t1557 wiring: the owner ask's send, receive, safe-point apply, after-spawn apply or teardown is not wired");
+    /* review F1: the mod's own caging of a copy runs in the let-through mode; F2: the record id is read on every side */
+    const std::string ho = T313ReadFile("../coop-plugin/handoff.cpp");
+    if (sp.find("    const bool ofCopy = u != 0 && !net::IsUidMineAnyThread(u);\n") == std::string::npos && sp.find("    const bool ofCopy = u != 0 && !net::IsUidMineAnyThread(u);\r\n") == std::string::npos)
+        Fail("t1557 F1: PosePrisonPod does not tell a copy apart");
+    if (sp.find("    const long was = ofCopy ? CapApplyThreadSwap((long)::GetCurrentThreadId()) : 0;") == std::string::npos
+        || sp.find("    if (ofCopy) CapApplyThreadSwap(was);") == std::string::npos
+        || it.find("long CapApplyThreadSwap(long tid) { return ::InterlockedExchange(&g_capApplyTid, tid); }") == std::string::npos)
+        Fail("t1557 F1: the mod's own caging of a copy is not in the let-through mode");
+    if (it.find("        const std::string id = coop::SquadRecordIdOf((::Character*)oldChar);") == std::string::npos
+        || it.find("    return coop::SquadRecordIdOf((::Character*)oc);") == std::string::npos
+        || sp.find("? SquadRecordIdOf(oc) : std::string();   /* review F2") == std::string::npos
+        || ho.find("    return StoreRecordIdOf(sv.platoon);") == std::string::npos)
+        Fail("t1557 F2: the owner ask's squad is not the shared record id on every side");
+    if (sp.find("int d = coopslave::OwnerAskOwnDecide(net::IsUidMine(uid), alive, cur, curSquad, a.oldOwner, a.squad, a.newOwner, newHere, holder, a.slot);") == std::string::npos)
+        Fail("t1557 R1: the receiver does not pass the area's runner and the asker");
+}
 
 }   /* namespace suite */

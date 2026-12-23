@@ -37,7 +37,7 @@ bool SpawnTemplateNear(const std::string& templateName, unsigned int anchorUid, 
 bool SpawnOwnLocalNear(const std::string& templateName, const std::string& templateSid, unsigned int anchorUid, float dx, float dz,
                        const std::string& factionName, unsigned int* uidOut, ::Character** charOut);
 // squadtest (TEST-ONLY) on a game with no uids (single player): the record templateSid made by RootObjectFactory::create near
-// anchor in factionName - no uid, no row in the spawn index, announced to nobody. 0 when refused (an [M1] line says why).
+// anchor in factionName - no uid, no row in the spawn index, announced to nobody. 0 when refused (an [LIFE] line says why).
 // MAIN THREAD.
 ::Character* SpawnPlainNear(const std::string& templateSid, const std::string& templateName, ::Character* anchor, float dx, float dz,
                             const std::string& factionName);
@@ -67,6 +67,10 @@ std::string RenameTestCommand(const std::string& arg);
 bool TaskGoalOf(unsigned int uid, std::string* goal, int* hasPendingOrders);
 // T-608 fold: the same read from a character pointer - any loaded character, in the spawn index or not (a town NPC). MAIN THREAD.
 bool TaskGoalOfChar(::Character* c, std::string* goal, int* hasPendingOrders);
+/* T-1623 (src/common/reportlog.h CarryLetGoTail): a carried body about to be put down (handoff.cpp detour_lhDropped, before the
+   engine's call; `ret` its caller) - its carrier here, the carrier's running task's class and the caller are noted for the "own let
+   go" line. ANY THREAD: guarded reads, no lock, no allocation. */
+void CarryDropMemoNote(void* body, const void* ret);
 
 // Apply an inbound SPAWN message (payload decoded by the session layer).
 // F115: faction and container mode arrive WITH the message. They used to be read from this
@@ -93,6 +97,26 @@ bool ApplyRemoteSpawn(unsigned int uid, const std::string& templateName, const s
 // `noUid` (optional, out): M4 (owner 203) - true when no uid could be minted (no notebook slot yet, or the counter is
 // spent; counted in AllocateUid). Nothing was registered; the caller retries on a later tick.
 unsigned int AdoptExisting(::Character* c, bool* tablesFull = 0, bool* noUid = 0);
+void UidKeepListedUnderOther(int n);            /* store.cpp UkPut: n listed handles alive here under another uid */
+enum { kUidRoadTaken = 1, kUidRoadAdopted = 2, kUidRoadMinted = 3, kUidRoadOwn = 4 };   /* T-1552: how a uid came to be this game's (spawn.cpp g_uidRoad) */
+void UidRoadTaken(unsigned int uid);            /* net/session.cpp TakeLocalOwner: uid taken over from another game - its road noted */
+std::string UidRoadText(unsigned int uid);      /* store.cpp UkPut's listed-under-another-uid line: how uid came to be this game's, and how long ago */
+void UidKeepWaitDue(const std::string& wid, int kind);   /* an event of squad wid (uidkeep::kDueRecord / kDueWriter): its waiting bodies are decided again */
+void UidKeepWaitEndSquad(const std::string& wid);        /* squad wid went to sleep here: its waiting bodies' waits end */
+void UidKeepRecordArrived(const std::string& wid);       /* T-1552s owner 2110 (store.cpp RECV): a copy of squad wid's record arrived from the world server - a fresh copy for its waiting people. MAIN THREAD */
+long long UidKeepStuckUnread();                          /* T-1552s review fold 1: squads said stuck on an unread record this world (store.cpp's REPORT) */
+int UidKeepRecordWaiters(const std::string& wid);       /* T-1552s (owner 2104): the bodies here waiting for squad wid's record to read - its writes are held while any wait */
+void UidKeepWaitAllDue();                                /* ANY THREAD: an event of every squad (uidkeep::kDueAll) - every waiting body is decided again */
+void UidKeepPlayerGone();                                /* MAIN THREAD (net/session.cpp OnPlayerGone): a player left - every waiting body is decided again, counted playerGoneWakes */
+void UidKeepNoteDestroyed(const void* obj);              /* ANY THREAD (RetireOnDestroy): a body waiting for its uid is destroyed - its wait ends */
+bool UidAnyPlayersChar(unsigned int uid);                /* uid is a player's character: this game's own (UidWasPlayerChar) or another player's (the player-character table) */
+#ifdef SW_DEV_BUILD
+unsigned int OtherPlayerCharHere();   /* T-1586 TEST-ONLY takentest playerchar: the lowest uid of another player's character with a body here and a recorded runner; 0 none. MAIN THREAD */
+#endif
+int UidKeepHandleHere(unsigned int serial, unsigned int index, int hasIndex, std::string* waitWid, const std::string* wantTemplate);   /* a body here waiting for its uid with the handle (uidkeep::kHere*); T-1629 (F2634): the body carries *wantTemplate too when it reads */
+enum { kFmElse = 0, kFmLay = 1, kFmHeld = 2 };   /* T-1629 (F2634): the roads refusing another squad's list entry matched by handle as another person (UidKeepFalseMatchNote) */
+void UidKeepFalseMatchNote(int road, const std::string& who, const std::string& text);   /* T-1629 (F2634): a body (who: its key on that road) refused as another person of a reused serial - counted once (ukFalseMatch on the REPORT) with one line. MAIN THREAD */
+bool UidWasPlayerChar(unsigned int uid);         /* uid is on the never-release list (g_everPlayerChar): this game's player character */
 bool UidTableHasRoom();   // mirror1 fold (review-mirror1 #3): a free uid mirror row exists right now
 // T-354: a copy of another game's character this table refused is reported to its owner (MSG_NOT_SHOWN). MAIN THREAD.
 long long MirrorPeerRefusals();          // spawnRefusedFull + twinRefusedFull - read around ApplyRemoteSpawn
@@ -103,8 +127,25 @@ std::string MirrorTestCapLever(int cap);   // `mirrorcap <n>` - TEST-ONLY
 std::string BedHoldLever(const std::string& arg);   // `bedhold on|off` - TEST-ONLY
 
 ::Character* FindSpawned(unsigned int uid);
+/* T-1552 F2451 (recordbuild.h): a live registered body here holds the listed uid u, for a build from a squad's record (store.cpp
+   CreateUnknownSquad): 1, *platoon its squad (0 unread) and *where that squad's record id ("?" unread); 0 none. MAIN THREAD. */
+int UidBodyHere(unsigned int u, void** platoon, std::string* where);
+/* T-1429 (F2601, recordbuild.h PlacedByHandle): one row per live character here (GameWorld::activeCharacters), with a uid or without
+   one, whose save handle reads - the body, its handle (serial, type, index), its squad (0 unread), that squad's record id
+   ("?" unread) and its template's string id ("" unread). Returns 0 (no rows) off the main thread, with no world or an implausible list.
+   MAIN THREAD. */
+struct HandleBody { void* body; unsigned int serial, type, index; void* platoon; std::string where, tmpl; };
+int HandleBodiesHere(std::vector<HandleBody>* out);
+int UidKeepElseWriterHere(::Character* c);   /* T-1586 (T3452): 1 = c's own squad's record lists nothing for it, another squad's record this game is the registered writer of lists it free here (recbuild::ElseListedDecide kElseAdopt). MAIN THREAD */
+int SquadListedCounts(void* platoon, void** members, int count, int* living, int* noUid, int* listedFree, int* blocked, int* otherUids);   /* T-1586 (T3462): the counts behind squadwriterreg.h ListedRunner, read live from a squad's members; 1 = read. MAIN THREAD */
+int UidKeepElseAskOut(::Character* c);   /* T-1586 (T3452) review fold 2: 1 = c is held for the writer of another squad's record listing it and this game's ask or take for that record is unanswered on a live link (the orphan clean-up waits). MAIN THREAD */
+const std::string& TakenRemakeListedIn();   /* T-1586 (T3452): the listing record of TakenRemakeCheck's last answer when it came from another squad's record ("" otherwise). MAIN THREAD */
+std::string UidKeepElseToken();   /* T-1586 (T3452): the REPORT's uidKeepElse[..] counts (spawn.cpp UkElseDecide) */
+int TakenRemakeCheck(::Character* c, unsigned int* listed, void** platoon, std::string* wid, std::string* name);   /* T-1586 (F2573): recbuild::TakenRemakeDecide for an unregistered body - kWakeSecondBody: a re-made body of a person another game runs, whose copy is here. MAIN THREAD */
+void SquadBuildWakeCounts(long long* secondBodyRemoved, long long* reusedUid, long long* removeFailed, long long* playerKept);   /* the REPORT's squadBuild wake counts (spawn.cpp) */
+void SquadBuildHolderCounts(long long* removed, long long* reusedUid, long long* playerKept, long long* removeFailed);   /* the REPORT's squadBuild counts of a stale build's body removed for a newer record's body (spawn.cpp) */
 // PROBE-START: P323 - T-1416 squad plan / goals / role lines and watched combat edges (spawn.cpp, LOG ONLY, MAIN THREAD)
-void P323AiLine(unsigned int uid, const char* moment);   // one [PROBE] P323 ai line; the uid joins the combat-edge watch
+void P323AiLine(unsigned int uid, const char* moment);   // one [PROBE] BLOW ai line; the uid joins the combat-edge watch
 void P323AiLater(unsigned int uid, int seconds);         // one more ai line ("later") that many seconds on
 void P323Tick();                                         // the due "later" lines (K2 safe point, from the goal-refill drain)
 void P323CombatEdge(unsigned int uid, int on, int wasOn, unsigned int targetUid);   // combat.cpp: an own character's combat edge
@@ -130,6 +171,10 @@ const void* SpawnedRawObject(unsigned int uid);
    each through FindSpawned, which refuses a retired, released or no-longer-live row. A dead character leaves the engine's
    character-update list but keeps its row. MAIN THREAD. */
 void SpawnedUidList(std::vector<unsigned int>* out);
+/* T-1604: the characters on the game's death list (GameWorld+0x708; a character that dies is taken off the update list
+   activeCharacters walks and kept there). Up to `cap` plausible pointers are written to `out` (*cut = 1 when some were left out);
+   answers how many, or -1 when the list could not be read (no world, an implausible size, or a fault). MAIN THREAD. */
+int DeathParadeCharacters(::Character** out, int cap, int* cut);
 /* The last lasting refusal of the creation core (lostcopy::kCr*: a template or faction not in this game's data, the TEST-ONLY table
    cap), kCrNone when none since the reset. net/session.cpp OnSpawn resets it before a SPAWN and reads it after. MAIN THREAD. */
 void CreateRefusalReset();
@@ -161,7 +206,7 @@ bool SafeReadPosition(::Character* c, Ogre::Vector3* out);
 // engine's registry to this very address (or the address must be in the engine's active-character set, the second witness
 // P034 uses), the handle must be the one the mod's registry stored for this address, and the engine must not have accepted
 // a destroy of it (it waits on the kill list). Returns the pointer when the engine still knows it, 0 otherwise; every answer
-// is counted (liveCharSkip on the [M1] REPORT line).
+// is counted (liveCharSkip on the [LIFE] REPORT line).
 // Off the main thread (the engine's combat / hit / medical detours) the registry cannot be asked: a pointer that passes the
 // other checks and the destroy table is used (counted liveCharUnasked). The main thread's answers are kept for the frame.
 // The decision is livechar::Judge (src/common/livechar.h, offline-tested). SafeReadPosition, FindSpawned and MirrorSlot (when
@@ -273,7 +318,7 @@ std::string OrphanReportDetail();   /* " orphanSkip[...]=... orphan[faulted,note
 int RetirePeerContextPlatoons(int slot);
 
 // F334 - how many destroys were our own despawn call re-entering the hook. Exposed so the
-// `[P032]` line can print it beside `destroyOurs`, which is where that number is actually read.
+// `[WORLDGEN]` line can print it beside `destroyOurs`, which is where that number is actually read.
 long long DespawnSelfReentryCount();
 // The destroys whose object was not the character of the row at its address (the row was finished) - another character
 // (Char) or no character at all (NotChar) - and the destroys at a dead row's address that stored no handle (not answered),
@@ -306,7 +351,7 @@ unsigned int P303OwnerWord(unsigned int body, double* ageSec);
 unsigned int P303CarrierHere(::Character* body, ::Character** carrier);
 int P303Carried(::Character* c);
 // PROBE-END: P303
-// PROBE-START: P306 - T-1411 (F1236) LOG ONLY, MAIN THREAD: the put-down watch's and the carry's [PROBE] P306 lines (spawn.cpp).
+// PROBE-START: P306 - T-1411 (F1236) LOG ONLY, MAIN THREAD: the put-down watch's and the carry's [PROBE] DROP lines (spawn.cpp).
 void P306Tick();
 // PROBE-END: P306
 // A copy of another game's character that no longer stands where its owner's character is (src/common/stalecopy.h). MAIN THREAD.
@@ -395,7 +440,7 @@ int  MirrorReclaimDestroyed();
 // (ReplicateTick, before the reclaim).
 void RehandleTick();
 // TEST-ONLY (`handleskew` lever): the copy's stored handle serial - and with `refuse` its stored fingerprint - is changed, so the
-// next liveness check meets a handle that is not the stored one. Copies only. MAIN THREAD. Returns the [M3] line or an error.
+// next liveness check meets a handle that is not the stored one. Copies only. MAIN THREAD. Returns the [ATTACK] line or an error.
 std::string HandleSkewLever(unsigned int uid, bool refuse);
 bool MirrorSlot(int i, unsigned int* uid, ::Character** out);
 
@@ -553,7 +598,7 @@ void FightDetailMeleeReset();
 // T-1481: the character's flesh and stun summed over its body parts (MedicalSystem +0x458), guarded - 1 read, 0 not. ANY THREAD
 // (the hit detour runs it on the AI worker around the engine's hit); reads only.
 int FleshStunSumPod(const void* c, float* flesh, float* stun);
-// " carrySent=.. carryApplied=.. ..." for the [P014] REPORT line.
+// " carrySent=.. carryApplied=.. ..." for the [MEDICAL] REPORT line.
 std::string CarryReportToken();
 void CarryExitSaveLog();   // T-1488 (log only), MAIN THREAD: at a leave / quit / host-left save, this game's own bodies a copy carrier holds
 // arrest1 (docs/design-arrest.md 3): a decoded MSG_CARRY_BREAK - the game that drives `body` says its carry by `carrier`
@@ -702,7 +747,7 @@ void CaptureWorldTeardown();                                      // P11 f3 (ite
 std::string CaptureReportLine();                                  // P11: "[CAPTURE] REPORT ..."
 std::string SlaveReportLine();                                    // "[SLAVE] REPORT ..."
 void TreatTick();
-std::string TreatReportToken();   // " heal1[...]" for the [P014] REPORT line
+std::string TreatReportToken();   // " heal1[...]" for the [MEDICAL] REPORT line
 void PrisonNoteDropped();   // malformed, or arrived while the world is being rebuilt
 void PrisonNoteDeathDroppedLoad();   // a death request that arrived while engine writes are blocked - dropped, never run in the new world
 // MAIN THREAD, every in-game frame: (a) a COPY this game's engine caged (a guard's task) is reported to the game that drives
@@ -723,7 +768,7 @@ int PrisonPutInOutcome(unsigned int uid);
 unsigned char RestraintCheckNow(unsigned int uid);
 // T-860, MAIN THREAD: the cage record road (src/common/cagerec.h) - a record arrived, this game's write confirmed or refused, a
 // record removed (store.cpp / items.cpp), the area map arrived (store.cpp), a teammate's request as the area's holder (items.cpp BoxLockNote).
-void CageRecordArrive(const std::string& id, const std::vector<char>& bytes);
+void CageRecordArrive(const std::string& id, const std::vector<char>& bytes, unsigned recFlags);   /* recFlags: the RECORD flags byte (cagerec.h kRecCageOld) */
 void CageRecordEcho(const std::string& id, int hasStamp, long long stamp);
 void CageRecRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);
 void CageRecordGone(const std::string& id);
@@ -733,6 +778,15 @@ void CageRecRequestNote(const std::string& key, int locked, int broken, int leve
 void CageRecAnswerNote(const std::string& key, int kind, unsigned int gen, unsigned int fromPeer);
 // T-860 fold 2, MAIN THREAD (items.cpp BoxLockPickDrain): the engine's pick tick opened this cage's lock - a change made here, as an event
 void CageLockPickNote(void* cage, void* lock);
+// T-1552, MAIN THREAD (items.cpp BoxApplyScan, the box lock road's scan): each kept cage record's lock laid on its cage as soon as the
+// cage's area is loaded and settled and the cage is found by its key - no caged character needed (cagerec.h CageOnLoad)
+void CageLoadLayScan(unsigned long now);   /* unsigned long = DWORD: this header is read by files that do not include windows.h */
+int CageRowsAny();   // 1 = this game keeps a cage row (the box tick's scan runs for them even with no box record)
+// T-1552 fold 3, MAIN THREAD (build.cpp, beside the door road's DoorsRecAreaLay / DoorsRecAreaLeft): area c's cage records laid on its
+// cages / its cages gone (each laid again at the next lay)
+void CageRecAreaLay(int c);
+void CageRecAreaLeft(int c);
+void CageRecAreaReset(int worldGone);   // T-1552: doors.cpp DoorsRecLinkReset (0) / DoorsWorldTeardown (1) - no area laid until its next load event
 // T-980, ANY THREAD (speech.cpp FreedNoteEvent, at the engine's unlock event): the character's cage as the event finds it - its
 // in-something field and its +0x300 hand's five id fields (20 bytes into hand), plain reads only. 1 in a cage, 0 not, -1 unreadable.
 int FreedCageFactsPod(const void* c, unsigned char* hand);
@@ -742,7 +796,7 @@ int FreedCageFactsPod(const void* c, unsigned char* hand);
 unsigned char FreedCageAtEventSend(unsigned int uid, int cagedAtEvent, const unsigned char* hand, unsigned char openNow, int* cageAtEvent);
 // T-1296, MAIN THREAD (speech.cpp FreedSendDrain): the freed message's freedLeft - 1 the copy was caged at the event and is out now.
 unsigned char FreedCopyLeftCageNow(unsigned int uid, int cagedAtEvent);
-// " arrest2[...]" for the [P014] REPORT line.
+// " arrest2[...]" for the [MEDICAL] REPORT line.
 std::string PrisonReportToken();
 // arrest3 TEST-ONLY lever (`crimetest sentence <hours>`): the sentence of every copy THIS game's guard jailed that is still in
 // its cage becomes <hours>, so this game's jailer frees it within a run (a real 2500 bounty is ~50 game hours). Returns how many.
@@ -767,20 +821,20 @@ void InstallRagdollRest();
 bool RagdollRestHookArmed();
 // Is this character's ragdoll active (RagdollClass +0x59 or +0x5A)? Reads only, fault-guarded.
 bool RagdollActive(::Character* c);
-// " restSent=.. restRecorded=.. ..." for the [P014] REPORT line.
+// " restSent=.. restRecorded=.. ..." for the [MEDICAL] REPORT line.
 std::string RestReportToken();
 // G1 (read-getup, T261), MAIN THREAD, every in-game frame: a copy (not owned here, not carried +0x3D4 / ragdoll +0x5A,
 // not in a bed/cage +0x2F8) whose owner's last STATE says up (prone < 3, unconscious latch 0, no KO timer) for > 1.5 s
 // but which is still a ragdoll (inRagdoll 0x7D08A0) gets PulseCharacterQuiet - one decision pass, so the queued
 // 'Getting up' task (0x41) is adopted and the engine's own get-up runs. Once per 2 s, up to 5 per episode.
 void GetupPulseTick();
-// " getupPulsed=.. getupDone=.. getupGaveUp=.." for the [P014] REPORT line.
+// " getupPulsed=.. getupDone=.. getupGaveUp=.." for the [MEDICAL] REPORT line.
 std::string GetupReportToken();
 // MAIN THREAD, every in-game frame: a copy whose owner's latest STATE (bit 7, sneakwire.h) disagrees with the copy's own
 // stealth mode is put in or out of it through the engine's Character::setStealthMode 0x5C9F10 - once per STATE, once the
 // copy's body is built. The owner side pushes a STATE at once when an owned character's mode changes (RestWatchTick).
 void SneakApplyTick();
-// " sneak[pushed,setOn,setOff,matched,unreadable,fault,waited,reverted,held,faultSkip]=.. sneakWatched=.." for the [P014] REPORT line.
+// " sneak[pushed,setOn,setOff,matched,unreadable,fault,waited,reverted,held,faultSkip]=.. sneakWatched=.." for the [MEDICAL] REPORT line.
 std::string SneakReportToken();
 // sneaktest <ownUid> on|off - TEST-ONLY lever: this game's own character in or out of sneaking at the next SneakApplyTick.
 std::string SneakTestCommand(const std::string& arg);
@@ -846,7 +900,7 @@ bool PoseSeatHoldsCopy(unsigned int uid);
 void PoseSeatNoteSnapGated();
 // replicate.cpp: a copy held in an action pose was turned to its owner's streamed facing (poseFacingApplied).
 void PoseNoteFacingApplied();
-// " poseSent=.. poseAppliedAction=.. ..." for the [P014] REPORT line.
+// " poseSent=.. poseAppliedAction=.. ..." for the [MEDICAL] REPORT line.
 std::string PoseReportToken();
 
 // Per-limb health readout - M3's real acceptance criterion is that a hit on one instance
@@ -891,6 +945,11 @@ void ListTemplates(const std::string& filter, int maxCount);
 } // namespace coop
 namespace coop { void ForgetContextPlatoons(); void ForgetContextPlatoon(void* platoon); }
 namespace coop { void CampHomeBuilt(const std::string& campKey, void* town); std::string CtxCampHomeToken(); }   /* T-929 part 6, MAIN THREAD: camp.cpp CpRegSet / CampReportToken - the groups owed their home camp */
+namespace coop { int EnterSplitCopyPlatoon(const void* faction, void* platoon, const std::string& id, unsigned int uid, int runsHere); }   /* T-1599: a squad CmMove made for an owner's split, on the context list by the announcement road's step (ctxkey.h kCtxEnter*). MAIN THREAD */
+namespace coop { std::string ContextKeyOfCopy(unsigned int uid); }   /* the same context platoon's whole map key, "" = none (net/session.cpp's roster withdrawal). MAIN THREAD */
+/* the roster's NOT-LIVE withdrawal emptied the context platoon `key` (read before it): retired in the same call through the peer-gone road's
+   step and its squad re-created from its record (coopsquad::ContextRetireOnWithdraw decides; spawn.cpp). 1 = retired. MAIN THREAD */
+namespace coop { int RetireContextPlatoonAfterWithdraw(const std::string& key, int recorded, int notLive, unsigned int gen); }
 namespace coop { std::string ContextWorldIdOfCopy(unsigned int uid); }   /* the world id of the context platoon a registered copy stands in now, "" = none (net/session.cpp's roster withdrawal). MAIN THREAD */
 namespace coop { void* ContextPlatoonForActive(void* active); int SlaveStateOfCharacter(const void* c); int IsContextPlatoon(void* platoon); }   /* M7a2 [m7a2-cx2]: IsContextPlatoon - the store's load, wake and sleep hooks (MAIN THREAD) */   /* recruit1 fold: hire.cpp */   // review-p3b: called from the store's world-teardown hook
 // review-p3o H2: drop every engine pointer this module caches (g_spawned, the uid mirror and its
@@ -917,6 +976,21 @@ namespace coop { int CopySquadIdCheckAtLoad(void* platoon, const std::string& id
    faction, the stand-ins), awake and asleep, by the engine's id.  1 held (*holderText, may be 0: its faction and address), 0 no squad
    holds it, -1 not walked (no id, or the faction directory unread). MAIN THREAD. */
 namespace coop { int SquadIdHeldHere(const std::string& id, std::string* holderText); }
+/* T-1552 F2590 (store.cpp CopyApplyOwnerMoves): the engine half of a copy following its owner's split. CopyOwnerSquadIdCarry (spawn.cpp) -
+   a squad made here for the owner's new squad takes the OWNER's id as a context squad does (CarryPeerPlatoonId: the live field and the saved
+   entry, refused while any squad here holds it; the caller reads the id back). CopyOwnerSquadSpawn (hire.cpp) - an empty squad of faction f
+   at c's position (Faction::spawnEmptySquad, as `sbstage move` makes one): 1 made (*platoonOut, *apOut), 0 not (*why). CopyOwnerSquadAdd
+   (hire.cpp) - c added to the squad ap by its own add (ActivePlatoon slot +0x10), which takes him out of his old squad itself: 1 listed in
+   ap after, 0 not listed, -1 the add faulted. MAIN THREAD, at the K2 safe point (the AI worker paused). */
+namespace coop { void CopyOwnerSquadIdCarry(::Faction* f, void* platoon, const std::string& id); int CopyOwnerSquadSpawn(::Character* c, ::Faction* f, void** platoonOut, void** apOut, std::string* why); int CopyOwnerSquadAdd(void* ap, ::Character* c); }
+/* review fold: CopyOwnerSquadRemove (spawn.cpp) - a squad made for an owner's split that did not take its id or bind removed by the engine's
+   own removal under the admin flag (DestroyPlatoonPod; 1 removed). CopyOwnerManAlive (hire.cpp) - 1 the man is not dead (his death byte; knocked out or carried still 1), 0 dead or unread */
+namespace coop { int CopyOwnerSquadRemove(::Faction* f, void* platoon); int CopyOwnerManAlive(::Character* c); }
+/* T-1552 (re-check of F2590): CopyOwnerPrisonerPackage (hire.cpp) - after a split's add, a caged or carried man's squad given the prisoner
+   AI package the engine's own split gives it (sqsplit::CopyPrisonerPackage) - only when the squad is his alone (hisAlone:
+   sqsplit::CopySquadHisAlone). Returns the choice (sqsplit::kPkg*); *result 1 set, 0 none to set, -1 the record was not found, -2 the
+   setter or its rows failed. MAIN THREAD at the safe point. */
+namespace coop { int CopyOwnerPrisonerPackage(void* platoon, ::Character* c, int hisAlone, int* result, std::string* why); }
 /* T-1096 part 2 (store.cpp SpImportSquadIds): every squad id this game holds (every faction's awake and asleep lists, this game's own
    faction, the stand-ins) but the squads in `except`, appended to *out: 1 walked, 2 walked with a list unread, 0 not walked. And an
    imported squad's id written as a copy squad's fresh id is (the live id, the state record's "platoon stringID", the content file):

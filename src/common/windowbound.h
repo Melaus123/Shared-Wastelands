@@ -31,6 +31,20 @@ inline bool CloseLeavesCombat(int kind) { return kind == kCloseOwnerOff; }
 inline bool CloseEndsAction(int kind) { return kind == kCloseOwnerOff; }
 inline const char* CloseReason(int kind) { return kind == kCloseDrift ? "drift" : (kind == kCloseOwnerOff ? "authority_off" : "unknown"); }
 
+/* A COPY FAR OFF IN A FIGHT WINDOW WHILE ITS OWNER'S REPORTS HAVE STOPPED (a release log line, replicate.cpp DrivePuppet). The drift
+   close waits for a fresh owner report, so a copy past `bound` with no fresh report keeps its window. FarStaleStep: true once per
+   such stretch - the copy in a window, DriftClosesWindow true and `fresh` false; *open marks a stretch in progress (its line went
+   out). The stretch ends (*open false) when any of the three no longer holds; an unread distance (NaN or infinite) inside a window
+   leaves *open as it is. The caller also clears *open when a window opens. */
+inline bool FarStaleStep(bool inWindow, float dist, float bound, bool fresh, bool* open)
+{
+    if (inWindow && !(dist - dist == 0.0f)) return false;
+    if (!DriftClosesWindow(inWindow, dist, bound) || fresh) { *open = false; return false; }
+    if (*open) return false;
+    *open = true;
+    return true;
+}
+
 }   /* namespace winbound */
 
 #endif

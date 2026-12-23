@@ -3,9 +3,11 @@
 // WHAT THE PLAYER SEES. A small REPORT A BUG button in the title screen's bottom-left corner (369, Kenshi's message-box button
 // style), and REPORT A BUG on its own row of Kenshi's pause menu between EXIT GAME and RESUME, set apart by the menu's own gap
 // and lettered in the menu buttons' own highlight colour (378 d). Either opens the REPORT A BUG window: Kenshi's framed window
-// with a close X, centred, and modal (nothing behind it takes a click). WHAT HAPPENED?, the typed box (Enter is a new
-// line; at most 1000 characters, 371), the counter "n / 1000", SEND greyed while the box is empty (370), CANCEL left and SEND
-// right. SEND greys the box and shows
+// with a close X and a size grip in its bottom-right corner (2150: it only grows, from its opening size up to the screen, the box
+// takes the extra room, and the size is kept until Kenshi closes), centred, and modal (nothing behind it takes a click).
+// WHAT HAPPENED?, the typed box (six rows tall at the opening size, with Kenshi's scroll bar for longer text, 2148; Enter is
+// a new line; at most kDescMaxChars characters, 371 / 2149), the counter "n / kDescMaxChars", SEND greyed while the box is
+// empty (370), CANCEL left and SEND right. SEND greys the box and shows
 // "Preparing your report..." then "Sending your report... n%"; CANCEL, X or ESC stop it and give the window back with the text.
 // A send that works replaces the window with REPORT SENT (OK); one that fails puts CAN'T SEND REPORT over the window (BACK /
 // TRY AGAIN). The text stays until Kenshi closes (375) unless it was sent. Nothing is written to disk (373), there is no report
@@ -50,7 +52,9 @@
 #include <mygui/MyGUI_ResourceManager.h>
 #include <mygui/MyGUI_XmlDocument.h>
 #include <mygui/MyGUI_IFont.h>
+#include <mygui/MyGUI_ISubWidgetText.h>   /* T-1631: the font's line height (getFontHeight, virtual), as ui.cpp reads it */
 #include "bugreport.h"
+#include "medical.h"                       /* owner 2038: MedicalBodyReportText */
 #include "ui.h"                            /* UiFindLayoutSuffix, UiPauseMenuVisible, UiPauseMenuReshow, UiServerLogPath */
 #include "titleart.h"                      /* TitleArtNoteBand - the note's place on the mod's title art */
 #include "store.h"                         /* StoreSendLive, StoreLiveReady, StoreLiveSendQueued, StoreRosterOtherInWorldTS */
@@ -70,6 +74,7 @@ static swlogbudget::Gate s_rlSrvLogLines;   /* [BUG] world server log */
 namespace coop { void ReportBuild(); }   /* T-1485: build.cpp (declared in build.h) - the building REPORT set ([TOWNLINK], [POWER], [FARM]) into the log a nearby answer sends */
 namespace coop { std::string ItemsKeeperRepairToken(); }   /* T-910: items.cpp (declared in items.h) - the empty-shop repairs on the report's header */
 #include "command_channel.h"               /* T-1401: ReportEverythingForReport - every REPORT counter set into the log a report packs */
+#include "perf.h"                          /* owner 2041: the [PERF] meter's lines for report.txt */
 #include "farm.h"                          /* ReportFarm - the [FARM] / [MINE] totals go into the log a report packs */
 #include "net/session.h"                   /* SessionProtocolVersion */
 #include "../common/bugreport.h"
@@ -129,6 +134,7 @@ const char* const kCounter   = "BugReportCounter";
 const char* const kStatus    = "BugReportStatus";
 const char* const kCancelBtn = "BugReportCancel";
 const char* const kSendBtn   = "BugReportSend";
+const char* const kGrip      = "BugReportGrip";
 const char* const kSentBox   = "BugReportSentBox";
 const char* const kSentText  = "BugReportSentText";
 const char* const kSentOk    = "BugReportSentOk";
@@ -160,6 +166,19 @@ void OnBack(MyGUI::Widget*)      { ::InterlockedExchange(&g_act, kActBack); }
 void OnRetry(MyGUI::Widget*)     { ::InterlockedExchange(&g_act, kActRetry); }
 void OnKey(MyGUI::Widget*, MyGUI::KeyCode key, MyGUI::Char) { if (key == MyGUI::KeyCode::Escape) ::InterlockedExchange(&g_esc, 1); }
 void OnWinButton(MyGUI::Window*, const std::string& button) { if (button == "close") ::InterlockedExchange(&g_act, kActCancel); }
+/* the size grip (owner 2150): a left press on it, the pointer's place while it is held (MyGUI's eventMouseDrag gives the pointer's
+   screen position), the release; taken by the tick (GripTick), which sizes the window */
+volatile LONG g_gripDown = 0, g_gripSerial = 0, g_gripPressX = 0, g_gripPressY = 0, g_gripX = 0, g_gripY = 0;
+void OnGripPress(MyGUI::Widget*, int left, int top, MyGUI::MouseButton b)
+{
+    if (b != MyGUI::MouseButton::Left) return;
+    ::InterlockedExchange(&g_gripPressX, left); ::InterlockedExchange(&g_gripPressY, top);
+    ::InterlockedExchange(&g_gripX, left);      ::InterlockedExchange(&g_gripY, top);
+    ::InterlockedIncrement(&g_gripSerial);
+    ::InterlockedExchange(&g_gripDown, 1);
+}
+void OnGripDrag(MyGUI::Widget*, int left, int top, MyGUI::MouseButton) { ::InterlockedExchange(&g_gripX, left); ::InterlockedExchange(&g_gripY, top); }
+void OnGripRelease(MyGUI::Widget*, int, int, MyGUI::MouseButton) { ::InterlockedExchange(&g_gripDown, 0); }
 
 /* ---- the screen's state: MAIN THREAD ---- */
 enum { kStClosed = 0, kStEdit = 1, kStBusy = 2, kStFailed = 3, kStSent = 4 };
@@ -174,6 +193,14 @@ int         g_buildFails = 0;
 DWORD       g_titleLookMs = 0;
 int         g_titleW = 0, g_titleH = 0;   /* the title art's size the title button and note were placed for */
 int         g_titleLogged = 0, g_pauseLogged = 0;
+/* owner 2150: the size the grip last gave the window (0 = none yet). Process memory only: never saved, never cleared - the window
+   opens at it again until Kenshi closes. */
+int         g_keptW = 0, g_keptH = 0;
+/* the window now built: its opening size (the smallest the grip makes it) and its row height, padding and button width, fixed at
+   the opening (LayoutWindow places every row from them) */
+int         g_minW = 0, g_minH = 0, g_rowH = 0, g_pad = 0, g_btnW = 0;
+LONG        g_gripSeen = 0;               /* the last grip press the tick took */
+int         g_gripActive = 0, g_gripFromW = 0, g_gripFromH = 0;   /* a drag being applied: the window's size at its press */
 size_t      g_shownLen = (size_t)-1;
 std::string g_shownStatus;
 int         g_shownBusy = -1, g_shownSendOk = -1;
@@ -538,6 +565,8 @@ struct Job
     std::wstring serverLog;  /* the log of the world server this game started (UiServerLogPath); empty = none */
     std::string keeperHead;  /* T-910: report.txt's empty-shop repairs line */
     std::string keeperText;  /* T-910: every [KEEPER] line of this launch (LogKeeperLinesText), for keeper-lines.txt */
+    std::string perfHead;    /* owner 2041: report.txt's frame-time lines (coop::PerfReportText), read on the main thread */
+    std::string bodyText;    /* owner 2038: report.txt's body-part block (medical.cpp MedicalBodyReportText), read in FillJob */
     std::wstring crashFolder;   /* <mod folder>\crashes\ (src/common/crashkeep.h); empty = the mod folder could not be read */
     int testPack;               /* 1 = the TEST-ONLY bugpack lever: packed as a report is, listed in the log, never sent */
     int relayMode;              /* T-1401 2c: coopbug::kRelay* from the TEST-ONLY cfg bugrelay= (0 = the real service) */
@@ -1100,7 +1129,7 @@ void RunJob(Job& j)
             else { bp[k].fixed += parts[k].raw->size(); bp[k].droppable = parts[k].order != coopbug::kOrderKeep; }   /* T-910: keeper-lines.txt is never dropped */
         }
         /* report.txt and the zip's end record, never cut: a generous reserve, as report.txt is written after the cuts */
-        bp[parts.size()].fixed = coopbug::ZipEntryOverhead("report.txt") + 16384u + j.desc.size() + coopbug::kZipEndBytes;
+        bp[parts.size()].fixed = coopbug::ZipEntryOverhead("report.txt") + 16384u + j.desc.size() + j.bodyText.size() + coopbug::kZipEndBytes;
         coopbug::SetBudgetFloors(&bp, coopbug::kPackLimit);   /* one big log cannot cut every other log to nothing */
         const coopbug::BudgetCut cut = coopbug::PlanBudget(bp, coopbug::kPackLimit);
         /* report.txt */
@@ -1109,8 +1138,10 @@ void RunJob(Job& j)
         m += "Made: " + UtcNow() + "\r\n";
         m += std::string("Build: ") + LogBuildLabel() + "\r\n";
         m += j.keeperHead + "\r\n";   /* T-910 */
+        m += j.perfHead;   /* owner 2041: the frame-time lines (each CRLF-ended) */
         m += j.info + "\r\n";
         m += "Where: " + j.where + "\r\n\r\n";
+        m += j.bodyText;   /* owner 2038 */
         m += "What happened (the player's words):\r\n" + j.desc + "\r\n\r\n";
         m += "Files in this report:\r\n";
         std::vector<coopbug::ZipEntry> es;
@@ -1219,7 +1250,7 @@ void RunJob(Job& j)
     Finish(j.gen, r == 1 ? 1 : 0, kind, code);
     DebugLog(r == 1 ? std::string("[BUG] report sent (") + Num(body.size()) + " bytes; " + trace + ") to the " + coopbug::RelayServiceName(j.relayMode, j.relayPort)
                       + " report service; its answer '" + coopbug::ReplyForLog(reply) + "' - "
-                      + (thread != 0 ? "report thread " + coopbug::ThreadText(thread) : std::string("no thread named (a report service from before step 2c)"))
+                      + (thread != 0 ? "report thread " + coopbug::ThreadText(thread) : std::string("no thread named (an older report service)"))
                     : "[BUG] report NOT sent to the " + std::string(coopbug::RelayServiceName(j.relayMode, j.relayPort)) + " report service: " + coopbug::FailText(kind, code)
                       + " (kind " + NumI(kind) + ", code " + NumI(code) + "); " + trace
                       + (reply.empty() ? std::string() : "; its answer '" + coopbug::ReplyForLog(reply) + "'"));
@@ -1592,7 +1623,9 @@ void FillJob(Job* j)
 {
     j->testPack = 0;
     j->where = WhereNow();
+    j->perfHead = coop::PerfReportText();   /* owner 2041: the latest [PERF] line and the 10-minute summary */
     j->info = InfoLine(j->where);
+    j->bodyText = MedicalBodyReportText();   /* owner 2038: on the main thread, as the selection is read */
     j->relayMode = ConfigBugRelay();   /* T-1401 2c: TEST-ONLY bugrelay= picks the test service */
     j->relayPort = ConfigBugRelayPort();   /* ... and TEST-ONLY bugrelayport= its local copy (coopbug::RelayAddress) */
     if (Runs(coopreport::kStepKeeper))   /* T-1457: not on a switched-off game */
@@ -1714,7 +1747,7 @@ void ThreadTick()
     g_lastAsk = LastAsk();   /* told once */
     if (thread == 0)
     {
-        DebugLog("[BUG] report " + NumI(gen) + ": the report service's answer named no thread (a service from before step 2c) - the " + Num(la.slots.size())
+        DebugLog("[BUG] report " + NumI(gen) + ": the report service's answer named no thread (an older service) - the " + Num(la.slots.size())
                  + " nearby game(s) that answered ask " + Num(la.askId) + " are not told, so their logs are not uploaded");
         return;
     }
@@ -1988,16 +2021,42 @@ void StyleText(MyGUI::Widget* w, const char* caption, MyGUI::Align align, const 
     t->setTextColour(colour);
 }
 
-/* THE REPORT WINDOW (mock-up section 3). Built at a row height read from the window size (Kenshi's own text scales with it);
-   the window is exactly as tall as its rows. false = not built (nothing left on screen). */
+/* Every row of the report window placed for its client area's size now (coopbug::WinPlace, the one placement): after each grip
+   drag (owner 2150). BuildWindow makes the rows at the same placement. */
+void PlaceNamed(MyGUI::Gui* gui, const char* name, const coopbug::WinRect& r)
+{
+    MyGUI::Widget* w = Find(gui, name);
+    if (w != 0) w->setCoord(MyGUI::IntCoord(r.l, r.t, r.w, r.h));
+}
+void LayoutWindow(MyGUI::Gui* gui)
+{
+    MyGUI::Window* win = As<MyGUI::Window>(Find(gui, kWin));
+    MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
+    if (cl == 0 || g_rowH <= 0) return;
+    coopbug::WinPlaces p;
+    coopbug::WinPlace(cl->getWidth(), cl->getHeight(), g_rowH, g_pad, g_btnW, &p);
+    PlaceNamed(gui, kLabel, p.label);
+    PlaceNamed(gui, kCounter, p.counter);
+    PlaceNamed(gui, kText, p.text);
+    PlaceNamed(gui, kStatus, p.status);
+    PlaceNamed(gui, kCancelBtn, p.cancel);
+    PlaceNamed(gui, kSendBtn, p.send);
+    PlaceNamed(gui, kGrip, p.grip);
+}
+
+/* THE REPORT WINDOW (mock-up section 3). Built at a row height from the game font's line height (T-1631: 2.25 lines,
+   coopui::PanelRowHOfLine; read off a hidden copy of the label, PanelLineHGuess when MyGUI reports none) and as wide as the
+   approved page's report window in lines of that font (T-1631: 124 quarter lines of inner width). Its
+   opening size is exactly as tall as its rows with the box coopbug::kTextRows rows tall (owner 2148), and is the smallest the size
+   grip makes it; it opens at the size the grip last gave it (owner 2150), held to the screen. false = not built (nothing left on
+   screen). */
 bool BuildWindow(MyGUI::Gui* gui)
 {
     int vw = 0, vh = 0;
     ViewSize(&vw, &vh);
     if (vw < 560 || vh < 400) return false;
-    const int rowH = Clamp(vh / 27, 26, 44);
-    const int W = Clamp(vw * 34 / 100, 520, vw - 20);
-    MyGUI::Widget* raw = MkRoot(gui, "Kenshi_WindowCX", MyGUI::IntCoord((vw - W) / 2, vh / 4, W, 400), kWin);
+    const int Wmade = Clamp(vw * 34 / 100, 520, vw - 20);   /* the size it is made at, before the font is read */
+    MyGUI::Widget* raw = MkRoot(gui, "Kenshi_WindowCX", MyGUI::IntCoord((vw - Wmade) / 2, vh / 4, Wmade, 400), kWin);
     MyGUI::Window* win = As<MyGUI::Window>(raw);
     MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
     if (cl == 0) { if (raw != 0) gui->destroyWidget(raw); return false; }
@@ -2006,32 +2065,52 @@ bool BuildWindow(MyGUI::Gui* gui)
     win->eventWindowButtonPressed += MyGUI::newDelegate(OnWinButton);
     win->eventKeyButtonPressed += MyGUI::newDelegate(OnKey);
     win->setNeedKeyFocus(true);
-    /* the rows: WHAT HAPPENED? with the counter, the box, then CANCEL - the status line - SEND */
+    /* the rows: WHAT HAPPENED? with the counter, the box, then CANCEL - the status line - SEND. Row height, padding and button
+       width are fixed here at the opening; a bigger window gives its extra room to the box alone (coopbug::WinPlace). */
     const int frameH = raw->getHeight() - cl->getHeight();
-    const int pad = Clamp(W * 3 / 100, 10, 24);
-    const int innerW = cl->getWidth() - 2 * pad;
-    int y = pad;
-    const int labelY = y;   y += rowH;   /* WHAT HAPPENED? on the left, the character counter on the right of the same row */
-    const int editY = y;    const int editH = rowH * 3;   y += editH + rowH / 4;
-    const int countY = labelY;   const int countH = rowH;
-    const int btnY = y;     const int btnH = rowH * 6 / 5;   y += btnH + pad;
-    const int H = y + frameH;
+    int lineH = 0;
+    {
+        MyGUI::TextBox* pt = As<MyGUI::TextBox>(Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", 0, 0, 8, 8, "SWBugLineProbe"));
+        MyGUI::ISubWidgetText* st = pt != 0 ? pt->getSubWidgetText() : 0;
+        if (pt != 0) pt->setVisible(false);
+        lineH = st != 0 ? st->getFontHeight() : 0;
+        if (lineH <= 0) lineH = coopui::PanelLineHGuess(vh);
+    }
+    const int rowH = coopui::PanelRowHOfLine(lineH);
+    const int pad = coopui::PanelPadXOf(rowH);
+    const int innerW0 = (124 * lineH) / 4;
+    const int W0 = Clamp(innerW0 + 2 * pad + (raw->getWidth() - cl->getWidth()), 200, vw - 20);
+    const int btnW = Clamp(coopui::PanelBottomBtnW(innerW0), rowH, innerW0 / 2 - 8);
+    const int H0 = coopbug::WinRowsH(rowH, pad) + frameH;   /* the opening size: W0 x H0, the smallest the grip makes it */
+    int W = W0, H = H0;
+    coopbug::WinOpenSize(g_keptW, g_keptH, W0, H0, vw, vh, &W, &H);   /* the size the grip last gave it, held to this screen */
     raw->setCoord(MyGUI::IntCoord((vw - W) / 2, (vh - H) / 2, W, H));
-    const int btnW = Clamp(innerW / 4, 120, innerW / 2 - 8);
-    const int statusX = pad + btnW + pad / 2;   /* between CANCEL and SEND, as tall as they are */
-    const int statusW = innerW - 2 * (btnW + pad / 2);
-    MyGUI::Widget* label  = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", pad, labelY, innerW, rowH, kLabel);
-    MyGUI::Widget* text   = Mk(cl, "EditBox", "Kenshi_EditBox", pad, editY, innerW, editH, kText);
-    MyGUI::Widget* count  = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", pad, countY, innerW, countH, kCounter);
-    MyGUI::Widget* status = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", statusX, btnY, statusW, btnH, kStatus);
-    MyGUI::Widget* cancel = Mk(cl, "Button", "Kenshi_Button1", pad, btnY, btnW, btnH, kCancelBtn);
-    MyGUI::Widget* send   = Mk(cl, "Button", "Kenshi_Button1", pad + innerW - btnW, btnY, btnW, btnH, kSendBtn);
+    win->setMinSize(W0, H0);
+    win->setMaxSize(vw, vh);
+    g_minW = W0; g_minH = H0; g_rowH = rowH; g_pad = pad; g_btnW = btnW;
+    g_gripSeen = ::InterlockedCompareExchange(&g_gripSerial, 0, 0); g_gripActive = 0;   /* a press on an earlier window is not this one's */
+    coopbug::WinPlaces p;
+    coopbug::WinPlace(cl->getWidth(), cl->getHeight(), rowH, pad, btnW, &p);
+    MyGUI::Widget* label  = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", p.label.l, p.label.t, p.label.w, p.label.h, kLabel);
+    MyGUI::Widget* text   = Mk(cl, "EditBox", "Kenshi_WordWrap", p.text.l, p.text.t, p.text.w, p.text.h, kText);
+    MyGUI::Widget* count  = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", p.counter.l, p.counter.t, p.counter.w, p.counter.h, kCounter);
+    MyGUI::Widget* status = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", p.status.l, p.status.t, p.status.w, p.status.h, kStatus);
+    MyGUI::Widget* cancel = Mk(cl, "Button", "Kenshi_Button1", p.cancel.l, p.cancel.t, p.cancel.w, p.cancel.h, kCancelBtn);
+    MyGUI::Widget* send   = Mk(cl, "Button", "Kenshi_Button1", p.send.l, p.send.t, p.send.w, p.send.h, kSendBtn);
+    /* the size grip (owner 2150): Kenshi's window templates have no resize part, and its art has no grip image, so it is the
+       plain square the trade window's grip is (tradewin.cpp): WhiteSkin (common_skins.xml) tinted the frame's colour */
+    MyGUI::Widget* grip   = Mk(cl, "Widget", "WhiteSkin", p.grip.l, p.grip.t, p.grip.w, p.grip.h, kGrip);
     MyGUI::EditBox* e = As<MyGUI::EditBox>(text);
     MyGUI::Button* cb = As<MyGUI::Button>(cancel);
     MyGUI::Button* sb = As<MyGUI::Button>(send);
     if (As<MyGUI::TextBox>(label) == 0 || e == 0 || As<MyGUI::TextBox>(count) == 0
-        || As<MyGUI::TextBox>(status) == 0 || cb == 0 || sb == 0)
+        || As<MyGUI::TextBox>(status) == 0 || cb == 0 || sb == 0 || grip == 0)
     { gui->destroyWidget(raw); return false; }
+    grip->setColour(MyGUI::Colour(0.49f, 0.42f, 0.32f, 1.0f));
+    grip->setAlpha(0.55f);
+    grip->eventMouseButtonPressed += MyGUI::newDelegate(OnGripPress);
+    grip->eventMouseDrag += MyGUI::newDelegate(OnGripDrag);
+    grip->eventMouseButtonReleased += MyGUI::newDelegate(OnGripRelease);
     {   /* Kenshi's painted caption text in its own colour, as the panel's PORT and PLAYER NAME labels */
         MyGUI::TextBox* lt = As<MyGUI::TextBox>(label);
         lt->setCaption(MyGUI::UString(coopbug::kLabelText));
@@ -2039,19 +2118,17 @@ bool BuildWindow(MyGUI::Gui* gui)
     }
     StyleText(count, "", MyGUI::Align::Right | MyGUI::Align::VCenter, Lit());
     StyleText(status, "", MyGUI::Align::Center, Lit());
-    {   /* Kenshi_EditBox's skin holds its typing area one line tall and centred in the box (Client, align HStretch VCenter, 5 px
-           below the top of its 32 px skin); stretched over the whole box at that inset, typed text starts top-left and runs down */
-        MyGUI::Widget* ec = e->getClientWidget();
-        const int inTop = 5;
-        if (ec != 0)
-        {
-            const int inX = ec->getLeft();
-            ec->setCoord(MyGUI::IntCoord(inX, inTop, innerW - 2 * inX, editH - 2 * inTop));
-            ec->setAlign(MyGUI::Align::Stretch);
-        }
-    }
+    /* Kenshi_WordWrap is the skin of the DIALOGUE tab's text box (kenshi_templates.xml): Kenshi's input-box frame, a typing area
+       stretched over the whole box from 10 px in at its top-left (so typed text starts top-left and runs down), and Kenshi's
+       vertical scroll bar down the right edge. The skin is made for text to read, not type (Static: no typing, no selecting, no
+       text-beam pointer); here the box takes typing, shows the beam over the typing area as Kenshi_EditBox does, and shows the
+       scroll bar once the text is longer than the box. MyGUI moves the view to the typing caret as the player types. */
+    e->setEditStatic(false);
+    e->setEditReadOnly(false);
+    if (e->getClientWidget() != 0) e->getClientWidget()->setPointer("beam");
     e->setEditMultiLine(true);        /* Enter is a new line; it never sends */
     e->setEditWordWrap(true);
+    e->setVisibleVScroll(true);
     e->setMaxTextLength(coopbug::kDescMaxChars);
     e->setTextAlign(MyGUI::Align::Left | MyGUI::Align::Top);
     e->setCaption(MyGUI::UString(g_caption.c_str()));
@@ -2533,6 +2610,37 @@ void PollJob()
     g_st = kStFailed;
 }
 
+/* THE SIZE GRIP'S DRAG (owner 2150), each frame the window is up: from the press, the window's size at the press plus the pointer's
+   move, never under the opening size and never past the screen's right or bottom edge (coopbug::WinDragSize); every row placed
+   again (LayoutWindow) and the size kept for the next opening. At the release the typing goes back to the box. */
+void GripTick(MyGUI::Gui* gui)
+{
+    MyGUI::Widget* raw = Find(gui, kWin);
+    if (raw == 0 || !g_winWired) return;
+    const LONG serial = ::InterlockedCompareExchange(&g_gripSerial, 0, 0);
+    if (serial != g_gripSeen) { g_gripSeen = serial; g_gripActive = 1; g_gripFromW = raw->getWidth(); g_gripFromH = raw->getHeight(); }
+    if (!g_gripActive) return;
+    int vw = 0, vh = 0;
+    ViewSize(&vw, &vh);
+    const int dx = (int)::InterlockedCompareExchange(&g_gripX, 0, 0) - (int)::InterlockedCompareExchange(&g_gripPressX, 0, 0);
+    const int dy = (int)::InterlockedCompareExchange(&g_gripY, 0, 0) - (int)::InterlockedCompareExchange(&g_gripPressY, 0, 0);
+    int w = 0, h = 0;
+    coopbug::WinDragSize(g_gripFromW, g_gripFromH, dx, dy, g_minW, g_minH, vw - raw->getLeft(), vh - raw->getTop(), &w, &h);
+    if (w != raw->getWidth() || h != raw->getHeight())
+    {
+        raw->setSize(w, h);
+        LayoutWindow(gui);
+        g_keptW = raw->getWidth(); g_keptH = raw->getHeight();
+    }
+    if (::InterlockedCompareExchange(&g_gripDown, 0, 0) != 0) return;
+    g_gripActive = 0;
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    MyGUI::Widget* text = Find(gui, kText);
+    if (im != 0 && text != 0 && g_st == kStEdit) im->setKeyFocusWidget(text);
+    const MyGUI::IntCoord c = raw->getAbsoluteCoord();
+    DebugLog("[UI] rect bugreport (grip) x=" + NumI(c.left) + " y=" + NumI(c.top) + " w=" + NumI(c.width) + " h=" + NumI(c.height));
+}
+
 /* The widgets follow the state: the window for EDIT / BUSY / FAILED, CAN'T SEND REPORT over it for FAILED, REPORT SENT alone. */
 void SyncWidgets(MyGUI::Gui* gui)
 {
@@ -2565,7 +2673,7 @@ void SyncWidgets(MyGUI::Gui* gui)
             g_sentWired = 1;
         else { ErrorLog("[UI] the REPORT SENT box could not be built"); g_st = kStClosed; }
     }
-    if (g_st == kStEdit || g_st == kStBusy || g_st == kStFailed) SyncWindow(gui);
+    if (g_st == kStEdit || g_st == kStBusy || g_st == kStFailed) { GripTick(gui); SyncWindow(gui); }
     if (g_st != kStClosed) KeepFocus(gui);
 }
 

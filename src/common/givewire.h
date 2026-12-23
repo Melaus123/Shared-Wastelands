@@ -3,7 +3,9 @@
  * THE ROAD. Three message kinds ride MSG_HIRE (55, reliable, game to game, addressed by slot) after the hire handshake's kinds 1-4:
  *   OFFER  (giver -> receiver)   the offer id, the characters' uids and names;
  *   ANSWER (receiver -> giver)   accept / refuse / timeout (the box closed itself after 60 s) / failed (the receiver's game could not
- *                                take them; index = the first one) / done (taken: the uids that joined, the rest could not be given);
+ *                                take them; index = the first one; it may list that one's uid with a reason in its gen field - a
+ *                                game that does not know the reason reads the word and the index alone) / done (taken: the uids that
+ *                                joined, the rest could not be given);
  *   RESULT (giver -> receiver)   go (every character passed the giver's live check at the accept; each uid's ownership generation for
  *                                the take) / failed (index = the first one that no longer qualifies) / over (the giver's offer ended
  *                                with no answer: it ran out).
@@ -236,6 +238,52 @@ inline std::string NameAt(const std::vector<std::string>& names, int index)
     return (index >= 0 && (size_t)index < names.size()) ? names[(size_t)index] : names[0];
 }
 
+/* ---- why the receiver's game could not take them: a "failed" ANSWER's reason ----
+   A "failed" ANSWER may list the uid its index names, with the reason in that entry's gen field. The word and the index stay what they
+   always were, so a game that does not know the reason (or reads an unknown one) shows "<name> could not be given."; a new ANSWER word
+   instead would fail DecodeGive's field check there and the message would be dropped. */
+const unsigned int kWhyNone   = 0;
+const unsigned int kWhyTooFar = 1;   /* the receiver's game holds no live copy of that character (it has not loaded the area it is in) */
+
+/* the grey chat line on both players' games; receiver: the receiving player's shown name */
+inline std::string TooFarGivenLine(const std::string& name, const std::string& receiver) { return name + " is too far from " + receiver + " to be given."; }
+
+/* the receiver: present, one per offered uid (1 this game holds a live copy of it, 0 none); the index of the first one with no copy, -1
+   when every one has a copy (nothing offered: -1) */
+inline int FirstNoCopy(const std::vector<int>& present)
+{
+    for (size_t i = 0; i < present.size(); ++i) if (present[i] == 0) return (int)i;
+    return -1;
+}
+/* the receiver's "failed" ANSWER for offer's character at index, which this game holds no live copy of: the index names it, its uid is
+   listed with kWhyTooFar. An index outside the offer gives the plain "failed" with no index and nothing listed. */
+inline GiveMsg TooFarAnswer(const GiveMsg& offer, int receiverSlot, int index)
+{
+    GiveMsg a;
+    a.kind = kGiveAnswer; a.offerId = offer.offerId; a.giverSlot = offer.giverSlot; a.receiverSlot = receiverSlot; a.word = kAnsFailed;
+    if (index < 0 || (size_t)index >= offer.uids.size()) { a.index = kNoIndex; return a; }
+    a.index = index;
+    a.uids.push_back(offer.uids[(size_t)index]);
+    a.gens.push_back(kWhyTooFar);
+    return a;
+}
+/* the giver: the reason a "failed" ANSWER carries - kWhyTooFar only when it lists exactly the uid its index names in the giver's offer
+   (offerUids) with that reason; else kWhyNone */
+inline unsigned int FailedWhy(const GiveMsg& m, const std::vector<unsigned int>& offerUids)
+{
+    if (m.kind != kGiveAnswer || m.word != kAnsFailed || m.uids.size() != 1 || m.gens.size() != 1) return kWhyNone;
+    if (m.index < 0 || (size_t)m.index >= offerUids.size() || offerUids[(size_t)m.index] != m.uids[0]) return kWhyNone;
+    return m.gens[0] == kWhyTooFar ? kWhyTooFar : kWhyNone;
+}
+/* the giver's chat line for a "failed" ANSWER: the reason's line, or "<name> could not be given."; receiver: the receiving player's
+   shown name */
+inline std::string FailedAnswerLine(const std::vector<std::string>& names, const std::vector<unsigned int>& offerUids, const GiveMsg& m,
+                                    const std::string& receiver)
+{
+    const std::string name = NameAt(names, m.index);
+    return FailedWhy(m, offerUids) == kWhyTooFar ? TooFarGivenLine(name, receiver) : FailedLine(name);
+}
+
 /* ---- the GIVE button ---- */
 const int kButtonHidden = 0;
 const int kButtonLit    = 1;
@@ -307,6 +355,24 @@ inline bool AnswerFits(int state, int word)
     if (word == kAnsFailed) return state == kOutOffered || state == kOutGoSent;
     if (word == kAnsDone) return state == kOutGoSent;
     return false;
+}
+/* the giver: REFUSE, the box's timeout and "failed" end the offer when they fit its state (AnswerFits) - the offer is cleared and the
+   GIVE button is no longer busy; ACCEPT and "done" move it on; a word that does not fit changes nothing */
+inline bool AnswerEndsOffer(int state, int word)
+{
+    if (!AnswerFits(state, word)) return false;
+    return word == kAnsRefuse || word == kAnsTimeout || word == kAnsFailed;
+}
+
+/* the receiver, the moment an offer arrives (before any box): kArriveTooFar - this game holds no live copy of a character
+   (firstNoCopy >= 0, FirstNoCopy): answered "failed" with the too-far reason at once and no box shows; kArriveFull - maxWaiting offers
+   already wait here: answered plain "failed" at once and no box shows; kArriveBox - the offer waits for its box */
+const int kArriveBox = 0, kArriveTooFar = 1, kArriveFull = 2;
+inline int OfferArrival(int firstNoCopy, size_t waiting, size_t maxWaiting)
+{
+    if (firstNoCopy >= 0) return kArriveTooFar;
+    if (waiting >= maxWaiting) return kArriveFull;
+    return kArriveBox;
 }
 
 /* the receiver carries out a GO only for an offer it accepted (its state 2) whose accepted wait (kOfferMs from the ACCEPT) has not run

@@ -36,13 +36,14 @@
 #include <vector>
 #include "ownerwire.h"   /* inv6 phase 2: the rows' owner tail */
 #include "gearwire.h"    /* the rows' gear tail after the owner tail */
+#include "gameid.h"      /* kBagMaxSid */
 
 namespace coopbag {
 
 const unsigned int kBagMarker = 0x31474142u;    /* 'B','A','G','1' little-endian */
 const unsigned int kBagMaxRows = 256u;          /* D5: 256 rows, about 38 KB at worst */
 const unsigned int kBagMaxSection = 63u;        /* the plugin's section names are < 32 (kSecCap) */
-const unsigned int kBagMaxSid = 95u;            /* the plugin's sids are < 48 (kSidCap) */
+const unsigned int kBagMaxSid = gameid::kGameIdMax;   /* an item id and its maker, material and colour ids (items.cpp kSidCap is this + 1) */
 const unsigned int kBagMaxQty = 1000000u;
 const unsigned int kBagMaxCell = 4096u;
 
@@ -57,6 +58,16 @@ const int kBagBadNest = 6;    /* the rows are whole but the BAGN tail after them
 const unsigned int kBagNestMarker = 0x4E474142u;   /* 'B','A','G','N' little-endian */
 const int kBagMaxDepth = 4;   /* pack levels under the outer pack (its own rows are level 1) - the kept list's bound (zonekeep.h) */
 
+/* THE LIMITS ONE USE OF THE BLOCK HOLDS ITS ROWS TO. The defaults are the constants above (a handed pack, a kit, a PARITY_BOX answer);
+   a box record passes its own (boxrec.h BoxBagLimits). maxRows counts the rows of every level and is at most 65535 (a BAGN parent is a
+   u16); maxTail bounds the rows' owner and gear tails; markMax the owner's faction and the uniform's names, crafterMax the crafter's. */
+struct BagLimits
+{
+    unsigned int maxRows, maxSection, maxSid, maxQty, maxCell, maxTail, markMax, crafterMax;
+    int maxDepth;
+    BagLimits() : maxRows(kBagMaxRows), maxSection(kBagMaxSection), maxSid(kBagMaxSid), maxQty(kBagMaxQty), maxCell(kBagMaxCell),
+                  maxTail(coopmark::kOwnTailMax), markMax(coopmark::kOwnMaxSid), crafterMax(gearwire::kGearMaxCrafter), maxDepth(kBagMaxDepth) {}
+};
 struct BagRow
 {
     std::string section;       /* the INNER section, e.g. "backpack_content" */
@@ -80,13 +91,13 @@ inline bool BagFloatOk(float f)
 }
 
 /* The one aliveStamp rule both ends apply. */
-inline bool BagRowValid(const BagRow& r)
+inline bool BagRowValid(const BagRow& r, const BagLimits& L = BagLimits())
 {
-    if (r.section.empty() || r.section.size() > kBagMaxSection) return false;
-    if (r.baseSid.empty() || r.baseSid.size() > kBagMaxSid) return false;
-    if (r.companySid.size() > kBagMaxSid || r.materialSid.size() > kBagMaxSid || r.colorSid.size() > kBagMaxSid) return false;
-    if (r.x >= kBagMaxCell || r.y >= kBagMaxCell) return false;
-    if (r.qty < 1 || r.qty > kBagMaxQty) return false;
+    if (r.section.empty() || r.section.size() > L.maxSection) return false;
+    if (r.baseSid.empty() || r.baseSid.size() > L.maxSid) return false;
+    if (r.companySid.size() > L.maxSid || r.materialSid.size() > L.maxSid || r.colorSid.size() > L.maxSid) return false;
+    if (r.x >= L.maxCell || r.y >= L.maxCell) return false;
+    if (r.qty < 1 || r.qty > L.maxQty) return false;
     if (!BagFloatOk(r.quality) || !BagFloatOk(r.charges)) return false;
     return true;
 }
@@ -99,10 +110,39 @@ inline void BagPutStr(std::vector<char>* b, const std::string& s)
 }
 inline void BagPutU16(std::vector<char>* b, unsigned short v) { const size_t at = b->size(); b->resize(at + 2); std::memcpy(&(*b)[at], &v, 2); }
 
-/* The parents both ends accept: each names 0 or an EARLIER row, and no row is more than kBagMaxDepth levels down. */
-inline bool BagNestValid(const std::vector<BagRow>& rows)
+/* T-1579 T3636: WHAT A ROW WALKER DOES WITH ONE ITEM, by its read result `readWhy` (items.cpp ItReadFields): 1 read; 2 its own id is
+   over gameid::kGameIdMax (sidTooLong - counted and named once per id per launch, where it is read); anything else unreadable.
+   mirror 1 (BagReadSkipsLong): the over-long item is left out alone and the rest are read; mirror 0: the whole set is refused. */
+enum { kBagRowTake = 0, kBagRowSkip = 1, kBagRowRefuse = 2 };
+inline int BagRowDecide(int readWhy, int mirror)
 {
-    if (rows.size() > kBagMaxRows) return false;
+    if (readWhy == 1) return kBagRowTake;
+    return (readWhy == 2 && mirror != 0) ? kBagRowSkip : kBagRowRefuse;
+}
+/* WHO READS A PACK, and so whether an over-long item may be left out of the rows (review fold of 6125583ab).
+   MIRRORS - the rows only DESCRIBE a pack its owner keeps, and nothing the other game does with them moves the real items:
+     kBagReadWornAdd  a pack added to the owner's own character, or to a non-player box this game writes (items.cpp ItOp0BagRows /
+                      ItOp0BagRowsLate): the copy is built from them; if writing that box later passes to the other game, its copy
+                      (without the left-out item) becomes the one kept;
+     kBagReadKit      the worn-gear kit of a character (clothing.cpp CaptureBag) and its apply's compare: the same copy, so the same rows;
+     kBagReadLever    a TEST lever's list (bagtest list).
+   NOT MIRRORS - the whole set is refused, as before:
+     kBagReadGroundAdd the area holder's ground ADD: the other game may PICK it, and the serve (a handover) refuses such a pack - an ADD
+                       of fewer rows would leave the picker, after kReaskMax refusals, keeping a pack whose items the holder still has;
+     kBagReadParity    a parity answer / push / hand-back pull: the receiver SWAPS its box to the rows, and a hand-back's old writer then
+                       removes its own cells - a row left out would be lost there, or delete the receiver's own copy;
+     kBagReadMove      a give, take, trade, shop sale, ground put or serve: the rows replace the source, which is destroyed;
+     kBagReadRecord    a box or ground record: what is kept is rebuilt from it. */
+enum { kBagReadWornAdd = 1, kBagReadKit = 2, kBagReadLever = 3, kBagReadGroundAdd = 4, kBagReadParity = 5, kBagReadMove = 6, kBagReadRecord = 7 };
+inline int BagReadSkipsLong(int kind)
+{
+    return (kind == kBagReadWornAdd || kind == kBagReadKit || kind == kBagReadLever) ? 1 : 0;
+}
+
+/* The parents both ends accept: each names 0 or an EARLIER row, and no row is more than kBagMaxDepth levels down. */
+inline bool BagNestValid(const std::vector<BagRow>& rows, const BagLimits& L = BagLimits())
+{
+    if (rows.size() > L.maxRows || rows.size() > 65535u) return false;
     std::vector<int> depth(rows.size(), 1);
     for (size_t i = 0; i < rows.size(); ++i)
     {
@@ -110,7 +150,7 @@ inline bool BagNestValid(const std::vector<BagRow>& rows)
         if (p == 0) continue;
         if ((size_t)p > i) return false;
         depth[i] = depth[p - 1] + 1;
-        if (depth[i] > kBagMaxDepth) return false;
+        if (depth[i] > L.maxDepth) return false;
     }
     return true;
 }
@@ -129,11 +169,11 @@ inline int BagNestDepth(const std::vector<BagRow>& rows)
 }
 
 /* Appends the block. false = NOTHING WAS WRITTEN: more than kBagMaxRows rows, or a row BagRowValid refuses. */
-inline bool EncodeBagRows(std::vector<char>* b, const std::vector<BagRow>& rows)
+inline bool EncodeBagRows(std::vector<char>* b, const std::vector<BagRow>& rows, const BagLimits& L = BagLimits())
 {
-    if (b == 0 || rows.size() > kBagMaxRows) return false;
-    for (size_t i = 0; i < rows.size(); ++i) if (!BagRowValid(rows[i])) return false;
-    if (!BagNestValid(rows)) return false;   /* a parent that is not an earlier row, or more than kBagMaxDepth levels */
+    if (b == 0 || rows.size() > L.maxRows) return false;
+    for (size_t i = 0; i < rows.size(); ++i) if (!BagRowValid(rows[i], L)) return false;
+    if (!BagNestValid(rows, L)) return false;   /* a parent that is not an earlier row, or more than kBagMaxDepth levels */
     BagPutU32(b, kBagMarker);
     BagPutU32(b, (unsigned int)rows.size());
     for (size_t i = 0; i < rows.size(); ++i)
@@ -152,10 +192,10 @@ inline bool EncodeBagRows(std::vector<char>* b, const std::vector<BagRow>& rows)
     }
     std::vector<coopmark::OwnerId> own(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) own[i] = rows[i].owner;
-    coopmark::EncodeOwnerTail(b, own, 0);   /* inv6 phase 2: nothing when no row is marked */
+    coopmark::EncodeOwnerTail(b, own, 0, L.maxTail, L.markMax);   /* inv6 phase 2: nothing when no row is marked */
     std::vector<gearwire::GearMarks> gear(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) gear[i] = rows[i].gear;
-    gearwire::EncodeGearTail(b, gear, 0);   /* the rows' uniforms and crafters: nothing when no row has one */
+    gearwire::EncodeGearTail(b, gear, 0, L.maxTail, L.markMax, L.crafterMax);   /* the rows' uniforms and crafters: nothing when no row has one */
     bool nested = false;
     for (size_t i = 0; i < rows.size() && !nested; ++i) nested = (rows[i].parent != 0);
     if (nested)
@@ -194,22 +234,22 @@ inline bool BagNestAt(const char* p, size_t size, size_t at)
 /* Reads the block at `at`. On kBagOk `*end` is the offset just after it and `*out` holds the rows; on anything else `*out`
    is untouched. kBagAbsent only when there is not one byte left - a peer that speaks this protocol and has nothing to say
    sends nothing, so bytes that are not a good block are refused rather than read as "no contents". */
-inline int DecodeBagRows(const char* p, size_t size, size_t at, std::vector<BagRow>* out, size_t* end)
+inline int DecodeBagRows(const char* p, size_t size, size_t at, std::vector<BagRow>* out, size_t* end, const BagLimits& L = BagLimits())
 {
     if (p == 0 || at >= size) return kBagAbsent;
     size_t off = at;
     unsigned int marker = 0, n = 0;
     if (!BagGetU32(p, size, &off, &marker) || marker != kBagMarker) return kBagBad;
     if (!BagGetU32(p, size, &off, &n)) return kBagBad;
-    if (n > kBagMaxRows) return kBagOverCap;
+    if (n > L.maxRows) return kBagOverCap;
     std::vector<BagRow> rows;
     for (unsigned int i = 0; i < n; ++i)
     {
         BagRow r;
-        if (!BagGetStr(p, size, &off, kBagMaxSection, &r.section)) return kBagBad;
+        if (!BagGetStr(p, size, &off, L.maxSection, &r.section)) return kBagBad;
         if (!BagGetU32(p, size, &off, &r.x) || !BagGetU32(p, size, &off, &r.y) || !BagGetU32(p, size, &off, &r.qty)) return kBagBad;
-        if (!BagGetStr(p, size, &off, kBagMaxSid, &r.baseSid) || !BagGetStr(p, size, &off, kBagMaxSid, &r.companySid)
-            || !BagGetStr(p, size, &off, kBagMaxSid, &r.materialSid) || !BagGetStr(p, size, &off, kBagMaxSid, &r.colorSid))
+        if (!BagGetStr(p, size, &off, L.maxSid, &r.baseSid) || !BagGetStr(p, size, &off, L.maxSid, &r.companySid)
+            || !BagGetStr(p, size, &off, L.maxSid, &r.materialSid) || !BagGetStr(p, size, &off, L.maxSid, &r.colorSid))
             return kBagBad;
         if (off > size || size - off < 17) return kBagBad;
         std::memcpy(&r.quality, p + off, 4);
@@ -218,20 +258,20 @@ inline int DecodeBagRows(const char* p, size_t size, size_t at, std::vector<BagR
         std::memcpy(&r.level, p + off + 12, 4);
         r.unique = (unsigned char)(p[off + 16] ? 1 : 0);
         off += 17;
-        if (!BagRowValid(r)) return kBagBad;
+        if (!BagRowValid(r, L)) return kBagBad;
         rows.push_back(r);
     }
     if (off < size && coopmark::OwnerTailAt(p, size, off))   /* inv6 phase 2: the rows' owner tail */
     {
         std::vector<coopmark::OwnerId> own; size_t oe = 0;
-        if (n == 0 || coopmark::DecodeOwnerTail(p, size, off, rows.size(), &own, &oe) != coopmark::kOwnOk) return kBagBadOwner;
+        if (n == 0 || coopmark::DecodeOwnerTail(p, size, off, rows.size(), &own, &oe, L.maxTail, L.markMax) != coopmark::kOwnOk) return kBagBadOwner;
         for (size_t i = 0; i < own.size(); ++i) rows[i].owner = own[i];
         off = oe;
     }
     if (off < size && gearwire::GearTailAt(p, size, off))   /* the rows' gear tail, after the owner tail */
     {
         std::vector<gearwire::GearMarks> gear; size_t ge = 0;
-        if (n == 0 || gearwire::DecodeGearTail(p, size, off, rows.size(), &gear, &ge) != gearwire::kGearOk) return kBagBadGear;
+        if (n == 0 || gearwire::DecodeGearTail(p, size, off, rows.size(), &gear, &ge, L.maxTail, L.markMax, L.crafterMax) != gearwire::kGearOk) return kBagBadGear;
         for (size_t i = 0; i < gear.size(); ++i) rows[i].gear = gear[i];
         off = ge;
     }
@@ -248,7 +288,7 @@ inline int DecodeBagRows(const char* p, size_t size, size_t at, std::vector<BagR
             o2 += 2;
             rows[i].parent = v;
         }
-        if (!BagNestValid(rows)) return kBagBadNest;
+        if (!BagNestValid(rows, L)) return kBagBadNest;
         off = o2;
     }
     if (out) out->swap(rows);
@@ -346,7 +386,7 @@ struct KitBag
 
 /* Appends the block. true with nothing written when `bags` is empty. false = NOTHING WAS WRITTEN: more packs than kit items, an
    index out of range or not rising, an empty pack, or a pack EncodeBagRows refuses (over the cap, a bad row). */
-inline bool EncodeKitBags(std::vector<char>* b, const std::vector<KitBag>& bags, size_t kitCount)
+inline bool EncodeKitBags(std::vector<char>* b, const std::vector<KitBag>& bags, size_t kitCount, const BagLimits& L = BagLimits())
 {
     if (b == 0) return false;
     if (bags.empty()) return true;
@@ -360,7 +400,7 @@ inline bool EncodeKitBags(std::vector<char>* b, const std::vector<KitBag>& bags,
         if (i > 0 && bags[i].kitIndex <= bags[i - 1].kitIndex) return false;
         if (bags[i].rows.empty()) return false;
         BagPutU32(&t, bags[i].kitIndex);
-        if (!EncodeBagRows(&t, bags[i].rows)) return false;
+        if (!EncodeBagRows(&t, bags[i].rows, L)) return false;
     }
     b->insert(b->end(), t.begin(), t.end());
     return true;
@@ -369,7 +409,8 @@ inline bool EncodeKitBags(std::vector<char>* b, const std::vector<KitBag>& bags,
 /* Reads the block at `at` for a kit of `kitCount` items. On kKitBagOk `*end` is the offset just after it and `*out` holds the
    packs; on anything else `*out` is untouched and `*rowWhy` says what the failing BAG1 block answered (kBagOk when the fault is
    in the kit wrapper itself). */
-inline int DecodeKitBags(const char* p, size_t size, size_t at, size_t kitCount, std::vector<KitBag>* out, size_t* end, int* rowWhy)
+inline int DecodeKitBags(const char* p, size_t size, size_t at, size_t kitCount, std::vector<KitBag>* out, size_t* end, int* rowWhy,
+                         const BagLimits& L = BagLimits())
 {
     if (rowWhy) *rowWhy = kBagOk;
     if (p == 0 || at >= size) return kKitBagAbsent;
@@ -384,7 +425,7 @@ inline int DecodeKitBags(const char* p, size_t size, size_t at, size_t kitCount,
         if (!BagGetU32(p, size, &off, &kb.kitIndex) || (size_t)kb.kitIndex >= kitCount) return kKitBagBad;
         if (i > 0 && kb.kitIndex <= bags.back().kitIndex) return kKitBagBad;
         size_t e = 0;
-        const int r = DecodeBagRows(p, size, off, &kb.rows, &e);
+        const int r = DecodeBagRows(p, size, off, &kb.rows, &e, L);
         if (r != kBagOk) { if (rowWhy) *rowWhy = r; return kKitBagBad; }
         if (kb.rows.empty()) return kKitBagBad;
         off = e;

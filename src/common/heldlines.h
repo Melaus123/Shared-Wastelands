@@ -31,10 +31,10 @@ enum { kLines = 65536, kLineCap = 2048 };
    and including the first ']' - must be one of these. A held line of any other family is counted, never built or kept. */
 inline bool RecordedFamily(const char* family)
 {
-    static const char* const kTags[] = { "[NC]", "[FLOOR]", "[M2]", "[M2b]", "[M3b]", "[M5]", "[WINFLOOR]", "[POSE]", "[K1]", "[K2]",
-                                         "[M3]", "[M4]", "[AIM]", "[HAND]", "[XFER]", "[RELEASE]", "[LEAD]", "[DOORREC]", "[BOXOWN]",
+    static const char* const kTags[] = { "[NC]", "[FLOOR]", "[PUPPET]", "[DECIDE]", "[HIT]", "[DRIFT]", "[WINFLOOR]", "[POSE]", "[KOCOPY]", "[KNOCK]",
+                                         "[ATTACK]", "[WOUND]", "[AIM]", "[HAND]", "[XFER]", "[RELEASE]", "[LEAD]", "[DOORREC]", "[BOXOWN]",
                                          "[PARITY]", "[CHARPAR]", "[GROUND]", "[PIECEREC]", "[ZONES]", "[CAMP]",
-                                         "[PLAN]", "[PRISON]", "[CAGEREC]", "[ORPHAN]", "[R3]", "[M1]", "[CARRYHAND]", "[DOOR]", "[OWN]" };
+                                         "[PLAN]", "[PRISON]", "[CAGEREC]", "[ORPHAN]", "[REST]", "[LIFE]", "[CARRYHAND]", "[DOOR]", "[OWN]" };
     if (family == 0 || family[0] != '[') return false;
     size_t n = 1;
     while (family[n] != 0 && family[n] != ']') ++n;

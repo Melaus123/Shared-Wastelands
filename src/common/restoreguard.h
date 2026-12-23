@@ -8,13 +8,17 @@
    written into the save's multiplayer-world.key as fields 5-7 {worldGen, nbSeq, repairEpoch} and reported with WORLD_SAVED, which
    names the profile. The notebook keeps {profile -> highest worldGen} and ONE world-wide seqHigh (never above its own index
    high-water) in world.gen, never steps back, and its WELCOME carries the connecting profile's row. At load, operator only:
-     - save worldGen <  its own profile's worldGen                   -> refuse "older world save"      (kRefuseOlderWorld)
-     - save nbSeq > seqHigh, or save epoch > epoch  (world-wide)     -> refuse "notebook is older"      (kRefuseNotebookBehind)
+     - save worldGen <  its own profile's worldGen                   -> load, the server's records win   (kAllowOlder)
      - the save's PROFILE is numbered (its own number > 0; fold 2)
-       and the save has no field 5                                   -> refuse                          (kRefuseUnnumbered)
-       or no key file at all                                         -> refuse                          (kRefuseKeyless)
+       and the save has no field 5, or no key file at all            -> load, the server's records win   (kAllowOlder)
+     - save nbSeq > seqHigh, or save epoch > epoch  (world-wide)     -> refuse "notebook is older"      (kRefuseNotebookBehind;
+       judged FIRST for a numbered save: such a save is refused whatever its age)
      - not numbered and no field 5 / no key file                     -> allow, the feature is new       (kAllowNoGen, fail open)
      - a joiner                                                      -> never refused by this arm       (kAllowJoiner)
+   T-1580 / owner 2107 (2026-12-14, "since its just a backup it shouldn't really have any effect anyway since the server always wins"):
+   an OLDER save of the operator's own is no longer refused (the 2026-09-26 older-save guard is retired). It loads as a joiner's does:
+   every record the world server holds for this player is laid over it (ownrec.h OverlayRule, T-1578 A1). The old-records-folder
+   check (OwnHighDecide below) still refuses, for every role.
    An allowed save whose number is ABOVE the notebook's (a lost WORLD_SAVED) is adopted, so a number is never handed out twice.
    repairEpoch is the notebook's epoch: 0 in every world no repair ever touched (the repair itself was removed in T-716). */
 #ifndef KENSHI_COOP_RESTOREGUARD_H
@@ -42,10 +46,9 @@ struct WorldState
     WorldState() : known(false), gen(0), numbered(false), seqHigh(0ULL), epoch(0) {}
 };
 
-enum Verdict { kAllow = 0, kAllowJoiner = 1, kAllowNoGen = 2, kAllowNoTail = 3, kRefuseOlderWorld = 4, kRefuseNotebookBehind = 5,
-               kRefuseUnnumbered = 6, kRefuseKeyless = 7 };
+enum Verdict { kAllow = 0, kAllowJoiner = 1, kAllowNoGen = 2, kAllowNoTail = 3, kAllowOlder = 4, kRefuseNotebookBehind = 5 };
 
-inline bool IsRefusal(int v) { return v == kRefuseOlderWorld || v == kRefuseNotebookBehind || v == kRefuseUnnumbered || v == kRefuseKeyless; }
+inline bool IsRefusal(int v) { return v == kRefuseNotebookBehind; }
 inline const char* VerdictName(int v)
 {
     switch (v)
@@ -54,10 +57,8 @@ inline const char* VerdictName(int v)
     case kAllowJoiner: return "allowJoiner";
     case kAllowNoGen: return "allowNoGen";
     case kAllowNoTail: return "allowNoTail";
-    case kRefuseOlderWorld: return "refuseOlderWorld";
+    case kAllowOlder: return "allowOlder";
     case kRefuseNotebookBehind: return "refuseNotebookBehind";
-    case kRefuseUnnumbered: return "refuseUnnumbered";
-    case kRefuseKeyless: return "refuseKeyless";
     }
     return "?";
 }
@@ -68,17 +69,18 @@ inline int Decide(bool isOperator, const SaveStamp& s, const WorldState& w)
 {
     if (!isOperator) return kAllowJoiner;
     if (!w.known) return kAllowNoTail;
-    if (!s.hasGen) return w.gen > 0 ? kRefuseUnnumbered : kAllowNoGen;   /* fold 2: numbered = THIS profile's number > 0 */
-    if (s.gen < w.gen) return kRefuseOlderWorld;
-    if (s.seq > w.seqHigh || s.epoch > w.epoch) return kRefuseNotebookBehind;
+    if (s.hasGen && (s.seq > w.seqHigh || s.epoch > w.epoch)) return kRefuseNotebookBehind;   /* judged first (owner 2107 fold): a save the world server is behind is refused whatever its age */
+    if (!s.hasGen) return w.gen > 0 ? kAllowOlder : kAllowNoGen;   /* fold 2: numbered = THIS profile's number > 0; owner 2107: older loads, the server wins */
+    if (s.gen < w.gen) return kAllowOlder;   /* owner 2107: an older save loads; the world server's records are laid over it */
     return kAllow;
 }
-/* A save with NO key file at all (owner ruling 2): refused for the operator once the world is numbered. */
+/* A save with NO key file at all (owner ruling 2): older than every numbered save once the world is numbered - since owner 2107 it loads,
+   the world server's records laid over it, as a joiner's does. */
 inline int DecideKeyless(bool isOperator, const WorldState& w)
 {
     if (!isOperator) return kAllowJoiner;
     if (!w.known) return kAllowNoTail;
-    return w.gen > 0 ? kRefuseKeyless : kAllowNoGen;   /* fold 2: a profile whose own number is 0 is not numbered yet */
+    return w.gen > 0 ? kAllowOlder : kAllowNoGen;   /* fold 2: a profile whose own number is 0 is not numbered yet */
 }
 /* review-restore1a a: an ALLOWED save whose number is above the notebook's (the WORLD_SAVED was lost) is adopted - the pending
    stamp is raised to it and the caller re-sends WORLD_SAVED(save gen, save seq). True = adopt. */

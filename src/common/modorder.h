@@ -44,11 +44,11 @@ namespace coopmods {
 /* The words (the approved page, version 3 - word for word). */
 const char* const kModsOrderButton = "PUT MY MODS IN THE WORLD'S ORDER";   /* sections 1 and 4: the button */
 const char* const kModsOrderTitle  = "MOD ORDER";                          /* section 2: the box that asks first */
-const char* const kModsOrderAsk    = "Put your mods in the world's order? Kenshi must be restarted before the new order takes effect.";
+const char* const kModsOrderAsk    = "Put your mods in the world's order? Takes effect after restarting Kenshi.";
 const char* const kModsOrderDone   = "Your mod order now matches the world's. Restart Kenshi for it to take effect.";   /* section 2: after YES */
-const char* const kModsOrderFailed = "Your mod order could not be changed. You can put your mods in the world's order yourself in Kenshi's launcher.";   /* owner 1710 a: after YES when the order could not be written */
+const char* const kModsOrderFailed = "Your mod order couldn't be changed. Set it by hand in Kenshi's launcher.";   /* owner 1710 a: after YES when the order could not be written */
 /* section 1: the MODS tab's hover on the button (two lines of at most 60, as kModsUseHover) and the tab's line after YES */
-const char* const kModsOrderHover  = "Changes the order of your own mods to the world's.\nKenshi must be restarted for the new order to take effect.";
+const char* const kModsOrderHover  = "Puts your mods in the world's order.\nNeeds a Kenshi restart.";
 const char* const kModsOrderWaitsLine = "Your mods: same mods, new order waits for a restart";
 const char* const kModsOrderYes    = "YES";
 const char* const kModsOrderNo     = "NO";

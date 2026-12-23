@@ -116,6 +116,7 @@
 #include <cstring>
 #include <ctime>
 #include <locale>
+#include <map>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -170,8 +171,11 @@ const unsigned int kSayEveryMs = 2000;
 const int kSayTries = 5;
 long long g_removeSaid = 0, g_removeSayDropped = 0, g_removesOtherWorld = 0;
 std::vector<swfallen::PendWire> g_pendWire;   // the last TABLE's pending rows (brought back, not yet in a finished save)
-struct AddWait { swfallen::Fallen f; int gen; unsigned int sentMs; int tries; AddWait() : gen(-1), sentMs(0), tries(0) {} };
+struct AddWait { swfallen::Fallen f; int gen; unsigned int sentMs; int tries; int noSeq; AddWait() : gen(-1), sentMs(0), tries(0), noSeq(0) {} };   // noSeq 1: sent in form 4 (the DEV lever resurrect old046)
 std::vector<AddWait> g_addWait;          // ADDs the world server has not listed yet (sent again until it does, or kAddTries)
+#ifdef SW_DEV_BUILD
+std::map<unsigned int, unsigned int> g_old046;   // DEV lever `resurrect old046`: uid killed -> the uid its fallen row carries (its own, or `id <n>`); taken at its snapshot
+#endif
 std::vector<unsigned int> g_unsaved;     // rows brought back in this world since this game's last finished save
 std::vector<unsigned int> g_savedOwed;   // bring-backs a finished save holds, until a TABLE no longer shows them pending
 int g_savedOwedGen = -1;                 // the link the owed SAVED last went out on
@@ -191,6 +195,15 @@ long long g_snapAnimals = 0, g_snapUniques = 0, g_backs = 0, g_backRefused = 0, 
 long long g_backLookFailed = 0, g_snapRepeat = 0, g_snapBlocked = 0, g_snapFault = 0;
 long long g_snapGoneEarly = 0;     // T-1062: gone before its snapshot read anything - no left note (ResurrectLeftMissWords)
 long long g_aliveHeldByNote = 0;   // T-1062: a listed row alive in the loaded world whose left note says the death came after the save - no ALIVE
+long long g_fallenKilled = 0, g_fallenWaitUnknown = 0, g_fallenKillFault = 0;   // T-1578 (owner 2078): the load rule's kills, rows that waited (unknown), kills that did not take
+std::vector<unsigned int> g_seqUids; std::vector<unsigned long long> g_seqSeqs;   // T-1578: the last TABLE's listed rows (uid, the death's write number) ...
+int g_seqGen = -1;                       // ... from link g_seqGen (-1 none): kept through a world teardown for the next load's overlay; cleared when the link goes
+std::map<unsigned int, std::set<std::string> > g_waitSaid;   // T-1578: each uid's waiting reasons said in this world (each reason once per row)
+/* died (T-1578, a row with no write number - recSeq 0): the row's diedUnix; newest is then the latest world server copy's time (none: found 0) */
+struct KillDue { unsigned int uid, serial; unsigned long long recSeq, newest, died; int found; std::string name; KillDue() : uid(0), serial(0), recSeq(0), newest(0), died(0), found(0) {} };
+std::vector<KillDue> g_killDue;          // T-1578: rows whose character the load rule kills at the next tick (KillDuePass)
+std::set<unsigned int> g_waitUids;       // T-1578 review fold 6: the rows that waited at the last look (Reconcile) - looked at again on an event, never on a timer
+long long g_waitSigLast = -1;            // T-1578 review fold 6: the events' state when they last waited (WaitSig)
 long long g_backOriginalHere = 0;  // T-1062: bring-backs refused because the row's own character is alive in the loaded world
 long long g_besideRefused[swfallen::kBesideCodes] = { 0 };   // bring-backs refused by the placement rules, per reason
 long long g_enemyUnable = 0, g_enemyListBad = 0;   // near enemies that could not fight (not counted) / enemy walks refused: no readable list
@@ -307,10 +320,10 @@ int HandPod(::Character* c, unsigned int* index, unsigned int* serial)
     __try { const hand& h = c->getHandle(); *index = h.index; *serial = h.serial; return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-// The character's hand serial and type - the person id the squad files use (coopown::HandId); 0 = a fault.
-int HandIdPod(::Character* c, int* serial, int* type)
+// The character's hand serial, type and index - the person id the squad files use (T-1575 F2495: coopown::HandIdFull); 0 = a fault.
+int HandIdPod(::Character* c, int* serial, int* type, int* index)
 {
-    __try { const hand& h = c->getHandle(); *serial = (int)h.serial; *type = (int)h.type; return 1; }
+    __try { const hand& h = c->getHandle(); *serial = (int)h.serial; *type = (int)h.type; *index = (int)h.index; return 1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
@@ -678,11 +691,11 @@ void P163Recruit(unsigned int uid, int rc, void* engineSquad, void* chosen)
     }
     int limit = 0;
     const int limitRead = CharacterLimitPod(&limit);
-    SW_DEVLOG("[PROBE] P163 recruit uid=" + N(uid) + " answered=" + N(rc) + " (1 joined; 0 refused - the character limit; <0 not called)"
+    SW_DEVLOG("[PROBE] RECRUIT recruit uid=" + N(uid) + " answered=" + N(rc) + " (1 joined; 0 refused - the character limit; <0 not called)"
               + " ownFaction alive/dead=" + N(alive) + "/" + N(dead) + " (this game's own, the new one included)"
               + " limit=" + (limitRead ? N(limit) : std::string("unread"))
               + " chosenSquad=" + X(chosen) + " members=" + N(inChosen) + " engineSquad=" + X(engineSquad) + " members=" + N(inEngine)
-              + " squadMoved=" + N(engineSquad != chosen ? 1 : 0) + " #" + N(g_p163Lines) + " (PROBE P163)");
+              + " squadMoved=" + N(engineSquad != chosen ? 1 : 0) + " #" + N(g_p163Lines) + " (PROBE RECRUIT)");
 }
 #endif
 // PROBE-END: P163
@@ -725,11 +738,25 @@ __declspec(noinline) void TakeSnapshot(unsigned int uid, int cause, int unique)
         if (const int sw_qd = QuietLogDecide(&s_rlNotOwnLogged, "[FALLEN] uid", (unsigned long long)(uid), SW_UIDKEY)) { ++g_notOwnLogged; RateLogOut(sw_qd, "[FALLEN] uid=" + N(uid) + " died - not of this player's faction, not kept (snapNotOwnFaction=" + N(g_snapNotOwnFaction) + ")"); }
         return;
     }
+    bool old046 = false; unsigned int old046Row = uid; std::string old046Note;
+#ifdef SW_DEV_BUILD
+    {   // DEV lever `resurrect old046`: this death's row and died note take the forms a 0.4.6 game wrote
+        std::map<unsigned int, unsigned int>::iterator o = g_old046.find(uid);
+        if (o != g_old046.end()) { old046 = true; old046Row = o->second; g_old046.erase(o); }
+    }
+    if (old046)
+    {
+        int hs = 0, ht = 0, hi = 0;
+        const bool hand = HandIdPod(c, &hs, &ht, &hi);
+        OwnLeftNoteDeathOld046(hand ? hs : 0, hand ? ht : -1, uid, &old046Note);
+    }
+    else
+#endif
     {   // T-1062: the left note first - a load whose newer squad record no longer holds him then keeps him out (the record is
         // written only after this snapshot: OwnWriteSquad waits on ResurrectDeathsWaiting)
-        int hs = 0, ht = 0;
-        if (HandIdPod(c, &hs, &ht)) OwnLeftNoteDeath(hs, ht, uid);
-        else OwnLeftNoteDeath(0, -1, uid);
+        int hs = 0, ht = 0, hi = 0;
+        if (HandIdPod(c, &hs, &ht, &hi)) OwnLeftNoteDeath(hs, ht, hi, uid);
+        else OwnLeftNoteDeath(0, -1, 0, uid);
     }
     swfallen::Fallen s;
     s.uid = uid;
@@ -758,19 +785,21 @@ __declspec(noinline) void TakeSnapshot(unsigned int uid, int cause, int unique)
     float blood = 0.0f, hunger = 0.0f;
     const int medRead = MedPod(c, &blood, &hunger);
     s.why = swfallen::DeathWhy(cause, medRead, blood, hunger);
+    s.recSeq = OwnSeqNow();   /* T-1578: the death's own-record write number - the number the left note above carries */
+    if (old046) { s.recSeq = 0; s.uid = old046Row; }   /* DEV lever resurrect old046: a 0.4.6 row has no write number; `id <n>` puts a uid naming nobody on it */
     HandPod(c, &s.handIndex, &s.handSerial);
     std::vector<swfallen::SquadRow> rows; std::vector< ::Character*> chars; int alive = 0, dead = 0;
     OwnFactionRows(&rows, &chars, &alive, &dead);
     const std::string squadText = X(SquadPod(c));
     // Every read is done: from here on only this snapshot is touched, so a fault above sends nothing.
     std::vector<char> bytes;
-    swfallen::EncodeFallen(s, &bytes);
+    if (old046) swfallen::EncodeFallenNoSeq(s, &bytes); else swfallen::EncodeFallen(s, &bytes);
     const bool queued = StoreLinkGen() > 0;   /* a game that has never linked to a world server keeps no list */
     bool added = false;
     if (queued)
     {
-        AddWait w; w.f = s;
-        std::vector<char> up; swfallen::EncodeAdd(&up, s);
+        AddWait w; w.f = s; w.noSeq = old046 ? 1 : 0;
+        std::vector<char> up; if (old046) swfallen::EncodeAddNoSeq(&up, s); else swfallen::EncodeAdd(&up, s);
         added = StoreSendFallen(up);
         if (added) { ++g_adds; w.gen = StoreLinkGen(); w.sentMs = ::GetTickCount(); w.tries = 1; } else ++g_addsNotSent;
         if ((int)g_addWait.size() >= swfallen::kFallenKeep) g_addWait.erase(g_addWait.begin());
@@ -785,11 +814,23 @@ __declspec(noinline) void TakeSnapshot(unsigned int uid, int cause, int unique)
              + " at=" + F1(s.x) + "," + F1(s.y) + "," + F1(s.z) + " place='" + swfallen::PlaceWords(s.place) + "'"
              + " cause=" + swfallen::CauseWord(s.cause) + " day=" + N(s.day) + " how='" + swtab::CauseWords(s.why) + "' (blood=" + F1(blood)
              + " hunger=" + F1(hunger) + (medRead ? std::string() : std::string(" unread")) + ")"
-             + " hand=" + N(s.handIndex) + "/" + N(s.handSerial) + " bytes=" + N((long long)bytes.size())
+             + " hand=" + N(s.handIndex) + "/" + N(s.handSerial) + " recSeq=" + N((long long)s.recSeq) + " bytes=" + N((long long)bytes.size())
              + (added ? " -> ADD sent to the world server (the list is its)" : queued ? " -> ADD waits for the world-server link (sent when it is up)"
                       : " -> NOT kept: this game has no world server (it keeps no fallen list)")
              + " | after the death: still in this player's faction=1 squad=" + squadText
              + " own-faction characters here alive/dead=" + N(alive) + "/" + N(dead));
+#ifdef SW_DEV_BUILD
+    if (old046)
+    {
+        std::string note = old046Note;   /* the note's tabs shown as \\t, its line end dropped */
+        while (!note.empty() && (note[note.size() - 1] == '\n' || note[note.size() - 1] == '\r')) note.erase(note.size() - 1);
+        for (std::string::size_type t = note.find('\t'); t != std::string::npos; t = note.find('\t', t + 2)) note.replace(t, 1, "\\t");
+        DebugLog("[FALLEN] old046 (TEST) uid=" + N(uid) + " rowUid=" + N(s.uid) + (s.uid != uid ? " (id: names nobody)" : "")
+                 + " form=4 row=" + swfallen::Hex(&bytes[0], bytes.size())
+                 + " note='" + (note.empty() ? std::string("NONE - no died note written") : note) + "'"
+                 + (added ? " -> ADD sent" : queued ? " -> ADD waits for the world-server link" : " -> NOT sent: no world server"));
+    }
+#endif
 }
 
 // The snapshot's reads (the character, its record, faction, appearance record, stats) under the fault guard. No C++ object
@@ -918,7 +959,7 @@ void PumpWaiting(int gen)
             g_addWait.erase(g_addWait.begin() + (long)i);
             continue;
         }
-        std::vector<char> up; swfallen::EncodeAdd(&up, w.f);
+        std::vector<char> up; if (w.noSeq) swfallen::EncodeAddNoSeq(&up, w.f); else swfallen::EncodeAdd(&up, w.f);
         if (!StoreSendFallen(up)) return;
         ++w.tries; ++g_addsResent; w.gen = gen; w.sentMs = now;
         DebugLog("[FALLEN] ADD of uid " + N(w.f.uid) + " '" + w.f.name + "' sent again (send " + N(w.tries) + ") - the world server has not listed it");
@@ -1127,6 +1168,163 @@ std::string RowName(unsigned int uid)
     for (size_t k = 0; k < g_pendWire.size(); ++k) if (g_pendWire[k].uid == uid) return g_pendWire[k].row.name;
     return std::string();
 }
+// T-1578 (owner 2078: the server always wins): the character a form-5 row's uid names, when it is this player's, living and of the row's
+// hand serial: 1 and its hand id; 0 not that; -1 a fault. No C++ object lives in this frame (C2712).
+int RowLivingPod(::Character* c, unsigned int serial, int* hs, int* ht, int* hi)
+{
+    __try
+    {
+        if (c->hasDied()) return 0;
+        if (!IsPlayerFaction(c->getOwnerFactionDirect())) return 0;
+        const hand& h = c->getHandle();
+        if ((unsigned int)h.serial != serial) return 0;
+        *hs = (int)h.serial; *ht = (int)h.type; *hi = (int)h.index;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+// T-1578 review fold 6: the state a waiting row's answer can change with - the overlay settling, this load's records known, a take
+// finishing, and each waiting row's uid taken up by a body. A change looks at the rows again (ResurrectTick); no timer, no try limit.
+long long WaitSig()
+{
+    long long up = 0;
+    for (std::set<unsigned int>::const_iterator it = g_waitUids.begin(); it != g_waitUids.end(); ++it) if (FindSpawned(*it) != 0) ++up;
+    return OwnLoadRuleEvents() * 4096 + up;
+}
+// T-1578: THE LOAD RULE for a listed row alive in the loaded world (swfallen::LoadDeathVerdict). kLoadToday: the road before it (the left
+// note, then ALIVE); kLoadKill: queued for the next tick's kill (KillDuePass) - no ALIVE, the row stays; kLoadWait: nothing sent, looked at
+// again when an event can change the answer (WaitSig) - a row that never resolves waits for the whole world, never ALIVE, never killed.
+/* T-1578 (owner 2078 / 2091: the server always wins), THE ROW WITH NO WRITE NUMBER (recSeq 0 - every row of a 0.4.6 world): the death
+   stands unless a copy the world server holds, saved after the death, lists him (swfallen::LoadDeathVerdict's recSeq-0 road). The times
+   compared: the row's diedUnix (swfallen::Fallen::diedUnix - the wall clock of the dying player's game at the snapshot, below) and each
+   laid squad copy's world-server write time (ownrecw::Held::at of the clean take's index row - the record's own write time, the own.index
+   writtenAt of the game that wrote it), the copy counted only when it IS the world server's copy (its write number that index row's):
+   store.cpp OwnLaidServerAfterWith. Both are player-side clocks and may be two PCs' clocks: a copy within coopown::kDeathClockMargin
+   (120 s) of the death either side waits. This game's left note saying he died after the loaded save keeps the road before (kLoadToday, which
+   then withholds the ALIVE). Kill and wait as LoadDeathRoad's. */
+int LoadDeathRoadNoSeq(unsigned int uid, unsigned int rowSerial)
+{
+    unsigned long long died = 0;
+    for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == uid) { died = g_list[k].diedUnix; break; }
+    const int noteHolds = OwnLeftNoteHoldsDeath(rowSerial, uid) != 0 ? 1 : 0;
+    int uidState = 0, hs = 0, ht = 0, hi = 0;
+    bool checkFaulted = false;
+    ::Character* c = noteHolds != 0 ? 0 : FindSpawned(uid);
+    if (c != 0) { const int r = RowLivingPod(c, rowSerial, &hs, &ht, &hi); uidState = r == 1 ? 1 : r == 0 ? -1 : 0; checkFaulted = r < 0; }
+    unsigned long long at = 0;
+    const int laid = noteHolds == 0 && uidState == 1 ? (died != 0 ? OwnLaidServerAfterWith(hs, ht, hi, died, &at) : (int)swfallen::kLaidWaitTime) : -1;
+    const int v = swfallen::LoadDeathVerdict(0, uidState, laid, at, 0, noteHolds);
+    if (v == swfallen::kLoadWait)
+    {
+        g_waitUids.insert(uid);
+        const std::string why = uidState == 0 ? std::string(checkFaulted ? "his body is here but the check that it is him faulted" : "his uid names no living character here yet")
+            : laid == -1 ? std::string("this load's own records are not known (no clean take of its store on this link before the load, or the overlay still open)")
+            : laid == swfallen::kLaidWaitNotLaid ? std::string("a world server copy saved after the death that could list him was not laid at this load (refused or not loaded)")
+            : laid == swfallen::kLaidWaitRebuilt ? std::string("a squad rebuilt at this load could hold him")
+            : laid == swfallen::kLaidWaitNoHand ? std::string("a laid world server copy saved after the death has a person whose hand did not read")
+            : laid == swfallen::kLaidWaitUnread ? std::string("a record of yours could not be read at this load (its check value or decode failed) and could list him")
+            : died == 0 ? std::string("the row holds no death time")
+            : std::string("a copy that could list him cannot be timed against the death (not known to be the world server's, no stored time, or saved within two minutes of the death)");
+        const bool firstWait = g_waitSaid.find(uid) == g_waitSaid.end();
+        if (g_waitSaid[uid].insert(why).second)
+        {
+            if (firstWait) ++g_fallenWaitUnknown;
+            DebugLog("[FALLEN] uid " + N(uid) + " '" + RowName(uid) + "' is alive in this game's loaded world and the world server holds his death (a row with no write number, died at "
+                     + N((long long)died) + "), but " + why + " - no ALIVE, no kill; looked at again when that can change (fallenWaitUnknown=" + N(g_fallenWaitUnknown) + ")");
+        }
+        return v;
+    }
+    if (v == swfallen::kLoadKill)
+    {
+        for (size_t k = 0; k < g_killDue.size(); ++k) if (g_killDue[k].uid == uid) return v;
+        KillDue d; d.uid = uid; d.serial = rowSerial; d.recSeq = 0; d.newest = at; d.died = died; d.found = laid; d.name = RowName(uid);
+        g_killDue.push_back(d);
+    }
+    return v;
+}
+int LoadDeathRoad(unsigned int uid, unsigned int rowSerial, unsigned long long rowSeq)
+{
+    if (rowSeq == 0) return LoadDeathRoadNoSeq(uid, rowSerial);   /* T-1578: a row with no write number - the world server's copies, by time */
+    int uidState = 0, hs = 0, ht = 0, hi = 0;
+    bool checkFaulted = false;   /* his body is here, but the check that it is him faulted */
+    ::Character* c = FindSpawned(uid);
+    if (c != 0) { const int r = RowLivingPod(c, rowSerial, &hs, &ht, &hi); uidState = r == 1 ? 1 : r == 0 ? -1 : 0; checkFaulted = r < 0; }
+    unsigned long long newest = 0, markSeq = 0;
+    const int laid = uidState == 1 ? OwnLaidNewestWith(hs, ht, hi, rowSeq, &newest, &markSeq) : -1;
+    const int v = swfallen::LoadDeathVerdict(rowSeq, uidState, laid, newest, markSeq);
+    if (v == swfallen::kLoadWait)
+    {
+        g_waitUids.insert(uid);
+        const std::string why = uidState == 0 ? std::string(checkFaulted ? "his body is here but the check that it is him faulted" : "his uid names no living character here yet")
+            : laid == -1 ? std::string("this load's own records are not known (no clean take of its store on this link before the load, or the overlay still open)")
+            : laid == swfallen::kLaidWaitNotLaid ? std::string("a record numbered after the death that could list him was not laid at this load (refused or not loaded)")
+            : laid == swfallen::kLaidWaitRebuilt ? std::string("a squad rebuilt at this load from a record numbered after the death could hold him")
+            : laid == swfallen::kLaidWaitNoHand ? std::string("a laid record numbered after the death has a person whose hand did not read")
+            : laid == swfallen::kLaidWaitUnread ? std::string("a record of yours could not be read at this load (its check value or decode failed) and could list him")
+            : markSeq == rowSeq ? "the loaded save's mark has the death's own write number (" + N((long long)markSeq) + ") - which came first is unknown"
+            : "the loaded save's mark (write " + N((long long)markSeq) + ") was requested after the death";
+        /* each row says each of its waiting reasons once in this world; fallenWaitUnknown counts rows */
+        const bool firstWait = g_waitSaid.find(uid) == g_waitSaid.end();
+        if (g_waitSaid[uid].insert(why).second)
+        {
+            if (firstWait) ++g_fallenWaitUnknown;
+            DebugLog("[FALLEN] uid " + N(uid) + " '" + RowName(uid) + "' is alive in this game's loaded world and the world server holds his death at write "
+                     + N((long long)rowSeq) + ", but " + why + " - no ALIVE, no kill; looked at again when that can change (fallenWaitUnknown=" + N(g_fallenWaitUnknown) + ")");
+        }
+        return v;
+    }
+    if (v == swfallen::kLoadKill)
+    {
+        for (size_t k = 0; k < g_killDue.size(); ++k) if (g_killDue[k].uid == uid) return v;
+        KillDue d; d.uid = uid; d.serial = rowSerial; d.recSeq = rowSeq; d.newest = newest; d.found = laid; d.name = RowName(uid);
+        g_killDue.push_back(d);
+    }
+    return v;
+}
+// T-1578, MAIN THREAD, ResurrectTick at its safe point (no world loading or closing, gameplay running): each queued row's character is
+// looked at again (the row's uid, living, this player's, the row's hand serial) and killed through the engine's own death call,
+// Character::declareDead under SEH (StoreDeclareDeadPod) - the road worldstate.cpp takes for a loaded named character the world server
+// holds dead. The uid is marked snapshotted first (g_seen): the kill's own death call takes no new snapshot, so the world server's row
+// stays as it is.
+void KillDuePass()
+{
+    if (g_killDue.empty()) return;
+    std::vector<KillDue> due; due.swap(g_killDue);
+    for (size_t i = 0; i < due.size(); ++i)
+    {
+        const KillDue& d = due[i];
+        ::Character* c = FindSpawned(d.uid);
+        int hs = 0, ht = 0, hi = 0;
+        if (c == 0 || RowLivingPod(c, d.serial, &hs, &ht, &hi) != 1)
+        {
+            DebugLog("[FALLEN] uid " + N(d.uid) + " '" + d.name + "' is no longer a living character of this player here - not killed (the row stays)");
+            continue;
+        }
+        g_seen.insert(d.uid);
+        const int called = StoreDeclareDeadPod(c);
+        const int dead = called == 1 ? StoreIsDeadPod(c) : -1;
+        if (dead == 1 && d.recSeq == 0)
+        {   /* T-1578: a row with no write number */
+            ++g_fallenKilled;
+            DebugLog("[FALLEN] uid " + N(d.uid) + " '" + d.name + "' died at " + N((long long)d.died) + " (a row with no write number) and no copy the world server holds saved after that lists"
+                     " him - the death stands: killed through the engine's death routine (fallenKilled=" + N(g_fallenKilled) + ")");
+        }
+        else if (dead == 1)
+        {
+            ++g_fallenKilled;
+            DebugLog("[FALLEN] uid " + N(d.uid) + " '" + d.name + "' died at write " + N((long long)d.recSeq) + ", after the loaded copy (newest record listing him: "
+                     + (d.found == 1 ? N((long long)d.newest) : std::string("none")) + ") - killed through the engine's death routine (fallenKilled=" + N(g_fallenKilled) + ")");
+        }
+        else
+        {   /* review fold 4: the uid stays marked snapshotted - a half-made death call takes no snapshot, so no died note and no ADD is
+               written for a living person (his row is already listed) */
+            ++g_fallenKillFault;
+            ErrorLog("[FALLEN] uid " + N(d.uid) + " '" + d.name + "' died " + (d.recSeq != 0 ? "at write " + N((long long)d.recSeq) + ", after the loaded copy" : "at " + N((long long)d.died) + " (a row with no write number)") + ", but the engine's death routine "
+                     + (called != 1 ? std::string("faulted") : std::string("did not leave him dead")) + " - not killed, no ALIVE, no new snapshot, the row stays (fallenKillFault="
+                     + N(g_fallenKillFault) + ")");
+        }
+    }
+}
 // The list follows the save (fallenwire.h Reconcile). Runs when a TABLE arrives and once after each world load (g_reconWanted),
 // with this link's TABLE and a running world that has at least one living character of this player's faction (an empty walk is
 // not yet a loaded world - looked at again next tick, the request kept).
@@ -1160,14 +1358,16 @@ void Reconcile(int gen)
         if (std::find(g_unsaved.begin(), g_unsaved.end(), g_pendWire[i].uid) == g_unsaved.end()) pend.push_back(g_pendWire[i]);
     swfallen::Reconciled out;
     swfallen::Reconcile(g_list, pend, live, checkPending, &out);
+    g_waitUids.clear();   /* T-1578 review fold 6: the rows that wait at this look */
     for (size_t i = 0; i < out.alive.size(); ++i)
     {
         bool held = false;
         for (size_t t = 0; t < g_taken.size(); ++t) if (g_taken[t].uid == out.alive[i]) { held = true; break; }
         if (held) continue;
-        unsigned int rowSerial = 0;
-        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == out.alive[i]) { rowSerial = g_list[k].handSerial; break; }
-        if (OwnLeftNoteHoldsDeath(rowSerial) != 0)   // T-1062: the death came after the loaded save (coopown::LeftNoteHoldsDeath)
+        unsigned int rowSerial = 0; unsigned long long rowSeq = 0;
+        for (size_t k = 0; k < g_list.size(); ++k) if (g_list[k].uid == out.alive[i]) { rowSerial = g_list[k].handSerial; rowSeq = g_list[k].recSeq; break; }
+        if (LoadDeathRoad(out.alive[i], rowSerial, rowSeq) != swfallen::kLoadToday) continue;   // T-1578 (owner 2078): a death numbered after the loaded copy kills (the left note's case too); unknown waits
+        if (OwnLeftNoteHoldsDeath(rowSerial, out.alive[i]) != 0)   // T-1062: the death came after the loaded save (coopown::LeftNoteHoldsDeath)
         {
             ++g_aliveHeldByNote;
             DebugLog("[FALLEN] uid " + N(out.alive[i]) + " '" + RowName(out.alive[i]) + "' is alive in this game's loaded world, but this game's left note"
@@ -1182,6 +1382,7 @@ void Reconcile(int gen)
         g_taken.push_back(tk);
         DebugLog("[FALLEN] uid " + N(out.alive[i]) + " '" + RowName(out.alive[i]) + "' is ALIVE in this game's loaded world (its save predates the death) - ALIVE sent, the row leaves the list");
     }
+    g_waitSigLast = g_waitUids.empty() ? -1 : WaitSig();   /* T-1578 review fold 6: the events' state the waiting rows are looked at again against */
     if (!checkPending) return;
     if (!out.saved.empty())
     {
@@ -1265,6 +1466,13 @@ void ResurrectTick()
     }
     if (!g_pending.empty()) FinishPending();
     if (!g_removeSay.empty() && !blocked && GameplayRunning()) FlushRemoveSay();   /* T-1492 fold 1: the REMOVE's message line */
+    if (!blocked && GameplayRunning()) KillDuePass();   /* T-1578: the fallen list's load rule kills here, at this safe point */
+    if (!g_waitUids.empty() && !blocked)
+    {   /* T-1578 review fold 6: rows that waited are looked at again (Reconcile) when an event can change their answer - the overlay settled,
+           this load's records known, a take finished, a waiting row's uid taken up; the fallen TABLE's arrival looks again by itself */
+        const long long sig = WaitSig();
+        if (sig != g_waitSigLast) { g_waitSigLast = sig; g_reconWanted = true; }
+    }
     // The list is asked for once per link and per clearing when no TABLE has come from this link (a world was torn down while
     // the link stayed); a new link's WELCOME brings it anyway.
     if (blocked || StoreWelcomedThisLink() == 0) return;
@@ -1297,6 +1505,9 @@ void ResurrectArrive(const std::vector<char>& payload)
     g_pendWire = pend;
     g_back.swap(back);
     g_tableGen = gen;
+    g_seqUids.clear(); g_seqSeqs.clear();   /* T-1578: the rows' write numbers for the next load's overlay (ResurrectFallenRecSeqs) */
+    for (size_t i = 0; i < table.size(); ++i) { g_seqUids.push_back(table[i].uid); g_seqSeqs.push_back(table[i].recSeq); }
+    g_seqGen = gen;
     /* an ADD is done once the server lists it (or holds it as pending: it was listed, then taken) */
     for (size_t i = 0; i < g_addWait.size(); )
     {
@@ -1327,6 +1538,15 @@ void ResurrectLinkLost()
 {
     if (!g_list.empty() || g_tableGen >= 0) DebugLog("[FALLEN] the world-server link went down - this game's copy of the list (" + N((long long)g_list.size()) + " row(s)) cleared");
     g_list.clear(); g_table.clear(); g_pendWire.clear(); g_back.clear(); g_tableGen = -1; g_askedGen = -1; g_tableSaid.clear();
+    g_seqUids.clear(); g_seqSeqs.clear(); g_seqGen = -1;   /* T-1578: the rows' write numbers were this link's */
+}
+
+int ResurrectFallenRecSeqs(std::vector<unsigned int>* uids, std::vector<unsigned long long>* seqs)
+{
+    uids->clear(); seqs->clear();
+    if (g_seqGen < 0 || g_seqGen != StoreLinkGen()) return 0;
+    *uids = g_seqUids; *seqs = g_seqSeqs;
+    return 1;
 }
 
 void ResurrectOptionsMapBegin() { g_optSeen = 0; }
@@ -1582,7 +1802,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
     const int overridesRead = squadRec != 0 ? RefSidsPod(squadRec, &overrideKey, &overrides) : -1;
     const std::string madeWords = std::string("made on=") + swfallen::BackTemplateWord(choice) + " id='" + (createSid.empty() ? std::string("(by shown name)") : createSid)
         + "' race='" + (lookRace.empty() ? std::string("?") : lookRace) + "' sex=" + (sexKnown ? (lookFemale ? "female" : "male") : "unknown");
-    DebugLog("[FALLEN] " + tag + "bring-back template (T-1021) entry " + N(n) + " '" + s.name + "' " + madeWords + laWords
+    DebugLog("[FALLEN] " + tag + "bring-back template entry " + N(n) + " '" + s.name + "' " + madeWords + laWords
              + " | dead character's race shown='" + s.race + "' template id='" + s.sid + "' its race list=" + (ownRacesRead == 1 ? SidListWords(ownRaces) : std::string("unreadable"))
              + " | squad record " + X(squadRec) + " race override=" + (overridesRead == 1 ? SidListWords(overrides) : std::string("unreadable"))
              + (overridesRead == 1 && !overrides.empty() ? " (the engine's race roll reads it FIRST)" : std::string()));
@@ -1708,7 +1928,7 @@ static std::string BringBack(const char* src, const std::string& args, int n, in
         + " items rolled=" + N(itemsRolled) + " cleared=" + N(cleared) + " after=" + N(itemsAfterStrip)
         + " race at creation='" + raceMade + "'"
         + " named=" + N(named ? 1 : 0) + " stats=" + N(statsSet ? 1 : 0) + "(rc " + N(statsRc) + ")"
-        + " | probe L3 after create: own-faction characters " + N(countBefore) + " -> " + N(alive1)
+        + " | probe after create: own-faction characters " + N(countBefore) + " -> " + N(alive1)
         + " move+0x20 new/member=" + N(newMove) + "/" + N(refMove) + " +0x1A0+0xDC new/member=" + N(newAi) + "/" + N(refAi)
         + " dialogue package=not read -> road=" + swfallen::RoadWord(road)
         + (road == swfallen::kRoadCreateRecruit ? " recruit=" + N(recruitRc) + " squadRestored=" + N(squadRestored) : std::string())
@@ -1735,6 +1955,39 @@ std::string ResurrectLever(const std::string& args)
                               " | resurrect host on|off | resurrect host fee <amount> | resurrect host growth steady|steep | resurrect price | resurrect money <n> | resurrect cap <n>"
                               " | resurrect tab [open | select <row> | mate <i> | press | confirm | cancel | report | remove <row|uid>]";
     std::string extra;
+    if (first == "old046")   /* DEV TEST: resurrect old046 <uid>|squadof:<sid>|squadof:newest [id <n>] - a death in the forms a 0.4.6 game left (see below) */
+    {
+#ifdef SW_DEV_BUILD
+        /* <uid> (or squadof:, a living member of an own squad picked as `kill squadof:` picks him - OwnSquadKillPick), a living character
+           of this game's own player faction, is killed through `kill uid:<n>`'s road (KillOwnUidLever); its
+           snapshot (TakeSnapshot) then sends its fallen row in form 4 (no write number) and writes its died note as 0.4.6 did (no handle
+           index, no uid). id <n>: the row carries uid <n>, which names no character here and no listed row. One [FALLEN] old046 (TEST) line. */
+        const char* const u046 = "error resurrect old046: usage resurrect old046 <uid>|squadof:<sid>|squadof:newest [id <n>]";
+        unsigned int uid = 0, id = 0; std::string who, kw, lab;
+        if (!(is >> who)) return u046;
+        if (who.compare(0, 8, "squadof:") == 0) { if (OwnSquadKillPick(who.substr(8), &uid, &lab) != 1) return "error resurrect old046: " + lab; }
+        else uid = (unsigned int)std::strtoul(who.c_str(), 0, 10);
+        if (uid == 0) return u046;
+        if (is >> kw) { if (kw != "id" || !(is >> id) || id == 0 || (is >> extra)) return u046; }
+        ::Character* c = FindSpawned(uid);
+        if (c == 0) return "error resurrect old046: uid " + N(uid) + " is not on this game";
+        if (!net::IsUidMine(uid) || !IsPlayerFaction(c->getOwnerFactionDirect())) return "error resurrect old046: uid " + N(uid) + " is not a character of this player's own faction";
+        if (c->hasDied()) return "error resurrect old046: uid " + N(uid) + " is already dead";
+        if (g_seen.count(uid) != 0) return "error resurrect old046: uid " + N(uid) + " already has a death snapshot in this world";
+        if (id != 0)
+        {
+            bool named = FindSpawned(id) != 0;
+            for (size_t k = 0; k < g_list.size() && !named; ++k) if (g_list[k].uid == id) named = true;
+            if (named) return "error resurrect old046: id " + N(id) + " names a character here or a listed row - it must name nobody";
+        }
+        g_old046[uid] = id != 0 ? id : uid;
+        const std::string k = KillOwnUidLever(uid);
+        if (k.compare(0, 3, "ok ") != 0 || k.find(" isDead=1") == std::string::npos) { g_old046.erase(uid); return "error resurrect old046: the kill did not take - " + k; }
+        return "ok resurrect old046 uid=" + N(uid) + " rowUid=" + N(id != 0 ? id : uid) + (lab.empty() ? std::string() : " (" + lab + ")") + " killed (" + k + ") - its snapshot sends the row in form 4 with a 0.4.6 died note ([FALLEN] old046 (TEST) line)";
+#else
+        return "error resurrect old046: TEST-ONLY lever - the test build only";
+#endif
+    }
     if (first == "host")   /* TEST: a host option to the world server, as the host's options screen would send it */
     {
         std::string a, b; is >> a;
@@ -2056,6 +2309,7 @@ void ResurrectWorldTeardown()
     g_tableGen = -1; g_askedGen = -1; g_tableSaid.clear();
     g_seen.clear();
     g_pending.clear();
+    g_killDue.clear(); g_waitSaid.clear(); g_waitUids.clear(); g_waitSigLast = -1;   /* T-1578: this world's load rule (the rows' write numbers stay: the next load's overlay reads them) */
     OwnLookWorldTeardown();
 }
 
@@ -2101,7 +2355,7 @@ std::string ResurrectReportLine()
          + " tableMalformed=" + N(g_tableMalformed) + " asks=" + N(g_asks) + " list=" + N((long long)g_list.size())
          + " takesSent=" + N(g_takesSent) + " takesNotSent=" + N(g_takesNotSent) + " takesResent=" + N(g_takesResent)
          + " takenWaiting=" + N((long long)g_taken.size()) + " namedBack=" + N(g_backUniques) + " addsResent=" + N(g_addsResent)
-         + " addsWaiting=" + N((long long)g_addWait.size()) + " addsDropped=" + N(g_addsDropped) + " aliveSent=" + N(g_aliveSent) + " aliveHeldByNote=" + N(g_aliveHeldByNote) + " backOriginalHere=" + N(g_backOriginalHere)
+         + " addsWaiting=" + N((long long)g_addWait.size()) + " addsDropped=" + N(g_addsDropped) + " aliveSent=" + N(g_aliveSent) + " aliveHeldByNote=" + N(g_aliveHeldByNote) + " fallenKilled=" + N(g_fallenKilled) + " fallenWaitUnknown=" + N(g_fallenWaitUnknown) + " fallenWaitingNow=" + N((long long)g_waitUids.size()) + " fallenKillFault=" + N(g_fallenKillFault) + " backOriginalHere=" + N(g_backOriginalHere)
          + " savedSent=" + N(g_savedSent) + " undoSent=" + N(g_undoSent) + " unsaved=" + N((long long)g_unsaved.size())
          + " savedOwed=" + N((long long)g_savedOwed.size()) + " pending=" + N((long long)g_pendWire.size()) + " settledLoads=" + N(g_reconRuns)
          + " broughtBack=" + N(g_backs) + " refused=" + N(g_backRefused) + " recruitRoad=" + N(g_backRecruit)

@@ -1,5 +1,9 @@
-/* navlist.cpp - T-1480 (owner 1892 c): FINAL-FORM RELEASE LOG LINES, tagged [NAVLIST]. NOT A PROBE AND NO BEHAVIOUR CHANGE:
-   every detour calls the engine's own function with the registers it was given and returns its answer; the lines only read.
+/* navlist.cpp - T-1480 (owner 1892 c): FINAL-FORM RELEASE LOG LINES, tagged [NAVLIST], and ONE ENGINE FIX - the filer's entry
+   check (common/navrefile.h; 05-findings F2580): a walking-map piece that reaches the filer still holding a map is emptied by
+   the engine's own emptier first, so the filer cannot free the piece's own waiting-list entry and list the freed object again.
+   Every other detour calls the engine's own function with the registers it was given and returns its answer; its lines only
+   read. DEV builds only: the `navtest stitchrace` lever (NavTestStitchRace below) and the `navtest refile` switch (NavTestRefile
+   below) that turns the entry check's empty-first step off for a bench run.
 
    THE QUESTION (05-findings F2049, F2051; 1.0.65 addresses, 1.0.68 = +0x140 for every walking-map function below). The
    walking-map manager's background loop 0x3AE350 takes a piece from its waiting list (+0x270: count +0x278, array of piece
@@ -37,6 +41,7 @@
 #include "coop_log.h"
 #include "hooks.h"
 #include "addresses.h"
+#include "../common/navrefile.h"   /* the filer's entry check */
 
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
@@ -45,9 +50,6 @@ static swlogbudget::Gate s_rlNavlistL216;   /* [NAVLIST] piece emptied while */
 static swlogbudget::Gate s_rlNavlistL238;   /* [NAVLIST] piece filed while */
 static swlogbudget::Gate s_rlNavlistL276;   /* [NAVLIST] */
 static swlogbudget::Gate s_rlNavlistL384;   /* [NAVLIST] asks building */
-static swlogbudget::Gate s_rlP343EmptyLines;   /* [NAVLIST] P343 emptier */
-static swlogbudget::Gate s_rlP343FileLines;   /* [NAVLIST] P343 filer */
-static swlogbudget::Gate s_rlP343JobLines;   /* [NAVLIST] P343 interior job */
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -60,6 +62,8 @@ unsigned long long kNlRmbRva = 0;     static AddrReg kNlRmbRva_reg("NavJobRemove
 unsigned long long kNlUnloadRva = 0;  static AddrReg kNlUnloadRva_reg("NavJobUnloadArea", &kNlUnloadRva);     /* Steam_1.0.65 0x3AD1C0, 1.0.68 0x3AD300: (NavMeshManager*, area*) - job type 1 */
 unsigned long long kNlJobRva = 0;     static AddrReg kNlJobRva_reg("NavInteriorJobMake", &kNlJobRva);         /* Steam_1.0.65 0x3ABDE0, 1.0.68 0x3ABF20: (NavMeshManager*, hand*) - an interior job */
 unsigned long long kNlAskRva = 0;     static AddrReg kNlAskRva_reg("WalkMapDeferInterior", &kNlAskRva);       /* Steam_1.0.65 0x4D2340, 1.0.68 0x4D2DD0: (list, building*, char all) - also build.cpp's binding */
+unsigned long long kNlStitchRva = 0;  static AddrReg kNlStitchRva_reg("NavStitchJobMake", &kNlStitchRva);    /* Steam_1.0.65 0x3C7080, 1.0.68 0x3C71C0: void (jobs*, piece*) - queues a Stitch job (type 4), jobs = mgr +0x290; the lever's hook */
+unsigned long long kNlPartialRva = 0; static AddrReg kNlPartialRva_reg("NavPartialJobMake", &kNlPartialRva); /* Steam_1.0.65 0x3C68E0, 1.0.68 0x3C6A20: void (jobs*, zone*, box*) - queues a Partial job (type 1); the lever's call */
 
 const size_t kMgrWaitCount = 0x278;   /* unsigned, the waiting list's count (dc_3ae350:149-160) */
 const size_t kMgrWaitArray = 0x280;   /* piece** */
@@ -78,12 +82,6 @@ volatile LONG g_nlEmptyLines = 0, g_nlFileLines = 0, g_nlJobLines = 0;
 uintptr_t g_exeLo = 0, g_exeHi = 0, g_modLo = 0, g_modHi = 0;
 int g_askHookOn = 0;
 
-/* PROBE-START: P343 (forward declarations - the probe's block is after NlHookWord) */
-void P343EmptyNote(void* mgr, void* piece, void* ret);
-void P343FileNote(void* mgr, void* piece, void* ret);
-void P343JobNote(void* hand, uintptr_t ret);
-int P343LoadingPod(const void* b, int* loading);
-/* PROBE-END: P343 */
 
 /* ---- the routes: each caller's return address is its own table row (ret, optional:navlist - the CALL bytes before it checked
    at start by the address gate); at install a route is named only when that CALL also leads to the hooked function ---- */
@@ -218,6 +216,10 @@ void NlFirstText(const NlListLook& L, char* out, size_t cap)
     if (L.count > (unsigned)L.shown && at + 1 < cap) _snprintf_s(out + at, cap - at, _TRUNCATE, ", ...");
 }
 
+#ifdef SW_DEV_BUILD
+void NlHoldEmptied(void* piece, void* ret);   /* the `navtest stitchrace loaded` hold (below): the emptier and the filer note it */
+void NlHoldFiled(void* piece);
+#endif
 /* ---- 1. the emptier ---- */
 void NlEmptyNote(void* mgr, void* piece, void* ret)
 {
@@ -237,7 +239,9 @@ void NlEmptyNote(void* mgr, void* piece, void* ret)
 unsigned long long detour_nlEmpty(void* mgr, void* piece, void* a3, void* a4)
 {
     NlEmptyNote(mgr, piece, _ReturnAddress());
-    P343EmptyNote(mgr, piece, _ReturnAddress());   /* PROBE P343 */
+#ifdef SW_DEV_BUILD
+    NlHoldEmptied(piece, _ReturnAddress());   /* the loaded hold's 'row unloaded' step; nothing while the lever is not in loaded mode */
+#endif
     return orig_nlEmpty(mgr, piece, a3, a4);
 }
 
@@ -259,11 +263,82 @@ void NlFileNote(void* mgr, void* piece, void* ret)
                 "");
     RateLogOut(sw_qd, line);
 }
+/* ---- the filer's entry check (common/navrefile.h): a piece that still holds a map is emptied first ----
+   BACKGROUND (walking-map) THREAD: the filer's callers are the pass's result filing (Read). The emptier is called through the hook's
+   trampoline (orig_nlEmpty, so its notes above do not count this call), or at its own entry when that hook did not take. */
+int g_nlRefileOn = 0;   /* set once at install: 1 = the emptier row resolved, the check runs */
+int g_nlFileHook = 0;   /* set once at install: the filer's hook result (1 = on) */
+#ifdef SW_DEV_BUILD
+volatile LONG g_nlRefileSwitch = 1;   /* `navtest refile off|on`: 0 = the empty-first step is skipped (noted only). Default on */
+volatile LONG g_nlRefileNoted = 0;    /* pieces filed still holding a map while the switch was off */
+#endif
+int NlRefileSwitch()
+{
+#ifdef SW_DEV_BUILD
+    return (int)g_nlRefileSwitch;
+#else
+    return 1;
+#endif
+}
+volatile LONG g_nlRefiles = 0;
+navrefile::MinuteTable g_nlRefileLines;
+SRWLOCK g_nlRefileLock = SRWLOCK_INIT;
+int NlPieceMapPod(const void* piece, const void** map, int* id)   /* Guarded; no C++ object. 1 = read */
+{
+    __try { *map = *(const void* const*)((const char*)piece + kPieceMap); *id = *(const int*)((const char*)piece + kPieceId); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *map = 0; *id = -1; return 0; }
+}
+struct NlFileCall { void* a3; void* a4; unsigned long long r; };
+void NlCallEmptier(void*, void* mgr, void* piece)
+{
+    if (orig_nlEmpty != 0) orig_nlEmpty(mgr, piece, 0, 0);
+    else ((Nl4Fn)(g_exeLo + (uintptr_t)kNlEmptyRva))(mgr, piece, 0, 0);
+}
+void NlCallFiler(void* ctx, void* mgr, void* piece)
+{
+    NlFileCall* c = (NlFileCall*)ctx;
+    c->r = orig_nlFile(mgr, piece, c->a3, c->a4);
+}
+void NlRefileLine(int id, const void* map)
+{
+    const LONG total = ::InterlockedIncrement(&g_nlRefiles);
+    unsigned held = 0;
+    ::AcquireSRWLockExclusive(&g_nlRefileLock);
+    const int due = navrefile::LineDue(&g_nlRefileLines, id, (unsigned)::GetTickCount(), &held);
+    ::ReleaseSRWLockExclusive(&g_nlRefileLock);
+    if (due == 0) return;
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "[NAVLIST] a walking-map piece was filed again while it still had a map; emptied first: area id=%d map=0x%p (%u more for this id in the last minute not written; %ld in all)",
+                id, map, held, (long)total);
+    DebugLog(line);
+}
+#ifdef SW_DEV_BUILD
+void NlRefileOffLine(const void* piece, int id, const void* map)   /* every one: the switch is off only on the bench */
+{
+    const LONG total = ::InterlockedIncrement(&g_nlRefileNoted);
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "[NAVLIST] a walking-map piece was filed again while it still had a map - NOT emptied, test switch off: piece=0x%p area id=%d map=0x%p (%ld in all)",
+                piece, id, map, (long)total);
+    DebugLog(line);
+}
+#endif
 unsigned long long detour_nlFile(void* mgr, void* piece, void* a3, void* a4)
 {
     NlFileNote(mgr, piece, _ReturnAddress());
-    P343FileNote(mgr, piece, _ReturnAddress());   /* PROBE P343 */
-    return orig_nlFile(mgr, piece, a3, a4);
+#ifdef SW_DEV_BUILD
+    NlHoldFiled(piece);   /* the loaded hold's 'Partial filed' / 'Stitch filed' steps; nothing while the lever is not in loaded mode */
+#endif
+    const void* map = 0;
+    int id = -1;
+    if (g_nlRefileOn == 0 || NlPieceMapPod(piece, &map, &id) == 0) return orig_nlFile(mgr, piece, a3, a4);
+#ifdef SW_DEV_BUILD
+    if (navrefile::Choice(NlRefileSwitch(), map) == navrefile::kNotedOnly) { NlRefileOffLine(piece, id, map); return orig_nlFile(mgr, piece, a3, a4); }
+#endif
+    NlFileCall c = { a3, a4, 0 };
+    if (navrefile::FileEntry(mgr, piece, map, &NlCallEmptier, &NlCallFiler, &c) != 0) NlRefileLine(id, map);
+    return c.r;
 }
 
 /* ---- 3. the removal and unload jobs ---- */
@@ -334,7 +409,6 @@ struct NlAskRow
     int asks, ask[3], immediate;   /* 0x4D2340 by module (kMod*); its 'all' flag set */
     int jobs, jobDrain, jobDirect, jobOther;   /* 0x3ABDE0 by caller */
     uintptr_t firstExeAsk, otherAsk, otherJob;
-    int lastMod, lastLoading, lastLoadingOk;   /* PROBE P343: the last ask's module (kMod*) and the building's partsLoading then */
 };
 const int kAskRows = 128;
 NlAskRow g_ask[kAskRows];
@@ -433,8 +507,6 @@ void NlAskNote(void* b, int all, uintptr_t ret)
     int key[4], type = 0;
     if (NlBldKeyPod(b, key, &type) == 0) return;   /* type: read, not used - 0x4D2340 copies the hand whatever it holds */
     const int mod = NlModuleOf(ret);
-    int loading = 0;   /* PROBE P343 */
-    const int loadingOk = P343LoadingPod(b, &loading);   /* PROBE P343 */
     const DWORD now = ::GetTickCount();
     NlAskRow closed;
     int haveClosed = 0;
@@ -442,7 +514,6 @@ void NlAskNote(void* b, int all, uintptr_t ret)
     NlAskRow* r = NlAskRowFor(key, now, &closed, &haveClosed);
     if (r != 0)
     {
-        r->lastMod = mod; r->lastLoading = loading; r->lastLoadingOk = loadingOk;   /* PROBE P343 */
         r->b = b; r->last = now; ++r->asks; ++r->ask[mod];
         if (all != 0) ++r->immediate;
         if (mod == kModExe && r->firstExeAsk == 0) r->firstExeAsk = ret;
@@ -481,7 +552,6 @@ unsigned long long detour_nlAsk(void* list, void* b, void* all, void* a4)
 unsigned long long detour_nlJob(void* mgr, void* hand, void* a3, void* a4)
 {
     NlJobAskNote(hand, (uintptr_t)_ReturnAddress());
-    P343JobNote(hand, (uintptr_t)_ReturnAddress());   /* PROBE P343 */
     return orig_nlJob(mgr, hand, a3, a4);
 }
 
@@ -492,345 +562,284 @@ int NlHook(unsigned long long rva, void* detour, void** orig)
 }
 const char* NlHookWord(int r) { return r == 1 ? "on" : (r == -2 ? "no row" : "did not take"); }
 
-/* ===== PROBE-START: P343 (T-1480, F2065) - LOG ONLY, reads only, no engine write, every build form =====
-   QUESTION: does the engine's filer 0x3ACE60 (1.0.68) file the house's shared walking-map piece while that SAME OBJECT is
-   still on the waiting list (two results for one house filed in one pass) - it would then free the listed piece and list it
-   again, and the add loop's read at 0x3AE88B would be the crash? Lines tagged "[NAVLIST] P343":
-   pass   the pass's filing step (row NavPassFileStep, 1.0.65 0x3C8B70 / 1.0.68 0x3C8CB0; its only caller is the pass 0x3AE490,
-          row NavPassRetPass) is hooked: a pass number; its finished-job list (+0xB8, next at job +0x60, Read 0x3C9543..0x3C9551)
-          is read BEFORE the engine files it (type +0x58 & 7, result +0x50 and its id +0x3C, the house key the step looks the
-          piece up by: type 3 [job +0x18], types 0-2 [job] + 0x18, type 4 none); after it, one line per pass that filed a
-          result: each piece filed, how many times, its ids; 80 lines (a pass with a piece filed twice or a same-id hit: 120).
-   filer  every filing: is THE SAME OBJECT on the list, or another object with its id; the job(s) of that id from the pass's
-          list (type, house key); the pass. A line only for a hit; 100 lines.
-   emptier 0x3AB9E0 on a listed piece: the caller (route names as above) and the pass; 60 lines.
-   job    every interior job made (0x3ABF20): its caller, the house's asks in its 5 s window by module (this mod / the game /
-          another), the last asker and the house's partsLoading (+0x230) read at that ask; 60 lines.
-   Then counts only, in a 10 s summary line (NavListTick, MAIN THREAD) whenever a count other than the pass count moved.
-   crash  crashwatch.cpp P343CrashNote: the add loop's map read (found by its own bytes) - rbx, its +0x3C / +0x28, the list.
-   THREADS: pass / filer / emptier run on the walking-map thread; the pass's tables are touched only by the thread holding
-   g_p343Busy; counters are interlocked; DebugLog is thread-safe. Every engine read is in a __try helper with no C++ object.
-   REMOVAL: when T-1480's cause is proven or excluded - this block, the forward-declaration block, every line commented
-   'PROBE P343' here and in crashwatch.cpp, navlist.h's P343 block, and the rows NavPassFileStep / NavPassRetPass. */
-unsigned long long kP343PassRva = 0;  static AddrReg kP343PassRva_reg("NavPassFileStep", &kP343PassRva);   /* Steam_1.0.65 0x3C8B70, 1.0.68 0x3C8CB0: void (step*) - files the pass's finished jobs */
-unsigned long long kP343RetPass = 0;  static AddrReg kP343RetPass_reg("NavPassRetPass", &kP343RetPass);    /* 1.0.65 0x3AE45B / 1.0.68 0x3AE59B: the pass 0x3AE490's call to it */
-
-const size_t kP343StepJobs = 0xB8, kP343JobNext = 0x60, kP343JobType = 0x58, kP343JobResult = 0x50, kP343JobKey3 = 0x18, kP343HolderKey = 0x18;
-const size_t kP343BldPartsLoading = 0x230;   /* build.cpp kBPartsLoading: an int, the building's model parts still loading */
-const int kP343Jobs = 64, kP343Pieces = 48, kP343Freed = 16;   /* kP343Freed: a power of two (a ring) */
-const LONG kP343PassCap = 80, kP343PassHitCap = 120,   /* one pass-line count: a pass without a hit logs while it is under 80, a pass with one while under 120 */
-           kP343FileCap = 100, kP343EmptyCap = 60, kP343JobCap = 60;
-const DWORD kP343SummaryMs = 10000;
-
-Nl4Fn orig_p343Pass = 0;
-uintptr_t g_p343PassRetNow = 0;   /* the pass's return address, proven at install; 0 = not proven */
-int g_p343Installed = 0, g_p343PassHook = 0;
-volatile LONG g_p343Pass = 0, g_p343Busy = 0, g_p343Tid = 0, g_p343Overlap = 0, g_p343NotFromPass = 0;
-volatile LONG g_p343PassLines = 0, g_p343FileLines = 0, g_p343EmptyLines = 0, g_p343JobLines = 0;
-volatile LONG g_p343Files = 0, g_p343FilesInPass = 0, g_p343SameObj = 0, g_p343OtherSameId = 0, g_p343PassesFiled = 0, g_p343PassesHit = 0;
-volatile LONG g_p343EmptyListed = 0, g_p343EmptyListedInPass = 0, g_p343JobsMade = 0, g_p343JobsMod = 0, g_p343JobsGame = 0, g_p343JobsNoAsk = 0;
-LONG g_p343SumSeen = -1;   /* MAIN THREAD */
-DWORD g_p343SumAt = 0;
-LONG g_p343SumDue = 0;   /* MAIN THREAD: summaries due (a count moved); the first 60 are written, then every 6th up to 120 in all -
-                            after that only a summary whose HIT counts moved (release review 2026-11-28, MED 1: no end before) */
-LONG g_p343SumWritten = 0, g_p343SumHits = -1;   /* MAIN THREAD: summaries written; the hit counts at the last one */
-const LONG kP343SumFirst = 60, kP343SumEvery = 6, kP343SumMax = 120;
-
-/* the pass's own tables: ONLY the walking-map thread holding g_p343Busy */
-struct P343Job { const void* job; int type; int resultId; int key[5]; int keyOk; };
-P343Job g_p343Job[kP343Jobs];
-int g_p343JobN = 0, g_p343JobMore = 0;
-struct P343Piece { const void* piece; int firstId, lastId, times, sameObj, otherSameId; };
-P343Piece g_p343Piece[kP343Pieces];
-int g_p343PieceN = 0, g_p343PieceLost = 0, g_p343PassFiles = 0;
-LONG g_p343CurPass = 0;
-/* pieces filed while the same object was listed (the crash note looks the crashed piece up here): any thread writes, interlocked slot */
-struct P343FreedRow { const void* volatile piece; volatile LONG pass; };
-P343FreedRow g_p343FreedRing[kP343Freed];
-volatile LONG g_p343FreedAt = 0;
-
-int P343InPass() { return (g_p343Busy != 0 && g_p343Tid == (LONG)::GetCurrentThreadId()) ? 1 : 0; }
-int P343LoadingPod(const void* b, int* loading)   /* Guarded */
+/* ---- DEV builds only: the `navtest stitchrace` lever ----
+   When on, right after the engine queues a Stitch job for a piece (its maker hooked; the add loop calls it on the walking-map
+   thread), the lever queues two more jobs behind it: a Partial job (type 1) for the same zone and the Stitch job's own box,
+   through the engine's Partial maker, and then a second Stitch job for the same piece, through the Stitch maker's trampoline.
+   All three makers append to the same job queue (jobs +0x88 head, +0x90 the last job's next field = job +0x60, +0x98 its lock -
+   1.0.68 decomp_3c71c0 / decomp_3c6760); the engine's one walking-map worker takes jobs in queue order and the results are filed
+   in that order (decomp_3ce2f0 / decomp_3ce030), so the queue reads Stitch, Partial, Stitch: the Partial result files the
+   piece again, and the second Stitch result reaches the filer after it - the order the filer's entry check covers.
+   Staged once per area id and at most kStitchTripleCap times per game life (a staged Partial can lead the engine to queue a
+   new Stitch, which would otherwise stage again without end). The lever's own calls run with g_nlStitchLeverThread set to
+   this thread, and the hook passes any Stitch call it sees on that thread straight through (a re-entry guard: the trampoline
+   does not reach the hook, and the guard holds should the Partial maker call the hooked Stitch maker). One [NAVLIST]
+   stitchrace line per staged triple, with the area id. The Stitch maker's hook is installed in DEV builds only and passes every
+   call through unchanged while the lever is off.
+   `navtest stitchrace loaded` (g_nlStitchRace 2): the player's form (05-findings F2324) - the forced second Stitch result must
+   reach the filer AFTER the add loop has LOADED the piece the Partial result filed. Only Stitch, Partial are queued at staging;
+   the second Stitch job is held (navrefile::Hold, one piece at a time) and queued at the first Stitch-maker call after the
+   piece is loaded (the add loop's own calls, on the walking-map thread, no job lock held - the maker takes the queue's lock
+   itself). One stitchrace line per step: staged, each filing (the 2nd = 'Partial filed'), 'piece loaded before Stitch filed'
+   with the forced job queued, 'Stitch filed' (the refile step on/off, whether the piece held a map, its world slot), and 'row
+   unloaded' (the piece emptied by a road other than the add loop, with the caller's name). */
+#ifdef SW_DEV_BUILD
+const size_t kJobsTail = 0x90, kJobNextField = 0x60, kJobZone = 0x00, kJobBox = 0x30, kJobPiece = 0x50, kJobType = 0x58;
+const int kJobTypeStitch = 4;
+const LONG kStitchLineCap = 200;
+const int kStitchTripleCap = 20;
+typedef void (*NlStitchFn)(void*, void*);
+typedef void (*NlPartialFn)(void*, void*, const float*);
+NlStitchFn orig_nlStitch = 0;
+int g_nlStitchHook = -2;   /* NlHook's answer */
+volatile LONG g_nlStitchRace = 0, g_nlStitchLines = 0, g_nlStitchTriples = 0;   /* g_nlStitchRace: 0 off, 1 on, 2 loaded */
+const LONG kStitchLoaded = 2;
+const size_t kMapWorldSlot = 0x1A4;   /* the map's index in the walking world, < 0 not added (dc_3ae350 add loop) */
+navrefile::Hold g_nlHold = { 0, navrefile::kHoldIdle, 0 };   /* under g_nlHoldLock */
+int g_nlHoldId = -1;
+SRWLOCK g_nlHoldLock = SRWLOCK_INIT;
+volatile LONG g_nlStitchLeverThread = 0;   /* the thread inside the lever's own maker calls, 0 none */
+int g_nlStitchIds[kStitchTripleCap];       /* the area ids already staged; g_nlStitchIdCount of them, under g_nlStitchIdLock */
+int g_nlStitchIdCount = 0;
+SRWLOCK g_nlStitchIdLock = SRWLOCK_INIT;
+/* 1 = id taken for staging now (a new id, under the cap); 0 = already staged, or the cap reached (*capped = 1) */
+int NlStitchTakeId(int id, int* capped)
 {
-    __try { *loading = *(const int*)((const char*)b + kP343BldPartsLoading); return 1; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { *loading = 0; return 0; }
+    int took = 0;
+    *capped = 0;
+    ::AcquireSRWLockExclusive(&g_nlStitchIdLock);
+    int seen = 0;
+    for (int i = 0; i < g_nlStitchIdCount; ++i) if (g_nlStitchIds[i] == id) { seen = 1; break; }
+    if (seen == 0)
+    {
+        if (g_nlStitchIdCount >= kStitchTripleCap) *capped = 1;
+        else { g_nlStitchIds[g_nlStitchIdCount++] = id; took = 1; }
+    }
+    ::ReleaseSRWLockExclusive(&g_nlStitchIdLock);
+    return took;
 }
-void P343JobFieldsPod(P343Job* j)   /* Guarded; fields left at -1 / 0 when a read faults */
+/* the Stitch job just queued for piece, at the queue's tail: its zone and box (centre, half-size: 6 floats). Guarded; no C++
+   object. 1 = found; 0 = the tail is not that job (a worker already took it) */
+int NlStitchJobPod(const void* jobs, const void* piece, void** zone, float box[6], int* id)
 {
     __try
     {
-        const char* job = (const char*)j->job;
-        j->type = *(const int*)(job + kP343JobType) & 7;
-        const char* res = *(const char* const*)(job + kP343JobResult);
-        if (res != 0) j->resultId = *(const int*)(res + kPieceId);
-        const char* key = 0;
-        if (j->type == 3) key = *(const char* const*)(job + kP343JobKey3);
-        else if (j->type != 4) { const char* holder = *(const char* const*)job; if (holder != 0) key = holder + kP343HolderKey; }
-        if (key != 0) { for (int i = 0; i < 5; ++i) j->key[i] = *(const int*)(key + 8 + 4 * i); j->keyOk = 1; }
+        const char* job = *(const char* const*)((const char*)jobs + kJobsTail) - kJobNextField;
+        if (*(const void* const*)(job + kJobPiece) != piece || (*(const int*)(job + kJobType) & 7) != kJobTypeStitch) return 0;
+        *zone = *(void* const*)(job + kJobZone);
+        for (int i = 0; i < 6; ++i) box[i] = *(const float*)(job + kJobBox + 4 * i);
+        *id = *(const int*)((const char*)piece + kPieceId);
+        return *zone != 0 ? 1 : 0;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-void P343SnapPod(const void* step)   /* the step's finished jobs, before the engine files them. Guarded; no C++ object */
+/* the job at the queue's tail: its type (& 7) and zone. Guarded; no C++ object. 1 = read */
+int NlTailJobPod(const void* jobs, int* type, void** zone)
 {
-    g_p343JobN = 0; g_p343JobMore = 0;
     __try
     {
-        const char* job = *(const char* const*)((const char*)step + kP343StepJobs);
-        while (job != 0 && g_p343JobN < kP343Jobs)
-        {
-            P343Job* j = &g_p343Job[g_p343JobN];
-            j->job = job; j->type = -1; j->resultId = -1; j->keyOk = 0;
-            for (int i = 0; i < 5; ++i) j->key[i] = 0;
-            ++g_p343JobN;
-            job = *(const char* const*)(job + kP343JobNext);
-        }
-        g_p343JobMore = (job != 0) ? 1 : 0;
+        const char* job = *(const char* const*)((const char*)jobs + kJobsTail) - kJobNextField;
+        *type = *(const int*)(job + kJobType) & 7;
+        *zone = *(void* const*)(job + kJobZone);
+        return 1;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) { g_p343JobMore = -1; }
-    for (int k = 0; k < g_p343JobN; ++k) P343JobFieldsPod(&g_p343Job[k]);
+    __except (EXCEPTION_EXECUTE_HANDLER) { *type = -1; *zone = 0; return 0; }
 }
-/* the pass's jobs whose result carries this id, as text (at most 3 shown) */
-void P343JobsOfId(int id, char* out, size_t cap)
+void NlStitchLine(const char* text)
 {
-    out[0] = 0;
-    size_t at = 0;
-    int n = 0;
-    for (int k = 0; k < g_p343JobN; ++k)
-    {
-        const P343Job& j = g_p343Job[k];
-        if (j.resultId != id) continue;
-        ++n;
-        if (n > 3 || at + 1 >= cap) continue;
-        const int w = j.keyOk != 0
-            ? _snprintf_s(out + at, cap - at, _TRUNCATE, "%sjob type %d house key %d.%d.%d.%d.%d", at == 0 ? "" : ", ", j.type, j.key[0], j.key[1], j.key[2], j.key[3], j.key[4])
-            : _snprintf_s(out + at, cap - at, _TRUNCATE, "%sjob type %d (no house key)", at == 0 ? "" : ", ", j.type);
-        if (w < 0) break;
-        at += (size_t)w;
-    }
-    if (n == 0) _snprintf_s(out, cap, _TRUNCATE, "no job with this id in the pass's list (%d jobs read%s)", g_p343JobN, g_p343JobMore > 0 ? ", more not read" : "");
-    else if (n > 3 && at + 1 < cap) _snprintf_s(out + at, cap - at, _TRUNCATE, " (%d jobs with this id)", n);
-}
-
-/* ---- the pass ---- */
-int P343PassBegin(void* step, uintptr_t ret)
-{
-    const LONG n = ::InterlockedIncrement(&g_p343Pass);
-    if (g_p343PassRetNow != 0 && ret != g_p343PassRetNow) ::InterlockedIncrement(&g_p343NotFromPass);
-    if (::InterlockedCompareExchange(&g_p343Busy, 1, 0) != 0) { ::InterlockedIncrement(&g_p343Overlap); return 0; }
-    g_p343CurPass = n; g_p343PieceN = 0; g_p343PieceLost = 0; g_p343PassFiles = 0;
-    P343SnapPod(step);
-    ::InterlockedExchange(&g_p343Tid, (LONG)::GetCurrentThreadId());
-    return 1;
-}
-void P343PassEnd()
-{
-    ::InterlockedExchange(&g_p343Tid, 0);
-    int hit = 0;
-    for (int k = 0; k < g_p343PieceN; ++k)
-        if (g_p343Piece[k].times >= 2 || g_p343Piece[k].sameObj != 0 || g_p343Piece[k].otherSameId != 0) hit = 1;
-    if (g_p343PassFiles > 0) ::InterlockedIncrement(&g_p343PassesFiled);
-    if (hit != 0) ::InterlockedIncrement(&g_p343PassesHit);
-    const LONG cap = hit != 0 ? kP343PassHitCap : kP343PassCap;
-    if (g_p343PassFiles > 0 && g_p343PassLines < cap)
-    {
-        const LONG n = ::InterlockedIncrement(&g_p343PassLines);
-        if (n <= cap)
-        {
-            char list[640], line[1000];
-            list[0] = 0;
-            size_t at = 0;
-            for (int k = 0; k < g_p343PieceN && at + 1 < sizeof(list); ++k)
-            {
-                const P343Piece& p = g_p343Piece[k];
-                const int w = _snprintf_s(list + at, sizeof(list) - at, _TRUNCATE, "%s0x%p id=%d x%d%s%s%s", k == 0 ? "" : "; ", p.piece, p.firstId, p.times,
-                                          p.lastId != p.firstId ? " (its id changed between filings)" : "", p.sameObj != 0 ? " SAME OBJECT WAS LISTED" : "",
-                                          p.otherSameId != 0 ? " another listed piece had its id" : "");
-                if (w < 0) break;
-                at += (size_t)w;
-            }
-            int types[5] = { 0, 0, 0, 0, 0 };
-            for (int k = 0; k < g_p343JobN; ++k) if (g_p343Job[k].type >= 0 && g_p343Job[k].type < 5) ++types[g_p343Job[k].type];
-            _snprintf_s(line, sizeof(line), _TRUNCATE,
-                        "[NAVLIST] P343 pass %ld filed %d results into %d pieces%s: %s%s; the pass's job list held %d%s (type 0:%d 1:%d 2:%d 3:%d 4:%d); thread %lu (line %ld of %ld%s)",
-                        (long)g_p343CurPass, g_p343PassFiles, g_p343PieceN, hit != 0 ? " - A PIECE FILED TWICE OR A LISTED ID MET" : "", list,
-                        g_p343PieceLost > 0 ? " (more pieces not tracked)" : "", g_p343JobN, g_p343JobMore > 0 ? "+" : (g_p343JobMore < 0 ? " (read faulted)" : ""),
-                        types[0], types[1], types[2], types[3], types[4], (unsigned long)::GetCurrentThreadId(), (long)n, (long)cap,
-                        n != cap ? "" : (hit != 0 ? ", line cap reached - counted only from here" : ", the cap for passes without a hit reached - only passes with a hit logged from here, to line 120"));
-            DebugLog(line);
-        }
-    }
-    ::InterlockedExchange(&g_p343Busy, 0);
-}
-void P343PassDrop()   /* the filing step unwound (an exception left it): free the pass's tables, no line */
-{
-    ::InterlockedExchange(&g_p343Tid, 0);
-    ::InterlockedExchange(&g_p343Busy, 0);
-}
-/* no C++ object in this function (the __try / __finally rule): an unwinding filing step cannot leave g_p343Busy held */
-unsigned long long detour_p343Pass(void* step, void* a2, void* a3, void* a4)
-{
-    const int mine = P343PassBegin(step, (uintptr_t)_ReturnAddress());
-    unsigned long long r = 0;
-    __try { r = orig_p343Pass(step, a2, a3, a4); }
-    __finally { if (mine != 0 && AbnormalTermination()) P343PassDrop(); }
-    if (mine != 0) P343PassEnd();
-    return r;
-}
-
-/* ---- the filer (inside detour_nlFile) ---- */
-void P343FileNote(void* mgr, void* piece, void* ret)
-{
-    NlListLook L;
-    if (NlListLookPod(mgr, piece, &L) == 0) return;
-    ::InterlockedIncrement(&g_p343Files);
-    const int inPass = P343InPass();
-    const int same = (L.slot >= 0) ? 1 : 0, other = (L.sameId != 0) ? 1 : 0;
-    const LONG pass = inPass != 0 ? g_p343CurPass : g_p343Pass;
-    if (inPass != 0)
-    {
-        ::InterlockedIncrement(&g_p343FilesInPass);
-        ++g_p343PassFiles;
-        P343Piece* p = 0;
-        for (int k = 0; k < g_p343PieceN; ++k) if (g_p343Piece[k].piece == piece) { p = &g_p343Piece[k]; break; }
-        if (p == 0 && g_p343PieceN < kP343Pieces)
-        {
-            p = &g_p343Piece[g_p343PieceN++];
-            p->piece = piece; p->firstId = L.id; p->times = 0; p->sameObj = 0; p->otherSameId = 0;
-        }
-        if (p != 0) { p->lastId = L.id; ++p->times; p->sameObj |= same; p->otherSameId |= other; }
-        else ++g_p343PieceLost;
-    }
-    if (same != 0)
-    {
-        ::InterlockedIncrement(&g_p343SameObj);
-        const LONG k = (::InterlockedIncrement(&g_p343FreedAt) - 1) & (kP343Freed - 1);
-        g_p343FreedRing[k].pass = pass;
-        g_p343FreedRing[k].piece = piece;
-    }
-    if (other != 0) ::InterlockedIncrement(&g_p343OtherSameId);
-    int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((same == 0 && other == 0) || (sw_qd = QuietLogDecide(&s_rlP343FileLines, "[NAVLIST] P343 filer", 0, 0)) == kLogGateDrop) return;
-    const LONG n = ::InterlockedIncrement(&g_p343FileLines);
-    char who[96], how[120], jobs[300], line[900];
-    NlCallerText(kHkFile, ret, who, sizeof(who));
-    if (same != 0) _snprintf_s(how, sizeof(how), _TRUNCATE, "THE SAME OBJECT is on the list at slot %d%s", L.slot, other != 0 ? " (and another object with its id)" : "");
-    else _snprintf_s(how, sizeof(how), _TRUNCATE, "another object 0x%p with its id is on the list at slot %d", L.sameId, L.sameIdSlot);
-    if (inPass != 0) P343JobsOfId(L.id, jobs, sizeof(jobs));
-    else _snprintf_s(jobs, sizeof(jobs), _TRUNCATE, "not inside the pass's filing step");
-    _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] P343 filer: piece=0x%p id=%d map=0x%p - %s, %u listed; pass %ld; %s; caller %s; thread %lu (line %ld of %ld%s)",
-                piece, L.id, L.map, how, L.count, (long)pass, jobs, who, (unsigned long)::GetCurrentThreadId(), (long)n, (long)kP343FileCap,
-                "");
-    RateLogOut(sw_qd, line);
-}
-
-/* ---- the emptier (inside detour_nlEmpty) ---- */
-void P343EmptyNote(void* mgr, void* piece, void* ret)
-{
-    NlListLook L;
-    if (NlListLookPod(mgr, piece, &L) == 0 || L.slot < 0) return;
-    ::InterlockedIncrement(&g_p343EmptyListed);
-    const int inPass = P343InPass();
-    if (inPass != 0) ::InterlockedIncrement(&g_p343EmptyListedInPass);
-    int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP343EmptyLines, "[NAVLIST] P343 emptier", 0, 0)) == kLogGateDrop) return;
-    const LONG n = ::InterlockedIncrement(&g_p343EmptyLines);
-    char who[96], line[500];
-    NlCallerText(kHkEmpty, ret, who, sizeof(who));
-    _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] P343 emptier: piece=0x%p id=%d map=0x%p is on the list at slot %d of %u; caller %s; pass %ld (%s); thread %lu (line %ld of %ld%s)",
-                piece, L.id, L.map, L.slot, L.count, who, (long)(inPass != 0 ? g_p343CurPass : g_p343Pass), inPass != 0 ? "inside its filing step" : "outside the filing step",
-                (unsigned long)::GetCurrentThreadId(), (long)n, (long)kP343EmptyCap, "");
-    RateLogOut(sw_qd, line);
-}
-
-/* ---- the interior job maker (inside detour_nlJob, after NlJobAskNote) ---- */
-const char* P343ModWord(int m) { return m == kModMod ? "this mod" : (m == kModExe ? "the game" : (m == kModOther ? "another module" : "no ask seen")); }
-void P343JobNote(void* hand, uintptr_t ret)
-{
-    int f[5];
-    if (NlHandPod(hand, f) == 0 || f[0] != 0) return;   /* 0x3ABDE0 / 0x3ABF20 makes no job for it */
-    ::InterlockedIncrement(&g_p343JobsMade);
-    const int key[4] = { f[1], f[2], f[3], f[4] };
-    int found = 0, byMod = 0, byGame = 0, byOther = 0, lastMod = -1, loading = 0, loadingOk = 0;
-    if (g_askCsInit != 0)
-    {
-        ::EnterCriticalSection(&g_askCs);
-        for (int i = 0; i < kAskRows; ++i)
-        {
-            const NlAskRow& r = g_ask[i];
-            if (r.used == 0 || memcmp(r.key, key, sizeof(r.key)) != 0) continue;
-            found = 1; byMod = r.ask[kModMod]; byGame = r.ask[kModExe]; byOther = r.ask[kModOther];
-            if (r.asks > 0) { lastMod = r.lastMod; loading = r.lastLoading; loadingOk = r.lastLoadingOk; }
-            break;
-        }
-        ::LeaveCriticalSection(&g_askCs);
-    }
-    if (byMod > 0) ::InterlockedIncrement(&g_p343JobsMod);
-    else if (byGame > 0 || byOther > 0) ::InterlockedIncrement(&g_p343JobsGame);
-    else ::InterlockedIncrement(&g_p343JobsNoAsk);
-    int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP343JobLines, "[NAVLIST] P343 interior job", 0, 0)) == kLogGateDrop) return;
-    const LONG n = ::InterlockedIncrement(&g_p343JobLines);
-    char who[96], ld[48], line[600];
-    if (NlModuleOf(ret) == kModExe) _snprintf_s(who, sizeof(who), _TRUNCATE, "%s exe+0x%llX", NlRouteName(kHkJob, ret), (unsigned long long)(ret - g_exeLo));
-    else NlModuleName(ret, who, sizeof(who));
-    if (lastMod < 0) _snprintf_s(ld, sizeof(ld), _TRUNCATE, "not known");
-    else if (loadingOk != 0) _snprintf_s(ld, sizeof(ld), _TRUNCATE, "%d", loading);
-    else _snprintf_s(ld, sizeof(ld), _TRUNCATE, "unreadable");
-    _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] P343 interior job: house key=%d.%d.%d.%d made from %s; the house's asks in its 5 s window: this mod %d, the game %d, other %d%s; last ask from %s, partsLoading at that ask %s; pass now %ld; thread %lu (line %ld of %ld%s)",
-                key[0], key[1], key[2], key[3], who, byMod, byGame, byOther, found != 0 ? "" : " (no ask row)", P343ModWord(lastMod), ld,
-                (long)g_p343Pass, (unsigned long)::GetCurrentThreadId(), (long)n, (long)kP343JobCap, "");
-    RateLogOut(sw_qd, line);
-}
-
-/* ---- the summary (NavListTick, MAIN THREAD) and the install ---- */
-void P343Summary()
-{
-    if (g_p343Installed == 0) return;
-    const DWORD now = ::GetTickCount();
-    if (g_p343SumAt != 0 && now - g_p343SumAt < kP343SummaryMs) return;
-    g_p343SumAt = now;
-    const LONG seen = g_p343Files + g_p343EmptyListed + g_p343JobsMade + g_p343Overlap + g_p343NotFromPass;   /* the pass count alone moving writes no line */
-    if (seen == g_p343SumSeen) return;
-    g_p343SumSeen = seen;
-    const LONG due = ++g_p343SumDue;   /* the counts are running totals: a skipped summary loses nothing the next one does not show */
-    if (due > kP343SumFirst && (due - kP343SumFirst) % kP343SumEvery != 0) return;
-    const LONG hits = g_p343SameObj + g_p343OtherSameId + g_p343EmptyListed + g_p343PassesHit;   /* the counts the question turns on */
-    if (g_p343SumWritten >= kP343SumMax && hits == g_p343SumHits) return;
-    ++g_p343SumWritten;
-    g_p343SumHits = hits;
-    /* a detail-line count can pass its cap by a racing thread's increment (that line is not written): shown capped */
-    const LONG passL = g_p343PassLines < kP343PassHitCap ? g_p343PassLines : kP343PassHitCap, fileL = g_p343FileLines < kP343FileCap ? g_p343FileLines : kP343FileCap;
-    const LONG emptyL = g_p343EmptyLines < kP343EmptyCap ? g_p343EmptyLines : kP343EmptyCap, jobL = g_p343JobLines < kP343JobCap ? g_p343JobLines : kP343JobCap;
-    char line[1000];
-    _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] P343 summary: passes %ld (filing step entered from elsewhere %ld, overlapping %ld); passes that filed %ld, with a piece filed twice or a listed id met %ld;"
-                " results filed %ld (%ld inside a pass) - while THE SAME OBJECT was listed %ld, while another listed object had the id %ld; emptied while listed %ld (%ld inside a pass);"
-                " interior jobs %ld (house asked by this mod %ld, by the game or another module only %ld, no ask seen %ld); detail lines pass %ld (passes without a hit to %ld, with one to %ld),"
-                " filer %ld/%ld, emptier %ld/%ld, job %ld/%ld; summary %ld (the first %ld, then every %ldth to %ld, then only when a hit count moves)",
-                (long)g_p343Pass, (long)g_p343NotFromPass, (long)g_p343Overlap, (long)g_p343PassesFiled, (long)g_p343PassesHit,
-                (long)g_p343Files, (long)g_p343FilesInPass, (long)g_p343SameObj, (long)g_p343OtherSameId, (long)g_p343EmptyListed, (long)g_p343EmptyListedInPass,
-                (long)g_p343JobsMade, (long)g_p343JobsMod, (long)g_p343JobsGame, (long)g_p343JobsNoAsk,
-                (long)passL, (long)kP343PassCap, (long)kP343PassHitCap, (long)fileL, (long)kP343FileCap, (long)emptyL, (long)kP343EmptyCap,
-                (long)jobL, (long)kP343JobCap, (long)due, (long)kP343SumFirst, (long)kP343SumEvery, (long)kP343SumMax);
-    DebugLog(line);
-}
-void P343Install(int hEmpty, int hFile, int hJob)
-{
-    if (kP343PassRva != 0 && kP343RetPass != 0 && NlCallLeadsToPod(g_exeLo + (uintptr_t)kP343RetPass, g_exeLo + (uintptr_t)kP343PassRva) != 0)
-        g_p343PassRetNow = g_exeLo + (uintptr_t)kP343RetPass;
-    const int hPass = NlHook(kP343PassRva, (void*)&detour_p343Pass, (void**)&orig_p343Pass);
-    g_p343PassHook = (hPass == 1) ? 1 : 0;
-    g_p343Installed = 1;
+    const LONG n = ::InterlockedIncrement(&g_nlStitchLines);
+    if (n > kStitchLineCap) return;
     char line[400];
-    _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] P343 probe (log only, T-1480): pass filing step %s (its caller the pass %s); filer notes %s, emptier notes %s, interior job notes %s; crash note at the add loop's map read",
-                NlHookWord(hPass), g_p343PassRetNow != 0 ? "proven" : "not proven", NlHookWord(hFile), NlHookWord(hEmpty), NlHookWord(hJob));
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[NAVLIST] stitchrace: %s; thread %lu (line %ld of %ld)", text, (unsigned long)::GetCurrentThreadId(), (long)n, (long)kStitchLineCap);
     DebugLog(line);
 }
-/* ===== PROBE-END: P343 ===== */
+volatile LONG g_nlStitchCapSaid = 0;
+/* the piece's map and that map's world slot (map +0x1A4). Guarded; no C++ object. 1 = read */
+int NlMapSlotPod(const void* piece, const void** map, int* slot)
+{
+    __try
+    {
+        *map = *(const void* const*)((const char*)piece + kPieceMap);
+        *slot = *map != 0 ? *(const int*)((const char*)*map + kMapWorldSlot) : -1;
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *map = 0; *slot = -1; return 0; }
+}
+void NlHoldPoll(void* jobs, LONG me);
+volatile LONG g_nlBoxEmptySaid = 0;   /* the 'box is empty' Partial-dropped line, at most 5 */
+void* g_nlHoldJobs = 0;   /* the job queue the held piece's Stitch went to (mgr +0x290), under g_nlHoldLock */
+const char* NlHoldPhaseWord(int phase)
+{
+    return phase == navrefile::kHoldWaitPartial ? "waiting for the Partial result" : (phase == navrefile::kHoldWaitLoad ? "waiting for the load"
+         : (phase == navrefile::kHoldQueued ? "forced Stitch queued, not yet filed" : (phase == navrefile::kHoldFiled ? "forced Stitch filed" : "idle")));
+}
+void NlHoldFiled(void* piece)
+{
+    if (g_nlStitchRace != kStitchLoaded) return;
+    const void* map = 0;
+    int slot = -1;
+    ::AcquireSRWLockExclusive(&g_nlHoldLock);
+    const int other = (g_nlHold.phase == navrefile::kHoldWaitLoad && piece != g_nlHold.piece) ? 1 : 0;
+    void* jobs = g_nlHoldJobs;
+    const int say = navrefile::HoldOnFile(&g_nlHold, piece);
+    const int id = g_nlHoldId, filings = g_nlHold.filings;
+    ::ReleaseSRWLockExclusive(&g_nlHoldLock);
+    /* another piece's filing: no job lock is held here (decomp_3c8b70: the filer call at :265, its locks +0xC8 / +0x110 taken
+       after it), so the held Stitch may be queued now if the held piece is loaded */
+    if (other != 0 && jobs != 0) NlHoldPoll(jobs, (LONG)::GetCurrentThreadId());
+    if (say == navrefile::kSayNothing) return;
+    NlMapSlotPod(piece, &map, &slot);
+    char text[360];
+    if (say == navrefile::kSayStitchFiled)
+    {
+        const int choice = g_nlRefileOn != 0 ? navrefile::Choice(NlRefileSwitch(), map) : navrefile::kFileAsIs;
+        _snprintf_s(text, sizeof(text), _TRUNCATE,
+                    "loaded hold: Stitch filed - area id=%d piece=0x%p; the piece held a map: %s (map=0x%p world slot %d); refile step %s -> %s",
+                    id, piece, map != 0 ? "yes" : "no", map, slot, (g_nlRefileOn != 0 && NlRefileSwitch() != 0) ? "ON" : "OFF",
+                    choice == navrefile::kEmptyFirst ? "emptied first" : (choice == navrefile::kNotedOnly ? "filed as it is (noted, NOT emptied)" : "filed as it is"));
+    }
+    else
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "loaded hold: %s - area id=%d piece=0x%p filing %d since staged; map at entry 0x%p world slot %d",
+                    say == navrefile::kSayStitchOneFiled ? "the engine's Stitch result filed" : (say == navrefile::kSayPartialFiled ? "Partial filed (the forced Stitch waits for the load)" : "filed again (noted only)"),
+                    id, piece, filings, map, slot);
+    NlStitchLine(text);
+}
+void NlHoldEmptied(void* piece, void* ret)
+{
+    if (g_nlStitchRace != kStitchLoaded) return;
+    const int addLoop = (kNlRetAddLoop != 0 && (uintptr_t)ret == g_exeLo + (uintptr_t)kNlRetAddLoop) ? 1 : 0;
+    const int owner = (kNlRetEmptyOwner != 0 && (uintptr_t)ret == g_exeLo + (uintptr_t)kNlRetEmptyOwner) ? 1 : 0;   /* a result being filed onto it */
+    ::AcquireSRWLockExclusive(&g_nlHoldLock);
+    const int phase = g_nlHold.phase;
+    const int say = navrefile::HoldOnEmpty(&g_nlHold, piece, (addLoop != 0 || owner != 0) ? 1 : 0);
+    const int id = g_nlHoldId;
+    ::ReleaseSRWLockExclusive(&g_nlHoldLock);
+    if (say == navrefile::kSayNothing) return;
+    const void* map = 0;
+    int slot = -1;
+    NlMapSlotPod(piece, &map, &slot);
+    char who[96], text[360];
+    NlCallerText(kHkEmpty, ret, who, sizeof(who));
+    _snprintf_s(text, sizeof(text), _TRUNCATE, "loaded hold: %s - area id=%d piece=0x%p map=0x%p world slot %d; caller %s",
+                say == navrefile::kSayUnloaded ? "row unloaded after the forced Stitch was filed; hold ended, order met"
+                : (say == navrefile::kSayEndedUnmet ? (phase == navrefile::kHoldWaitPartial ? "hold ended UNMET, Partial dropped: never filed - the piece emptied for unloading first"
+                                                                                                : "hold ended UNMET, the piece emptied for unloading before its forced Stitch was filed")
+                   : (owner != 0 ? "the piece emptied by the pass filing step before a result is filed onto it (the Partial arriving), still held" : "the piece emptied by the add loop, still held")),
+                id, piece, map, slot, who);
+    if (say != navrefile::kSayEmptiedWaiting) NlStitchLine(text);
+    else { char t2[420]; _snprintf_s(t2, sizeof(t2), _TRUNCATE, "%s (%s)", text, NlHoldPhaseWord(phase)); NlStitchLine(t2); }
+}
+/* at a Stitch-maker call on the walking-map thread: queue the held Stitch once its piece is loaded */
+void NlHoldPoll(void* jobs, LONG me)
+{
+    ::AcquireSRWLockExclusive(&g_nlHoldLock);
+    void* piece = (void*)g_nlHold.piece;
+    const void* map = 0;
+    int slot = -1;
+    const int got = (g_nlHold.phase == navrefile::kHoldWaitLoad) ? NlMapSlotPod(piece, &map, &slot) : 0;
+    const int say = navrefile::HoldPoll(&g_nlHold, (got != 0 && map != 0 && slot >= 0) ? 1 : 0);
+    const int id = g_nlHoldId;
+    ::ReleaseSRWLockExclusive(&g_nlHoldLock);
+    if (say != navrefile::kSayQueueStitch) return;
+    ::InterlockedExchange(&g_nlStitchLeverThread, me);
+    orig_nlStitch(jobs, piece);   /* the trampoline: the engine's Stitch maker itself */
+    void* zone2 = 0;
+    float box2[6] = { 0, 0, 0, 0, 0, 0 };
+    int id2 = -1;
+    const int atTail = NlStitchJobPod(jobs, piece, &zone2, box2, &id2);
+    ::InterlockedExchange(&g_nlStitchLeverThread, 0);
+    char text[360];
+    _snprintf_s(text, sizeof(text), _TRUNCATE,
+                "loaded hold: piece loaded before Stitch filed - area id=%d piece=0x%p map=0x%p world slot %d; the forced Stitch job queued now (%s)",
+                id, piece, map, slot, atTail != 0 ? "at the queue's tail" : "not seen at the queue's tail");
+    NlStitchLine(text);
+}
+void detour_nlStitch(void* jobs, void* piece)
+{
+    orig_nlStitch(jobs, piece);
+    if (g_nlStitchRace == 0 || kNlPartialRva == 0) return;
+    const LONG me = (LONG)::GetCurrentThreadId();
+    if (g_nlStitchLeverThread == me) return;   /* a Stitch call made from inside the lever's own calls: passed through, never staged */
+    const int loadedMode = g_nlStitchRace == kStitchLoaded ? 1 : 0;
+    if (loadedMode != 0)
+    {
+        NlHoldPoll(jobs, me);
+        ::AcquireSRWLockShared(&g_nlHoldLock);
+        const int busy = navrefile::HoldBusy(g_nlHold);
+        ::ReleaseSRWLockShared(&g_nlHoldLock);
+        if (busy != 0) return;   /* one held piece at a time */
+    }
+    if (g_nlStitchTriples >= kStitchTripleCap) return;
+    void* zone = 0;
+    float box[6] = { 0, 0, 0, 0, 0, 0 };
+    int id = -1;
+    char text[360];
+    if (NlStitchJobPod(jobs, piece, &zone, box, &id) == 0)
+    {
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "the Stitch job for piece 0x%p was no longer at the queue's tail; nothing staged", piece);
+        NlStitchLine(text);
+        return;
+    }
+    if (!(box[3] > 0.0f && box[4] > 0.0f && box[5] > 0.0f))   /* the engine's Partial maker queues nothing for such a box */
+    {
+        if (loadedMode != 0 && ::InterlockedIncrement(&g_nlBoxEmptySaid) <= 5)
+        {
+            _snprintf_s(text, sizeof(text), _TRUNCATE, "loaded hold: Partial dropped, not queued - area id=%d piece=0x%p: the Stitch job's box is empty (half-size %.1f,%.1f,%.1f); nothing staged",
+                        id, piece, box[3], box[4], box[5]);
+            NlStitchLine(text);
+        }
+        return;
+    }
+    int capped = 0;
+    if (NlStitchTakeId(id, &capped) == 0)
+    {
+        if (capped != 0 && ::InterlockedCompareExchange(&g_nlStitchCapSaid, 1, 0) == 0)
+        {
+            _snprintf_s(text, sizeof(text), _TRUNCATE, "%d triples staged, the most for one game life; nothing more staged", kStitchTripleCap);
+            NlStitchLine(text);
+        }
+        return;
+    }
+    ::InterlockedExchange(&g_nlStitchLeverThread, me);
+    ((NlPartialFn)(g_exeLo + (uintptr_t)kNlPartialRva))(jobs, zone, box);
+    if (loadedMode != 0)
+    {
+        ::InterlockedExchange(&g_nlStitchLeverThread, 0);
+        int ptype = -1;
+        void* pzone = 0;
+        const int pseen = NlTailJobPod(jobs, &ptype, &pzone);
+        if (pseen == 0 || ptype != 1 || pzone != zone)
+            _snprintf_s(text, sizeof(text), _TRUNCATE, "loaded hold: Partial queued? not seen - area id=%d: no Partial job for zone 0x%p at the queue's tail after the Partial maker (%s type %d zone 0x%p) - a worker may have taken it, or the maker queued nothing; held anyway",
+                        id, zone, pseen != 0 ? "tail" : "tail unreadable,", ptype, pzone);
+        else _snprintf_s(text, sizeof(text), _TRUNCATE, "loaded hold: Partial queued - area id=%d zone 0x%p, a type-1 job at the queue's tail", id, zone);
+        NlStitchLine(text);
+        ::AcquireSRWLockExclusive(&g_nlHoldLock);
+        navrefile::HoldStart(&g_nlHold, piece);
+        g_nlHoldId = id;
+        g_nlHoldJobs = jobs;
+        ::ReleaseSRWLockExclusive(&g_nlHoldLock);
+        const LONG holds = ::InterlockedIncrement(&g_nlStitchTriples);
+        _snprintf_s(text, sizeof(text), _TRUNCATE,
+                    "loaded hold %ld of %d staged for area id=%d - Stitch, Partial queued for piece=0x%p (zone 0x%p, box centre %.1f,%.1f,%.1f half-size %.1f,%.1f,%.1f); the second Stitch held until the piece is loaded after the Partial result is filed",
+                    (long)holds, kStitchTripleCap, id, piece, zone, box[0], box[1], box[2], box[3], box[4], box[5]);
+        NlStitchLine(text);
+        return;
+    }
+    orig_nlStitch(jobs, piece);   /* the trampoline: the engine's Stitch maker itself, not this hook */
+    void* zone2 = 0;
+    float box2[6] = { 0, 0, 0, 0, 0, 0 };
+    int id2 = -1;
+    const int secondAtTail = NlStitchJobPod(jobs, piece, &zone2, box2, &id2);
+    ::InterlockedExchange(&g_nlStitchLeverThread, 0);
+    const LONG triples = ::InterlockedIncrement(&g_nlStitchTriples);
+    _snprintf_s(text, sizeof(text), _TRUNCATE,
+                "triple %ld of %d staged for area id=%d - Stitch, Partial, Stitch queued for piece=0x%p (zone 0x%p, box centre %.1f,%.1f,%.1f half-size %.1f,%.1f,%.1f); the second Stitch job %s",
+                (long)triples, kStitchTripleCap, id, piece, zone, box[0], box[1], box[2], box[3], box[4], box[5],
+                secondAtTail != 0 ? "is at the queue's tail" : "was not seen at the queue's tail (a worker may have taken it already)");
+    NlStitchLine(text);
+}
+#endif
+
 
 }   /* namespace */
 
@@ -860,39 +869,28 @@ void InstallNavList()
         if (NlCallLeadsToPod(cand, g_exeLo + (uintptr_t)fn) != 0) { r.now = cand; ++named; }
     }
     const int hEmpty = NlHook(kNlEmptyRva, (void*)&detour_nlEmpty, (void**)&orig_nlEmpty);
+    g_nlRefileOn = (kNlEmptyRva != 0) ? 1 : 0;   /* before the filer's hook: the check needs the emptier's row only */
     const int hFile = NlHook(kNlFileRva, (void*)&detour_nlFile, (void**)&orig_nlFile);
+    g_nlFileHook = hFile;
     const int hRmb = NlHook(kNlRmbRva, (void*)&detour_nlRmb, (void**)&orig_nlRmb);
     const int hUnload = NlHook(kNlUnloadRva, (void*)&detour_nlUnload, (void**)&orig_nlUnload);
     const int hJob = NlHook(kNlJobRva, (void*)&detour_nlJob, (void**)&orig_nlJob);
     const int hAsk = NlHook(kNlAskRva, (void*)&detour_nlAsk, (void**)&orig_nlAsk);
     g_askHookOn = (hAsk == 1) ? 1 : 0;
-    char line[400];
+#ifdef SW_DEV_BUILD
+    if (kNlPartialRva != 0) g_nlStitchHook = NlHook(kNlStitchRva, (void*)&detour_nlStitch, (void**)&orig_nlStitch);   /* the lever's; passes through while off */
+#endif
+    char line[500];
     _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[NAVLIST] T-1480 log hooks (log only, nothing changed): emptier %s, filer %s, remove-building job %s, unload-area job %s, interior job maker %s, deferred interior ask %s; %d of %d caller names proven on this executable",
-                NlHookWord(hEmpty), NlHookWord(hFile), NlHookWord(hRmb), NlHookWord(hUnload), NlHookWord(hJob), NlHookWord(hAsk), named, kRoutes);
+                "[NAVLIST] walking-map hooks: emptier %s, filer %s (its entry check - a piece that still has a map is emptied first: %s), remove-building job %s, unload-area job %s, interior job maker %s, deferred interior ask %s; %d of %d caller names proven on this executable",
+                NlHookWord(hEmpty), NlHookWord(hFile), (hFile == 1 && g_nlRefileOn != 0) ? "on" : "off", NlHookWord(hRmb), NlHookWord(hUnload), NlHookWord(hJob),
+                NlHookWord(hAsk), named, kRoutes);
     DebugLog(line);
-    P343Install(hEmpty, hFile, hJob);   /* PROBE P343 */
 }
 
-/* PROBE-START: P343 - read by crashwatch.cpp's crash note: no lock, no allocation, no C runtime call */
-long NavListP343Pass() { return (long)g_p343Pass; }
-long NavListP343FreedPass(const void* piece)   /* the NEWEST ring entry at this address (an address can be reused) */
-{
-    if (piece == 0) return 0;
-    const LONG next = g_p343FreedAt;
-    for (LONG k = 1; k <= kP343Freed; ++k)
-    {
-        const LONG i = (next - k) & (kP343Freed - 1);
-        if (g_p343FreedRing[i].piece == piece) return (long)g_p343FreedRing[i].pass + 1;   /* pass + 1: pass 0 is a real pass, 0 = not found */
-    }
-    return 0;
-}
-unsigned long long NavListAddLoopRetRva() { return kNlRetAddLoop; }
-/* PROBE-END: P343 */
 
 void NavListTick()
 {
-    P343Summary();   /* PROBE P343 */
     if (g_askCsInit == 0) return;
     const DWORD now = ::GetTickCount();
     for (int guard = 0; guard < kAskRows; ++guard)
@@ -919,5 +917,46 @@ int NavListModAsksInWindow(void* b)
     ::LeaveCriticalSection(&g_askCs);
     return n;
 }
+
+#ifdef SW_DEV_BUILD
+void NavTestStitchRace(const char* arg, char* out, size_t cap)
+{
+    const int on = (arg != 0 && strcmp(arg, "on") == 0) ? 1 : ((arg != 0 && strcmp(arg, "loaded") == 0) ? (int)kStitchLoaded : 0);
+    if (arg == 0 || (on == 0 && strcmp(arg, "off") != 0)) { _snprintf_s(out, cap, _TRUNCATE, "error navtest stitchrace <on|off|loaded>"); return; }
+    if (on != 0 && (g_nlStitchHook != 1 || kNlPartialRva == 0))
+    {
+        _snprintf_s(out, cap, _TRUNCATE, "error navtest stitchrace: %s", kNlPartialRva == 0 ? "no row NavPartialJobMake" : (g_nlStitchHook == -2 ? "no row NavStitchJobMake" : "the Stitch maker's hook did not take"));
+        return;
+    }
+    ::InterlockedExchange(&g_nlStitchRace, on);
+    ::AcquireSRWLockExclusive(&g_nlHoldLock);   /* a new mode drops any held piece (never touched again) */
+    navrefile::HoldClear(&g_nlHold);
+    g_nlHoldId = -1;
+    g_nlHoldJobs = 0;
+    ::ReleaseSRWLockExclusive(&g_nlHoldLock);
+    _snprintf_s(out, cap, _TRUNCATE, "ok navtest stitchrace %s (triples staged so far %ld of %d; the filer's entry check %s)", on == (int)kStitchLoaded ? "loaded" : (on != 0 ? "on" : "off"), (long)g_nlStitchTriples, kStitchTripleCap,
+                g_nlRefileOn != 0 ? "on" : "off");
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[NAVLIST] stitchrace lever %s", out + 3);
+    DebugLog(line);
+}
+void NavTestRefile(const char* arg, char* out, size_t cap)
+{
+    const int on = (arg != 0 && strcmp(arg, "on") == 0) ? 1 : 0;
+    if (arg == 0 || (on == 0 && strcmp(arg, "off") != 0)) { _snprintf_s(out, cap, _TRUNCATE, "error navtest refile <off|on>"); return; }
+    if (g_nlRefileOn == 0 || g_nlFileHook != 1)
+    {
+        _snprintf_s(out, cap, _TRUNCATE, "error navtest refile: the filer's entry check is not running here (%s)", g_nlRefileOn == 0 ? "no row NavPieceEmpty" : "the filer's hook did not take");
+        return;
+    }
+    ::InterlockedExchange(&g_nlRefileSwitch, on);
+    _snprintf_s(out, cap, _TRUNCATE, "ok navtest refile %s (the filer's empty-first step %s; %ld pieces noted not emptied so far, %ld emptied first so far)",
+                on != 0 ? "on" : "off", on != 0 ? "ON - a piece filed still holding a map is emptied first" : "OFF - a piece filed still holding a map is noted, NOT emptied",
+                (long)g_nlRefileNoted, (long)g_nlRefiles);
+    char line[300];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[NAVLIST] refile switch %s", out + 3);
+    DebugLog(line);
+}
+#endif
 
 }   /* namespace coop */

@@ -30,7 +30,7 @@
 namespace moneyw {
 
 /* ---- message numbers and the world-server protocol (store_main.cpp and store.cpp check these at compile time) ---- */
-const unsigned kProtocol = 187;       /* 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries the five (99 when T-810 added them; 100 since T-811's SHOW 78; 101 since TOWNS SHOW KEYS) */
+const unsigned kProtocol = 227;       /* 227 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): the shell of a squad's set may carry the squad record's home town, slave block and stolen marks' owners (ownrec.h RecKnownFields) - a world server or game of 226 refuses such a shell, so the pair SHIPS TOGETHER. 226 (unreleased, SHIPS TOGETHER; renumber if another branch merges first): T-965 - a player's box record's ledger may end with the counter's sale total (boxrec.h kBlFlagSale: what the NPC purchases its area's writer made for its away owner earned), BOX_REFUSE has reason 17 (a total lower than the stored one), and MONEY_DELIVER's sender slots 0xFFFFFFFE / 0xFFFFFFFD / 0xFFFFFFFC name the receiver's own shops (moneywire.h) - a world server or game of 225 refuses such a record and reads such money as a player's gift, so the pair SHIPS TOGETHER. 225 (unreleased, SHIPS TOGETHER; renumber if another branch merges first; 224 is T-1459's, merged: a piece record's header flag 8 kPrFlagHandOff, piecerec.h): T-1460 - PLAYER_GONE ends with u8 flags (peergone.h kPlayerGoneBytes 9, kPgFlagMissed: a row of the snapshot of every player gone now that the world server sends a game at each admission - store_main.cpp GoneSnapshotSend), so a game that was away when a player left runs every effect of that leave - a world server or game of 223 reads such a PLAYER_GONE as malformed, so the pair SHIPS TOGETHER. 223 (unreleased): T-1440 - a TOWN row and a SHOW row end with f32 the outpost's radius as its owner's game reads it with the town's own getter (townkeep.h TownRow.radius, baseshow.h ShowRow.radius; -1 = not said), so every other game's keep-away for wandering groups measures a teammate's outpost with the radius its owner's game holds - a world server or game of 222 refuses such a row as unreadable, so the pair SHIPS TOGETHER. 222 (unreleased): T-1558 - a crafting bench's craft part may end with craft flag 16 and the bench's smith (piecerec.h PieceLive.craftSmith: the uid of the character the bench's smith hand names on the game that runs it, 0 = none), so every other game's crafting window shows the same smith, material costs, predicted result and critical-success chance - a world server or game of 221 refuses such a piece or building record as unreadable, so the pair SHIPS TOGETHER. 221 (unreleased): T-1579 - a game-data id (an item's own id and its maker's, material's and colour's) is carried up to gameid.h kGameIdMax (255) characters in a pack record's and a ground record's rows (bagwire.h kBagMaxSid, was 95) and in a TRADE offer's rows (tradewire.h kMaxKey, was 95) - a world server or game of 220 refuses such a record or offer as unreadable, so the pair SHIPS TOGETHER. 220 (unreleased): T-1587 - a crafting bench's craft part may end with craft flag 8 and its finish count (piecerec.h PieceLive.craftCount), and a box record's ledger may end with ledger flag 2, the box's craft finish count and the finished order's product (boxrec.h kBlFlagCraft): the box write that carries the made item raises the count, the bench's list is written only once the box's stored record holds it, and the next runner removes the finished order from the list's head when the stored box's count is above the stored list's - a world server or game of 219 refuses such a piece, building or box record as unreadable, so the pair SHIPS TOGETHER. 219 (unreleased): T-1587 - spots.<sx>.<sy> records (src/common/spotrec.h: an area's item spots - each changed spot's item or its refill time on the world server's clock - written only by the area's holder at the stored generation + 1, laid by every game before each spot update) - a world server of 218 would keep one as a squad's record and a game of 218 never lays one, so the pair SHIPS TOGETHER. 218 (unreleased): T-1587 - a map item's gone row never ages out (groundrec.h kGrMaxGone is a hard bound that refuses, never drops); a ground record is format 5 (a flags word after every gone row's stamp, kGrGoneSpot); GROUND_GONE (114) up carries a game's gone row, which the world server folds into the stored record at once, and every taken ground write carries the stored gone rows it lacks - a world server of 217 refuses a format-5 record and drops 114, so the pair SHIPS TOGETHER. 217 (unreleased): T-1552 (owner 2108) - QUIT_BYE (113) up: a game quitting on purpose says so as the last message on its link (peergone.h) and the world server sends that player's PLAYER_GONE and SLOT GONE at once instead of after the 10 s hold a dropped link keeps - a world server of 216 logs it as an unknown message and holds the news as before, so the pair SHIPS TOGETHER. 216 (unreleased): T-1587 (F2577) - the AREAMAP ends with an away trailer (areaaway.h: each area the world server keeps, within the reconnect window, for a game whose link dropped with it open) and a ground record may carry header flag 4 kGrFlagClosed (set only by the world server: that generation's made-in-play rows are not built) - a game of 215 reads no away area and refuses a marked ground record as unreadable, so the pair SHIPS TOGETHER. 215 (unreleased): T-1578 - the STORE_HELLO's tail ends with this game's mod version (joinstage.h HelloTail modMajor / modMinor / modPatch) and the world server refuses a game whose mod version is not its own (modversion.h) with REFUSE reason 17 kRefuseModVersion carrying both versions (storelink.h) - a world server of 214 reads no version and a game of 214 sends none, so the pair SHIPS TOGETHER. 214 (unreleased): T-1578 group D - an OWNREC PUT carries the receipt it was made from (ownrecwire.h JudgeBase), a squad RECORD the stored seq it was made from and every RECORD_GONE ends with its base trailer (townrefill.h AppendGoneBase); the world server compares and sets on them; a writer grant (SQUAD_WRITER) ends with the world server's version of the record (squadwriterreg.h WriterReply seq), and the granted game holds its writes of the squad until it has that version - a world server of 213 misreads the longer PUT and a game of 213 sends squad writes and deletes with no base, so the pair SHIPS TOGETHER (213 on its branch until main's T-1587 rule 12 took it). 213 (unreleased): T-1587 rule 12 (F2567 designs A + B) - a ground record may carry header flag 2 kGrFlagCapped (an area over 1024 items is written capped, made-in-play rows first) and a listed made-in-play row is rebuilt at load unless a gone entry names it (the holder's area-close write leaves made rows out when no other game has the area) - a world server of 212 refuses a capped record and a game of 212 would not rebuild a dropped item the world server lists, so the pair SHIPS TOGETHER. 212 (unreleased): T-1586 - LEASE_PLAN (111) up carries a game's taker plan, LEASE_PLAN_OK (112) down confirms it and PLAYER_GONE carries the plan the world server held (src/common/leaseplan.h) - a world server of 210 refuses LEASE_PLAN and a game of 210 misreads the longer PLAYER_GONE, so the pair SHIPS TOGETHER. 211 (unreleased): T-1552 - a squad take may carry basis 3, the ask 'am I still the registered writer?' (granted only to the registered writer, never a take-over) - a world server of 210 refuses it as malformed, so the pair SHIPS TOGETHER. 210 (unreleased): T-1580 (F2548 design A) - a pp.faction record of tag om3i carries this player's rank in each faction, a pp.map record of tag om3e each town's recently-discovered mark, and a TOWNS / SHOW outpost row its open-to-public mark (player-towns.txt and kept-towns.txt format 6) - a world server of 209 or older refuses an om3i / om3e record and misreads a TOWNS or SHOW row of 210, so the pair SHIPS TOGETHER (209 is effort/t1578j's on its branch; whichever merges second renumbers). 209 (unreleased): T-1578 - fallen rows carry the death's own-record write number, which a world server of 208 would refuse, so the pair SHIPS TOGETHER. 208 (unreleased): the world server's record list carries each record's version, which a game of 207 would misread, so the pair SHIPS TOGETHER. 207 (unreleased): a world server of 206 would keep a townprice record as a squad's record, so the pair SHIPS TOGETHER. 206 (unreleased): T-1590 piece 2 - a raid roller record's write is taken from its owner's own game too (its engine's roll; raidrollrec.h RaidRollJudgeWrite) and TOWN_BAR rows carry generation, writer and area square under the holder-only, stored generation + 1 rule (barwire.h BarJudgeWrite; town_bars.txt line v2) - a world server of 205 or older reads a 206 TOWN_BAR row as malformed and refuses the owner's raid roller write, so the pair SHIPS TOGETHER (204 on its branch until main's T-1552g F2534 took 205; renumber if another branch merges first). 205 (unreleased): T-1552g (F2534) - a squad set keeps listed the people its writer has no body for (sent with no person; the world server keeps their parts) and the world server refuses a set that drops a listed person no other stored record lists with no gone reason (its writer is sent the stored record) - a world server of 204 or older would orphan them, so the pair SHIPS TOGETHER (203 became main's T-1590 piece 1 below when main merged in; 204 was effort/t1590b's on its branch, now 206 above; renumber if another branch merges first). 203 (unreleased): T-1590 piece 1 - townpop.<sx>.<sy>.<sid> records (src/common/townpop.h: one town's or nest's population targets and caps, dead / started marks, hour of death and artifacts-handed-out mark, written only by the holder of the town's area at the stored generation + 1) and BOX_REFUSE reason 16 kBrRefuseNotNext - a world server of 200 would keep one as a squad's record, so the pair SHIPS TOGETHER (202 became main's T-1575 F2495 below when main merged in; 201 became main's T-1580 piece 2 below when main merged in; renumber if another branch merges first). 202 (unreleased): T-1575 F2495 - a squad record's members' list names each person by serial, type and index ("<serial>.<type>.<index>=<uid>"; the old "<serial>.<type>=<uid>" still reads) - a game or world server of 201 or older does not read the new list (no uid kept from it), so the pair SHIPS TOGETHER (194 on its branch until main's T-1557 took it; 199 on its branch until main's T-1533 design C took 200; 201 on its branch until main's T-1580 piece 2 took it; renumber if another branch merges first). 201 (unreleased): T-1580 piece 2 - pp.faction 'om3h' carries the player faction's met factions and global trust; ships with its world server (was: 200 - T-1533 design C - box records without the mod's own size limits, BOX_STALE, the reset's seq rule; ships with its world server (197 on its branch; 199 is effort/t1575b's on its branch; renumber if another branch merges first); 198 (unreleased): T-1580 piece 9 - the own record pp.settings (the player's AI options, formation and camera; settingsrec.h; ownrecwire.h IsTravelKey / ContentReadable): a world server of 197 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (196 - 197 are effort/t1533i's on its unmerged branch, skipped; renumber if another branch merges first). 196 (unreleased): T-1533 O5 / O6 - a KEPT row carries up to 1024 box items (512 before) and a box record up to 31 MiB (256 KB before); a world server or game of 192 or older refuses either, so the pair SHIPS TOGETHER (193, 194 and 195 are effort/t1575b's, t1557a's and t1580a's on their branches; renumber if one merges first; 194 and 195 became main's T-1557 and T-1580 below when main merged in); 195 (unreleased): T-1580 piece 1 - the own record pp.outposts (the outposts this player has found; ownrecwire.h IsTravelKey / ContentReadable): a world server of 194 or older refuses its PUT as an unknown key, so the pair SHIPS TOGETHER (193 - 194 are other unreleased branches' numbers; renumber if another branch merges first; 194 became main's T-1557 below when main merged in). 194 (unreleased): T-1557 fold D1 - the slave block's format 2 ('v2;', slaveblock.h): each slave's owner squad world id rides beside its owner key (format 1 still read) - an older game refuses a format-2 block whole and would never restore an owner, so the pair SHIPS TOGETHER. (190 on its branch; 193 is held by the open branch t1575b). T-1557 also: a slave's owner rides its squad record's slave block under a key every game shares (189, before that 187, on its branch; never released). 192 (unreleased): T-1533 D1 ground item ids - UID_BLOCK kinds 6-9 grant each seat's ground id blocks (ground_seats.txt) and a ground record is format 4 (an id column after every row's and gone row's name); 191 (unreleased): T-1516 design B - DLG_SAID 108 and the said table dlgsaid.txt; a world server of 190 or older drops DLG_SAID and a game of 190 or older neither sends it nor refuses lines by it, so the pair SHIPS TOGETHER (189 is effort/t1575a's and 190 effort/t1557a's on their branches; renumber if another branch merges first). 190 is held by other open branches (t1575b, t1557a); 189 (unreleased): T-1575 the box record's town stamp. 188 (unreleased): T-1555 queued campaigns (raid campaign record format 3, a waiting phase). 187 (unreleased): raid campaign target key. 186 (unreleased): T-1554 town machines' live values in the building record (184 on its branch before T-1547 merged). 185 (unreleased): T-1555 raid campaign records. 184 (unreleased): T-1547 the loading keep (was 183 on its branch before T-1553 merged); the world-server protocol that carries the five (99 when T-810 added them; 100 since T-811's SHOW 78; 101 since TOWNS SHOW KEYS) */
 
 
 
@@ -98,6 +98,12 @@ inline bool DecodeU64(const void* p, size_t n, unsigned long long* x)
     if (!CurEnd(c)) return false;
     *x = v; return true;
 }
+/* T-965 (owner decisions 2132 / 2174 / 2175): the sender slots of a delivery that is what the receiver's own shops earned while the
+   player was out of the world - no player's gift. kShopSlot: more of it follows in this push; kShopSlotLast: the last of it, so the
+   game says the one line for all (ShopsLine). kShopSlotLive: what the shops earned while the player was in the world, away from the
+   town - added with no line, as a sale the player's own game makes */
+const unsigned kShopSlot = 0xFFFFFFFEu, kShopSlotLast = 0xFFFFFFFDu, kShopSlotLive = 0xFFFFFFFCu;
+inline bool IsShopSlot(unsigned fromSlot) { return fromSlot == kShopSlot || fromSlot == kShopSlotLast; }
 struct Deliver { unsigned long long inbox; unsigned fromSlot; int amount; Deliver() : inbox(0), fromSlot(0xFFFFFFFFu), amount(0) {} };
 inline void EncodeDeliver(std::vector<char>* b, const Deliver& d) { b->clear(); PutU64(b, d.inbox); PutU32(b, d.fromSlot); PutU32(b, (unsigned)d.amount); }
 inline bool DecodeDeliver(const void* p, size_t n, Deliver* d)
@@ -192,6 +198,7 @@ inline std::string BoxText(const std::string& name, int have) { return "Send mon
 inline std::string SentLine(const std::string& name, int amount) { return "You sent " + name + " " + Cats(amount); }
 inline std::string GotLine(const std::string& name, int amount)  { return name + " sent you " + Cats(amount); }
 inline std::string BackLine(const std::string& name, int amount) { return "Your " + Cats(amount) + " to " + name + " came back."; }
+inline std::string ShopsLine(long long sum) { return "Your shops earned " + Cats(sum) + " while you were away."; }   /* T-965: once at a join, for all of it */
 /* the box's hint after a refused SEND: 0 = an amount problem (ParseAmount's code in `amt`), 1 = this game cannot send now */
 inline const char* RefusedHint(int notNow, int amt)
 {
@@ -393,17 +400,52 @@ struct InRow
     unsigned long long transfer;    /* the sender's transfer number */
     InRow() : inbox(0), amount(0), transfer(0) {}
 };
+/* a key money.txt can hold */
+inline bool KeyOk(const std::string& k)
+{
+    if (k.empty() || k.size() > 512) return false;
+    for (size_t i = 0; i < k.size(); ++i) if ((unsigned char)k[i] < 0x20 || k[i] == 0x7F) return false;
+    return true;
+}
+/* T-965: WHAT A COUNTER'S SALE TOTAL HAS ALREADY PAID. Each sale total (a counter's box record id and the total's line; boxrec.h BoxSale)
+   has one row: the owner's profile and how much of the total is booked. Booking (BookShop) adds what the total grew by to the owner's
+   shop money and moves the row in the SAME money.txt write, so a total is paid once whatever is repeated, skipped or restarted - and
+   from whichever paper it is read (the counter's record, or an ended total in shop-owed.txt, ShopDebt).
+   The shop money is in two parts that never mix. shopWait: earned while the owner was not in the world - the owner's inbox rows at the
+   next WELCOME (sender kShopSender), told in one line. shopLive: earned while the owner was in the world, away from the town - inbox
+   rows while connected, at most one delivery each kShopPaySec (sender kShopLiveSender), added silently. Neither has a transfer number
+   nor is ever in `seen`. */
+struct ShopRow { std::string owner; unsigned long long booked; ShopRow() : booked(0) {} };
+typedef std::pair<std::string, unsigned long long> ShopKey;   /* a counter's box record id, its total's line */
+const char* const kShopSender = "(shops)";
+const char* const kShopLiveSender = "(shops-live)";
+inline bool IsShopSender(const std::string& from) { return from == kShopSender || from == kShopLiveSender; }
+const double kShopPaySec = 60.0;
+/* 1 = a connected owner's shop money goes out now: none went before, or the last went a delivery's gap ago */
+inline int ShopPayDue(int paidBefore, double sinceSec) { return (paidBefore == 0 || sinceSec >= kShopPaySec) ? 1 : 0; }
 struct Book
 {
     std::map<std::string, unsigned long long> next;      /* each receiver's next inbox number */
     std::map<std::string, unsigned long long> applied;   /* each receiver's highest MONEY_APPLIED */
     std::set<std::pair<std::string, unsigned long long> > seen;   /* every (sender, transfer number) recorded */
     std::vector<InRow> rows;                             /* the inboxes, in the order the rows were recorded */
+    std::map<ShopKey, ShopRow> shops;                    /* T-965: a counter's sale total -> what of it is booked */
+    std::map<std::string, unsigned long long> shopWait;  /* T-965: an owner's shop money earned out of the world, until the next WELCOME */
+    std::map<std::string, unsigned long long> shopLive;  /* T-965: an owner's shop money earned in the world, until the next delivery */
 };
 enum SendKind { kSendNew = 0, kSendRepeat = 1, kSendNoPlayer = 2, kSendSelf = 3, kSendAmount = 4 };
 inline unsigned SendRefusal(int k)
 {
     return k == kSendNoPlayer ? (unsigned)kRefuseNoPlayer : k == kSendSelf ? (unsigned)kRefuseSelf : k == kSendAmount ? (unsigned)kRefuseAmount : (unsigned)kRefuseNone;
+}
+/* a receiver's next inbox number: above every one it applied, was given or still holds */
+inline unsigned long long BookNextInbox(Book* b, const std::string& to, unsigned long long nowSec)
+{
+    unsigned long long base = b->next[to];
+    const unsigned long long ap = b->applied.count(to) ? b->applied[to] : 0;
+    if (base <= ap) base = ap + 1;
+    for (size_t i = 0; i < b->rows.size(); ++i) if (b->rows[i].to == to && b->rows[i].inbox >= base) base = b->rows[i].inbox + 1;   /* never a number its inbox holds */
+    return NextNumber(base, nowSec);
 }
 /* A transfer from `from`: kSendNew (a row made, *made) / kSendRepeat (already recorded: acknowledged, nothing made) / a refusal.
    `to` = the receiver's profile ("" = the slot names nobody). */
@@ -413,11 +455,7 @@ inline int BookSend(Book* b, const std::string& from, unsigned long long transfe
     if (to.empty()) return kSendNoPlayer;
     if (to == from) return kSendSelf;
     if (amount <= 0) return kSendAmount;
-    unsigned long long base = b->next[to];
-    const unsigned long long ap = b->applied.count(to) ? b->applied[to] : 0;
-    if (base <= ap) base = ap + 1;
-    for (size_t i = 0; i < b->rows.size(); ++i) if (b->rows[i].to == to && b->rows[i].inbox >= base) base = b->rows[i].inbox + 1;   /* never a number its inbox holds */
-    InRow r; r.to = to; r.inbox = NextNumber(base, nowSec); r.from = from; r.amount = amount; r.transfer = transfer;
+    InRow r; r.to = to; r.inbox = BookNextInbox(b, to, nowSec); r.from = from; r.amount = amount; r.transfer = transfer;
     b->next[to] = r.inbox + 1;
     b->seen.insert(std::make_pair(from, transfer));
     b->rows.push_back(r);
@@ -444,15 +482,89 @@ inline std::vector<InRow> BookRowsFor(const Book& b, const std::string& to)
     return o;
 }
 
-/* money.txt: a header line, then tab-separated lines - n <receiver> <next>, a <receiver> <applied>, s <sender> <transfer>,
-   r <receiver> <inbox> <sender> <amount> <transfer>. A profile key with a control byte is never written (KeyOk). */
-const char* const kFileHeader = "SWMONEY 1";
-inline bool KeyOk(const std::string& k)
+/* T-965: what of a counter's total is not booked yet. Another line is a total of its own */
+inline unsigned long long BookShopOwed(const Book& b, const std::string& id, unsigned long long line, unsigned long long total)
 {
-    if (k.empty() || k.size() > 512) return false;
-    for (size_t i = 0; i < k.size(); ++i) if ((unsigned char)k[i] < 0x20 || k[i] == 0x7F) return false;
-    return true;
+    const std::map<ShopKey, ShopRow>::const_iterator r = b.shops.find(ShopKey(id, line));
+    const unsigned long long have = (r != b.shops.end()) ? r->second.booked : 0ULL;
+    return total > have ? total - have : 0ULL;
 }
+inline unsigned long long SumCap(unsigned long long a, unsigned long long b) { return (a > 0xFFFFFFFFFFFFFFFFULL - b) ? 0xFFFFFFFFFFFFFFFFULL : a + b; }
+/* a counter's total booked (on a copy of the book, for one write): the amount added to the owner's shop money; 0 = nothing owed, or no
+   owner to pay. live: how much of it the owner earned while in the world; the rest was earned out of it */
+inline unsigned long long BookShop(Book* b, const std::string& id, const std::string& owner, unsigned long long line, unsigned long long total, unsigned long long live)
+{
+    if (line == 0ULL || !KeyOk(id) || !KeyOk(owner)) return 0ULL;
+    const unsigned long long add = BookShopOwed(*b, id, line, total);
+    if (add == 0ULL) return 0ULL;
+    ShopRow r; r.owner = owner; r.booked = total;
+    b->shops[ShopKey(id, line)] = r;
+    const unsigned long long in = live < add ? live : add;
+    if (in > 0ULL) { unsigned long long& w = b->shopLive[owner]; w = SumCap(w, in); }
+    if (add > in) { unsigned long long& w = b->shopWait[owner]; w = SumCap(w, add - in); }
+    return add;
+}
+/* one part of the owner's shop money into its inbox (on a copy of the book; live 1: earned in the world, 0: out of it): rows made (more
+   than one only past an int's range) */
+inline size_t BookShopToInbox(Book* b, const std::string& owner, unsigned long long nowSec, int live)
+{
+    std::map<std::string, unsigned long long>& pot = (live != 0) ? b->shopLive : b->shopWait;
+    const std::map<std::string, unsigned long long>::iterator w = pot.find(owner);
+    if (w == pot.end()) return 0;
+    unsigned long long left = w->second;
+    size_t made = 0;
+    while (left > 0ULL && made < 16)
+    {
+        const unsigned long long part = left > 2147483647ULL ? 2147483647ULL : left;
+        InRow r; r.to = owner; r.inbox = BookNextInbox(b, owner, nowSec); r.from = (live != 0) ? kShopLiveSender : kShopSender; r.amount = (int)part; r.transfer = 0;
+        b->next[owner] = r.inbox + 1;
+        b->rows.push_back(r);
+        left -= part; ++made;
+    }
+    if (left == 0ULL) pot.erase(w); else w->second = left;
+    return made;
+}
+/* AN ENDED TOTAL NOT BOOKED: a counter is taken down, or its record starts another total, while money.txt cannot be read or written. The
+   total goes into shop-owed.txt (written through to the disk) before the counter's record does, and is booked from there later. Its
+   booked row stays while the file lists it, so a total read twice is paid once */
+struct ShopDebt { std::string id, owner; unsigned long long line, total, live; ShopDebt() : line(0), total(0), live(0) {} };
+inline int DebtListed(const std::vector<ShopDebt>& v, const std::string& id, unsigned long long line)
+{
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].line == line && v[i].id == id) return 1;
+    return 0;
+}
+inline void DebtNote(std::vector<ShopDebt>* v, const ShopDebt& d)
+{
+    for (size_t i = 0; i < v->size(); ++i)
+        if ((*v)[i].line == d.line && (*v)[i].id == d.id) { if (d.total > (*v)[i].total) { (*v)[i].total = d.total; (*v)[i].live = d.live; } return; }
+    v->push_back(d);
+}
+/* 1 = a booked row stays. exists: the counter has a stored record; read: that record was read whole; storedLine: its total's line (0
+   none); listed: shop-owed.txt lists this total. A record that cannot be read says nothing about its total - the row stays, or the
+   record read later would be paid again whole */
+inline int ShopRowStays(int exists, int read, unsigned long long storedLine, unsigned long long rowLine, int listed)
+{
+    if (listed != 0) return 1;
+    return (exists != 0 && (read == 0 || storedLine == rowLine)) ? 1 : 0;
+}
+/* the booked rows of a counter whose stored record is gone (keepLine 0) or holds the total keepLine: the others go, but for those
+   shop-owed.txt lists. The number that go (b 0: only counted, in `now`) */
+inline size_t BookShopDrop(const Book& now, Book* b, const std::string& id, unsigned long long keepLine, const std::vector<ShopDebt>& debts)
+{
+    size_t n = 0;
+    for (std::map<ShopKey, ShopRow>::const_iterator r = now.shops.lower_bound(ShopKey(id, 0ULL)); r != now.shops.end() && r->first.first == id; ++r)
+    {
+        if (ShopRowStays(keepLine != 0ULL ? 1 : 0, 1, keepLine, r->first.second, DebtListed(debts, id, r->first.second)) != 0) continue;
+        if (b != 0) b->shops.erase(r->first);
+        ++n;
+    }
+    return n;
+}
+
+/* money.txt: a header line, then tab-separated lines - n <receiver> <next>, a <receiver> <applied>, s <sender> <transfer>,
+   r <receiver> <inbox> <sender> <amount> <transfer>, and for shop money (T-965) c <counter's box record id> <owner> <line> <booked>,
+   w <owner> <earned out of the world>, l <owner> <earned in the world>. A profile key with a control byte is never written (KeyOk). */
+const char* const kFileHeader = "SWMONEY 1";
 inline std::string U64Text(unsigned long long v) { std::ostringstream o; o << v; return o.str(); }
 inline bool U64Of(const std::string& s, unsigned long long* v)
 {
@@ -481,6 +593,12 @@ inline std::string BookFile(const Book& b)
         const InRow& r = b.rows[i];
         if (KeyOk(r.to) && KeyOk(r.from)) t += "r\t" + r.to + "\t" + U64Text(r.inbox) + "\t" + r.from + "\t" + U64Text((unsigned long long)r.amount) + "\t" + U64Text(r.transfer) + "\n";
     }
+    for (std::map<ShopKey, ShopRow>::const_iterator it = b.shops.begin(); it != b.shops.end(); ++it)
+        if (KeyOk(it->first.first) && KeyOk(it->second.owner)) t += "c\t" + it->first.first + "\t" + it->second.owner + "\t" + U64Text(it->first.second) + "\t" + U64Text(it->second.booked) + "\n";
+    for (std::map<std::string, unsigned long long>::const_iterator it = b.shopWait.begin(); it != b.shopWait.end(); ++it)
+        if (KeyOk(it->first)) t += "w\t" + it->first + "\t" + U64Text(it->second) + "\n";
+    for (std::map<std::string, unsigned long long>::const_iterator it = b.shopLive.begin(); it != b.shopLive.end(); ++it)
+        if (KeyOk(it->first)) t += "l\t" + it->first + "\t" + U64Text(it->second) + "\n";
     return t;
 }
 enum LineKind { kLineOk = 0, kLineHeader = 1, kLineBad = 2 };
@@ -504,11 +622,43 @@ inline int BookParseLine(const std::string& raw, Book* b)
     {
         InRow r; r.to = f[1]; r.inbox = x; r.from = f[3]; r.amount = (int)y; r.transfer = z;
         b->rows.push_back(r);
-        b->seen.insert(std::make_pair(r.from, r.transfer));
+        if (!IsShopSender(r.from)) b->seen.insert(std::make_pair(r.from, r.transfer));
         if (r.inbox + 1 > b->next[r.to]) b->next[r.to] = r.inbox + 1;   /* a lost n line never lets a number be given twice */
         return kLineOk;
     }
+    if (f[0] == "c" && f.size() == 5 && KeyOk(f[1]) && KeyOk(f[2]) && U64Of(f[3], &x) && U64Of(f[4], &y) && x > 0 && y > 0)
+    {
+        ShopRow r; r.owner = f[2]; r.booked = y;
+        ShopRow& have = b->shops[ShopKey(f[1], x)];
+        if (have.booked < y) have = r;
+        return kLineOk;
+    }
+    if (f[0] == "w" && f.size() == 3 && KeyOk(f[1]) && U64Of(f[2], &x) && x > 0) { b->shopWait[f[1]] = x; return kLineOk; }
+    if (f[0] == "l" && f.size() == 3 && KeyOk(f[1]) && U64Of(f[2], &x) && x > 0) { b->shopLive[f[1]] = x; return kLineOk; }
     return kLineBad;
+}
+/* shop-owed.txt: a header line, then d <counter's box record id> <owner> <line> <total> <earned in the world> (ShopDebt) */
+const char* const kDebtHeader = "SWSHOPOWED 1";
+inline std::string DebtFile(const std::vector<ShopDebt>& v)
+{
+    std::string t = std::string(kDebtHeader) + "\n";
+    for (size_t i = 0; i < v.size(); ++i)
+        if (KeyOk(v[i].id) && KeyOk(v[i].owner)) t += "d\t" + v[i].id + "\t" + v[i].owner + "\t" + U64Text(v[i].line) + "\t" + U64Text(v[i].total) + "\t" + U64Text(v[i].live) + "\n";
+    return t;
+}
+inline int DebtParseLine(const std::string& raw, std::vector<ShopDebt>* v)
+{
+    std::string line = raw;
+    if (!line.empty() && line[line.size() - 1] == '\r') line.erase(line.size() - 1);
+    if (line == kDebtHeader) return kLineHeader;
+    std::vector<std::string> f;
+    size_t at = 0;
+    for (;;) { const size_t t = line.find('\t', at); f.push_back(line.substr(at, t == std::string::npos ? std::string::npos : t - at)); if (t == std::string::npos) break; at = t + 1; }
+    ShopDebt d;
+    if (f[0] != "d" || f.size() != 6 || !KeyOk(f[1]) || !KeyOk(f[2]) || !U64Of(f[3], &d.line) || !U64Of(f[4], &d.total) || !U64Of(f[5], &d.live) || d.line == 0ULL || d.total == 0ULL) return kLineBad;
+    d.id = f[1]; d.owner = f[2];
+    DebtNote(v, d);
+    return kLineOk;
 }
 
 /* ---- THE LOAD'S LEDGER: from the same write as the balance ---- */
@@ -532,19 +682,14 @@ inline int LedgerFrom(bool restoredFromRecord, bool saveLedgerMatches, int saveN
     return (int)kFromIndex;
 }
 /* T-810 fold 3 (finding F1): THE MONEY RECORD HELD after a restore refused for a passing reason (the player not there yet, a read fault,
-   a claim of the previous load still busy). While held there is no ledger base (kFromHeld): nothing pairs the save's balance with the
+   a check value that fails). While held there is no ledger base (kFromHeld): nothing pairs the save's balance with the
    save's ledger or any other, the money record is never written, no money moves, and a save made meanwhile says "none (held)"
-   (SaveLedgerPick). The record's bytes are kept and laid on a later restore tick; the hold ends when they are laid - or, for a
-   claim-busy load whose record is read late, when that read finds the record is not to be laid at all (the final answer the load
-   itself would have given: not newer than the save, absent, another world's, unusable). */
-enum HeldEndKind { kHeldStays = 0, kHeldEndsLaid = 1, kHeldEndsNotNewer = 2 };
-/* arm: the late read of a claim-busy load's record this tick (1 = its bytes in hand, 0 = final - not to be laid, -1 = not now or not
-   asked); laid: the record's balance was laid this tick */
-inline int HeldEnds(int arm, bool laid)
+   (SaveLedgerPick). The record's bytes are kept and laid on a later restore tick; the hold ends when they are laid (or at the next load). */
+enum HeldEndKind { kHeldStays = 0, kHeldEndsLaid = 1 };
+/* laid: the record's balance was laid this tick */
+inline int HeldEnds(bool laid)
 {
-    if (laid) return (int)kHeldEndsLaid;
-    if (arm == 0) return (int)kHeldEndsNotNewer;
-    return (int)kHeldStays;
+    return laid ? (int)kHeldEndsLaid : (int)kHeldStays;
 }
 /* THE BALANCE LAID FROM A HELD RECORD: the record's balance plus whatever the purse moved in this world since the hold's first read
    (base) - the game's own trades meanwhile are neither lost nor doubled (base == live: the record's balance as it is). T-810 fold 4

@@ -22,6 +22,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "gameid.h"   /* kLimbSidMax */
 
 namespace cooplimb {
 
@@ -32,7 +33,7 @@ const unsigned char kLimbReplaced = 2;   /* LIMB_REPLACED - a robotic limb is fi
 const unsigned char kLimbCrushed  = 3;   /* LIMB_CRUSHED */
 const unsigned char kLimbBlockVer  = 2;   /* the first byte of the block this build writes */
 const unsigned char kLimbBlockVer1 = 1;   /* the older block, without levels: still read; any other value reads as no block */
-const unsigned int  kLimbSidMax   = 63;
+const unsigned int  kLimbSidMax   = gameid::kGameIdMax;   /* a limb item's id: all its u8 length carries */
 const int           kLimbLevelMax = 100000;   /* a level outside 0..this from the wire reads as -1 (unknown) */
 
 /* true = a level the copy may build with: 0..kLimbLevelMax. -1 means unknown. */
@@ -60,13 +61,16 @@ inline size_t LimbSidLen(const char* s)
     return n;
 }
 
-/* Copies at most kLimbSidMax bytes of `s` into limb i's sid (a longer sid is cut, and the copy then cannot resolve it). */
-inline void LimbSetSid(LimbsWire* w, unsigned int i, const char* s)
+/* Copies `s` whole into limb i's sid. T-1579: a sid over kLimbSidMax is refused, never cut - limb i's sid is left empty and false
+   is returned. */
+inline bool LimbSetSid(LimbsWire* w, unsigned int i, const char* s)
 {
-    if (w == 0 || i >= kLimbCount) return;
+    if (w == 0 || i >= kLimbCount) return false;
     const size_t n = LimbSidLen(s);
+    if (n == kLimbSidMax && s[n] != 0) { w->sid[i][0] = 0; return false; }
     if (n > 0) std::memcpy(w->sid[i], s, n);
     w->sid[i][n] = 0;
+    return true;
 }
 
 inline bool LimbsEqual(const LimbsWire& a, const LimbsWire& b)

@@ -160,8 +160,9 @@ void ForgetCopyRecord(unsigned int uid);
 bool SendKeeperRestock(const coopsquad::KeeperRestockMsg& m);   /* T-799 D4: MSG_KEEPER_RESTOCK to the keeper's formal leader's owner. False when it did not go */
 bool SendSquadLead(const coopsquad::SquadLeadMsg& m);   /* protocol 85: MSG_SQUAD_LEAD. False when it did not go - no road (the world link not ready and the session link down) or the send refused; due again at the next pass (not encodable: dropped, reads as sent; fold 1 [a1b1f1-sh1] R8) */
 /* protocol 89 (T-1 B3 restructure): MSG_KEEPER retired - the squad's money rides SendSquadLead */
-void ReleaseLocalOwner(unsigned int uid, unsigned int toPeer, unsigned int gen = 0);   // M-D: we stop being the authority for uid. M7a A1 [a1b1-sh2]: gen = the new owner's (0 = this game's + 1)
-void TakeLocalOwner(unsigned int uid, unsigned int gen = 0);                           // M-D: we become the authority for uid. M7a A1: gen = the one this game holds now (0 = above every record here)
+void ReleaseLocalOwner(unsigned int uid, unsigned int toPeer, unsigned int gen = 0, const char* why = 0);   // M-D: we stop being the authority for uid. M7a A1 [a1b1-sh2]: gen = the new owner's (0 = this game's + 1)
+void RunnerSayNoBody(unsigned int uid, const char* why);   /* T-1586c, MAIN THREAD: the [HANDOVER] runner line inCharge=none for this game's own person that lost its body (why "asleep" / "wiped"); the line only, nothing else changes */
+void TakeLocalOwner(unsigned int uid, unsigned int gen = 0, const char* why = 0);                           // M-D: we become the authority for uid. M7a A1: gen = the one this game holds now (0 = above every record here)
 /* M7a A1 build 1 [a1b1-sh3], MAIN THREAD: the generation tables (0 = no row); GenForTake = max(the giver's gen, this game's copy record) + 1;
    PeerSlotOfKey: the slot of a sender / owner key (-1 none); OwnerSlotOf: the slot of uid's recorded owner
    (build 2 [a1b2-sh1]: XferPeerSlot retired - the forced XFER goes to the receiver-ring pick, handoff.cpp ReceiversFor). */
@@ -171,13 +172,14 @@ unsigned int GenForTake(unsigned int uid, unsigned int giverGen);
 int PeerSlotOfKey(unsigned int key);
 int OwnerSlotOf(unsigned int uid);
 bool UidRunsElsewhereNow(unsigned int uid);   /* T-1429 s17: another game runs uid now - its recorded owner is another player's and its last UNLOAD (if any) did not put it away; MAIN THREAD */
+bool UidRunsElsewhereAnyLink(unsigned int uid);   /* T-1586 fold 3: the same, the runner read as TAKEN reads it (a session-link owner included); MAIN THREAD */
 int OwnerPlayerSlotOf(unsigned int uid);   /* T-1318 a5 fold 1: uid's recorded owner's player slot (PlayerSlotOfKey, link fallback); -2 no owner record */
 int OwnerMovedClaimed(unsigned int uid);   /* T-1135 review fold 6: 1 when an OWNER_MOVED word named another game the owner of a character this game runs (or the note list overflowed) */
 void SessionCatchupApplyTick();   /* M7a2 fold 1 [m7a2f-ap3]: MAIN THREAD, CommandChannelTick right after coop::InQueueDrain() - the catch-up's engine writes */
 bool SendContext(unsigned int uid, const std::string& squadSid, int squadType, const std::string& townSid,
                  const unsigned char* handRaw32, const unsigned char* charRaw32, float bx, float by, float bz, int memberType,
                  const std::string& platoonId, unsigned int loadAgeMs, unsigned int birthWire, unsigned int originWire, const std::string& campKey,
-                 unsigned int keySerial, unsigned int keyType);   // + the character's lasting dialogue lock key (dlglockwire.h KeyBook; 0 / 0 none - T-1429 s14, F1907 SHOULD-FIX 2); + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
+                 unsigned int keySerial, unsigned int keyType, unsigned int keyIndex);   // T-1575 F2495: + the key's index (dlglk::kNoKeyIndex: an old key); + the character's lasting dialogue lock key (dlglockwire.h KeyBook; 0 / 0 none - T-1429 s14, F1907 SHOULD-FIX 2); + the home camp's world camp list key (T-929 part 6, "" = none); + where the sender's copy came from (sameidpair.h WireOfOrigin); + the squad's birth flag (squadbirth.h WireOfBirth). M-B / P064 / H027; P1: + the sender's platoon id (the squad's world id); + the age of the sender's current world load in ms (squadorigin.h OwnIdLiftedByLoadAge)
 bool SendRelSync();   // ask the peer to re-send its owned standings (after my world was rebuilt)
 bool SessionPeerRelayOk();   // M5a fold 1, MAIN THREAD: the session peer is KNOWN reachable through the notebook (a relayed standing stamped with its slot arrived on this session link and this welcomed notebook link)
 void SetRecordTownLookup(std::string (*fn)(const std::string&));   /* decision 34: the store supplies each note's home town to the encoder */
@@ -283,6 +285,10 @@ void LostCopyArrived(unsigned int uid);
 bool LostCopyAsked(unsigned int uid);
 void LostCopyForget(unsigned int uid, const char* why);
 void LostCopyForgetAll();
+void LeaseLinkDown(int mySlot, int rosterKnown, const std::vector<int>& inWorld);
+void LeaseHeard();           /* T-1586 gap 1 fold: store.cpp PumpLink - a poll heard a message on the world-server link: the lease is renewed. MAIN THREAD */
+void LeasePlanConfirmed(unsigned int planNo);   /* T-1586: store.cpp PumpLink - LEASE_PLAN_OK: the world server holds this game's taker plan of that number. MAIN THREAD */
+void LeaseWorldTeardown();   /* T-1586 gap 1 fold: store.cpp's world teardown - the lease and its stilled rows are forgotten (the gate table goes with the world) */   /* T-1586 gap 1 (F2563): store.cpp NotebookLinkDown - the lease's edge (time, slot, roster's IN_WORLD slots, frozen area map). MAIN THREAD */
 /* A MOVE arrived for `uid` (replicate.cpp ApplyRemoteMove, before its puppet is looked up): a lost row whose copy is back counts it
    (lostcopy::LostHereMoveSeen). */
 void LostCopyMoveSeen(unsigned int uid);
@@ -428,8 +434,6 @@ bool SendItemMoveOnPlan(const ItemMoveMsg& m, const cooplive::ExceptPlan& plan, 
 // M7b slice 2: the ask to the holder of sector (sx, sy); the answer back to the asker's key; a push to every game covering (sx, sy).
 // T-964 writer ask: toSlot = the game asked (an open ask names the box's writer); -1 = the holder of sector (sx, sy).
 bool SendParityReq(const std::vector<char>& bytes, int sx, int sy, int toSlot = -1);
-bool SendTownPrices(const std::vector<char>& bytes);   /* T-619: one town's local trade multipliers, the price source -> its session peer (session link, RELIABLE); false = not sent */
-int  SendTownPricesLive(const std::vector<char>& bytes);   /* the same through the world server to every other admitted game but the session peer; 0 = not sent, 1 = WORLD, 2 = WORLD_EXCEPT the session peer */
 bool SendParityBox(const std::vector<char>& bytes, unsigned int askerKey);
 // T-1061: BOX_LOCK - an ASK to the writer of the box's area (sx, sy); a NO back to the asker's key. false = not sent.
 bool SendBoxLockAsk(const std::vector<char>& bytes, int sx, int sy);
@@ -517,6 +521,10 @@ void ClearPeerViewDistance();
 // worker can race an erase and walk a freed node. A detour that can run on an engine worker uses IsUidMineAnyThread.
 bool IsUidMine(unsigned int uid);
 bool IsUidReleasedHere(unsigned int uid);
+int RestoreRefusalsOf(unsigned int uid);       /* T-1586 fold 4 bound: refused copies of uid's restored row (cleared by a take-back or an adoption) */
+int RestoreRefusalNote(unsigned int uid);      /* one more refusal, its time noted; returns the count */
+double RestoreRefusalSinceSec(unsigned int uid);   /* T-1586 re-check C1: seconds since uid's last refused copy (1e9 when none) */
+void RestoreRefusalsForget(unsigned int uid);  /* the copy was adopted, or the body handed to the twin sleep queue */
 void MarkReleasedHere(unsigned int uid);    /* T-574: a body of this game's own world became another game's copy in place (a twin adopted). MAIN THREAD. */   /* T-574: this game ran the person and released it to another game (taken back: no). MAIN THREAD. */
 // M4 fold (review 2026-09-29 H1, defence in depth): does the session hold a row for this uid - an owner record (g_owner) or
 // a character this game runs (g_localOwned)? spawn.cpp AllocateUid skips (and counts) a minted uid that does. MAIN THREAD.
@@ -538,12 +546,12 @@ bool OwnedMirrorExactAnyThread();
 // O1-b (review-o1): MAIN THREAD, once per tick (SessionTick calls it). Rebuilds the mirror from g_localOwned into
 // its spare buffer and swaps it in when crowded (under 1/4 empty with tombstones) or after a refused insert.
 void OwnedMirrorMaintain();
-// The [M1] REPORT numbers: 0 live, 1 tombstones, 2 empty (published table), 3 rebuilds, 4 refused inserts (all time).
+// The [LIFE] REPORT numbers: 0 live, 1 tombstones, 2 empty (published table), 3 rebuilds, 4 refused inserts (all time).
 long OwnedMirrorStat(int which);
 
 // E22b-2 (P6b) / review-p5y MEDIUM-3. Does THAT PEER own this uid? The same two questions RemoteMayWrite
 // asks - authorship wins, and the recorded owner must be the sender - WITHOUT touching
-// `g_remoteMayWriteRefused`, which is the [M1] REPORT's split-brain number and must not start counting
+// `g_remoteMayWriteRefused`, which is the [LIFE] REPORT's split-brain number and must not start counting
 // item-request refusals as well (that conflation is review-p5y LOW-2's shape).
 bool UidOwnedByPeer(unsigned int uid, unsigned int fromPeer);
 // tags1: WHICH peer told us it owns this uid (g_owner). False when none has. MAIN THREAD.
@@ -564,12 +572,19 @@ int  OwnedUidCount();   // H032: how many uids this instance owns (sizes the STA
 // Record that WE own a uid we just created. Must be called on every local creation, not
 // only when a SPAWN is successfully sent: authorship is what confers authority, and
 // whether a peer has been told yet is a separate question (T023/F092).
-void SetLocalOwner(unsigned int uid);
+void SetLocalOwner(unsigned int uid, const char* why = 0);   /* why: the [HANDOVER] runner line's event (0 = "set") */
+/* T-1586: the adoption sweep registered a body of this game's own under uid (after SetLocalOwner) - TAKEN to the runner its records named
+   just before (prevSlot, TakenPrevRunnerSlot read before SetLocalOwner), or to every game when none and the uid is listed (cooplo::TakenSendTo) */
+void SessionTakenAtAdopt(unsigned int uid, int prevSlot, int listed);
+int TakenPrevRunnerSlot(unsigned int uid);   /* T-1586: the recorded runner's player slot, a session-link owner included; -1 none / this game's own / no slot yet */
+#ifdef SW_DEV_BUILD
+std::string SessionTakenTest(const std::string& form, const std::string& a, const std::string& b);   /* T-1586 TEST-ONLY takentest: stale <uid> | playerchar low|high [uid] - a TAKEN the other game refuses; the [CMD] line, the status text. MAIN THREAD */
+#endif
 
 // E16 (review-p5i / F528). RemoteMayWrite is the split-brain guard: it REFUSES a remote write for a uid this
 // game authored, and for a uid whose recorded owner is not the sender. Both refusals were silent, so a run in
 // which the peer's STATE / MOVE / HIT / DESPAWN for a character was dropped here read exactly like a run in
-// which none was sent. Counted at both refusing returns; printed as `remoteMayWriteRefused` in the [M1] REPORT.
+// which none was sent. Counted at both refusing returns; printed as `remoteMayWriteRefused` in the [LIFE] REPORT.
 // Spelled `__int64` - which is precisely what LONG64 is (winnt.h: typedef signed __int64 LONG64) - so this
 // header stays free of <Windows.h>: fifteen translation units include it, several of them ahead of the Kenshi
 // and Ogre headers, and pulling the Win32 macro set in front of those is not a risk this counter is worth.
@@ -597,8 +612,12 @@ void OnPeerGone(int goneSlot);   /* M8: goneSlot = the link peer's slot captured
    notebook's PLAYER_GONE {u16 slot} - that player's rows and loaded bit, no one else's. */
 int PeerGoneCaptureSession();
 int PeerGoneSweepPending(const char* why);
-void PlayerGoneApply(const std::vector<char>& payload, const char* how);
+int PlayerGoneApply(const std::vector<char>& payload, const char* how);   /* T-1460: 0 = a snapshot row skipped (or malformed), 1 = a live leave, 2 = a snapshot row run */
 void PlayerGoneNoteRecv();
+void PlayerGoneSlotBack(unsigned int slot);   /* T-1460: a roster lists that slot - it is seen back, out of the applied-leave set */
+void PlayerGoneSetForget(const char* why);   /* T-1460: the game leaves its world server, dials another or is welcomed into another world - the applied-leave and pending sets are forgotten */
+int PlayerGoneSnapArrive(const std::vector<char>& payload, long linkGen);   /* T-1460: at arrival, a snapshot row's slot goes pending (1), any other PLAYER_GONE 0 */
+int PlayerGoneSnapDiscard(const std::vector<char>& payload, long rowLinkGen);   /* T-1460: a snapshot row on a moved notebook link is discarded (1), any other 0 */
 std::string PlayerGoneCountsString();
 void PlayerGoneTakeOverTick();   /* a final leaver's NPCs held for the area's taker, looked at once a second after the drain (MAIN THREAD) */
 

@@ -22,6 +22,7 @@
 #include "../common/squadorigin.h"   /* the same-id supersede: OwnIdLiftedByLoadAge */
 #include "../common/sameidpair.h"   /* one live platoon per world squad id: the same-id copy yield and its twin step */
 #include "spawn.h"
+#include "../common/recordbuild.h"   /* T-1552 F2451: the second body of a person at a record-built squad's wake */
 #include "addresses.h"   /* P8h: kXxxRva below is filled from the address table, not hard-coded */
 #include "playerfaction.h"   // P3: ResolveWireFaction (decision 23)
 #include "identity.h"
@@ -41,44 +42,47 @@
 #include "../common/carryhand.h"  /* T-1467: a carried body handed, alone, to its carrier's game - the watcher's trigger and act, OWNER AWAY's keep */
 #include "../common/twinsleep.h"  /* a save-born non-player twin no game drives here: put to sleep or taken */
 #include "store.h"   // P1: StoreBindPlatoon
+#include "config.h"   // ConfigRole / kRoleHost: the world owner's game (the cage repair)
 #include "money.h"   // T-478 step 5: MoneyHave - the purse around the selling confirm
 #include "camp.h"    // T-929 part 6: a group's home camp by the world's camp list key
 #include "../common/campgame.h"   // CampHomeWay
 #include "../common/squadevent.h"   // T-1084: sqevent::HomeChanged - a home hand that changed marks the squad's record due
 #include "../common/squadbirth.h"   // CONTEXT's birth word
+#include "../common/hometownrec.h"   // T-1590 H-T1590-obsolete: HtResidentDecide - no home town the engine's wake check would retire a resident with
 #include "../common/spawnage.h"   // the spawncontainer modes (kSpawnContainer*)
 
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/reportlog.h"   /* T-1623: the carry let-go tail */
 static swlogbudget::Gate s_rlActOwedLines;   /* [PRISON] act owed handle */
 static swlogbudget::Gate s_rlBurnCopyNoCarrier;   /* [EFFECT] burn */
 static swlogbudget::Gate s_rlCageAskLogged;   /* [PRISON] cage ask uid */
-static swlogbudget::Gate s_rlCarryGraceLines;   /* [K1] carry grace */
-static swlogbudget::Gate s_rlCarryTeamAwakeLogged;   /* [K1] carry taken */
-static swlogbudget::Gate s_rlClampLogged;   /* [P018] uid */
-static swlogbudget::Gate s_rlCopyJoinSkippedIgnored;   /* [M1] copy uid */
+static swlogbudget::Gate s_rlCarryGraceLines;   /* [KOCOPY] carry grace */
+static swlogbudget::Gate s_rlCarryTeamAwakeLogged;   /* [KOCOPY] carry taken */
+static swlogbudget::Gate s_rlClampLogged;   /* [CLAMP] uid */
+static swlogbudget::Gate s_rlCopyJoinSkippedIgnored;   /* [LIFE] copy uid */
 static swlogbudget::Gate s_rlCtxCampBuildingDropped;   /* [CTX] campKey */
 static swlogbudget::Gate s_rlCtxCampOwedAdded;   /* [CTX] platoon */
 static swlogbudget::Gate s_rlCtxCampOwedFull;   /* [CTX] campKey */
 static swlogbudget::Gate s_rlCtxHomePlayerHouse;   /* [CTX] platoon */
 static swlogbudget::Gate s_rlCtxSupersedeKeptLines;   /* [CTX] sleeping platoon */
-static swlogbudget::Gate s_rlDestroyAddrReusedLogged;   /* [M1] address reused */
-static swlogbudget::Gate s_rlDropSpotLogged;   /* [K1] put-down spot */
-static swlogbudget::Gate s_rlFarUnloadedCarryKept;   /* [M1] uid */
+static swlogbudget::Gate s_rlDestroyAddrReusedLogged;   /* [LIFE] address reused */
+static swlogbudget::Gate s_rlDropSpotLogged;   /* [KOCOPY] put-down spot */
+static swlogbudget::Gate s_rlFarUnloadedCarryKept;   /* [LIFE] uid */
 static swlogbudget::Gate s_rlGetupClearLogged;   /* [G1-b] getup goal cleared */
-static swlogbudget::Gate s_rlLatchParkLogged;   /* [M4] knock-out latch applied */
+static swlogbudget::Gate s_rlLatchParkLogged;   /* [WOUND] knock-out latch applied */
 static swlogbudget::Gate s_rlNameLogged;   /* [NAME] */
 static swlogbudget::Gate s_rlNameSentLogged;   /* [NAME] - */
-static swlogbudget::Gate s_rlP141NotOursLines;   /* [P141] copy destroyed here */
-static swlogbudget::Gate s_rlP306Lines;   /* [PROBE] P306 drop of */
-static swlogbudget::Gate s_rlP306PickLines;   /* [PROBE] P306 pickup */
+static swlogbudget::Gate s_rlP141NotOursLines;   /* [COPYBACK] copy destroyed here */
+static swlogbudget::Gate s_rlP306Lines;   /* [PROBE] DROP drop of */
+static swlogbudget::Gate s_rlP306PickLines;   /* [PROBE] DROP pickup */
 static swlogbudget::Gate s_rlPoseLayerAllowedUnknownLogged;   /* [POSE] layer send allowed */
 static swlogbudget::Gate s_rlPoseLayerLogged;   /* [POSE] layer send */
 static swlogbudget::Gate s_rlPoseLayerNotAllowedLogged;   /* [POSE] layer pick refused */
 static swlogbudget::Gate s_rlPrisonLogged;   /* [ARREST] */
-static swlogbudget::Gate s_rlProneParkLogged;   /* [M4] STATE corrected */
-static swlogbudget::Gate s_rlRehandleRefused;   /* [M1] uid */
+static swlogbudget::Gate s_rlProneParkLogged;   /* [WOUND] STATE corrected */
+static swlogbudget::Gate s_rlRehandleRefused;   /* [LIFE] uid */
 static swlogbudget::Gate s_rlRsLogLines;   /* [LOCK] */
 static swlogbudget::Gate s_rlSeatLogged;   /* [POSE] seat */
 static swlogbudget::Gate s_rlSlaveAppliedLogged;   /* [SLAVE] */
@@ -86,28 +90,30 @@ static swlogbudget::Gate s_rlSlaveAskEscLines;   /* [SLAVE] ask REFUSED uid */
 static swlogbudget::Gate s_rlSlaveAskLogged;   /* [SLAVE] ask uid */
 static swlogbudget::Gate s_rlSlaveAskOwnerLogged;   /* [SLAVE] ask */
 static swlogbudget::Gate s_rlSlaveSentLogged;   /* [SLAVE] - */
-static swlogbudget::Gate s_rlSpawnL20575;   /* [P140] cage-use start char */
-static swlogbudget::Gate s_rlSpawnStaleCopyFreshKept;   /* [M1] spawn uid */
-static swlogbudget::Gate s_rlTmplFallbackLogged;   /* [M1] spawn template */
-static swlogbudget::Gate s_rlTmplRefusedKept;   /* [M1] spawn uid */
+static swlogbudget::Gate s_rlSpawnL20575;   /* [CAGEUSE] cage-use start char */
+static swlogbudget::Gate s_rlSpawnStaleCopyFreshKept;   /* [LIFE] spawn uid */
+static swlogbudget::Gate s_rlTmplFallbackLogged;   /* [LIFE] spawn template */
+static swlogbudget::Gate s_rlTmplRefusedKept;   /* [LIFE] spawn uid */
 static swlogbudget::Gate s_rlTplSetupLines;   /* [CTX] platoon */
 static swlogbudget::Gate s_rlTreatAskLogged;   /* [HEAL] TREAT uid */
 static swlogbudget::Gate s_rlTreatLoggedIn;   /* [HEAL] */
 static swlogbudget::Gate s_rlTreatLoggedOut;   /* [HEAL] - */
 static swlogbudget::Gate s_rlUkLines;   /* [UIDKEEP] */
-static swlogbudget::Gate s_rlUnloadDroppedStale;   /* [M1] UNLOAD uid */
+static swlogbudget::Gate s_rlUnloadDroppedStale;   /* [LIFE] UNLOAD uid */
 static swlogbudget::Gate s_rlVerdictAppliedLines;   /* [VERDICT] */
 static swlogbudget::Gate s_rlVerdictContextLines;   /* [VERDICT] */
 static swlogbudget::Gate s_rlFdCamLogged;   /* [DETAIL] camera */
-static swlogbudget::Gate s_rlCopyJoinLines;   /* [M1] copy joined platoon */
+static swlogbudget::Gate s_rlCopyJoinLines;   /* [LIFE] copy joined platoon */
 namespace coop { void LimbsForgetUid(unsigned int uid); void LimbsWorldTeardown(); }   /* LIMBS: clothing.cpp */
 namespace coop { int PoseWorkToolOf(::Character* c, char* out, int cap); void* PoseToolPutOn(::Character* c, const char* sid, int* outcome); int PoseToolTakeOff(::Character* c, void* item); }   /* T-890 WORK TOOL: clothing.cpp */
 namespace coop { int PoseOperateJobNow(::Character* c); }   /* T-578 SEATS: clothing.cpp - c's current task is the operate-machine job */
 namespace coop { int BdUseableSeatRead(void* b, const void* who, int* typeOut, int* listedOut, int* roomOut, void** useableOut); }   /* T-578 SEATS: build.cpp */
 namespace coop { long long FarmSeatErase(void* useable, const void* hand); }   /* T-578 SEATS: farm.cpp - the set's own erase (WorkerSetErase row) */
+namespace coop { long CapApplyThreadSwap(long tid); }   /* T-1557 review F1: items.cpp - the mod's let-through mode for changeSlaveOwner / setChainedMode (g_capApplyTid) */
 namespace coop { void LiveMemoForgetAddress(const void* obj); }   /* beside LiveCharacter: a registered address is asked afresh */
 namespace coop { bool WorldsyncLoadGapClosed(); }   /* T-1508 fold: worldsync.cpp - this world load's gap has closed (uidkeep::LoadGapCloses) */
 namespace coop { void WorldsyncUidRevived(unsigned int uid); }   /* worldsync.cpp: a uid adopted again for a new body - the old body's owed withdrawal and hand-over hold go */
+namespace coop { float GameSpeedRecentM(); }   /* replicate.cpp: this game's recent game speed m, at least 1 (MAIN THREAD, kept once a frame) */
 namespace coop { int GroundTerrainHeightAt(float x, float z, float* out); }   /* combat.cpp: the terrain height at (x,z) - 1 a height, 0 no terrain, -1 not read */
 namespace coop { bool EffectKoHoldsKnockdown(unsigned int victimUid); }   /* effect.cpp: a sneak knockout of the copy awaits its verdict */
 namespace coop { bool EffectBurnOpen(unsigned int body, unsigned int carrier, bool hasPos, float x, float y, float z); }   /* effect.cpp (T-1262): a copy burned here - its owner asked to end it */
@@ -149,7 +155,8 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "../common/uidlayout.h"    /* M4 (owner 203): a uid is (the making game's slot << 22) | counter */
 #include "../common/uidblock.h"     /* M4 fold (store protocol 58): the notebook's uid counter blocks - UID_BLOCK kinds */
 #include "../common/ownerroute.h"   /* M7b fold 1: AddrPrisonRefusesEarlier */
-#include "../common/slavewire.h"    /* slave1: MSG_SLAVE */
+#include "../common/slavewire.h"
+#include "../common/slaveblock.h"   /* T-1557: EscapeHeld - a slave waiting for its owner keeps from the no-owner escape */    /* slave1: MSG_SLAVE */
 #include "../common/talkwire.h"     /* a conversation's carried-person hand-over: TalkHandOverLetsGo */
 #include "../common/saywire.h"      /* capturetest carry name: CarryNameParse */
 #include "../common/joblever.h"     /* cagetest: CageTestParse */
@@ -176,9 +183,11 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "../common/uidkeep.h"   /* T-1429 s17: the uid a squad's record lists for a body's handle - the adoption decision */
 #include "tags.h"           // tags1: a label per copy of the other player's characters
 #include "items.h"          // POSE (read-poses): ObjectPositionKey / ObjectByPositionKey - the bed's building key
+#include "build.h"          // T-1558 review fold 1: BdSmithCharHere - a bench waiting for this character as its smith
 #include "farm.h"           // T-1125: FarmWorkerListedPod - the occupant in the torture building's worker list
 #include "policy.h"         // T-1125: PolicyVtableRvaPod / PolicyClassNamePod - the building's class on the [CAGED] lines
 #include "../common/farmwire.h"   // T-1125: coopfarm::CageWatchEvent / TortSayFirst / TortKeyHash
+#include "../common/gameid.h"    /* T-1579 T3636: kitgive's id room (kLeverIdMax) */
 #include "../common/tplsetup.h"   /* T-1416 fix attempt 1: a copy squad's template setup (sqtpl::Decide) */
 
 #include "coop_log.h"
@@ -194,6 +203,7 @@ namespace { swlogbudget::Gate g_qM1IntoNull, g_qM1IntoRef, g_qM1IntoCtx, g_qCtxR
 #include "game/Faction.h"
 #include "game/Platoon.h"   // P1b: Faction::removeSquad(Platoon*)
 #include "game/hand.h"
+#include "../common/deadcarrier.h"   /* T-1604: the death list's copy-out (CopyValues) */
 // M-B: TownList::getTownBySID and HandleManager::asBuilding are called by resolver-verified RVA (Town.h /
 // HandleManager.h drag in Ogre math headers that are not on this build's include path).
 #include <ogre/OgreVector3.h>
@@ -242,7 +252,7 @@ namespace coop {
 ::Character* SpawnFallbackReference();
 /* TEST-ONLY `spawncontainer new`: a fresh empty squad of a faction (hire.cpp, beside splitsquad) - declared at coop scope, as defined */
 int SpawnEmptySquadFor(::Faction* f, const Ogre::Vector3& pos, void** activeOut, std::string* sid, std::string* why);
-long long g_spawnRefFallback = 0, g_spawnBuiltNoRef = 0, g_spawnRefusedNoRef = 0;   /* T-304 (3): [M1] REPORT */
+long long g_spawnRefFallback = 0, g_spawnBuiltNoRef = 0, g_spawnRefusedNoRef = 0;   /* T-304 (3): [LIFE] REPORT */
 
 namespace {
 
@@ -281,7 +291,7 @@ std::string g_spawnWithLabel;
 
 coopuid::UidMinter g_uidMint;   // M4 (owner 203, 2026-09-29): the 22-bit counter (last minted; monotonic, never wraps) and the counted refusals; the slot is read at each mint
 long long g_uidRowSkipped = 0, g_uidBlockBadReply = 0, g_uidBlockFailed = 0, g_uidNoSeatAnswers = 0; bool g_uidNoSeatSaid = false;   // M4 fold: minted uids skipped for an existing row (must read 0); UID_BLOCK answers malformed / for another slot; FAILED answers
-unsigned int g_uidLastSlot = 0xFFFFFFFFu;   // M4: the slot of the last uid minted - a change is logged once as an [M4] line
+unsigned int g_uidLastSlot = 0xFFFFFFFFu;   // M4: the slot of the last uid minted - a change is logged once as an [WOUND] line
 DWORD g_uidFirstMintMs = 0;   // T-197 M4 (owner 156): GetTickCount (0 = none yet; 1 if it read 0) at this process's first mint - the report's mint rate counts from it
 
 // Flat mirror of g_spawned for the reverse (object -> uid) lookup used by the combat
@@ -290,7 +300,7 @@ DWORD g_uidFirstMintMs = 0;   // T-197 M4 (owner 156): GetTickCount (0 = none ye
 // plain values instead: writes are single aligned stores from the main thread, and a
 // reader sees either the old or the new value, never a torn one.
 // F267 blocker 1: this was 64, against P-16 Option A's measured requirement of ~100-130 world
-// characters (T078/F265). Past the cap `MirrorAdd` logs `[M1] uid mirror full` and the character
+// characters (T078/F265). Past the cap `MirrorAdd` logs `[LIFE] uid mirror full` and the character
 // is simply absent from the reverse lookup - `FindSpawnedUid` returns 0, which is
 // INDISTINGUISHABLE from "not one of ours". Combat, hit and medical attribution would have been
 // correct for the first 64 characters and silently wrong for the rest: a symptom that behaves like
@@ -316,7 +326,7 @@ const int kMaxMirror = coopuid::kMirrorRows;
 // never a hole, so the lock-free probe stays correct (src/common/uidtable.h states why).
 //
 // T083 is why this exists. The authority adopted 136 world characters, the engine destroyed 21 of
-// them, P034 DETECTED every one - and nothing acted on it, so `[M5] drift`, the streamer and the
+// them, P034 DETECTED every one - and nothing acted on it, so `[DRIFT] drift`, the streamer and the
 // combat watch went on dereferencing freed objects. One read came back `prone=1065353216`
 // (0x3F800000, the bit pattern of 1.0f) with `cc=nobody` and position floats appearing in health
 // fields, and the instance crashed 11 seconds later. **Detection without retirement is not a
@@ -373,7 +383,7 @@ const int kIndexMask  = kIndexSlots - 1;
 UidMirror g_index[kIndexSlots] = {0};
 // mirror1: the index's keys, for the coopuid:: probe rules (uidtable.h).
 struct IndexKeys { const void* operator()(int i) const { return g_index[i].obj; } };
-// mirror1 (crash T487) - the table's occupancy and every refusal and release, in the [M1] REPORT line.
+// mirror1 (crash T487) - the table's occupancy and every refusal and release, in the [LIFE] REPORT line.
 int       g_mirrorUsedNow      = 0;   // rows occupied now (written on the main thread only)
 int       g_mirrorHighWater    = 0;   // the most rows ever occupied at once
 long long g_mirrorFullRefused  = 0;   // registrations refused: no free row
@@ -426,7 +436,7 @@ void UidRefusalLog()
     {
         std::stringstream ss;
         ss.imbue(std::locale::classic());
-        ss << "[M4] uid NOT minted: " << coopuid::UidMintWords(g_uidMint.last)
+        ss << "[WOUND] uid NOT minted: " << coopuid::UidMintWords(g_uidMint.last)
            << ". The caller retries later and never uses uid 0 (" << refused
            << " refusals so far; logged for the first 5 and every 100th).";
         ErrorLog(ss.str());
@@ -442,7 +452,7 @@ unsigned int AllocateUid()
     // M4 FOLD (review 2026-09-29 H1): the counter is minted only inside blocks the notebook granted for that seat on this link
     // (store.cpp UidBlockTick asks; src/common/uidblock.h), and the notebook never grants a counter of a seat twice in the
     // world's life - so a restarted game, or a new player on a freed seat, never repeats a uid another game still holds.
-    // 0 = NOT MINTED, counted in g_uidMint (uidNoSlotDeferred / uidNoBlockDeferred / uidCounterExhausted on the [M1] REPORT
+    // 0 = NOT MINTED, counted in g_uidMint (uidNoSlotDeferred / uidNoBlockDeferred / uidCounterExhausted on the [LIFE] REPORT
     // line); every caller treats 0 as "not now" and never uses it. Counter 0 is never granted.
     // DEFENCE IN DEPTH: a minted uid that already has a row here (g_spawned, a shared-save twin, the session's owner records,
     // a pending context) is skipped and counted (uidRowSkipped - must read 0), never used.
@@ -459,7 +469,7 @@ unsigned int AllocateUid()
             {
                 std::stringstream ss;
                 ss.imbue(std::locale::classic());
-                ss << "[M4] minted uid " << uid << " (seat " << coopuid::UidSlot(uid) << ", counter " << coopuid::UidCounter(uid)
+                ss << "[WOUND] minted uid " << uid << " (seat " << coopuid::UidSlot(uid) << ", counter " << coopuid::UidCounter(uid)
                    << ") ALREADY HAS A ROW in this game - skipped, never used (uidRowSkipped=" << g_uidRowSkipped
                    << "; logged for the first 5 and every 100th). The notebook's seat blocks should make this impossible.";
                 ErrorLog(ss.str());
@@ -472,7 +482,7 @@ unsigned int AllocateUid()
             g_uidLastSlot = coopuid::UidSlot(uid);
             std::stringstream ss;
             ss.imbue(std::locale::classic());
-            ss << "[M4] minting uids for seat " << g_uidLastSlot << ": uid " << uid << " (0x" << std::hex
+            ss << "[WOUND] minting uids for seat " << g_uidLastSlot << ": uid " << uid << " (0x" << std::hex
                << std::uppercase << uid << std::dec << ", counter " << coopuid::UidCounter(uid) << ", block " << g_uidMint.curLo
                << ".." << g_uidMint.curHi << "); this seat's uids lie in "
                << (g_uidLastSlot << 22) << ".." << ((g_uidLastSlot << 22) | coopuid::UidCounterMax);
@@ -480,7 +490,7 @@ unsigned int AllocateUid()
         }
         return uid;
     }
-    ErrorLog("[M4] 64 minted uids in a row already had rows in this game - none used on this call; the caller retries later");
+    ErrorLog("[WOUND] 64 minted uids in a row already had rows in this game - none used on this call; the caller retries later");
     return 0;
 }
 
@@ -767,7 +777,7 @@ bool MirrorAdd(unsigned int uid, const void* obj)
         ++g_mirrorFullRefused;
         g_mirrorLastRefusal = 1;   // mirror1 fold (review-mirror1 #6)
         if (coopuid::LogRefusal(g_mirrorFullRefused))
-            ErrorLog("[M1] uid mirror FULL (" + S(kMaxMirror) + " rows" + MirrorCapText() + ", " + S(g_mirrorFullRefused)
+            ErrorLog("[LIFE] uid mirror FULL (" + S(kMaxMirror) + " rows" + MirrorCapText() + ", " + S(g_mirrorFullRefused)
                      + " refusals so far) - uid " + S(uid) + " was NOT registered, so it is REFUSED:"
                      + " no peer copy is built, an existing character is not adopted, and nothing"
                      + " drives it - it stays with this engine's own AI. Rows free again as characters"
@@ -786,7 +796,7 @@ bool MirrorAdd(unsigned int uid, const void* obj)
         ::InterlockedExchange(&g_uidTableFullSeen, 1);   /* area2 fold */
         ++g_mirrorFullRefused;
         g_mirrorLastRefusal = 2;   // mirror1 fold (review-mirror1 #6)
-        ErrorLog("[M1] uid HASH INDEX FULL (" + S(kIndexSlots) + ") - uid " + S(uid)
+        ErrorLog("[LIFE] uid HASH INDEX FULL (" + S(kIndexSlots) + ") - uid " + S(uid)
                  + " REFUSED, exactly as a full mirror: not built, not adopted, not driven.");
         return false;   // refuse the whole registration rather than leave an un-findable entry
     }
@@ -946,7 +956,7 @@ GameData* ResolveTemplate(const std::string& sid, const std::string& name, templ
 void RefuseNoTemplate(const std::string& sid, const std::string& name, const templatekey::Lookup& l, const std::string& where)
 {
     ++g_tmplRefused;
-    ErrorLog("[M1] spawn refused: no CHARACTER or RECORD_ANIMAL template named '" + name + "' - tried "
+    ErrorLog("[LIFE] spawn refused: no CHARACTER or RECORD_ANIMAL template named '" + name + "' - tried "
              + templatekey::TriedWords(sid, name, l) + " (" + where + "; tmplRefused " + S(g_tmplRefused) + ")");
     g_createRefusal = lostcopy::kCrNoTemplate;
 }
@@ -965,7 +975,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
               bool* ignoredOut = 0)   /* owner 1640: set true only on the repeat road below (a copy is already here, nothing made) */
 {
     if (ignoredOut) *ignoredOut = false;
-    if (coop::GameWorldPtr() == 0) { ErrorLog("[M1] spawn refused: no GameWorld"); return false; }
+    if (coop::GameWorldPtr() == 0) { ErrorLog("[LIFE] spawn refused: no GameWorld"); return false; }
     templatekey::Lookup tl; GameData* data = 0; bool tlDone = false;   /* resolved before a stale row is retired */
 
     if (g_spawned.find(uid) != g_spawned.end())
@@ -992,7 +1002,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
             TagsForgetUid(uid);
             /* the owner's medical words (dead, knocked out, hunger) are NOT forgotten: they are about this uid, not the old body, and
                OnSpawn has just written them whole from this SPAWN (CopyNoteSpawnFlags) - the looks that follow read the KO word */
-            DebugLog("[M1] spawn uid " + S(uid) + ": its old row here names no copy (retired, its handle does not resolve, the spot is"
+            DebugLog("[LIFE] spawn uid " + S(uid) + ": its old row here names no copy (retired, its handle does not resolve, the spot is"
                      " loaded here) - retired for good, and the copy is made again (spawnStaleRowReplaced " + S(g_spawnStaleRowReplaced) + ")");
         }
         else
@@ -1005,13 +1015,13 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
             if (data == 0 || templatekey::Verdict(tl) == templatekey::kTkRefused)
             {
                 ++g_tmplRefusedKept;
-                if (const int sw_qd = QuietLogDecide(&s_rlTmplRefusedKept, "[M1] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
-                    RateLogErr(sw_qd, "[M1] spawn uid " + S(uid) + " (" + std::string(who) + "): its copy is already here, but no CHARACTER or"
+                if (const int sw_qd = QuietLogDecide(&s_rlTmplRefusedKept, "[LIFE] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
+                    RateLogErr(sw_qd, "[LIFE] spawn uid " + S(uid) + " (" + std::string(who) + "): its copy is already here, but no CHARACTER or"
                              " RECORD_ANIMAL template named '" + templateName + "' - tried " + templatekey::TriedWords(templateSid, templateName, tl)
                              + "; the copy here is kept and the SPAWN ignored (tmplRefusedKept " + S(g_tmplRefusedKept)
                              + ")");
             }
-            DebugLog("[M1] spawn ignored: uid " + S(uid) + " already exists locally");
+            DebugLog("[LIFE] spawn ignored: uid " + S(uid) + " already exists locally");
             if (ignoredOut) *ignoredOut = true;   /* owner 1640: the caller reads no placement for a copy this call did not make */
             return true;
         }
@@ -1040,8 +1050,8 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     else
     {
         ++g_tmplNameFallback;
-        if (const int sw_qd = (++g_tmplFallbackLogged, QuietLogDecide(&s_rlTmplFallbackLogged, "[M1] spawn template", LogKeyOf(templateName), LogKeyText(templateName))))
-            RateLogOut(sw_qd, "[M1] spawn template '" + templateName + "' (" + who + ") found by its shown name, not by its stringID '" + templateSid + "'"
+        if (const int sw_qd = (++g_tmplFallbackLogged, QuietLogDecide(&s_rlTmplFallbackLogged, "[LIFE] spawn template", LogKeyOf(templateName), LogKeyText(templateName))))
+            RateLogOut(sw_qd, "[LIFE] spawn template '" + templateName + "' (" + who + ") found by its shown name, not by its stringID '" + templateSid + "'"
                      " (tmplNameFallback " + S(g_tmplNameFallback) + ")");
     }
 
@@ -1051,7 +1061,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     {
         // Log the value: T018 could not distinguish "null pointer" from "wrong guard"
         // because the pointer was never printed. Never refuse silently again.
-        ErrorLog("[M1] spawn refused: objectFactory failed validation (value " + P(factory) + ")");
+        ErrorLog("[LIFE] spawn refused: objectFactory failed validation (value " + P(factory) + ")");
         return false;
     }
 
@@ -1080,7 +1090,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         if (ref == 0)
         {
             ++g_spawnRefusedNoRef;
-            ErrorLog("[M1] spawn refused: uid " + S(uid) + " needs a reference character ("
+            ErrorLog("[LIFE] spawn refused: uid " + S(uid) + " needs a reference character ("
                      + std::string(factionName.empty() ? "no faction named" : "keepContainer with no context platoon")
                      + ") and this game has no watched player and no live player-faction character of its own"
                      + " (spawnRefusedNoRef=" + S(g_spawnRefusedNoRef) + ")");
@@ -1088,7 +1098,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         }
         if (!PlausibleObject(faction) || !PlausibleObject(container))
         {
-            ErrorLog("[M1] spawn refused: reference faction=" + P(faction)
+            ErrorLog("[LIFE] spawn refused: reference faction=" + P(faction)
                      + " platoon=" + P(container) + " failed validation");
             return false;
         }
@@ -1118,7 +1128,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         Faction* chosen = ResolveWireFaction(factionName);   // P3: "@player:<name>" -> the peer faction
         if (!PlausibleObject(chosen))
         {
-            ErrorLog("[M1] spawn refused: faction '" + factionName
+            ErrorLog("[LIFE] spawn refused: faction '" + factionName
                      + "' did not resolve (lookup returned " + P(chosen) + ")");
             if (!lostcopy::WireFactionMayAppear(factionName.c_str())) g_createRefusal = lostcopy::kCrFactionUnknown;   // a player faction may appear later
             return false;
@@ -1127,12 +1137,12 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         if (!keepContainer)
         {
             useContainer = 0;
-            SW_QUIETLOG(g_qM1IntoNull, "[M1] spawning into faction (container=NULL)", 0, 0, "[M1] spawning into faction '" + factionName
+            SW_QUIETLOG(g_qM1IntoNull, "[LIFE] spawning into faction (container=NULL)", 0, 0, "[LIFE] spawning into faction '" + factionName
                      + "' (" + P(chosen) + "), container=NULL (engine-chosen)");
         }
         else
         {
-            SW_QUIETLOG(g_qM1IntoRef, "[M1] spawning into faction (reference platoon)", 0, 0, "[M1] spawning into faction '" + factionName
+            SW_QUIETLOG(g_qM1IntoRef, "[LIFE] spawning into faction (reference platoon)", 0, 0, "[LIFE] spawning into faction '" + factionName
                      + "' (" + P(chosen) + "), container=reference platoon " + P(container));
         }
     }
@@ -1140,7 +1150,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     // T-556: a faction handed in by the caller (CreateOwnInSquad: this player's own) is the faction, whatever the reference's.
     if (forceFaction != 0)
     {
-        if (!PlausibleObject(forceFaction)) { ErrorLog("[M1] spawn refused: the forced faction " + P(forceFaction) + " failed validation"); return false; }
+        if (!PlausibleObject(forceFaction)) { ErrorLog("[LIFE] spawn refused: the forced faction " + P(forceFaction) + " failed validation"); return false; }
         faction = forceFaction;
     }
 
@@ -1148,7 +1158,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     if (forceContainer != 0)
     {
         useContainer = forceContainer;
-        SW_QUIETLOG(g_qM1IntoCtx, "[M1] spawning into CONTEXT platoon", 0, 0, "[M1] spawning into CONTEXT platoon " + P(forceContainer) + " home building " + P(homeBuilding));
+        SW_QUIETLOG(g_qM1IntoCtx, "[LIFE] spawning into CONTEXT platoon", 0, 0, "[LIFE] spawning into CONTEXT platoon " + P(forceContainer) + " home building " + P(homeBuilding));
     }
 
     // mirror1 (crash T487) A - A COPY THE UID TABLE CANNOT HOLD IS NEVER BUILT. T487 built and drove
@@ -1158,7 +1168,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         ++g_spawnRefusedFull;
         g_mirrorLastRefusal = 1;   // T-354: the reason NOT_SHOWN carries to the owner
         if (coopuid::LogRefusal(g_spawnRefusedFull))   // mirror1 fold (review-mirror1 #12): rate-limited like the FULL line
-            ErrorLog("[M1] spawn REFUSED uid " + S(uid) + " - the uid mirror is full (" + S(kMaxMirror)
+            ErrorLog("[LIFE] spawn REFUSED uid " + S(uid) + " - the uid mirror is full (" + S(kMaxMirror)
                      + " rows): no copy is built here, so nothing drives it and nothing can be left behind"
                      + " (spawnRefusedFull=" + S(g_spawnRefusedFull) + "; logged for the first 5 and every 100th).");
         if (coopuid::MirrorCapReached(g_mirrorUsedNow, g_mirrorTestCap)) g_createRefusal = lostcopy::kCrTableTestCap;   // the TEST-ONLY cap stays
@@ -1182,7 +1192,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
 
     if (obj == 0 || !PlausibleObject(obj))   // RootObjectBase is polymorphic
     {
-        ErrorLog("[M1] spawn FAILED: create returned " + P(obj));
+        ErrorLog("[LIFE] spawn FAILED: create returned " + P(obj));
         return false;
     }
 
@@ -1210,7 +1220,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     {
         ++g_spawnRefusedFull;
         if (coopuid::LogRefusal(g_spawnRefusedFull))   // mirror1 fold (review-mirror1 #6 #12): says why; rate-limited
-            ErrorLog("[M1] spawn uid " + S(uid) + " built but NOT registered (" + MirrorRefusalWhy() + ") - the body"
+            ErrorLog("[LIFE] spawn uid " + S(uid) + " built but NOT registered (" + MirrorRefusalWhy() + ") - the body"
                      " is left to this engine's AI and is not driven (spawnRefusedFull=" + S(g_spawnRefusedFull)
                      + "; logged for the first 5 and every 100th).");
         return false;
@@ -1223,12 +1233,16 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
 #endif
     g_twinUids.erase(uid);   /* a copy built from a SPAWN is no save-born body: a twin mark an earlier body of this uid left goes */
     coop::ItemOwnParkNoteUid(uid);   /* stolen marks parked for this uid are tried at the next ItemsTick */
+    coop::BdSmithCharHere(uid);   /* T-1558 review fold 1: a crafting bench waiting for this character as its smith is set at the next PowerDrain */
+    StoreSlaveBlockBodyHere(uid);   /* T-1557: a copy made - slaves waiting for it as their owner are resolved at the slave tick */
+    coop::ItemOwnRegisterBody(uid, (const void*)obj);   /* its hand and its squad's listed beside its uid: a stolen mark naming an earlier body of this uid is moved to this one */
+    SlaveOwnerCopyMade(uid);   /* a slave copy whose owner was kept for this copy gets it at the next safe point */
     if (usedFallback) ++g_spawnRefFallback;   /* T-304 (3) fold 1: a built and registered copy only */
     if (staleOldUid != 0)
     {
         ++g_spawnStaleAddrRetired;
         if (coopuid::LogRefusal(g_spawnStaleAddrRetired))   // the first 5, then every 100th
-            ErrorLog("[M1] spawn uid " + S(uid) + ": its new body's address was still held by uid " + S(staleOldUid) + " (dead="
+            ErrorLog("[LIFE] spawn uid " + S(uid) + ": its new body's address was still held by uid " + S(staleOldUid) + " (dead="
                      + S(staleOldDead) + " destroyed=0) - that row is stale (the engine reused the address); "
                      + (staleOldRetired ? "uid " + S(staleOldUid) + " retired"
                                         : "uid " + S(staleOldUid) + "'s row marked destroyed (the uid names another object, so it is not retired)")
@@ -1264,7 +1278,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
                            + (actual.z - worldPos.z) * (actual.z - worldPos.z));
     float placeErrY  = actual.y - worldPos.y;   // signed: ground-snap is expected to be negative
 
-    DebugLog("[M1] spawned uid=" + S(uid) + " '" + templateName + "' obj=" + P(obj)
+    DebugLog("[LIFE] spawned uid=" + S(uid) + " '" + templateName + "' obj=" + P(obj)
              + " requested=" + F1(worldPos.x) + "," + F1(worldPos.y) + "," + F1(worldPos.z)
              + " ACTUAL=" + F1(actual.x) + "," + F1(actual.y) + "," + F1(actual.z)
              + " placementErrorXZ=" + F1(placeErrXZ)
@@ -1323,7 +1337,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
         }
 
         Ogre::Vector3 rp = (ref != 0) ? ref->worldPosition() : Ogre::Vector3(0.0f, 0.0f, 0.0f);   // T-304 (3): a spawn may need no reference
-        DebugLog("[P013] uid=" + S(uid) + " ref=" + P(ref)
+        DebugLog("[CHARREF] uid=" + S(uid) + " ref=" + P(ref)
                  + " refPos=" + F1(rp.x) + "," + F1(rp.y) + "," + F1(rp.z)
                  + " refPlatoon=" + P(container) + " squadPassed=" + P(useContainer) + " faction=" + P(faction)   /* the reference's squad, and the one handed to create (0 = the engine chooses) */
                  + " factionName='" + (factionName.empty() ? std::string("<inherited>")
@@ -1349,7 +1363,7 @@ bool CreateAt(unsigned int uid, const std::string& templateName, const std::stri
     //
     // `building=1` means the body was still being assembled when this was read, so the line
     // is a snapshot and not a verdict - re-read with `look <uid>` once it settles.
-    SW_DEVLOG("[P019] uid=" + S(uid) + " (" + who + ") "
+    SW_DEVLOG("[LOOKRES] uid=" + S(uid) + " (" + who + ") "
              + AppearanceString((::Character*)obj));   /* T-910: the DEV build's only */
 
     return true;
@@ -1421,7 +1435,7 @@ void SpawnUidBlocksForget()
     {
         std::stringstream ss;
         ss.imbue(std::locale::classic());
-        ss << "[M4] uid seat " << g_uidMint.seat << " and its blocks dropped with the link (next counter " << g_uidMint.curNext
+        ss << "[WOUND] uid seat " << g_uidMint.seat << " and its blocks dropped with the link (next counter " << g_uidMint.curNext
            << " of block " << g_uidMint.curLo << ".." << g_uidMint.curHi << ", spare " << g_uidMint.nextLo << ".." << g_uidMint.nextHi
            << ") - the notebook never grants those counters again, so they are wasted, never repeated";
         DebugLog(ss.str());
@@ -1436,20 +1450,20 @@ void SpawnUidBlockReply(bool decoded, unsigned int kind, unsigned int seat, unsi
     if (!decoded)
     {
         ++g_uidBlockBadReply;
-        ErrorLog("[M4] a malformed UID_BLOCK from the notebook - ignored");
+        ErrorLog("[WOUND] a malformed UID_BLOCK from the notebook - ignored");
         return;
     }
     if (!UidLinkedForMint())
     {
         ++g_uidBlockBadReply;
-        ErrorLog("[M4] a UID_BLOCK answer arrived while this link has no WELCOME - ignored");
+        ErrorLog("[WOUND] a UID_BLOCK answer arrived while this link has no WELCOME - ignored");
         return;
     }
     if (kind == (unsigned int)coopuidblk::kUbGrant)
     {
         const unsigned int was = g_uidMint.seat;
         const int took = coopuid::UidGrantOnLink(&g_uidMint, seat, lo, hi, linkGen);   /* M4 fold 2: the block is bound to the link it arrived on */
-        ss << "[M4] uid block " << (took ? "granted" : "REFUSED (stale, malformed, or current and spare both held)") << ": seat " << seat;
+        ss << "[WOUND] uid block " << (took ? "granted" : "REFUSED (stale, malformed, or current and spare both held)") << ": seat " << seat;
         if (took && was != seat) ss << (was == coopuid::UidNoSeat ? " (this game's seat on this link)" : " (MOVED from a spent seat)");
         ss << " counters " << lo << ".." << hi << " (uids " << coopuid::UidMake(seat, lo) << ".." << coopuid::UidMake(seat, hi)
            << "); holding next " << g_uidMint.curNext << " of " << g_uidMint.curLo << ".." << g_uidMint.curHi << ", spare "
@@ -1459,7 +1473,7 @@ void SpawnUidBlockReply(bool decoded, unsigned int kind, unsigned int seat, unsi
     else if (kind == (unsigned int)coopuidblk::kUbExhausted)
     {
         coopuid::UidNoMoreOnLink(&g_uidMint, seat, linkGen);
-        ss << "[M4] the notebook has NO uid counters left for this game: seat " << seat << " has handed out all 4,194,303 in this world's"
+        ss << "[WOUND] the notebook has NO uid counters left for this game: seat " << seat << " has handed out all 4,194,303 in this world's"
            << " life and no free seat has any left - this game mints no more uids on this link (uidCounterExhausted counts each refusal)";
         ErrorLog(ss.str());
     }
@@ -1469,7 +1483,7 @@ void SpawnUidBlockReply(bool decoded, unsigned int kind, unsigned int seat, unsi
         if (!g_uidNoSeatSaid)
         {
             g_uidNoSeatSaid = true;
-            ErrorLog("[M4] the notebook has no free uid seat - 1,024 games are connected - so this game makes no new synced characters"
+            ErrorLog("[WOUND] the notebook has no free uid seat - 1,024 games are connected - so this game makes no new synced characters"
                      " until a seat frees (asked again every 5 s; uidBlock noSeat counts the answers)");
         }
     }
@@ -1477,9 +1491,9 @@ void SpawnUidBlockReply(bool decoded, unsigned int kind, unsigned int seat, unsi
     {
         ++g_uidBlockFailed;
         /* M4 fold 2 (re-check M-A): an unreadable uid_seats.txt answers FAILED to every ask - the first 5 and every 100th are logged;
-           the condition stays on the [M1] REPORT line (uidBlock failed), where a later on-screen notice can read it */
+           the condition stays on the [LIFE] REPORT line (uidBlock failed), where a later on-screen notice can read it */
         if (coopuid::LogRefusal(g_uidBlockFailed))
-            ErrorLog("[M4] the notebook granted no uid block (it could not write or read uid_seats.txt - its log says which); asked again in 5 s ("
+            ErrorLog("[WOUND] the notebook granted no uid block (it could not write or read uid_seats.txt - its log says which); asked again in 5 s ("
                      + S(g_uidBlockFailed) + " FAILED answers so far; logged for the first 5 and every 100th)");
     }
 }
@@ -1498,7 +1512,7 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
     Character* ref = GetTarget();
     if (ref == 0)
     {
-        ErrorLog("[M1] spawn refused: no captured reference character - run 'watchplayer' first");
+        ErrorLog("[LIFE] spawn refused: no captured reference character - run 'watchplayer' first");
         return false;
     }
 
@@ -1512,7 +1526,7 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         {
             // M4 (owner 203): not minted (counted in AllocateUid). A console command has no later tick to retry on, so it
             // is refused in words before anything is created; run it again once this game's notebook has WELCOMEd it.
-            ErrorLog(std::string("[M1] spawn refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
+            ErrorLog(std::string("[LIFE] spawn refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
                      + ". Nothing was created; run the command again once this game is linked to a notebook.");
             return false;
         }
@@ -1538,7 +1552,7 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         }
         if (newSquad == 0)
         {
-            ErrorLog("[M1] spawncontainer new: no new squad - " + why + "; nothing was created (uid " + S(uid) + " unused)");
+            ErrorLog("[LIFE] spawncontainer new: no new squad - " + why + "; nothing was created (uid " + S(uid) + " unused)");
             return false;
         }
     }
@@ -1563,14 +1577,14 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         else newSquad = (RootObjectContainer*)wap;
         if (newSquad == 0)
         {
-            ErrorLog("[M1] spawncontainer with:" + g_spawnWithLabel + ": no squad - " + why + "; nothing was created (uid " + S(uid) + " unused)");
+            ErrorLog("[LIFE] spawncontainer with:" + g_spawnWithLabel + ": no squad - " + why + "; nothing was created (uid " + S(uid) + " unused)");
             return false;
         }
     }
 
     // The local spawn is where the per-instance modifier state is READ - once, here - and
     // from this point it travels explicitly rather than being re-read on the far side.
-    /* lever1 TEST-ONLY: made by the spawn lever - marked before CreateAt, whose [M1] spawned line then says lever-made and enters it
+    /* lever1 TEST-ONLY: made by the spawn lever - marked before CreateAt, whose [LIFE] spawned line then says lever-made and enters it
        in the `spawned:<Template>` list (levermade.h); an unused uid is unmarked */
     LeverMarkMade(uid, label);
     if (!CreateAt(uid, templateName, std::string(), pos, "local", g_spawnFactionName, g_spawnKeepContainer, newSquad, 0, 0.0f))
@@ -1591,7 +1605,7 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         const int ok = (read == 1 && inIt == 1 && sv.count >= 2 && sv.playerFlag == 0 && net::IsUidMine(uid)) ? 1 : 0;
         std::ostringstream ls;
         ls.imbue(std::locale::classic());
-        ls << "[M1] spawncontainer with: uid " << uid << " made into the squad (" << P((const void*)newSquad) << ") of '" << g_spawnWithLabel
+        ls << "[LIFE] spawncontainer with: uid " << uid << " made into the squad (" << P((const void*)newSquad) << ") of '" << g_spawnWithLabel
            << "' uid " << withUid << " faction '" << g_spawnFactionName << "' inSquad=" << inIt << " members=" << (read == 1 ? sv.count : -1)
            << " playerSquad=" << (read == 1 ? sv.playerFlag : -1) << " leaderIs" << g_spawnWithLabel << "=" << labelLeads
            << " runHere=" << (net::IsUidMine(uid) ? 1 : 0) << (ok ? " - OK" : " - NOT as asked");
@@ -1609,7 +1623,7 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         const int ok = (read == 1 && inIt == 1 && leads == 1 && sv.count == 1 && sv.playerFlag == 0 && net::IsUidMine(uid)) ? 1 : 0;
         std::ostringstream ls;
         ls.imbue(std::locale::classic());
-        ls << "[M1] spawncontainer new: uid " << uid << " made into NEW squad '" << newSid << "' (" << P((const void*)newSquad)
+        ls << "[LIFE] spawncontainer new: uid " << uid << " made into NEW squad '" << newSid << "' (" << P((const void*)newSquad)
            << ") faction '" << g_spawnFactionName << "' inSquad=" << inIt << " leader=" << leads << " members="
            << (read == 1 ? sv.count : -1) << " playerSquad=" << (read == 1 ? sv.playerFlag : -1)
            << " runHere=" << (net::IsUidMine(uid) ? 1 : 0) << (ok ? " - OK" : " - NOT as asked");
@@ -1622,10 +1636,10 @@ bool SpawnTemplate(const std::string& templateName, float dx, float dz,
         ::Character* lm = FindSpawned(uid);
         const bool named = (lm != 0 && PlausibleObject(lm) && NameSetOwn(lm, label));
         if (named)
-            DebugLog("[M1] spawn lever: uid " + S(uid) + " '" + templateName + "' lever-made label '" + label
+            DebugLog("[LIFE] spawn lever: uid " + S(uid) + " '" + templateName + "' lever-made label '" + label
                      + "' - named so here; its NAME carries the label to the other game (made:" + label + ")");
         else
-            ErrorLog("[M1] spawn lever: uid " + S(uid) + " '" + templateName + "' lever-made label '" + label
+            ErrorLog("[LIFE] spawn lever: uid " + S(uid) + " '" + templateName + "' lever-made label '" + label
                      + "' - its name could NOT be set, so made:" + label + " names it on no game (spawned:" + templateName + " still does)");
     }
 
@@ -1666,14 +1680,14 @@ bool SpawnTemplateNear(const std::string& templateName, unsigned int anchorUid, 
     Ogre::Vector3 base(0.0f, 0.0f, 0.0f);
     if (anchor == 0 || !SafeReadPosition(anchor, &base))
     {
-        ErrorLog("[M1] spawn (near) refused: uid " + S(anchorUid) + " is not a character with a readable position on this game");
+        ErrorLog("[LIFE] spawn (near) refused: uid " + S(anchorUid) + " is not a character with a readable position on this game");
         return false;
     }
     Ogre::Vector3 pos(base.x + dx, base.y, base.z + dz);
     const unsigned int uid = AllocateUid();
     if (uid == 0)
     {
-        ErrorLog(std::string("[M1] spawn (near) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
+        ErrorLog(std::string("[LIFE] spawn (near) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
                  + ". Nothing was created.");
         return false;
     }
@@ -1697,14 +1711,14 @@ bool SpawnOwnLocalNear(const std::string& templateName, const std::string& templ
     Ogre::Vector3 base(0.0f, 0.0f, 0.0f);
     if (anchor == 0 || !SafeReadPosition(anchor, &base))
     {
-        ErrorLog("[M1] spawn (own, near) refused: uid " + S(anchorUid) + " is not a character with a readable position on this game");
+        ErrorLog("[LIFE] spawn (own, near) refused: uid " + S(anchorUid) + " is not a character with a readable position on this game");
         return false;
     }
     Ogre::Vector3 pos(base.x + dx, base.y, base.z + dz);
     const unsigned int uid = AllocateUid();
     if (uid == 0)
     {
-        ErrorLog(std::string("[M1] spawn (own, near) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
+        ErrorLog(std::string("[LIFE] spawn (own, near) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
                  + ". Nothing was created.");
         return false;
     }
@@ -1721,30 +1735,30 @@ bool SpawnOwnLocalNear(const std::string& templateName, const std::string& templ
 ::Character* SpawnPlainNear(const std::string& templateSid, const std::string& templateName, ::Character* anchor, float dx, float dz,
                             const std::string& factionName)
 {
-    if (coop::GameWorldPtr() == 0) { ErrorLog("[M1] spawn (plain) refused: no GameWorld"); return 0; }
+    if (coop::GameWorldPtr() == 0) { ErrorLog("[LIFE] spawn (plain) refused: no GameWorld"); return 0; }
     Ogre::Vector3 base(0.0f, 0.0f, 0.0f);
     if (anchor == 0 || !SafeReadPosition(anchor, &base))
     {
-        ErrorLog("[M1] spawn (plain) refused: the anchor is not a character with a readable position");
+        ErrorLog("[LIFE] spawn (plain) refused: the anchor is not a character with a readable position");
         return 0;
     }
     templatekey::Lookup tl;
     GameData* data = ResolveTemplate(templateSid, templateName, &tl);
     if (data == 0 || templatekey::Verdict(tl) == templatekey::kTkRefused)
     {
-        ErrorLog("[M1] spawn (plain) refused: no CHARACTER or RECORD_ANIMAL template '" + templateSid + "' ('" + templateName + "')");
+        ErrorLog("[LIFE] spawn (plain) refused: no CHARACTER or RECORD_ANIMAL template '" + templateSid + "' ('" + templateName + "')");
         return 0;
     }
     RootObjectFactory* factory = coop::GameWorldPtr()->objectFactory;
     if (!PlausiblePtr(factory))
     {
-        ErrorLog("[M1] spawn (plain) refused: objectFactory failed validation (value " + P(factory) + ")");
+        ErrorLog("[LIFE] spawn (plain) refused: objectFactory failed validation (value " + P(factory) + ")");
         return 0;
     }
     Faction* faction = ResolveWireFaction(factionName);
     if (!PlausibleObject(faction))
     {
-        ErrorLog("[M1] spawn (plain) refused: faction '" + factionName + "' did not resolve");
+        ErrorLog("[LIFE] spawn (plain) refused: faction '" + factionName + "' did not resolve");
         return 0;
     }
     const Ogre::Vector3 pos(base.x + dx, base.y, base.z + dz);
@@ -1752,12 +1766,12 @@ bool SpawnOwnLocalNear(const std::string& templateName, const std::string& templ
     RootObjectBase* obj = factory->create(data, pos, false, faction, rot, 0, 0, 0, false, 0, 0.0f);
     if (obj == 0 || !PlausibleObject(obj))
     {
-        ErrorLog("[M1] spawn (plain) FAILED: create returned " + P(obj));
+        ErrorLog("[LIFE] spawn (plain) FAILED: create returned " + P(obj));
         return 0;
     }
     LiveCharacterBorn((Character*)obj);   // the factory made it this frame
     const Ogre::Vector3 actual = ((Character*)obj)->worldPosition();
-    DebugLog("[M1] spawned with no uid, announced to nobody: '" + templateName + "' (" + templateSid + ") obj=" + P(obj)
+    DebugLog("[LIFE] spawned with no uid, announced to nobody: '" + templateName + "' (" + templateSid + ") obj=" + P(obj)
              + " ACTUAL=" + F1(actual.x) + "," + F1(actual.y) + "," + F1(actual.z) + " (squadtest)");
     return (::Character*)obj;
 }
@@ -1819,14 +1833,14 @@ bool CreateOwnInSquad(const std::string& templateName, const std::string& templa
     const unsigned int uid = AllocateUid();
     if (uid == 0)
     {
-        ErrorLog(std::string("[M1] spawn (own squad) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
+        ErrorLog(std::string("[LIFE] spawn (own squad) refused: no uid could be minted - ") + coopuid::UidMintWords(g_uidMint.last)
                  + ". Nothing was created.");
         return false;
     }
     ::Faction* mine = LocalPlayerFaction();
     if (mine == 0)
     {
-        ErrorLog("[M1] spawn (own squad) refused: this game has no player faction");
+        ErrorLog("[LIFE] spawn (own squad) refused: this game has no player faction");
         return false;
     }
     if (!CreateAt(uid, templateName, templateSid, pos, "own squad", std::string(), true, (RootObjectContainer*)squad, 0, age, mine))   /* T-1021: the template by its id first ("" = by shown name) */
@@ -1844,6 +1858,7 @@ void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int
 void CopyJoinSkippedIgnored(unsigned int uid);   /* owner 1640: defined beside CopyJoinedLine */
 extern long long g_ctxStaleRowRan;
 bool AdoptExistingTwin(unsigned int uid, const Ogre::Vector3& authorityPos, const std::string& factionName);
+static void UkNoteCopyBuilt(unsigned int uid);   /* T-1429 s17: a SPAWN copy built fresh (below) */
 
 bool ApplyRemoteSpawn(unsigned int uid, const std::string& templateName, const std::string& templateSid,
                       float x, float y, float z,
@@ -1897,6 +1912,7 @@ bool ApplyRemoteSpawn(unsigned int uid, const std::string& templateName, const s
                   factionName, keepContainer, ctxContainer, ctxBuilding, age, 0, &createIgnored))
         return false;
     if (ctxUsed) FinishContextForSpawn(uid, ctxMember);
+    if (!createIgnored) UkNoteCopyBuilt(uid);
     /* owner 1640 (T2369: 281 'PLACED WRONG' lines, every one right after 'spawn ignored' for the same uid): a copy this SPAWN did not make
        has no placement to read - it stands in the squad it was handed over with. Counted (copyJoinSkippedIgnored), never copyJoinGiven. */
     if (createIgnored) CopyJoinSkippedIgnored(uid);
@@ -1910,7 +1926,7 @@ bool ApplyRemoteSpawn(unsigned int uid, const std::string& templateName, const s
     // This function created the peer's copy and then left it alone. Only `ApplyRemoteTask`
     // and the explicit `replicate` command ever suppressed anything, so every SPAWN-replicated
     // character ran its OWN ai, locomotion and medicine on the peer - it shared a uid with the
-    // authority's character and nothing else. `[M2] REPORT puppets=0` recorded that in every
+    // authority's character and nothing else. `[PUPPET] REPORT puppets=0` recorded that in every
     // log for weeks and was read as "P-3, a known gap": a LABEL standing in for a question
     // (F155). What it meant in play is F154 - one instance had characters running around
     // chasing while the other had the same characters standing still.
@@ -1952,7 +1968,7 @@ void NotShownNoteSent(unsigned int uid, unsigned int ownerKey, bool sent)
 {
     if (sent) ++g_notShownSent; else ++g_notShownSendFailed;
     if (coopuid::LogRefusal(g_notShownSent + g_notShownSendFailed))
-        ErrorLog("[M1] -> NOT_SHOWN uid " + S((long long)uid) + " to its owner (player key " + S((long long)ownerKey) + "): "
+        ErrorLog("[LIFE] -> NOT_SHOWN uid " + S((long long)uid) + " to its owner (player key " + S((long long)ownerKey) + "): "
                  + (sent ? std::string("sent") : std::string("NOT SENT - no road up")) + " - our table refused its copy ("
                  + MirrorRefusalWhy() + ") (notShownSent=" + S(g_notShownSent) + " notShownSendFailed=" + S(g_notShownSendFailed)
                  + "; logged for the first 5 and every 100th).");
@@ -1963,7 +1979,7 @@ void NotShownOnNet(int decoded, unsigned int uid, int reason, unsigned int their
     {
         ++g_notShownInBad;
         if (coopuid::LogRefusal(g_notShownInBad))
-            ErrorLog("[M1] <- NOT_SHOWN from player key " + S((long long)fromKey) + " malformed (reason " + S((long long)decoded)
+            ErrorLog("[LIFE] <- NOT_SHOWN from player key " + S((long long)fromKey) + " malformed (reason " + S((long long)decoded)
                      + ") - ignored (notShownInBad=" + S(g_notShownInBad) + ")");
         return;
     }
@@ -1971,13 +1987,13 @@ void NotShownOnNet(int decoded, unsigned int uid, int reason, unsigned int their
     {
         ++g_notShownInNotMine;
         if (coopuid::LogRefusal(g_notShownInNotMine))
-            DebugLog("[M1] <- NOT_SHOWN uid " + S((long long)uid) + " from player key " + S((long long)fromKey)
+            DebugLog("[LIFE] <- NOT_SHOWN uid " + S((long long)uid) + " from player key " + S((long long)fromKey)
                      + " names a character this game does not run - counted, nothing changes (notShownInNotMine=" + S(g_notShownInNotMine) + ")");
         return;
     }
     ++g_notShownIn;
     if (coopuid::LogRefusal(g_notShownIn))
-        ErrorLog("[M1] <- NOT_SHOWN: our character uid " + S((long long)uid) + " is NOT SHOWN on the game of player key "
+        ErrorLog("[LIFE] <- NOT_SHOWN: our character uid " + S((long long)uid) + " is NOT SHOWN on the game of player key "
                  + S((long long)fromKey) + " - its character table refused it (" + coopuid::NotShownReasonName(reason) + "); that game has"
                  + " refused " + S((long long)theirRefusals) + " so far. Nothing changes here: the character goes on as ours (notShownIn="
                  + S(g_notShownIn) + "; logged for the first 5 and every 100th).");
@@ -1989,20 +2005,122 @@ std::string MirrorTestCapLever(int cap)
     if (cap < 0 || cap > kMaxMirror) return "error mirrorcap range 0.." + S((long long)kMaxMirror);
     g_mirrorTestCap = cap;
     if (cap == 0) ::InterlockedExchange(&g_uidTableFullSeen, 0);
-    ErrorLog("[M1] mirrorcap " + S((long long)cap) + (cap == 0 ? std::string(" (off)") : std::string(" - TEST-ONLY: new rows are refused while this many are occupied"))
+    ErrorLog("[LIFE] mirrorcap " + S((long long)cap) + (cap == 0 ? std::string(" (off)") : std::string(" - TEST-ONLY: new rows are refused while this many are occupied"))
              + "; occupied now " + S((long long)g_mirrorUsedNow) + "/" + S((long long)kMaxMirror));
     return "ok mirrorcap " + S((long long)cap) + " used " + S((long long)g_mirrorUsedNow);
 }
 
 /* T-1429 s17 (src/common/uidkeep.h): A CHARACTER KEEPS ITS IDENTITY NUMBER through its squad's sleep and wake, a
    relaunch and on every game. A body whose squad's record lists its engine handle takes the listed uid when this game writes the squad
-   (the world server's writer register); otherwise it is minted as before and the next write of the record stores it. MAIN THREAD. */
-static uidkeep::WaitBook g_ukWait;   /* the bodies waiting for the world server's grant of their squad (uidkeep.h: its rows' lifetime) */
-static long long g_ukAdopted = 0, g_ukWaits = 0, g_ukMint[6] = { 0, 0, 0, 0, 0, 0 };   /* g_ukMint by uidkeep::kMint* - kMintNotListed */
+   (the world server's writer register) or no game writes it; otherwise it waits, with no uid, until an event decides it, or is minted as
+   uidkeep::AdoptDecide says. MAIN THREAD. */
+static uidkeep::WaitBook g_ukWait;   /* the bodies waiting for an event before they get a uid (uidkeep.h: its rows' lifetime) */
+static long long g_ukAdopted = 0, g_ukWaits = 0, g_ukMint[uidkeep::kMintKinds] = { 0, 0, 0, 0 };   /* g_ukMint by the mint answer - kMintNotListed */
+static long long g_ukWaitEnd[uidkeep::kEndKinds] = { 0, 0, 0, 0 };   /* waits ended, by uidkeep::kEnd* */
+static long long g_ukOwnAdopted = 0, g_ukOwnMint[uidkeep::kMintOwnKinds] = { 0, 0, 0, 0 };   /* T-1575 F2440: a player's own bodies - listed uid taken; minted by uidkeep::kMintOwn* */
+static long long g_ukListedOther = 0;   /* store.cpp UkPut: a listed handle alive here under another uid */
+/* T-1552 (T3300): HOW EACH UID CAME TO BE THIS GAME'S - the road (kUidRoad*) and its uidkeep why (AdoptExisting's decision; -1 none)
+   and the tick it was noted. Noted at an adoption or mint of a body (UkNoteAdopted) and at a take-over from another game
+   (net/session.cpp TakeLocalOwner); a uid this game spawned itself (CreateAt) has no row. Read by store.cpp's [UIDKEEP] listed-under-
+   another-uid line only (UidRoadText). Rows are kept for the launch; the book is emptied if it ever holds 20000. MAIN THREAD. */
+struct UidRoadRow { int road; int why; unsigned long tick; };
+static std::map<unsigned int, UidRoadRow> g_uidRoad;
+static void UidRoadPut(unsigned int uid, int road, int why)
+{
+    if (uid == 0) return;
+    if (g_uidRoad.size() >= 20000 && g_uidRoad.find(uid) == g_uidRoad.end()) g_uidRoad.clear();
+    UidRoadRow r; r.road = road; r.why = why; r.tick = ::GetTickCount();
+    g_uidRoad[uid] = r;
+}
+static long long g_ukNotDueSkips = 0, g_ukBookFull = 0, g_ukCopyWhileWaiting = 0;   /* the sweep's skips of a waiting body not due (first pass of a tick);
+                                                     a body that waited without a row (the book full);
+                                                     a SPAWN copy built fresh while a body here waited for its uid */
+static const void* g_ukLastWaited = 0;   /* the body AdoptExisting last left waiting (UidKeepWaitedOn) */
+static unsigned int g_ukLastListedUid = 0;   /* T-1586: the uid AdoptExisting last registered from a squad's record (UidKeepAdoptedListed) */
+static long long g_ukHeldTakenRow = 0;   /* T-1586 (F2573) fold 2: adoptions held - the listed uid run by another game, only a retired row of it here (recbuild::TakenMintHolds) */
+static std::set<unsigned int> g_ukHeldTakenRowLogged;   /* the uids logged (the first 16 a launch) */
+static const void* g_ukLastNotYet = 0;   /* T-1552 T3294: the body AdoptExisting last left unadopted with no wait row - its destroy accepted, or its squad does not read (UidKeepNotYet) */
+static long long g_ukSkipDoomed = 0, g_ukSkipNoSquad = 0;   /* T-1552 T3294: adoptions skipped - the engine accepted the body's destroy (the kill-list table); its squad does not read */
 static int g_ukLines = 0;
 static void UkLine(const std::string& s)
 {
     if (const int sw_qd = (++g_ukLines, QuietLogDecide(&s_rlUkLines, "[UIDKEEP]", LogKindKey(s), 0))) RateLogOut(sw_qd, s);
+}
+/* a wait ended (uidkeep::kEnd*): counted, and one line */
+static void UkWaitEnded(const std::string& wid, unsigned int serial, int end)
+{
+    if (end < 0 || end >= uidkeep::kEndKinds) return;
+    ++g_ukWaitEnd[end];
+    UkLine("[UIDKEEP] wait ended: squad='" + wid + "' handle S=" + S((long long)serial) + " - by " + uidkeep::WaitEndName(end));
+    StoreUkWriteRelease(wid);   /* T-1552s (owner 2104): a write of the squad held for its record goes out once none of its people waits */
+}
+/* T-1552 F2438 review fold: THE EVENTS THAT COME FROM ANY THREAD - a body the engine destroyed (RetireOnDestroy, the destroy detour:
+   UidKeepNoteDestroyed) and an event of every squad (UidKeepWaitAllDue: the link down or up, its record feed's end, its writer list's end, a game leaving, another game's
+   UNLOAD) - are noted under a spin lock and applied by UkSync on the main thread before the book is next read or written: a destroyed
+   body's row ends (uidkeep::kEvDestroyed), every row is made due (kDueAll). Applied in order: a destroy noted before a body is noted
+   again at the same address is applied before that note. A destroy noted while the note list is full is lost (counted destroyNoteLost);
+   every row is made due instead, and the lost body's row ends when its address holds another body. Noted only while rows exist. */
+const LONG kUkGoneCap = 4096;
+static const void* g_ukGone[kUkGoneCap];
+static const void* g_ukGoneTake[kUkGoneCap];   /* MAIN THREAD: UkSync's copy */
+static volatile LONG g_ukGoneN = 0, g_ukGoneOverflow = 0, g_ukAllDueOwed = 0, g_ukPending = 0, g_ukQLock = 0, g_ukRowsNow = 0;
+static long long g_ukEndDestroyed = 0, g_ukGoneLost = 0, g_ukAllDueEvents = 0, g_ukRetiredForCopy = 0, g_ukCopyKept = 0, g_ukAdoptedDead = 0, g_ukRedecided = 0;
+static long long g_ukPlayerGoneWakes = 0, g_ukCopyKeptTalk = 0;   /* T-1552 F2438 re-check fold: UidKeepPlayerGone's calls; bodies kept for a fresh copy because a conversation shows them */
+static const void* g_ukDecidedWaited = 0;   /* the body UkDecide last decided out of a wait (UkNoteAdopted reads its dead flag) */
+static void UkQLock() { while (::InterlockedCompareExchange(&g_ukQLock, 1, 0) != 0) YieldProcessor(); }
+static void UkQUnlock() { ::InterlockedExchange(&g_ukQLock, 0); }
+static void UkRowsNow() { ::InterlockedExchange(&g_ukRowsNow, (LONG)g_ukWait.rows.size()); }
+static void UkSync()
+{
+    if (::InterlockedCompareExchange(&g_ukPending, 0, 0) == 0) return;
+    UkQLock();
+    ::InterlockedExchange(&g_ukPending, 0);
+    const LONG n = g_ukGoneN;
+    for (LONG i = 0; i < n; ++i) g_ukGoneTake[i] = g_ukGone[i];
+    g_ukGoneN = 0;
+    const LONG over = g_ukGoneOverflow; g_ukGoneOverflow = 0;
+    LONG all = g_ukAllDueOwed; g_ukAllDueOwed = 0;
+    UkQUnlock();
+    for (LONG i = 0; i < n; ++i)
+    {
+        std::map<const void*, uidkeep::WaitBook::Row>::iterator it = g_ukWait.rows.find(g_ukGoneTake[i]);
+        if (it == g_ukWait.rows.end()) continue;
+        const std::string w = it->second.wid; const unsigned int s = it->second.serial;
+        g_ukWait.rows.erase(it);
+        ++g_ukEndDestroyed;
+        UkWaitEnded(w, s, uidkeep::kEndOther);   /* the engine destroyed the body */
+    }
+    if (over != 0) { ++g_ukGoneLost; all = 1; }
+    if (all != 0) { (void)g_ukWait.AllDue(uidkeep::kDueAll); ++g_ukAllDueEvents; }
+    UkRowsNow();
+}
+/* ANY THREAD (RetireOnDestroy, before the engine's destroy runs): the address is noted; its row, if any, ends at the next UkSync */
+void UidKeepNoteDestroyed(const void* obj)
+{
+    if (obj == 0 || ::InterlockedCompareExchange(&g_ukRowsNow, 0, 0) == 0) return;
+    {   /* T-1552 F2438 re-check fold: characters only - the uid table's own type test (CaptureObjId: a handle of type CHARACTER, guarded
+           reads, any thread). A character whose handle does not read is not noted: its row ends when the sweep sees another handle there */
+        ObjId id; std::memset(&id, 0, sizeof(id));
+        if (!CaptureObjId(obj, &id)) return;
+    }
+    UkQLock();
+    if (g_ukGoneN < kUkGoneCap) g_ukGone[g_ukGoneN++] = obj; else g_ukGoneOverflow = 1;
+    UkQUnlock();
+    ::InterlockedExchange(&g_ukPending, 1);
+}
+/* ANY THREAD: an event of every squad (uidkeep::kDueAll) - every waiting body is decided again at the next sweep pass */
+void UidKeepWaitAllDue()
+{
+    UkQLock(); g_ukAllDueOwed = 1; UkQUnlock();
+    ::InterlockedExchange(&g_ukPending, 1);
+}
+/* T-1552 F2438 re-check fold - MAIN THREAD (net/session.cpp OnPlayerGone, after that game's owner rows and per-game state are cleared): a
+   player left the world - the waits that hung on that game (it owned the uid, its people stood in the squad here, it held the squad's area)
+   are decided again; counted playerGoneWakes */
+void UidKeepPlayerGone()
+{
+    ::InterlockedIncrement64(&g_ukPlayerGoneWakes);
+    UidKeepWaitAllDue();
 }
 /* 1 = c is a person of this game's own player faction (its number keeps its own road), 0 not, -1 unreadable (its own road too) */
 static int UkPlayerFaction(::Character* c)
@@ -2019,53 +2137,793 @@ static int UidBusyHere(unsigned int u, const void* self)
     for (int i = 0; i < kMaxMirror && row == 0; ++i) if (g_mirror[i].uid == u && g_mirror[i].obj != 0 && g_mirror[i].obj != self && !g_mirror[i].destroyed) row = 1;
     return uidkeep::BusyWhy(live != 0 && live != self ? 1 : 0, row, net::UidRunsElsewhereNow(u) ? 1 : 0);
 }
+/* T-1552 F2451 (spawn.h): a live registered body here holds the listed uid u (FindSpawned) - 1, *platoon its squad (0 unread) and *where
+   that squad's record id ("?" unread); 0 none */
+int UidBodyHere(unsigned int u, void** platoon, std::string* where)
+{
+    where->clear(); *platoon = 0;
+    ::Character* const c = u != 0 ? FindSpawned(u) : 0;
+    if (c == 0) return 0;
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) { *platoon = (void*)sv.platoon; *where = StoreRecordIdOf(*platoon); }
+    if (where->empty()) *where = "?";
+    return 1;
+}
+/* T-1429 (F2601) spawn.h */
+int HandleBodiesHere(std::vector<HandleBody>* out)
+{
+    out->clear();
+    if (::GetCurrentThreadId() != (DWORD)StoreMainThreadId() || !PlausiblePtr(coop::GameWorldPtr())) return 0;   /* review fold: main thread only */
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) return 0;   /* the census's own bound: an implausible list is not walked */
+    for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+    {
+        ::Character* const c = *it;
+        if (!PlausibleObject(c)) continue;   /* attempt 2 (decision 2123 site 4): numbered bodies too - store.cpp SbHandleBodies reads each one's uid and holds the build for the man under another uid */
+        ObjId id; std::memset(&id, 0, sizeof(id));
+        if (!CaptureObjId(c, &id) || id.serial == 0) continue;
+        HandleBody h; h.body = (void*)c; h.serial = id.serial; h.type = id.type; h.index = id.index; h.platoon = 0;
+        SquadView sv;
+        if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) { h.platoon = (void*)sv.platoon; h.where = StoreRecordIdOf(h.platoon); }
+        if (h.where.empty()) h.where = "?";
+        ::GameData* const g = c->getRecordDirect();
+        if (PlausibleObject(g)) h.tmpl = g->stringID;
+        out->push_back(h);
+    }
+    return 1;
+}
+/* T-1552 F2451 (recordbuild.h) CHECK 2 - AT THE ADOPTION OF A BODY OF A SQUAD BUILT HERE FROM ITS RECORD (the engine made its people from the
+   record at the squad's first wake): the uid its record lists for it is held by a DIFFERENT live body here (AdoptDecide's kMintBusy on a
+   live body). The same person (the holder's template and name agree with the body's, which the record's entry made) is a second body: not
+   adopted, not minted - removed through the mod's own engine destroy (worldgen.cpp DestroyLocalObject, the hooked GameWorld::destroy),
+   unless it is a player's character or its class does not read (PlayerCharClassOf) - then kept and reported. One that disagrees is a
+   reused uid: kept (minted) and reported.
+   THE OTHER WAY ROUND (recbuild::HolderDecide): the body's squad was NOT built here from its record, the holder's squad was, and the
+   body's squad record owns the uid over the holder's by the world server's rule (StoreRecordOwnsOver) - the holder is the stale build's
+   second body of the person the newer record names (T3309's third game: a game holding the old record built it before the newer one
+   arrived; when the newer record's squad wakes, its body asks for the same uid). The duplicate is decided BEFORE this body is adopted:
+   the holder is removed (the same engine destroy, its uid marked never offered around it - SameIdWithdrawMark kSameIdSecondBody; never
+   a player's character, a disagreeing holder a reused uid - kept, reported), and
+   this body registers nothing this pass - it takes the listed uid at a later sweep pass once the holder is gone (UkDoomedNow on the
+   holder: it waits). 1 = nothing registered for c this pass (the caller registers nothing). Unthrottled lines. */
+static int PlayerCharClassOf(::Character* body);   /* T-840's one player-character rule, below */
+static bool UkDoomedNow(::Character* c);   /* the engine accepted the body's destroy (below) */
+static long long g_sbHolderRemoved = 0, g_sbHolderReused = 0, g_sbHolderPlayerKept = 0, g_sbHolderRemoveFailed = 0;
+void SquadBuildHolderCounts(long long* removed, long long* reusedUid, long long* playerKept, long long* removeFailed) { *removed = g_sbHolderRemoved; *reusedUid = g_sbHolderReused; *playerKept = g_sbHolderPlayerKept; *removeFailed = g_sbHolderRemoveFailed; }
+static long long g_sbSecondBodyRemoved = 0, g_sbReusedUid = 0, g_sbRemoveFailed = 0, g_sbPlayerKept = 0;
+void SquadBuildWakeCounts(long long* secondBodyRemoved, long long* reusedUid, long long* removeFailed, long long* playerKept) { *secondBodyRemoved = g_sbSecondBodyRemoved; *reusedUid = g_sbReusedUid; *removeFailed = g_sbRemoveFailed; *playerKept = g_sbPlayerKept; }
+static int SbSameTemplate(::Character* a, ::Character* b)
+{
+    ::GameData* const ga = a->getRecordDirect();
+    ::GameData* const gb = b->getRecordDirect();
+    if (!PlausibleObject(ga) || !PlausibleObject(gb)) return -1;
+    if (ga == gb) return 1;
+    if (ga->stringID.empty() || gb->stringID.empty()) return -1;
+    return ga->stringID == gb->stringID ? 1 : 0;
+}
+static int SbSecondBodyAtWake(::Character* c, unsigned int listed)
+{
+    SquadView sv;
+    void* const platoon = (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) ? (void*)sv.platoon : 0;
+    const int made = (platoon != 0 && StoreMadeFromRecord(platoon) == 1) ? 1 : 0;
+    ::Character* const holder = platoon != 0 ? FindSpawned(listed) : 0;
+    if (holder == 0 || holder == c) return 0;
+    std::string nc, nh;
+    const bool rc = NameOf(c, &nc), rh = NameOf(holder, &nh);
+    const int sameName = (!rc || !rh) ? -1 : (nc == nh ? 1 : 0);
+    const std::string wid = StoreRecordIdOf(platoon);
+    if (made == 0)
+    {   /* the other way round: the holder's squad built here from its record, this body's newer record owning the uid */
+        SquadView hv;
+        void* const hp = (ReadSquadOf(holder, &hv) == 1 && PlausibleObject(hv.platoon)) ? (void*)hv.platoon : 0;
+        const int holderMade = (hp != 0 && StoreMadeFromRecord(hp) == 1) ? 1 : 0;
+        if (holderMade == 0) return 0;
+        const std::string hw = StoreRecordIdOf(hp);
+        const int owns = wid.empty() ? 0 : StoreRecordOwnsOver(wid, hw, listed);
+        const int hd = recbuild::HolderDecide(0, holderMade, owns, UkDoomedNow(holder) ? 1 : 0, SbSameTemplate(c, holder), sameName, owns == 1 ? PlayerCharClassOf(holder) : -1);
+        if (hd == recbuild::kHolderNone) return 0;
+        if (hd == recbuild::kHolderWait) return 1;   /* its removal is under way: this body takes the uid at a later pass */
+        if (hd == recbuild::kHolderPlayerKept)
+        {
+            ++g_sbHolderPlayerKept;
+            ErrorLog("[SQUADBUILD] uid=" + S((long long)listed) + " is owned by " + wid + "'s newer record, but its body here in " + hw + " (built from a record) is a player's character (or its class did not read) - kept, never removed; this body minted ("
+                     + (rh ? nh : std::string("(name unread)")) + "; holderPlayerKept=" + S(g_sbHolderPlayerKept) + ")");
+            return 0;
+        }
+        if (hd == recbuild::kHolderReusedUid)
+        {
+            ++g_sbHolderReused;
+            ErrorLog("[SQUADBUILD] uid=" + S((long long)listed) + " listed by " + wid + "'s newer record for " + (rc ? nc : std::string("(name unread)")) + " but held in " + hw + " (built from a record) by " + (rh ? nh : std::string("(name unread)"))
+                     + " - kept, reported (template " + TemplateSidOf(c) + " / " + TemplateSidOf(holder) + "; holderReusedUid=" + S(g_sbHolderReused) + ")");
+            return 0;
+        }
+        /* the removal is a put-away of a living body this game may run: marked never offered (the clearnear lever's route), so no other
+           game is offered the person while the new body here takes his uid; its UNLOAD clears the announced mark and the new body's
+           adoption announces him again */
+        const unsigned int hu[1] = { listed };
+        SameIdWithdrawMark(hu, 1, kSameIdSecondBody);
+        const bool removed = DestroyLocalObject((void*)holder);
+        SameIdWithdrawDone();
+        if (!removed)
+        {
+            ++g_sbHolderRemoveFailed;
+            ErrorLog("[SQUADBUILD] uid=" + S((long long)listed) + ": the stale build's body in " + hw + " could not be removed for " + wid + "'s newer record - no world or no destroy hook; this body minted as before (holderRemoveFailed=" + S(g_sbHolderRemoveFailed) + ")");
+            return 0;
+        }
+        ++g_sbHolderRemoved;
+        DebugLog("[SQUADBUILD] uid=" + S((long long)listed) + ": " + wid + "'s newer record owns him - the stale build's body in " + hw + " removed before this body is adopted (" + (rh ? nh : std::string("?")) + "; holderRemoved=" + S(g_sbHolderRemoved) + ")");
+        return 1;
+    }
+    const int how = recbuild::WakeDecide(made, uidkeep::kBusyLiveBody, SbSameTemplate(c, holder), sameName, PlayerCharClassOf(c));
+    if (how == recbuild::kWakePlayerKept)
+    {
+        ++g_sbPlayerKept;
+        ErrorLog("[SQUADBUILD] second body of uid=" + S((long long)listed) + " at wake is a player's character (or its class did not read) - kept, never removed (squad " + wid + "; "
+                 + (rc ? nc : std::string("(name unread)")) + "; playerKept=" + S(g_sbPlayerKept) + ")");
+        return 0;
+    }
+    if (how == recbuild::kWakeReusedUid)
+    {
+        ++g_sbReusedUid;
+        ErrorLog("[SQUADBUILD] uid=" + S((long long)listed) + " listed for " + (rc ? nc : std::string("(name unread)")) + " but held here by " + (rh ? nh : std::string("(name unread)"))
+                 + " - kept, reported (squad " + wid + "; template " + TemplateSidOf(c) + " / " + TemplateSidOf(holder) + "; reusedUid=" + S(g_sbReusedUid) + ")");
+        return 0;
+    }
+    if (how != recbuild::kWakeSecondBody) return 0;
+    if (!DestroyLocalObject((void*)c))
+    {
+        ++g_sbRemoveFailed;
+        ErrorLog("[SQUADBUILD] second body of uid=" + S((long long)listed) + " could not be removed at wake: " + wid + " - no world or no destroy hook; it is minted as before (removeFailed=" + S(g_sbRemoveFailed) + ")");
+        return 0;
+    }
+    ++g_sbSecondBodyRemoved;
+    DebugLog("[SQUADBUILD] second body of uid=" + S((long long)listed) + " removed at wake: " + wid + " (" + (rc ? nc : std::string("?")) + "; secondBodyRemoved=" + S(g_sbSecondBodyRemoved) + ")");
+    return 1;
+}
+/* T-1575 F2440 (uidkeep::AdoptDecidePlayer): the decision for a body of this game's own player faction - the uid the player's own squad
+   records list for its handle (store.cpp StoreOwnUidListed), taken unless another game runs it or another body here holds it; never a
+   wait. *listRead the own index's read (uidkeep::OwnIndex::ReadState; -1 also: the body's handle did not read) */
+static int UkDecideOwn(::Character* c, unsigned int* listed, unsigned int* serial, unsigned int* type, int* listRead, int* busyWhy, unsigned int* keySerial, unsigned int* keyType, unsigned int* keyIndex)
+{
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    *listRead = -1;
+    if (CaptureObjId(c, &id) && id.serial != 0)
+    {
+        SquadView sv;
+        void* const platoon = (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) ? (void*)sv.platoon : 0;
+        *listed = StoreOwnUidListed(platoon, id.serial, id.type, id.index, listRead, keySerial, keyType, keyIndex);   /* T-1575 F2495: the body's key K */
+    }
+    *serial = id.serial; *type = id.type;
+    if (*listed != 0) *busyWhy = UidBusyHere(*listed, (const void*)c);
+    const int how = uidkeep::AdoptDecidePlayer(*listRead, *listed, *busyWhy);
+    std::map<const void*, uidkeep::WaitBook::Row>::const_iterator row = g_ukWait.rows.find((const void*)c);
+    if (row != g_ukWait.rows.end())
+    {   /* a row noted for this address (the body waited before it joined this player's faction, or another body had the address) ends */
+        const std::string w = row->second.wid; const unsigned int s = row->second.serial;
+        g_ukWait.Erase((const void*)c);
+        UkWaitEnded(w, s, uidkeep::kEndOther);
+    }
+    return how;
+}
+/* T-1552s review fold 1 (uidkeep::StuckUnread): the squads said stuck on an unread record this world - once each; their repair is an owner
+   question. Cleared with the world. MAIN THREAD */
+static std::set<std::string> g_ukStuckSaid;
+static long long g_ukStuckUnread = 0;
+/* T-1552s owner decision 2110 (uidkeep::AdoptDecideFresh): g_ukFreshUnread - the squads a copy of whose record arrived from the world
+   server while people of theirs waited for it (UidKeepRecordArrived; left when the list reads); g_ukFreshSaid - the squads whose people
+   were minted after it, said once each (g_ukMintedAfterFresh). Cleared with the world. MAIN THREAD */
+static std::set<std::string> g_ukFreshUnread, g_ukFreshSaid;
+static long long g_ukMintedAfterFresh = 0;
+static void UkFreshMintSay(const std::string& wid)
+{
+    if (wid.empty() || g_ukFreshSaid.size() >= 4096 || !g_ukFreshSaid.insert(wid).second) return;
+    ++g_ukMintedAfterFresh;
+    UkLine("[UIDKEEP] squad='" + wid + "' a fresh copy of its record from the world server does not read either - its waiting people are minted as new people (uidKeepMintedAfterFresh=" + S(g_ukMintedAfterFresh) + ")");
+}
+long long UidKeepStuckUnread() { return g_ukStuckUnread; }
+static void UkStuckSay(const std::string& wid)
+{
+    if (wid.empty() || g_ukStuckSaid.size() >= 4096 || !g_ukStuckSaid.insert(wid).second) return;
+    ++g_ukStuckUnread;
+    UkLine("[UIDKEEP] squad='" + wid + "' stuck: its record here does not read and this game writes it - its people wait while awake and its writes are held; its record is asked from the world server, and a copy that does not read either has them minted as new people (stuckUnread=" + S(g_ukStuckUnread) + ")");
+}
 /* the adoption decision for c (uidkeep::AdoptDecide): *listed the uid its squad's record lists for its handle (0 none), *serial / *type its
    handle, *listRead the list's read (StoreUidKeepListed), *busyWhy what makes the listed uid another body's here (uidkeep::kBusy*),
    *keySerial / *keyType the dialogue lock key the record lists beside its handle (0 none) */
-static int UkDecide(::Character* c, unsigned int* listed, unsigned int* serial, unsigned int* type, int* listRead, int* busyWhy, unsigned int* keySerial, unsigned int* keyType)
+static int UkDecide(::Character* c, unsigned int* listed, unsigned int* serial, unsigned int* type, int* listRead, int* busyWhy, unsigned int* keySerial, unsigned int* keyType, unsigned int* keyIndex)
 {
-    *listed = 0; *serial = 0; *type = 0; *listRead = -1; *busyWhy = uidkeep::kBusyNone; *keySerial = 0; *keyType = 0;
+    *listed = 0; *serial = 0; *type = 0; *listRead = -1; *busyWhy = uidkeep::kBusyNone; *keySerial = 0; *keyType = 0; *keyIndex = uidkeep::kNoKeyIndex;   /* T-1575 F2495: the listed key's index */
+    UkSync();
+    g_ukDecidedWaited = 0;
     const int pf = UkPlayerFaction(c);
+    if (pf == 1) return UkDecideOwn(c, listed, serial, type, listRead, busyWhy, keySerial, keyType, keyIndex);   /* T-1575 F2440: a player's own body - its own records' list */
     int writer = 0;
     std::string wid;
     ObjId id; std::memset(&id, 0, sizeof(id));
     if (pf == 0 && CaptureObjId(c, &id) && id.serial != 0)
     {
         SquadView sv;
-        if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) *listed = StoreUidKeepListed(sv.platoon, id.serial, id.type, listRead, &writer, &wid, keySerial, keyType);
+        if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) *listed = StoreUidKeepListed(sv.platoon, id.serial, id.type, id.index, listRead, &writer, &wid, keySerial, keyType, keyIndex);   /* T-1575 F2495: the body's key K */
     }
     *serial = id.serial; *type = id.type;
     if (*listed != 0) *busyWhy = UidBusyHere(*listed, (const void*)c);
-    const int busy = *busyWhy != uidkeep::kBusyNone ? 1 : 0;
-    int waitedOut = 0;
-    if (pf == 0 && *listRead == 1 && *listed != 0 && busy == 0 && writer < 0)
-    {
-        const size_t before = g_ukWait.rows.size();
-        waitedOut = g_ukWait.Note((const void*)c, id.serial, ::GetTickCount(), *listed);   /* T-1508 fold: the listed uid - the load gap asks by uid */
-        if (waitedOut == 0 && g_ukWait.rows.size() > before) ++g_ukWaits;
+    int how = uidkeep::AdoptDecideRead(pf, wid.empty() ? 0 : 1, *listRead, *listed, writer, *busyWhy);
+    how = uidkeep::AdoptDecideFresh(how, *listRead, g_ukFreshUnread.count(wid) != 0 ? 1 : 0, writer, StoreUkLinkUp() ? 1 : 0);   /* T-1552s owner 2110: a fresh copy did not read either - a new person */
+    if (how == uidkeep::kMintUnreadFresh) UkFreshMintSay(wid);
+    else if (*listRead == 1 && !wid.empty()) g_ukFreshUnread.erase(wid);   /* the list reads: a later unread needs its own fresh copy */
+    /* T-1552 T3294: not this game's player's and its squad id did not read - no wait is noted (no squad event could end it); AdoptExisting
+       leaves it unadopted and the sweep meets it again at its next tick. A row it already holds is left to its own events */
+    if (how == uidkeep::kNotYet) return how;
+    std::map<const void*, uidkeep::WaitBook::Row>::const_iterator row = g_ukWait.rows.find((const void*)c);
+    const std::string rowWid = row != g_ukWait.rows.end() ? row->second.wid : std::string();
+    const unsigned int rowSerial = row != g_ukWait.rows.end() ? row->second.serial : 0;
+    if (how == uidkeep::kWait)
+    {   /* the wait is noted with the squad's id (its events make it due), the listed uid (the load gap asks by uid) and its reason */
+        const int why = uidkeep::WaitWhyOf(*listRead, writer, *busyWhy);
+        if (*listRead == -1) StoreUkRecordAsk(wid);   /* T-1552s: its list does not read - its record asked once from the world server (its arrival is the fresh copy) */
+        if (uidkeep::StuckUnread(*listRead, writer) != 0 && g_ukFreshUnread.count(wid) == 0) UkStuckSay(wid);   /* T-1552s review fold 1: only while no fresh copy has come (owner 2110) */
+        int replaced = 0;
+        const int noted = g_ukWait.Note((const void*)c, id.serial, id.index, wid, *listed, why, ::GetTickCount(), &replaced);   /* T-1575 F2495: the handle is serial + index */
+        UkRowsNow();   /* a destroy of this body from now on is noted (UidKeepNoteDestroyed) */
+        if (replaced != 0) UkWaitEnded(rowWid, rowSerial, uidkeep::kEndOther);   /* another body had the address */
+        if (noted == uidkeep::kNoteNew)
+        {
+            ++g_ukWaits;
+            UkLine("[UIDKEEP] wait started: squad='" + wid + "' handle S=" + S((long long)id.serial) + ";T=" + S((long long)id.type) + " listed=" + S((long long)*listed)
+                   + " - waits for " + uidkeep::WaitWhyName(why) + " (waitingNow=" + S((long long)g_ukWait.rows.size()) + ")");
+        }
+        else if (noted == uidkeep::kNoteFull) ++g_ukBookFull;   /* waits without a row: decided again after the next event of any squad */
+        if (why != uidkeep::kWaitForRecord) StoreUkWriteRelease(wid);   /* T-1552s: it waits now for something other than the record - a write held for the record may go out */
+        return how;
     }
-    else g_ukWait.Erase((const void*)c);   /* decided without a wait: an earlier wait of this address is over */
-    return uidkeep::AdoptDecide(pf, *listRead, *listed, writer, busy, waitedOut);
+    if (row != g_ukWait.rows.end() && !(how == uidkeep::kMintNotListed && !row->second.standsIn.empty() && rowSerial == id.serial))   /* T-1586 (T3452): a wait under another squad's record is AdoptExisting's else road's to end */
+    {   /* decided: the wait of this body is over, counted by the event that made it due; a row of another handle was another body's */
+        const int end = rowSerial == id.serial ? uidkeep::WaitEndOf(row->second.due, how) : uidkeep::kEndOther;
+        if (rowSerial == id.serial) g_ukDecidedWaited = (const void*)c;   /* its dead flag is read at its adoption (UkNoteAdopted) */
+        g_ukWait.Erase((const void*)c);
+        UkWaitEnded(rowWid, rowSerial, end);
+    }
+    return how;
 }
 /* the body is registered under uid: its wait ends; counted, and a line when the squad's record had a say (listed: the uid the record lists,
    busyWhy: what made it another body's here) */
+/* PROBE-START: P377 - each body adopted: handed to store.cpp StoreP377Body, which logs it only for a squad loaded with an empty file name */
+static void P377BodyNote(const void* c, unsigned int uid, int how, unsigned int listed)
+{
+    if (c == 0) return;
+    SquadView sv;
+    if (ReadSquadOf((::Character*)c, &sv) != 1 || !PlausibleObject(sv.platoon)) return;
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    if (!CaptureObjId(c, &id)) return;
+    std::string tmpl = "?";
+    GameData* gd = ((const ::Character*)c)->getRecordDirect();
+    if (PlausibleObject(gd)) tmpl = gd->name;
+    const Ogre::Vector3 pos = ((RootObjectBase*)c)->getPosition();
+    StoreP377Body(sv.platoon, uid, uidkeep::TakesListed(how) ? 1 : 0, how, listed, id.serial, id.type, id.index, id.container, id.containerStamp, tmpl, pos.x, pos.y, pos.z);
+}
+/* PROBE-END: P377 */
 static void UkNoteAdopted(const void* c, unsigned int uid, int how, unsigned int serial, unsigned int type, int listRead, unsigned int listed, int busyWhy)
 {
+    UidRoadPut(uid, (how == uidkeep::kUseListed) ? kUidRoadAdopted : (how == uidkeep::kUseListedOwn || (how >= uidkeep::kMintOwnNotListed && how < uidkeep::kMintOwnNotListed + uidkeep::kMintOwnKinds)) ? kUidRoadOwn : kUidRoadMinted, how);   /* T-1552: its road, for the listed-under-another-uid line */
+    /* PROBE-START: P377 */ P377BodyNote(c, uid, how, listed); /* PROBE-END: P377 */
     g_ukWait.Erase(c);
     const std::string hand = "S=" + S((long long)serial) + ";T=" + S((long long)type);
+    if (c != 0 && c == g_ukDecidedWaited)
+    {   /* T-1552 F2438 fold E: a body that died while it waited is adopted as any body is - registered under its uid, its death goes out
+           with it as a registered body's does - and counted */
+        g_ukDecidedWaited = 0;
+        if (StoreIsDeadPod((void*)c) == 1)
+        {
+            ++g_ukAdoptedDead;
+            UkLine("[UIDKEEP] adopted a body that died while it waited: uid=" + S((long long)uid) + " handle " + hand + " (" + uidkeep::WhyName(how) + "; adoptedDead=" + S(g_ukAdoptedDead) + ")");
+        }
+    }
+    if (how == uidkeep::kUseListedOwn) { ++g_ukOwnAdopted; UkLine("[UIDKEEP] adopted uid=" + S((long long)uid) + " from the player's own records (handle " + hand + ")"); return; }
+    if (how >= uidkeep::kMintOwnNotListed && how < uidkeep::kMintOwnNotListed + uidkeep::kMintOwnKinds)
+    {   /* T-1575 F2440: a player's own body minted - counted by why, and its line */
+        ++g_ukOwnMint[how - uidkeep::kMintOwnNotListed];
+        UkLine("[UIDKEEP] minted uid=" + S((long long)uid) + " for a player's own character (" + uidkeep::OwnWhyName(how) + "; listed=" + S((long long)listed)
+               + (how == uidkeep::kMintOwnBusy ? std::string("; busy=") + uidkeep::BusyName(busyWhy) : std::string()) + "; handle " + hand + ")");
+        return;
+    }
     if (how == uidkeep::kUseListed) { ++g_ukAdopted; UkLine("[UIDKEEP] adopted uid=" + S((long long)uid) + " from the squad record (handle " + hand + ")"); return; }
     const int k = how - uidkeep::kMintNotListed;
-    if (k >= 0 && k < 6) ++g_ukMint[k];
+    if (k >= 0 && k < uidkeep::kMintKinds) ++g_ukMint[k];
     if (how == uidkeep::kMintPlayer || (how == uidkeep::kMintNotListed && listRead != 1)) return;   /* a player's own, or no list in the squad's record: the ordinary mint, counted only */
     UkLine("[UIDKEEP] minted uid=" + S((long long)uid) + " (" + uidkeep::WhyName(how) + "; listed=" + S((long long)listed)
            + (how == uidkeep::kMintBusy ? std::string("; busy=") + uidkeep::BusyName(busyWhy) : std::string()) + "; handle " + hand + ")");
 }
-/* worldsync.cpp: c waits for the writer register's answer (not picked again this tick) */
+/* worldsync.cpp: AdoptExisting left c waiting (uidkeep::AdoptDecide kWait) - its row is not due, so the candidate scan skips it */
 bool UidKeepWaitedOn(const void* c)
 {
+    return c != 0 && c == g_ukLastWaited;
+}
+/* T-1586: worldsync.cpp, right after AdoptExisting answered uid - it came from a squad's record (uidkeep::TakesListed), not freshly minted */
+bool UidKeepAdoptedListed(unsigned int uid)
+{
+    return uid != 0 && uid == g_ukLastListedUid;
+}
+/* worldsync.cpp: AdoptExisting left c unadopted with no wait row (T-1552 T3294: the engine accepted its destroy, or its squad does not
+   read) - the sweep passes it over for the rest of its tick and meets it again at the next */
+bool UidKeepNotYet(const void* c)
+{
+    return c != 0 && c == g_ukLastNotYet;
+}
+/* worldsync.cpp, the sweep's candidate scan (uidkeep::SweepSkip): true = c waits and no event has made it due - not a candidate, and no
+   pass is spent on it. A row of another handle at c's address ends here (another body). A waiting body that is this game's player's now
+   (ownFaction: recruited, bought) or stands in another squad than the one its wait was noted under is a candidate at once - decided again
+   (counted redecided). count: the tick's first pass (notDueSkips counts each body once a tick). MAIN THREAD */
+bool UidKeepSweepSkip(const void* c, bool ownFaction, bool count)
+{
+    UkSync();
+    std::map<const void*, uidkeep::WaitBook::Row>::iterator it = g_ukWait.rows.find(c);
+    const int hasRow = it != g_ukWait.rows.end() ? 1 : 0;
+    int same = 0, due = 0, moved = 0;
+    if (hasRow != 0)
+    {
+        ObjId id; std::memset(&id, 0, sizeof(id));
+        same = (CaptureObjId((void*)c, &id) && id.serial == it->second.serial && id.index == it->second.index) ? 1 : 0;   /* T-1575 F2495: serial + index */
+        due = it->second.due != uidkeep::kDueNone ? 1 : 0;
+        if (same == 0) { const std::string w = it->second.wid; const unsigned int s = it->second.serial; g_ukWait.rows.erase(it); UkWaitEnded(w, s, uidkeep::kEndOther); }
+        else if (due == 0 && !ownFaction && !it->second.wid.empty())
+        {   /* the squad it stands in now (the record id UkDecide reads it by) */
+            SquadView sv;
+            const std::string now = (ReadSquadOf((::Character*)c, &sv) == 1 && PlausibleObject(sv.platoon)) ? StoreRecordIdOf(sv.platoon) : std::string();
+            moved = (!now.empty() && now != (it->second.standsIn.empty() ? it->second.wid : it->second.standsIn)) ? 1 : 0;   /* T-1586 (T3452): a wait noted under another squad's record compares the squad it stood in */
+        }
+    }
+    const int skip = uidkeep::SweepSkip(hasRow, same, due, g_ukWait.fullHold, g_ukWait.Full() ? 1 : 0, ownFaction ? 1 : 0, moved);
+    if (skip != 0 && count) ++g_ukNotDueSkips;
+    if (skip == 0 && same != 0 && due == 0 && count) ++g_ukRedecided;
+    return skip != 0;
+}
+/* store.cpp: an event of squad wid (uidkeep::kDueRecord - its record arrived or this game wrote it; kDueWriter - the writer register
+   answered for it): its waiting bodies are due, decided at the next sweep pass. MAIN THREAD */
+void UidKeepWaitDue(const std::string& wid, int kind)
+{
+    UkSync();
+    if (wid.empty()) return;
+    (void)g_ukWait.Due(wid, kind);
+}
+/* store.cpp: squad wid went to sleep here (the sleep write on the main thread, or SwOffPutAwayDrainTick for a sleep the engine ran off
+   it) - its waiting bodies are gone with it. MAIN THREAD */
+void UidKeepWaitEndSquad(const std::string& wid)
+{
+    UkSync();
+    StoreUkWriteDrop(wid);   /* T-1552s review fold 6: asleep - its held write is dropped, not marked for writing */
+    const int n = g_ukWait.EndSquad(wid);
+    if (n == 0) return;
+    g_ukWaitEnd[uidkeep::kEndOther] += n;
+    UkLine("[UIDKEEP] wait ended: squad='" + wid + "' went to sleep - " + S((long long)n) + " waiting bod" + (n == 1 ? "y" : "ies"));
+}
+/* store.cpp (T-1552s, owner decision 2104; uidkeep::RecordWriteHold): the bodies here waiting for squad wid's record to read. Reads the
+   book as it stands - no UkSync (review fold 5: it is reached from inside UkSync's own loop by way of UkWaitEnded). MAIN THREAD */
+int UidKeepRecordWaiters(const std::string& wid)
+{
+    return g_ukWait.RecordWaiters(wid);
+}
+/* store.cpp's RECV road (T-1552s owner decision 2110): a copy of squad wid's record arrived from the world server - a new arrival, or the
+   copy the link's record feed delivered. A fresh copy for the people of it waiting for the record (or a body waiting without a row): at
+   their next decision a list that still does not read mints them (uidkeep::AdoptDecideFresh). MAIN THREAD */
+void UidKeepRecordArrived(const std::string& wid)
+{
+    if (wid.empty() || g_ukFreshUnread.size() >= 4096) return;
+    if (g_ukWait.RecordWaiters(wid) > 0 || g_ukWait.fullHold != 0) g_ukFreshUnread.insert(wid);
+}
+/* T-1629 (F2634): a body's template (its character record's stringID); "" not read. MAIN THREAD */
+static std::string UkBodyTemplate(const void* b)
+{
+    ::Character* const c = (::Character*)b;
+    if (!PlausibleObject(c)) return std::string();
+    ::GameData* const g = c->getRecordDirect();
+    return PlausibleObject(g) ? g->stringID : std::string();
+}
+/* T-1629 (F2634): BODIES REFUSED AS ANOTHER PERSON OF A REUSED HANDLE (uidkeep::ListedOther) - a list entry matched by handle (keyed or
+   old) whose stored template is not the body's, by road: kFmElse - another squad's record at a body's decision (UkElseDecide), kFmLay - a
+   set's lay (UidKeepHandleHere, a waiting body: not 'alive elsewhere'), kFmHeld - a held delete's person (store.cpp PlacedHeldHandleListedElsewhere: not
+   'listed elsewhere'). Each refused body (who: its key on that road) counted once with one line (g_ukFalseMatchSeen, emptied past 4096);
+   ukFalseMatch on the REPORT. MAIN THREAD */
+static long long g_ukFalseMatch[3] = { 0, 0, 0 };
+static std::set<std::pair<int, std::string> > g_ukFalseMatchSeen;
+void UidKeepFalseMatchNote(int road, const std::string& who, const std::string& text)
+{
+    if (road < 0 || road > 2) return;
+    if (g_ukFalseMatchSeen.size() > 4096) g_ukFalseMatchSeen.clear();
+    if (!g_ukFalseMatchSeen.insert(std::make_pair(road, who)).second) return;
+    ++g_ukFalseMatch[road];
+    UkLine("[UIDKEEP] not that person: " + text + " (ukFalseMatch " + S(g_ukFalseMatch[road]) + " on this road)");
+}
+/* T-1629 (F2634): 1 = body b, matched to a list entry by its handle, is another person: its template is not *wantTemplate, the template
+   the record stores for the entry (uidkeep::ListedOther); 0 when it is or either does not read. A refusal is noted (kFmLay: the serial
+   and both templates in the line) */
+static int UkHandleOther(const void* b, unsigned int serial, const std::string* wantTemplate)
+{
+    if (wantTemplate == 0 || wantTemplate->empty()) return 0;   /* the stored template did not read: by the handle alone */
+    const std::string have = UkBodyTemplate(b);
+    if (uidkeep::ListedOther(uidkeep::TemplateSame(*wantTemplate, have)) == 0) return 0;
+    char who[32]; _snprintf_s(who, sizeof who, _TRUNCATE, "%p", b);
+    UidKeepFalseMatchNote(kFmLay, std::string(who) + "/" + *wantTemplate, "a set's list entry of serial " + S((long long)serial) + " (stored template " + *wantTemplate
+                          + ") matched a body here of template " + have + " - not that person: the listed person is not left out as alive elsewhere");
+    return 1;
+}
+/* store.cpp SetLay: a body here WAITING FOR ITS UID (g_ukWait) with handle serial - uidkeep::kHereWaiting (*waitWid its squad's id) or
+   kHereNone. A registered body is not looked at: SetLay asks for it by the listed uid (SetPersonElsewhere). T-1575 F2495: the handle is
+   serial + index (hasIndex 0 - an old list entry: by serial only). T-1629 (F2634): the body must also carry wantTemplate, the template
+   the record stores for the entry (UkHandleOther; not read: by the handle only). MAIN THREAD */
+int UidKeepHandleHere(unsigned int serial, unsigned int index, int hasIndex, std::string* waitWid, const std::string* wantTemplate)
+{
+    waitWid->clear();
+    UkSync();
+    if (serial == 0) return uidkeep::kHereNone;
+    for (std::map<const void*, uidkeep::WaitBook::Row>::const_iterator it = g_ukWait.rows.begin(); it != g_ukWait.rows.end(); ++it)
+        if (it->second.serial == serial && (hasIndex == 0 || it->second.index == index) && UkHandleOther(it->first, serial, wantTemplate) == 0) { *waitWid = it->second.standsIn.empty() ? it->second.wid : it->second.standsIn; return uidkeep::kHereWaiting; }   /* the squad the body STANDS in (a row waiting on another game's listing record keeps that record's id in wid) */
+    return uidkeep::kHereNone;
+}
+/* T-1552 F2438 fold D: a SPAWN copy of uid was built fresh (no squad context to adopt the body in place, or the twin step refused it)
+   while a body here waited with uid listed for it: the copy is the person here, so each such wait ends (uidkeep::kEndCopy) and its body is
+   retired by the clean-up's removal (UkRetireForCopy, uidkeep::CopyRetiresWaiting) - one person, one body; a body kept (a player's, a
+   registered one, in a bed or cage, carried or carrying) is counted copyKept. Counted copyBuiltWhileWaiting, one line per body. */
+int UkRetireForCopy(::Character* c, unsigned int uid);   /* defined at the foot of this file (it uses the clean-up's reads) */
+static void UkNoteCopyBuilt(unsigned int uid)
+{
+    UkSync();
+    if (g_ukWait.HasUid(uid) == 0) return;
+    ++g_ukCopyWhileWaiting;
+    std::vector<std::pair<const void*, uidkeep::WaitBook::Row> > ws;
+    for (std::map<const void*, uidkeep::WaitBook::Row>::const_iterator it = g_ukWait.rows.begin(); it != g_ukWait.rows.end(); ++it)
+        if (it->second.uid == uid) ws.push_back(*it);
+    for (size_t i = 0; i < ws.size(); ++i) g_ukWait.Erase(ws[i].first);
+    for (size_t i = 0; i < ws.size(); ++i)
+    {
+        ::Character* b = (::Character*)ws[i].first;
+        ObjId id; std::memset(&id, 0, sizeof(id));
+        const int same = (PlausibleObject(b) && CaptureObjId(b, &id) && id.serial == ws[i].second.serial && id.index == ws[i].second.index) ? 1 : 0;   /* T-1575 F2495: serial + index */
+        const int act = same != 0 ? UkRetireForCopy(b, uid) : uidkeep::kCopyKeepOther;
+        if (act == uidkeep::kCopyRetire) ++g_ukRetiredForCopy; else ++g_ukCopyKept;
+        if (act == uidkeep::kCopyKeepTalk) ++g_ukCopyKeptTalk;
+        UkWaitEnded(ws[i].second.wid, ws[i].second.serial, uidkeep::kEndCopy);
+        UkLine("[UIDKEEP] copy built fresh for uid=" + S((long long)uid) + " while a body here waited for that uid (handle S=" + S((long long)ws[i].second.serial)
+               + ") - the waiting body " + (act == uidkeep::kCopyRetire ? std::string("is retired (the copy is the person here)")
+               : act == uidkeep::kCopyKeepOther ? std::string("is kept: another body is at its address") : act == uidkeep::kCopyKeepPlayer ? std::string("is kept: a player's")
+               : act == uidkeep::kCopyKeepRegistered ? std::string("is kept: registered under a uid") : act == uidkeep::kCopyKeepTalk ? std::string("is kept: a conversation this game shows names it") : act == uidkeep::kCopyKeepPose ? std::string("is kept: in a bed or cage, carried or carrying")
+               : std::string("is kept: its removal failed")) + " (copyBuiltWhileWaiting=" + S(g_ukCopyWhileWaiting) + ")");
+    }
+}
+/* store.cpp UkPut (uidkeep::ListedUnderOther): counted for the REPORT */
+void UidKeepListedUnderOther(int n) { g_ukListedOther += n; }
+/* net/session.cpp TakeLocalOwner: uid taken over from another game - its road noted (T-1552) */
+void UidRoadTaken(unsigned int uid) { UidRoadPut(uid, kUidRoadTaken, -1); }
+/* store.cpp UkPut's [UIDKEEP] listed-under-another-uid line (T-1552): how uid came to be this game's - "taken over" / "adopted (<why>)" /
+   "minted (<why>)" / "own (<why>)", and "at=<s>s ago"; "none noted (spawned here, or before this launch's book)" when no row. MAIN THREAD. */
+std::string UidRoadText(unsigned int uid)
+{
+    const std::map<unsigned int, UidRoadRow>::const_iterator it = g_uidRoad.find(uid);
+    if (it == g_uidRoad.end()) return "none noted (no adoption, mint or take-over of it this launch: spawned here, or not this game's road)";
+    const UidRoadRow& r = it->second;
+    std::string s = r.road == kUidRoadTaken ? "taken over" : r.road == kUidRoadAdopted ? "adopted" : r.road == kUidRoadOwn ? "own" : "minted";
+    if (r.why >= 0) s += std::string(" (") + (r.road == kUidRoadOwn ? uidkeep::OwnWhyName(r.why) : uidkeep::WhyName(r.why)) + ")";
+    const unsigned long ms = ::GetTickCount() - r.tick;
+    return s + " at=" + S((long long)(ms / 1000ul)) + "." + S((long long)((ms % 1000ul) / 100ul)) + "s ago";
+}
+/* T-1586 (T3452: A put uid 183, a caged prisoner of Rebel Farmers_1, to sleep; when its engine woke the squad again it put him alone in a
+   new squad, Rebel Farmers_26, which has no record, and he stayed a body with no uid): THE BODY'S HANDLE IN ANOTHER SQUAD'S RECORD HERE.
+   Asked where the body's own squad's record lists nothing of its serial + type, or no record of that squad is here - by the adoption
+   (AdoptExisting, at the mint of a body its record does not list), by the sweep's re-made body test (TakenRemakeCheck) and by the
+   writer exception's tests (UidKeepListedFreeHere, UidKeepElseWriterHere) - for an unregistered body not of this game's player faction:
+   store.cpp StoreUidListedElsewhere (how many other records here list its exact handle, and the uid when one does), what holds that uid
+   here (UidBusyHere), whether another game runs it (net::UidRunsElsewhereAnyLink), the listing record's writer verdict and, for a live
+   body holding the uid, its doom (UkDoomedNow), its template and name against the body's and the body's player-character class; for
+   a free uid of a record this game writes, the template that record stores for the entry against the body's and the body's
+   player-character class (review fold 1) - recbuild::ElseListedDecide. A body held for that record's writer not known yet has the ask
+   for that record sent (StoreSquadWriterAskId: once per wake of that squad, review fold 2). Returns its answer (recbuild::kElse*;
+   kElseNone when no other record lists the handle); T-1629 (F2634): before any of that, a record whose entry for the handle (keyed or
+   old) stores another template than the body's is not counted - another person of a reused handle (store.cpp StoreUidListedElsewhere,
+   uidkeep::ListedOther; a template unread on either side keeps the match): a body only such records name is not listed, and each refused
+   body gets one line and counts in ukFalseMatch (UidKeepFalseMatchNote); *uid the uid, *listedIn the listing record's id, *writer its writer verdict, *ks /
+   *kt / *ki the dialogue lock key its entry lists. Each answer is counted once per body (uidKeepElse on the REPORT) with one line, the
+   first 64 of a launch. Asked up to four times a sweep tick for a body (the re-made body test, the writer exception, the adoption, the
+   clean-up), each a live read: only an unregistered body its own squad's record lists nothing for gets here, and the record lists and
+   templates are read again only when their file changed. MAIN THREAD. */
+static long long g_ukElse[recbuild::kElseKinds] = { 0 };
+static long long g_ukElseLines = 0;
+static std::set<std::pair<const void*, int> > g_ukElseSeen;   /* the bodies counted, by answer (emptied past 65536) */
+static std::string g_trLastElse;   /* the listing record of TakenRemakeCheck's last answer taken from another squad's record ("" none) */
+/* attempt 2 (F2601, decision 2123): the proving run's counters - bodies held until the records list is whole (kElseHoldList) and of
+   those adopted later (g_ukListHeldBodies: the bodies so held, by handle text; emptied past 4096); holds for records that list the
+   handle under different uids (kElseTwoRecords); new uids made for a body whose handle another record here lists (should stay 0 but
+   for kElseNotSame / kElseReusedUid / kElsePlayerKept / kElseNoWriter, each named in its line) */
+static long long g_ukListHeld = 0, g_ukListHeldAdopted = 0, g_ukDisagreeHeld = 0, g_ukMintListed = 0, g_ukMintListedLines = 0;
+static std::map<const void*, std::string> g_ukListHeldBodies;
+/* fold 3 / fold 5: the adoption road's holds only (AdoptExisting - never the sweep's, the writer exception's or the clean-up's asks of
+   the same body): kElseTwoRecords has no exit but a listing record changing, so each man held on it is counted once with one line
+   naming the uids and records (g_ukDisagreeBodies, emptied past 4096); g_ukElseLastSeen the last UkElseDecide's "uid@record" list */
+static std::set<const void*> g_ukDisagreeBodies;
+static std::string g_ukElseLastSeen;
+static int UkElseDecide(::Character* c, unsigned int* uid, std::string* listedIn, int* writer, unsigned int* ks, unsigned int* kt, unsigned int* ki)
+{
+    *uid = 0; listedIn->clear(); *writer = uidkeep::kWriterUnknown; *ks = 0; *kt = 0; *ki = uidkeep::kNoKeyIndex;
     ObjId id; std::memset(&id, 0, sizeof(id));
-    if (!CaptureObjId(c, &id)) return false;
-    return g_ukWait.Waiting(c, id.serial, ::GetTickCount());
+    if (!PlausibleObject(c) || FindSpawnedUid(c) != 0 || UkPlayerFaction(c) != 0 || !CaptureObjId(c, &id) || id.serial == 0) return recbuild::kElseNone;
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) != 1 || !PlausibleObject(sv.platoon)) return recbuild::kElseNone;
+    int records = -1;
+    std::string recTemplate, uidsSeen, refused;
+    const std::string bodyTemplate = UkBodyTemplate(c);   /* T-1629 (F2634): a record's entry (keyed or old) whose stored template is not this does not list him */
+    const unsigned int u = StoreUidListedElsewhere(sv.platoon, id.serial, id.type, id.index, &records, listedIn, writer, ks, kt, ki, &recTemplate, &uidsSeen, &bodyTemplate, &refused);
+    g_ukElseLastSeen = uidsSeen;
+    if (!refused.empty())
+    {   /* T-1629 (F2634): before any hold or adoption - the refused records are not counted in records (a body only they named is not listed) */
+        char who[32]; _snprintf_s(who, sizeof who, _TRUNCATE, "%p", (const void*)c);
+        UidKeepFalseMatchNote(kFmElse, who, "a body of squad " + StoreWorldIdOf(sv.platoon) + " (handle S=" + S((long long)id.serial) + ";T=" + S((long long)id.type) + ";I=" + S((long long)id.index)
+                              + ", template " + bodyTemplate + ") matched by handle to a list entry of another squad's record (uid@record=stored template: " + refused
+                              + ") - another person; that record does not list it");
+    }
+    if (records <= 0) return recbuild::ElseNotListed(records, StoreUkListWhole(), StoreUkOfflineLong());   /* attempt 2 (decision 2123 site 2): no record lists him - a new person only once the records list is whole */
+    const int busy = u != 0 ? UidBusyHere(u, (const void*)c) : uidkeep::kBusyNone;
+    const int runs = (u != 0 && net::UidRunsElsewhereAnyLink(u)) ? 1 : 0;
+    int doomed = 0, sameT = -1, sameN = -1, pclass = -1;
+    ::Character* const holder = busy == uidkeep::kBusyLiveBody ? FindSpawned(u) : 0;
+    if (holder != 0 && holder != c)
+    {
+        std::string nc, nh;
+        const bool rc = NameOf(c, &nc), rh = NameOf(holder, &nh);
+        sameN = (!rc || !rh) ? -1 : (nc == nh ? 1 : 0);
+        sameT = SbSameTemplate(c, holder);
+        doomed = UkDoomedNow(holder) ? 1 : 0;
+        pclass = PlayerCharClassOf(c);
+    }
+    int recordSame = -1;
+    if (busy == uidkeep::kBusyNone && runs == 0 && *writer == uidkeep::kWriterGranted)
+    {   /* review fold 1: before an adoption - the template the listing record stores for the entry against the body's, and its player-character class */
+        ::GameData* const g = c->getRecordDirect();
+        recordSame = (recTemplate.empty() || !PlausibleObject(g) || g->stringID.empty()) ? -1 : (g->stringID == recTemplate ? 1 : 0);
+        pclass = PlayerCharClassOf(c);
+    }
+    const int how = recbuild::ElseListedDecide(records, u, runs, busy, *writer, doomed, sameT, sameN, pclass, recordSame);
+    *uid = u;
+    const int asked = (how == recbuild::kElseHoldWriter && *writer == uidkeep::kWriterUnknown) ? StoreSquadWriterAskId(*listedIn) : 0;   /* review fold 2: its writer asked (once per wake of that squad) */
+    if (how >= 0 && how < recbuild::kElseKinds && g_ukElseSeen.insert(std::make_pair((const void*)c, how)).second)
+    {
+        if (g_ukElseSeen.size() > 65536) g_ukElseSeen.clear();
+        ++g_ukElse[how];
+        if (g_ukElseLines < 64)
+        {
+            ++g_ukElseLines;
+            const std::string where = records == 1 ? ("squad " + *listedIn + "'s record lists uid=" + S((long long)u) + " for it") : (S((long long)records) + " other squads' records list it");
+            UkLine("[UIDKEEP] a body of squad " + StoreWorldIdOf(sv.platoon) + " (handle S=" + S((long long)id.serial) + ";T=" + S((long long)id.type) + ";I=" + S((long long)id.index)
+                   + "): its own squad's record lists nothing for it; " + where + " - " + recbuild::ElseName(how) + " (busy=" + uidkeep::BusyName(busy) + " runsElsewhere=" + S((long long)runs)
+                   + " writer=" + S((long long)*writer) + " recordTemplate=" + S((long long)recordSame) + (asked != 0 ? "; its writer asked now" : "") + "; uidKeepElse " + S(g_ukElse[how]) + " of this answer; one line per body and answer, the first 64)");
+        }
+    }
+    return how;
+}
+/* fold 5: the adoption road's hold of c on the new answers (AdoptExisting only): kElseHoldList - counted once per body (listHeld) with a
+   line; kElseTwoRecords - counted once per man (disagreeHeld) with one line naming the uids and records (fold 3) */
+static void UkElseHoldNote(::Character* c, int ehow)
+{
+    if (ehow != recbuild::kElseHoldList && ehow != recbuild::kElseTwoRecords) return;
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    SquadView sv;
+    const std::string handle = CaptureObjId(c, &id) ? ("S=" + S((long long)id.serial) + ";T=" + S((long long)id.type) + ";I=" + S((long long)id.index)) : std::string("?");
+    const std::string squad = (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon)) ? StoreWorldIdOf(sv.platoon) : std::string("?");
+    if (ehow == recbuild::kElseHoldList)
+    {
+        if (g_ukListHeldBodies.count((const void*)c) != 0) return;
+        if (g_ukListHeldBodies.size() > 4096) g_ukListHeldBodies.clear();
+        g_ukListHeldBodies[(const void*)c] = handle;
+        ++g_ukListHeld;
+        UkLine("[UIDKEEP] held until the records list is whole: a body of squad " + squad + " (handle " + handle + ") - no record here lists it yet; no uid made (listHeld=" + S(g_ukListHeld) + ")");
+        return;
+    }
+    if (g_ukDisagreeBodies.size() > 4096) g_ukDisagreeBodies.clear();
+    if (!g_ukDisagreeBodies.insert((const void*)c).second) return;
+    ++g_ukDisagreeHeld;
+    DebugLog("[UIDKEEP] held: records disagree - a body of squad " + squad + " (handle " + handle + ") is listed under different uids (" + g_ukElseLastSeen
+             + "); no uid taken or made until one of those records changes (disagreeHeld=" + S(g_ukDisagreeHeld) + ")");
+}
+/* attempt 2 (F2601): the proving run's lines for an answer the adoption acts on (no hold): a body held until the records list was whole,
+   adopted now (or decided otherwise - forgotten); a new uid about to be made for a body whose handle another record here lists */
+static void UkElseDecidedNote(::Character* c, int ehow, unsigned int eu, const std::string& ew, unsigned int serial, unsigned int type)
+{
+    const std::map<const void*, std::string>::iterator lh = g_ukListHeldBodies.find((const void*)c);
+    if (lh != g_ukListHeldBodies.end())
+    {
+        if (ehow == recbuild::kElseAdopt)
+        {
+            ++g_ukListHeldAdopted;
+            UkLine("[UIDKEEP] adopted after the records list hold: uid=" + S((long long)eu) + " handle " + lh->second + " from squad " + ew + "'s record (listHeldAdopted=" + S(g_ukListHeldAdopted) + " of listHeld=" + S(g_ukListHeld) + ")");
+        }
+        g_ukListHeldBodies.erase(lh);
+    }
+    if (ehow == recbuild::kElseNone || ehow == recbuild::kElseAdopt) return;
+    ++g_ukMintListed;
+    if (g_ukMintListedLines >= 64) return;
+    ++g_ukMintListedLines;
+    UkLine("[UIDKEEP] new uid for a listed handle: a body squad " + ew + "'s record lists as uid=" + S((long long)eu) + " (handle S=" + S((long long)serial) + ";T=" + S((long long)type) + ") - " + recbuild::ElseName(ehow) + " (mintListed=" + S(g_ukMintListed) + "; the first 64)");
+}
+/* T-1586 (T3452): the writer exception for a body whose own squad's record lists nothing for it (worldsync.cpp sweep, OrphanPurgeTick):
+   1 = another squad's record here lists its handle, the uid is free here (UkElseDecide's kElseAdopt) and this game is that record's
+   registered writer - a person of a squad this game writes, adopted even in an area another game holds, as a person its own squad's
+   record lists is (UidKeepListedFreeHere); 0 otherwise. MAIN THREAD. */
+int UidKeepElseWriterHere(::Character* c)
+{
+    unsigned int u = 0, ks = 0, kt = 0, ki = 0; std::string lw; int writer = 0;
+    return (UkElseDecide(c, &u, &lw, &writer, &ks, &kt, &ki) == recbuild::kElseAdopt && writer == uidkeep::kWriterGranted) ? 1 : 0;
+}
+/* T-1586 (T3452) re-check fold 2: A BODY ANOTHER GAME'S SQUAD RECORD LISTS (UkElseDecide's kElseHoldWriter, the writer another game) WAITS
+   AS A WAIT-BOOK ROW under the listing record's id (uidkeep::WaitBook, standsIn the squad it stands in, why kWaitForOtherGame, the listed
+   uid): the sweep's candidate scan passes it over until an event makes it due - that record's writer answer or note, ASK_AGAIN, its
+   record arriving or written here (UidKeepWaitDue), a new link (UidKeepWaitAllDue) - and it is decided again then from the live facts.
+   Its wait ends at that game's copy of the uid built here (UkNoteCopyBuilt: the copy is the person here, the body retired by the
+   clean-up's removal), the sleep of the squad it stands in (UidKeepWaitEndSquad - the area unload), its destroy (UidKeepNoteDestroyed),
+   the world's end, or another answer at its next decision (UkElseWaitEnd). 1 = noted (or noted again); 0 = not noted (the handle or the
+   squad does not read, or the book is full - held as before). One line per new wait. MAIN THREAD. */
+static long long g_ukElseWaits = 0;
+static int UkElseWaitNote(::Character* c, const std::string& listedIn, unsigned int uid)
+{
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    SquadView sv;
+    if (listedIn.empty() || !CaptureObjId(c, &id) || id.serial == 0 || ReadSquadOf(c, &sv) != 1 || !PlausibleObject(sv.platoon)) return 0;
+    const std::string at = StoreRecordIdOf(sv.platoon);
+    if (at.empty() || at == listedIn) return 0;
+    std::map<const void*, uidkeep::WaitBook::Row>::const_iterator row = g_ukWait.rows.find((const void*)c);
+    const std::string rowWid = row != g_ukWait.rows.end() ? row->second.wid : std::string();
+    const unsigned int rowSerial = row != g_ukWait.rows.end() ? row->second.serial : 0;
+    int replaced = 0;
+    const int noted = g_ukWait.Note((const void*)c, id.serial, id.index, listedIn, uid, uidkeep::kWaitForOtherGame, ::GetTickCount(), &replaced, at);
+    UkRowsNow();   /* a destroy of this body from now on is noted (UidKeepNoteDestroyed) */
+    if (replaced != 0) UkWaitEnded(rowWid, rowSerial, uidkeep::kEndOther);
+    if (noted == uidkeep::kNoteFull) { ++g_ukBookFull; return 0; }
+    if (noted == uidkeep::kNoteNew)
+    {
+        ++g_ukWaits; ++g_ukElseWaits;
+        UkLine("[UIDKEEP] wait started: a body of squad '" + at + "' (handle S=" + S((long long)id.serial) + ";I=" + S((long long)id.index) + ") listed as uid=" + S((long long)uid) + " by squad '" + listedIn
+               + "', whose writer is another game - decided again at that record's events (its writer, its record); ended by that game's copy of the uid here, the sleep of '" + at
+               + "' or its destroy (elseWaits=" + S(g_ukElseWaits) + " waitingNow=" + S((long long)g_ukWait.rows.size()) + ")");
+    }
+    return 1;
+}
+/* the else road's wait of c ends at a decision with another answer (how): counted by the event that made it due */
+static void UkElseWaitEnd(::Character* c, int how)
+{
+    std::map<const void*, uidkeep::WaitBook::Row>::iterator row = g_ukWait.rows.find((const void*)c);
+    if (row == g_ukWait.rows.end() || row->second.standsIn.empty()) return;
+    const std::string w = row->second.wid; const unsigned int s = row->second.serial; const int due = row->second.due;
+    g_ukWait.Erase((const void*)c);
+    UkWaitEnded(w, s, uidkeep::WaitEndOf(due, how));
+}
+/* T-1586 (T3452) review fold 2: the orphan clean-up's wait for a body held for its listing record's writer (UkElseDecide's
+   kElseHoldWriter): 1 = this game's ask or take for that record is out and unanswered on a live link (StoreSquadWriterAskOutId); 0
+   otherwise. MAIN THREAD. */
+int UidKeepElseAskOut(::Character* c)
+{
+    unsigned int u = 0, ks = 0, kt = 0, ki = 0; std::string lw; int writer = 0;
+    return UkElseDecide(c, &u, &lw, &writer, &ks, &kt, &ki) == recbuild::kElseHoldWriter ? StoreSquadWriterAskOutId(lw) : 0;
+}
+/* worldsync.cpp TakenRemakeDrain: the listing record of the re-made body test's last answer when it came from another squad's record */
+const std::string& TakenRemakeListedIn() { return g_trLastElse; }
+/* worldsync.cpp's REPORT: UkElseDecide's answers, each counted once per body */
+std::string UidKeepElseToken()
+{
+    std::string s = " uidKeepElse[adopt,secondBody,copyDoomed,reusedUid,playerKept,holdTaken,holdRow,holdWriter,twoRecords,noWriter,notSame,holdList]=";
+    for (int i = recbuild::kElseAdopt; i < recbuild::kElseKinds; ++i) s += (i == recbuild::kElseAdopt ? "" : ",") + S(g_ukElse[i]);
+    long long set = 0, ended = 0, cut = 0, capSkipped = 0, writes = 0;
+    StoreUidElseCounts(&set, &ended, &cut, &capSkipped, &writes);
+    return s + " uidKeepElseKept[set,ended,cut,capSkipped,writesKept]=" + S(set) + "," + S(ended) + "," + S(cut) + "," + S(capSkipped) + "," + S(writes) + " uidKeepElseWaits=" + S(g_ukElseWaits)
+             + " f2601[listHeld,listHeldAdopted,disagreeHeld,mintListed]=" + S(g_ukListHeld) + "," + S(g_ukListHeldAdopted) + "," + S(g_ukDisagreeHeld) + "," + S(g_ukMintListed)
+             + " ukFalseMatch[else,lay,held]=" + S(g_ukFalseMatch[kFmElse]) + "," + S(g_ukFalseMatch[kFmLay]) + "," + S(g_ukFalseMatch[kFmHeld]) + StoreUkIdxToken();
+}
+/* T-1552 fold (review MED): the writer exception's duplicate test (worldsync.cpp sweep, OrphanPurgeTick) - 1 = the squad's record lists a uid
+   for c's handle, that uid names no other body here (UidBusyHere, the ordinary adoption's test) and this game writes the squad: the adoption
+   takes the listed uid (uidkeep::AdoptDecide kUseListed), never a fresh one. Asked only once StoreSquadWriterHere answered 1, so
+   StoreUidKeepListed sends no take. MAIN THREAD. */
+int UidKeepListedFreeHere(::Character* c)
+{
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    if (UkPlayerFaction(c) != 0 || !CaptureObjId(c, &id) || id.serial == 0) return 0;
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) != 1 || !PlausibleObject(sv.platoon)) return 0;
+    int listRead = -1, writer = 0; std::string wid; unsigned int ks = 0, kt = 0, ki = 0;
+    const unsigned int listed = StoreUidKeepListed(sv.platoon, id.serial, id.type, id.index, &listRead, &writer, &wid, &ks, &kt, &ki);
+    if (listed == 0)
+    {   /* T-1586 (T3452): its squad's record lists nothing for it - another squad's record here may list it free (UkElseDecide): the adoption takes that uid, never a fresh one */
+        unsigned int eu = 0, eks = 0, ekt = 0, eki = 0; std::string ew; int ewr = 0;
+        return UkElseDecide(c, &eu, &ew, &ewr, &eks, &ekt, &eki) == recbuild::kElseAdopt ? 1 : 0;
+    }
+    const int busyWhy = listed != 0 ? UidBusyHere(listed, (const void*)c) : uidkeep::kBusyNone;
+    return uidkeep::AdoptDecide(0, listRead, listed, writer, busyWhy) == uidkeep::kUseListed ? 1 : 0;
+}
+/* the living members of a squad's active list (members, count), at most cap; -1 = the read faulted */
+static int ListedLivingPod(void** members, int count, ::Character** out, int cap)
+{
+    __try
+    {
+        int n = 0;
+        for (int i = 0; i < count && i < 512 && n < cap; ++i) { ::Character* c = (::Character*)members[i]; if (PlausibleObject(c) && !c->hasDied()) out[n++] = c; }
+        return n;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* 1 = c is a player's person - this game's player faction, a peer's or the stand-in faction (IsStandInFaction: IsPeerFaction or the
+   world's peer faction); 0 not; -1 unread */
+static int ListedPlayerSidePod(::Character* c)
+{
+    __try { ::Faction* f = c->getOwnerFactionDirect(); return (IsPlayerFaction(f) || IsStandInFaction(f)) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* T-1586 (T3462, H-T1586-keeperdeadlock; squadwriterreg.h ListedRunner): THE COUNTS BEHIND 'THIS GAME RUNS THE SQUAD BY ITS OWN LIST', for
+   store.cpp SwTakeBasisOf, read live from the squad's members (members, count: its platoon's active list). living: its living members;
+   otherUids: those whose session uid is not this game's; noUid: those with no session uid; listedFree: of those, the ones whose exact
+   handle the squad's own record here lists (StoreUidListedPeek - sends nothing) under a uid that no other body or row here holds
+   (UidBusyHere, the adoption's test), no other game runs (net::UidRunsElsewhereAnyLink) and no member counted before it was listed
+   under; blocked: uid-less members of a player's faction - this game's, a peer's or the stand-in one (ListedPlayerSidePod) - or whose
+   faction did not read, or whose listed uid fails one of those tests.
+   1 = read, 0 = the members did not read. MAIN THREAD. */
+int SquadListedCounts(void* platoon, void** members, int count, int* living, int* noUid, int* listedFree, int* blocked, int* otherUids)
+{
+    *living = 0; *noUid = 0; *listedFree = 0; *blocked = 0; *otherUids = 0;
+    if (!PlausibleObject(platoon) || members == 0 || count <= 0) return 0;
+    ::Character* alive[512];
+    const int n = ListedLivingPod(members, count, alive, 512);
+    if (n < 0) return 0;
+    *living = n;
+    std::set<unsigned int> seen;
+    for (int i = 0; i < n; ++i)
+    {
+        ::Character* const c = alive[i];
+        const unsigned int have = FindSpawnedUid((const void*)c);
+        if (have != 0) { if (!net::IsUidMine(have)) ++*otherUids; continue; }
+        ++*noUid;
+        if (ListedPlayerSidePod(c) != 0) { ++*blocked; continue; }   /* a player's character - this game's or a peer's - is never this game's by a list (owner 1867) */
+        ObjId id; std::memset(&id, 0, sizeof(id));
+        if (!CaptureObjId(c, &id) || id.serial == 0) continue;
+        const unsigned int u = StoreUidListedPeek(platoon, id.serial, id.type, id.index);
+        if (u == 0) continue;
+        if (!seen.insert(u).second || UidBusyHere(u, (const void*)c) != uidkeep::kBusyNone || net::UidRunsElsewhereAnyLink(u)) { ++*blocked; continue; }
+        ++*listedFree;
+    }
+    return 1;
+}
+/* T-1586 (F2573): THE WORLD SWEEP'S TEST OF A BODY THIS GAME'S ENGINE RE-MADE OF A PERSON ANOTHER GAME RUNS (worldsync.cpp, before the area
+   rule and the adoption; TakenRemakeDrain again before the removal). c: an unregistered body, not of this game's player faction. The uid
+   this game's copy of its squad's record lists for its handle (StoreUidListedPeek - sends nothing), whether another game runs that uid now
+   (net::UidRunsElsewhereAnyLink - a TAKEN or a SPAWN of it released it here), what holds it here (UidBusyHere) and, held by a different
+   live body (the runner's copy), whether that copy's destroy is accepted already (UkDoomedNow, as HolderDecide's holderDoomed), its
+   template and name against c's and c's player-character class - recbuild::TakenRemakeDecide. Returns its answer (recbuild::kWake*);
+   *listed the listed uid (0 none), *platoon c's squad (0 unread), *wid the squad's id ("" unread), *name c's name ("?" unread). MAIN THREAD. */
+int TakenRemakeCheck(::Character* c, unsigned int* listed, void** platoon, std::string* wid, std::string* name)
+{
+    *listed = 0; *platoon = 0; wid->clear(); *name = "?"; g_trLastElse.clear();
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    if (!PlausibleObject(c) || FindSpawnedUid(c) != 0 || UkPlayerFaction(c) != 0 || !CaptureObjId(c, &id) || id.serial == 0) return recbuild::kWakeNone;
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) != 1 || !PlausibleObject(sv.platoon)) return recbuild::kWakeNone;
+    const unsigned int u = StoreUidListedPeek(sv.platoon, id.serial, id.type, id.index);
+    if (u == 0)
+    {   /* T-1586 (T3452): its own squad's record lists nothing for it - another squad's record here may (UkElseDecide). A different live
+           body here holding that uid makes this body the second one (kWakeSecondBody: queued and removed by the same drain, whoever runs
+           the uid); the kept answers are the sweep's as below; any other answer is the adoption's (kWakeNone) */
+        unsigned int eu = 0, eks = 0, ekt = 0, eki = 0; std::string ew; int ewr = 0;
+        const int ewake = recbuild::ElseWake(UkElseDecide(c, &eu, &ew, &ewr, &eks, &ekt, &eki));
+        if (ewake == recbuild::kWakeNone) return recbuild::kWakeNone;
+        *listed = eu; *platoon = (void*)sv.platoon; *wid = StoreWorldIdOf(sv.platoon); g_trLastElse = ew;
+        std::string ne;
+        if (NameOf(c, &ne)) *name = ne;
+        return ewake;
+    }
+    *listed = u;
+    const int busy = UidBusyHere(u, (const void*)c);
+    const int runs = net::UidRunsElsewhereAnyLink(u) ? 1 : 0;
+    if (recbuild::TakenRemakeDecide(u, runs, busy, 0, 1, 1, 0) == recbuild::kWakeNone) return recbuild::kWakeNone;   /* not listed, not run elsewhere, or no live copy here - nothing more is read */
+    ::Character* const holder = FindSpawned(u);
+    if (holder == 0 || holder == c) return recbuild::kWakeNone;
+    *platoon = (void*)sv.platoon;
+    *wid = StoreWorldIdOf(sv.platoon);
+    std::string nc, nh;
+    const bool rc = NameOf(c, &nc), rh = NameOf(holder, &nh);
+    if (rc) *name = nc;
+    const int sameName = (!rc || !rh) ? -1 : (nc == nh ? 1 : 0);
+    return recbuild::TakenRemakeDecide(u, runs, busy, UkDoomedNow(holder) ? 1 : 0, SbSameTemplate(c, holder), sameName, PlayerCharClassOf(c));
 }
 /* net/session.cpp: no body of uid here - none registered live under it and no retired row that may come back */
 bool UidKeepNoBodyHere(unsigned int uid)
@@ -2075,11 +2933,30 @@ bool UidKeepNoBodyHere(unsigned int uid)
     for (int i = 0; i < kMaxMirror && retired == 0; ++i) if (g_mirror[i].uid == uid && g_mirror[i].obj != 0 && !g_mirror[i].destroyed) retired = 1;
     return uidkeep::SpawnYields(1, FindSpawned(uid) != 0 ? 1 : 0, retired) == 1;
 }
+/* T-1586 fold 2 (net/session.cpp OnTaken and the release for a TAKEN with no live body here): the rows held under uid that may hold a
+   body, split - putAway: a row marked retired (dead) and not destroyed (P034 put it away; it may come back); other: a row neither retired
+   nor destroyed whose object is the one the uid's map entry names now (SpawnedRawObject - re-check D1: an old row at an earlier address
+   is not the person's body), a body the uid table still counts as here though FindSpawned does not hand it out: a body failing the
+   plausibility test that P034 has not retired yet, a handle briefly unresolved, no world loaded. Each 0 or 1. MAIN THREAD. */
+void UidKeepRowsHere(unsigned int uid, int* putAway, int* other)
+{
+    *putAway = 0; *other = 0;
+    if (uid == 0) return;
+    const void* cur = SpawnedRawObject(uid);
+    for (int i = 0; i < kMaxMirror; ++i)
+    {
+        if (g_mirror[i].uid != uid || g_mirror[i].obj == 0) continue;
+        const int kind = uidkeep::RowKind(g_mirror[i].dead != 0 ? 1 : 0, g_mirror[i].destroyed != 0 ? 1 : 0, (cur != 0 && g_mirror[i].obj == cur) ? 1 : 0);
+        if (kind == uidkeep::kRowKindPutAway) *putAway = 1; else if (kind == uidkeep::kRowKindOther) *other = 1;
+    }
+}
 /* net/session.cpp (T-1508 fold): this world load's re-registration has ended for uid - the load gap has closed (worldsync.cpp) and no body
-   waits for the writer register to be registered under this uid (uidkeep::LoadReRegistered; a waited-out body mints its own uid). MAIN THREAD. */
+   waits to be registered under this uid on this game's own road (uidkeep::LoadReRegistered; a body waiting for another game - the one whose
+   SPAWN this asks about - never holds it). MAIN THREAD. */
 bool UidKeepLoadReRegistered(unsigned int uid)
 {
-    return uidkeep::LoadReRegistered(WorldsyncLoadGapClosed() ? 1 : 0, g_ukWait.WaitingFor(uid, ::GetTickCount())) == 1;
+    UkSync();
+    return uidkeep::LoadReRegistered(WorldsyncLoadGapClosed() ? 1 : 0, g_ukWait.WaitingFor(uid)) == 1;
 }
 /* T-1508 fold (owner 1867: a player's character is never handed to another game): every uid of THIS game's own player faction - noted by
    the player-character table's sweep (PlayerCharTableTick, every 0.5 s) while this game runs the uid and its body is in this game's own
@@ -2093,16 +2970,49 @@ bool UidWasPlayerChar(unsigned int uid) { return uid != 0 && g_everPlayerChar.fi
 std::string UidKeepAdoptToken()
 {
     return " everPlayer[listed,added,left]=" + S((long long)g_everPlayerChar.size()) + "," + S(g_everPlayerAdded) + "," + S(g_everPlayerLeft)   /* T-1508 fold: the never-release list */
-           + " uidKeepAdopt[listed,waits,waitingNow,mintNotListed,mintNotWriter,mintBusy,mintPlayer,mintUnread,mintWaitedOut]=" + S(g_ukAdopted) + "," + S(g_ukWaits)
-           + "," + S((long long)g_ukWait.rows.size()) + "," + S(g_ukMint[0]) + "," + S(g_ukMint[1]) + "," + S(g_ukMint[2]) + "," + S(g_ukMint[3]) + "," + S(g_ukMint[4]) + "," + S(g_ukMint[5]);
+           + " uidKeepAdopt[listed,mintNotListed,mintBusy,mintPlayer,mintUnreadFresh,waitsStarted,waitEndRecord,waitEndWriter,waitEndCopy,waitEndOther,waitingNow,oldestWaitMs,notDueSkips,waitBookFull,copyBuiltWhileWaiting,listedUnderOther]="
+           + S(g_ukAdopted) + "," + S(g_ukMint[0]) + "," + S(g_ukMint[1]) + "," + S(g_ukMint[2]) + "," + S(g_ukMint[3]) + "," + S(g_ukWaits)
+           + "," + S(g_ukWaitEnd[uidkeep::kEndRecord]) + "," + S(g_ukWaitEnd[uidkeep::kEndWriter]) + "," + S(g_ukWaitEnd[uidkeep::kEndCopy]) + "," + S(g_ukWaitEnd[uidkeep::kEndOther])
+           + "," + S((long long)g_ukWait.rows.size()) + "," + S((long long)g_ukWait.OldestMs(::GetTickCount())) + "," + S(g_ukNotDueSkips) + "," + S(g_ukBookFull)
+           + "," + S(g_ukCopyWhileWaiting) + "," + S(g_ukListedOther)
+           + " uidKeepWaitEvents[endDestroyed,destroyNoteLost,allDueEvents,redecided,retiredForCopy,copyKept,adoptedDead,playerGoneWakes,copyKeptTalk]="   /* T-1552 F2438 review fold, re-check fold */
+           + S(g_ukEndDestroyed) + "," + S(g_ukGoneLost) + "," + S(g_ukAllDueEvents) + "," + S(g_ukRedecided) + "," + S(g_ukRetiredForCopy) + "," + S(g_ukCopyKept) + "," + S(g_ukAdoptedDead)
+           + "," + S((long long)::InterlockedCompareExchange64(&g_ukPlayerGoneWakes, 0, 0)) + "," + S(g_ukCopyKeptTalk)
+           + " uidKeepOwn[listed,mintNotListed,mintBusy,mintUnread,mintOtherGame]=" + S(g_ukOwnAdopted) + "," + S(g_ukOwnMint[0]) + "," + S(g_ukOwnMint[1])   /* T-1575 F2440 */
+           + "," + S(g_ukOwnMint[2]) + "," + S(g_ukOwnMint[3])
+           + " uidKeepAdoptSkip[doomed,noSquad]=" + S(g_ukSkipDoomed) + "," + S(g_ukSkipNoSquad)   /* T-1552 T3294 */
+           + " uidKeepMintedAfterFresh=" + S(g_ukMintedAfterFresh)   /* T-1552s owner 2110: squads whose people were minted after a fresh copy did not read */
+           + " adoptHeldTakenRow=" + S(g_ukHeldTakenRow);   /* T-1586 (F2573) fold 2 */
+}
+
+static bool DoomedHas(const void* obj, const ObjId& id);   /* the kill-list table (DoomNote, below) */
+/* T-1552 T3294: the engine accepted c's destroy - its address and its handle are in the kill-list table (the body stays on the engine's
+   update list until the kill list frees it) */
+static bool UkDoomedNow(::Character* c)
+{
+    ObjId id; std::memset(&id, 0, sizeof(id));
+    return CaptureObjId(c, &id) && DoomedHas((const void*)c, id);
 }
 
 unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
 {
     if (tablesFull) *tablesFull = false;
     if (noUid) *noUid = false;
+    g_ukLastWaited = 0;
+    g_ukLastNotYet = 0;
+    g_ukLastListedUid = 0;
     if (!PlausibleObject(c)) return 0;
     if (FindSpawnedUid(c) != 0) return 0;   // already ours
+    /* T-1552 T3294: a body whose destroy the engine accepted is not adopted, restored or waited on (no event would end its wait) -
+       the sweep passes it over for its tick; counted adoptSkipDoomed */
+    if (UkDoomedNow(c))
+    {
+        g_ukLastNotYet = (const void*)c;
+        ++g_ukSkipDoomed;
+        if (coopuid::LogRefusal(g_ukSkipDoomed))
+            UkLine("[UIDKEEP] adoption skipped: the engine accepted this body's destroy - it is on the kill list (adoptSkipDoomed=" + S(g_ukSkipDoomed) + "; the first 5 and every 100th logged)");
+        return 0;
+    }
 
     // A RETIRED entry for this exact object means the character came back (its region streamed in
     // again). Restore it and report "already ours" - it keeps its original uid, so the peer's
@@ -2131,16 +3041,62 @@ unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
     }
     /* T-1429 s17: the squad's record first - the uid it lists for this body's handle when this game writes the squad, else a
        uid minted here (the next write of the record stores it) */
-    unsigned int keepListed = 0, keepSerial = 0, keepType = 0, keepKeySerial = 0, keepKeyType = 0;
+    unsigned int keepListed = 0, keepSerial = 0, keepType = 0, keepKeySerial = 0, keepKeyType = 0, keepKeyIndex = uidkeep::kNoKeyIndex;
     int keepRead = -1, keepBusy = uidkeep::kBusyNone;
-    const int keepHow = UkDecide(c, &keepListed, &keepSerial, &keepType, &keepRead, &keepBusy, &keepKeySerial, &keepKeyType);
-    if (keepHow == uidkeep::kWait) return 0;   /* the writer register has not answered: nothing registered, tried again on a later tick */
-    if (keepHow == uidkeep::kUseListed) WorldsyncUidRevived(keepListed);   /* a uid given before: a withdrawal or hand-over hold still owed for its old body goes */
-    unsigned int uid = (keepHow == uidkeep::kUseListed) ? keepListed : AllocateUid();
+    int keepHow = UkDecide(c, &keepListed, &keepSerial, &keepType, &keepRead, &keepBusy, &keepKeySerial, &keepKeyType, &keepKeyIndex);
+    if (keepHow == uidkeep::kWait) { g_ukLastWaited = (const void*)c; return 0; }   /* waits (uidkeep::AdoptDecide): nothing registered, decided again at a later sweep pass */
+    if (keepHow == uidkeep::kNotYet)
+    {   /* T-1552 T3294: its squad does not read - nothing registered and no wait row; the sweep meets it again at its next tick */
+        g_ukLastNotYet = (const void*)c;
+        ++g_ukSkipNoSquad;
+        if (coopuid::LogRefusal(g_ukSkipNoSquad))
+            UkLine("[UIDKEEP] adoption skipped: the body's squad does not read - no wait opened, decided again at the sweep's next tick (handle S=" + S((long long)keepSerial)
+                   + ";T=" + S((long long)keepType) + "; adoptSkipNoSquad=" + S(g_ukSkipNoSquad) + "; the first 5 and every 100th logged)");
+        return 0;
+    }
+    /* T-1552 F2451 check 2: a body of a squad built here from its record whose listed uid a different live body here holds - the same
+       person a second time: removed, never adopted or minted (SbSecondBodyAtWake); its destroy is on the engine's list, so the sweep
+       passes it over for this tick and UkDoomedNow skips it after. The other way round - the holder is a stale build's body of a person
+       this body's newer record owns - the holder is removed first and this body takes the uid at a later pass (nothing registered now) */
+    if (keepHow == uidkeep::kMintBusy && keepBusy == uidkeep::kBusyLiveBody && SbSecondBodyAtWake(c, keepListed) == 1) { g_ukLastNotYet = (const void*)c; return 0; }
+    /* T-1586 (F2573) fold 2: the listed uid run by another game and only a retired row of it here (no live copy yet) - no new uid: held as
+       AdoptDecide holds a body of a person another game runs (recbuild::TakenMintHolds), no wait row; the sweep meets it again at its next
+       tick, where TakenRemakeCheck removes it once the runner's copy is live here. Counted adoptHeldTakenRow, one line per uid (the first 16) */
+    if (recbuild::TakenMintHolds(keepHow, keepBusy, net::UidRunsElsewhereAnyLink(keepListed) ? 1 : 0) == 1)
+    {
+        g_ukLastNotYet = (const void*)c;
+        ++g_ukHeldTakenRow;
+        if (g_ukHeldTakenRowLogged.size() < 16 && g_ukHeldTakenRowLogged.insert(keepListed).second)
+            UkLine("[UIDKEEP] adoption held, no new uid: listed uid=" + S((long long)keepListed) + " is run by another game and only a retired row of it is here - the person is that game's; its copy decides (handle S="
+                   + S((long long)keepSerial) + ";T=" + S((long long)keepType) + "; adoptHeldTakenRow=" + S(g_ukHeldTakenRow) + "; one line per uid, the first 16)");
+        return 0;
+    }
+    /* T-1586 (T3452): its own squad's record lists nothing for it (a new person by that record) - another squad's record here may list its
+       handle (UkElseDecide): the engine puts a caged or carried member of a squad it wakes alone into a new squad, so the person this game
+       put to sleep comes back in a squad with no record. Free here, this game that record's registered writer, the template it stores for
+       him the body's and no player's character: adopted under that uid, as a listed uid is taken (its lock key the entry's); a second body
+       of him, a uid another game runs, a retired row of it or that record's writer another game or not known: held, no uid (met again at
+       the sweep's next tick); a reused uid, a player's character, two records, no writer of that record or another template: minted as
+       before */
+    if (keepHow == uidkeep::kMintNotListed)
+    {
+        unsigned int eu = 0, eks = 0, ekt = 0, eki = uidkeep::kNoKeyIndex; std::string ew; int ewr = 0;
+        const int ehow = UkElseDecide(c, &eu, &ew, &ewr, &eks, &ekt, &eki);
+        if (ehow == recbuild::kElseHoldWriter && ewr == uidkeep::kWriterOther && UkElseWaitNote(c, ew, eu) == 1) { g_ukLastWaited = (const void*)c; return 0; }   /* re-check fold 2: waits for that record's events */
+        UkElseWaitEnd(c, keepHow);
+        UkElseHoldNote(c, ehow);   /* folds 3 / 5: the new holds, counted on this road only */
+        if (recbuild::ElseHolds(ehow) == 1) { g_ukLastNotYet = (const void*)c; return 0; }
+        if (ehow == recbuild::kElseAdopt) { keepHow = uidkeep::kUseListed; keepListed = eu; keepBusy = uidkeep::kBusyNone; keepKeySerial = eks; keepKeyType = ekt; keepKeyIndex = eki; }
+        if (ehow == recbuild::kElseAdopt) { SquadView esv; if (ReadSquadOf(c, &esv) == 1 && PlausibleObject(esv.platoon)) StoreUidElseMoved(esv.platoon, ew, eu); }   /* review fold 3: the old squad's list keeps him until a stored write of this squad lists him */
+        UkElseDecidedNote(c, ehow, eu, ew, keepSerial, keepType);   /* attempt 2: the proving run's lines */
+    }
+    if (uidkeep::TakesListed(keepHow)) WorldsyncUidRevived(keepListed);   /* a uid given before: a withdrawal or hand-over hold still owed for its old body goes */
+    unsigned int uid = uidkeep::TakesListed(keepHow) ? keepListed : AllocateUid();
     if (uid == 0) { if (noUid) *noUid = true; return 0; }   /* M4 (owner 203): no slot yet / counter spent - counted in AllocateUid; nothing registered, the caller retries on a later tick */
     g_spawned[uid] = (RootObjectBase*)c;
     const bool took = MirrorAdd(uid, c);   // mirror1: MirrorAdd answers now; the verify below stays
     coop::ItemOwnParkNoteUid(uid);   /* stolen marks parked for this uid are tried at the next ItemsTick (a refused uid resolves nothing) */
+    coop::BdSmithCharHere(uid);   /* T-1558 review fold 1: a crafting bench waiting for this character as its smith is looked at the next PowerDrain */
 
     // VERIFY the registration took, and undo it if not. MirrorAdd refuses outright when either
     // table is full, and an unregistered character is the dangerous case for THIS caller
@@ -2154,15 +3110,19 @@ unsigned int AdoptExisting(::Character* c, bool* tablesFull, bool* noUid)
         if (tablesFull) *tablesFull = true;
         ++g_adoptRefusedTables;
         if (coopuid::LogRefusal(g_adoptRefusedTables))   // mirror1 fold (review-mirror1 #3 #12): says why; rate-limited
-            ErrorLog("[M1] adopt REFUSED for uid " + S(uid) + " - registration did not take ("
+            ErrorLog("[LIFE] adopt REFUSED for uid " + S(uid) + " - registration did not take ("
                      + std::string(took ? "registered, but the lookup does not answer this uid" : MirrorRefusalWhy())
                      + "). The character is NOT adopted and the uid is discarded; the sweep skips it and goes on"
                      + " (" + S(g_adoptRefusedTables) + " so far; logged for the first 5 and every 100th).");
         return 0;
     }
+    coop::ItemOwnRegisterBody(uid, (const void*)c);   /* after the verify (a refused uid lists nothing): its hand and its squad's listed beside its uid */
     UkNoteAdopted((const void*)c, uid, keepHow, keepSerial, keepType, keepRead, keepListed, keepBusy);   /* T-1429 s17: counted, and its line */
+    if (uidkeep::TakesListed(keepHow)) g_ukLastListedUid = uid;   /* T-1586: a uid of a squad's record - another game may still claim it (TAKEN) */
     net::UidKeepHeldCtxBodyBack(uid);   /* T-1508 fold: a body of this game's own under the uid - a CONTEXT held for it is dropped (the person is this game's) */
-    DlgLockNoteWorldBody(uid, c, keepKeySerial, keepKeyType);   /* T-1429 s14: a body of this game's own world - the key its squad's record lists beside its handle, else its own handle, is the character's lasting dialogue lock key */
+    DlgLockNoteWorldBody(uid, c, keepKeySerial, keepKeyType, keepKeyIndex);   /* T-1575 F2495: with the listed key's index */   /* T-1429 s14: a body of this game's own world - the key its squad's record lists beside its handle, else its own handle, is the character's lasting dialogue lock key */
+    StoreSlaveBlockBodyHere(uid);   /* T-1557: after its key is noted - its own slave entry in its squad's record, and slaves waiting for it as their owner */
+    SlaveOwnerCopyMade(uid);   /* a slave copy whose owner is this world body gets it at the next safe point */
     return uid;
 }
 
@@ -2207,6 +3167,27 @@ void SpawnedUidList(std::vector<unsigned int>* out)
     out->clear();
     for (std::map<unsigned int, RootObjectBase*>::const_iterator it = g_spawned.begin(); it != g_spawned.end(); ++it)
         if (it->second != 0) out->push_back(it->first);
+}
+
+/* T-1604: the game's death list, GameWorld+0x708 - the hash map from a character's handle to the character that addToDeathParade
+   (1.0.68 0x7960A0) writes when a character dies, the same call taking it off the update list at +0x750 (the game world's
+   `deathParade`; build/decomp_7960a0.txt:8-11). Copied out under a fault guard; plain locals only (C2712). */
+const size_t kGameWorldDeathParade = 0x708;
+int DeathParadeWalkPod(const void* world, ::Character** out, int cap, int* cut)
+{
+    __try
+    {
+        typedef GameHashMap<hand, ::Character*>::type DeathList;
+        return deadcarrier::CopyValues(*(const DeathList*)((const char*)world + kGameWorldDeathParade), &PlausibleObject, out, cap, cut);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+int DeathParadeCharacters(::Character** out, int cap, int* cut)
+{
+    if (cut != 0) *cut = 0;
+    const void* const w = (const void*)coop::GameWorldPtr();
+    if (w == 0 || !PlausibleObject(w)) return -1;
+    return DeathParadeWalkPod(w, out, cap, cut);
 }
 
 ::Character* FindSpawned(unsigned int uid)
@@ -2307,8 +3288,8 @@ long long g_koPoseLeftToEngine     = 0;  // knock-out poses left to the copy's o
 long long g_koPoseLeftAgain        = 0;  // T-540: later STATEs of the same knockdown that still found the ragdoll bit off - left again
 long long g_koPoseWroteOnRagdoll   = 0;  // T-540: a pose left before, written once the copy's ragdoll bit was on
 long long g_koPoseRoadWrite[2]     = { 0, 0 };   // T-540 (T3024, log only): pose-4 writes onto a copy, ragdoll bit on / unreadable (kolook.h KoPoseWriteSlot)
-std::map<unsigned int, unsigned int> g_koPoseLogSeen;   // T-540 (T3024, log only): the [M4] KO pose kinds written this knockdown, per copy (kolook.h KoPoseLogFirst); dropped when the owner's STATE is not pose 4
-long long g_latchParkLogged        = 0;  // T-601 D1: "[M4] knock-out latch applied (parked)" lines so far (first 20, then counted)
+std::map<unsigned int, unsigned int> g_koPoseLogSeen;   // T-540 (T3024, log only): the [WOUND] KO pose kinds written this knockdown, per copy (kolook.h KoPoseLogFirst); dropped when the owner's STATE is not pose 4
+long long g_latchParkLogged        = 0;  // T-601 D1: "[WOUND] knock-out latch applied (parked)" lines so far (first 20, then counted)
 // crash1c (review-crash1b R3c): rebuildSeen/rebuildSince = when the rebuild flag (KnockdownWait 1) was first seen in this
 // hold; stuckNoted = the 10 s "rebuild flag stuck" line was written for this hold. The hold itself never ends on time.
 struct KnockHold { DWORD since; bool gaveUp; bool rebuildSeen; DWORD rebuildSince; bool stuckNoted; };
@@ -2323,7 +3304,7 @@ long long g_proneParkSuperseded    = 0;  // a newer STATE for that uid arrived; 
 long long g_proneParkMooted        = 0;  // flush: safe now, but already at that prone state or dead - no write
 long long g_proneDroppedNotOwner   = 0;  // flush: the ownership guard now refuses that peer (a handoff made us the owner)
 long long g_proneFlushBlocked      = 0;  // ProneParkTick passes skipped while EngineWritesBlocked() - not a balance term
-long long g_proneParkLogged        = 0;  // "[M4] STATE corrected (parked ...)" lines printed so far
+long long g_proneParkLogged        = 0;  // "[WOUND] STATE corrected (parked ...)" lines printed so far
 const long long kProneParkLogLimit = 20; // first 20 per session logged, then counted only (proneAppliedAfterPark)
 long long g_despawnUnknown = 0;     // inbound for a uid we do not hold - normal, counted
 
@@ -2734,7 +3715,7 @@ void RemovalReasonNote(const char* reason, int unload, int dead)
     }
     long long& n = (unload != 0) ? it->second.unload : it->second.death;
     if (n++ == 0)
-        DebugLog("[M1] engine removal reason='" + key + "' (engine flag false" + std::string(dead == 1 ? ", isDead=1" : (dead == 0 ? ", isDead=0" : ""))
+        DebugLog("[LIFE] engine removal reason='" + key + "' (engine flag false" + std::string(dead == 1 ? ", isDead=1" : (dead == 0 ? ", isDead=0" : ""))
                  + ") -> " + std::string(unload != 0 ? "UNLOAD - the character stays in the engine's world data, not a death"
                                                    : "DEATH - a DESPAWN when ours")
                  + " (first of this reason; the rest are counted in removalReasons)");
@@ -2853,8 +3834,11 @@ void NotifyDespawn(unsigned int uid, const void* obj, bool justUnloaded, const c
           coop::StoreNoteOtherRunRemoved(noteSq, uid, (g_drainingOffThread == 0 ? runElsewhere : g_drainingNotMine) != 0 ? 1 : 0, noteDead); }   /* sqbirth::kLostRunsThere */
         if (net::IsUidMine(uid))
         {
+            /* T-1586c: this game's own person put away (asleep): its runner line says nobody runs it now. Written on a replay from the
+               off-thread drain too - DrainOffThreadDespawns replays on the main thread, and the line reads only this game's record of the uid, never obj */
+            net::RunnerSayNoBody(uid, "asleep");
             if (g_drainingOffThread == 0) P119NotePutAway(uid, obj, reason);   // PROBE P119
-            ReleaseOnPutAway(uid, obj, g_drainingOffThread == 0 ? 1 : 0);   /* M7a A1 build 2 [a1b2-sn0] (design 2.5): collected into this frame's RELEASE - no judgement here; its UNLOAD below is then held until the release settles */
+            ReleaseOnPutAway(uid, obj, g_drainingOffThread == 0 ? 1 : 0, justUnloaded ? 1 : 0, reason, noteSq);   /* M7a A1 build 2 [a1b2-sn0] (design 2.5): collected into this frame's RELEASE - no judgement here; its UNLOAD below is then held until the release settles */
             /* T-850 fold 1 (M4): this game's own person, offered to another game at its put-away (the release is open): its squad's destroy
                is decided by the hand-over's outcome - kept if another game takes the person, its delete sent as before if nobody does */
             if (HandoffReleaseHolds(uid) != 0) coop::StoreNoteOtherRunRemoved(noteSq, uid, 3, noteDead);   /* sqbirth::kLostHandedOff - an open release record (fold 1b: its ends are hooked) */
@@ -3106,7 +4090,7 @@ void DrainOffThreadDespawns()
         void* const dsq = g_offThreadDespawn[i].sq; const int ddr = (int)g_offThreadDespawn[i].deadRead; const int dnm = (int)g_offThreadDespawn[i].notMine;   /* T-850 */
         ::InterlockedExchange(&g_offThreadDespawn[i].state, 0);
         ++g_despawnQueueDrained;
-        DebugLog("[M1] T-304: uid=" + S(uid) + " was destroyed by this engine OFF the main thread" + std::string(unl ? " (unloaded)" : "")
+        DebugLog("[LIFE] uid=" + S(uid) + " was destroyed by this engine OFF the main thread" + std::string(unl ? " (unloaded)" : "")
                  + " - handled on the main thread now (despawnQueueDrained=" + S(g_despawnQueueDrained) + ")");
         g_drainingOffThread = 1; g_drainingSq = dsq; g_drainingDeadRead = ddr; g_drainingNotMine = dnm; NotifyDespawn(uid, obj, unl, rsn, dd); g_drainingOffThread = 0; g_drainingSq = 0; g_drainingDeadRead = -1; g_drainingNotMine = 0;   /* M7a3f2; T-850 */
     }
@@ -3117,8 +4101,8 @@ void DrainOffThreadDespawns()
         {
             const unsigned int last = (unsigned int)::InterlockedCompareExchange(&g_copyDestroyRefusedLastUid, 0, 0);
             static swlogbudget::Gate s_qDestroyRefused;   /* each character's refusal lines: about 5 a minute */
-            const int refusedGate = QuietLogDecide(&s_qDestroyRefused, "[M1] T-304 copy removal refused", (unsigned long long)last, SW_UIDKEY);
-            const std::string refusedLine = "[M1] T-304: this engine tried to remove uid=" + S(last) + ", a copy of the other game's character, as 'eaten' - refused;"
+            const int refusedGate = QuietLogDecide(&s_qDestroyRefused, "[LIFE] copy removal refused", (unsigned long long)last, SW_UIDKEY);
+            const std::string refusedLine = "[LIFE] this engine tried to remove uid=" + S(last) + ", a copy of the other game's character, as 'eaten' - refused;"
                      " it stays until the owner's DESPAWN (copyDestroyRefused[eaten]=" + S(refused) + " eatenReArmed=" + S((long long)g_eatenReArmed)
                      + " eatenLayoutOff=" + S((long long)g_eatenLayoutOff) + ")";
             if (refusedGate == kLogGateWrite) ErrorLog(refusedLine); else if (refusedGate == kLogGateRecord) HeldLineKeep(refusedLine);
@@ -3129,14 +4113,14 @@ void DrainOffThreadDespawns()
     if (reused != g_destroyAddrReusedSeen)
     {
         g_destroyAddrReusedSeen = reused;
-        if (const int sw_qd = QuietLogDecide(&s_rlDestroyAddrReusedLogged, "[M1] address reused", 0, 0))
+        if (const int sw_qd = QuietLogDecide(&s_rlDestroyAddrReusedLogged, "[LIFE] address reused", 0, 0))
         {
             ++g_destroyAddrReusedLogged;
             AddrReusedEvent e;
             MirrorRowLock();
             e = g_addrReusedLast;
             MirrorRowUnlock();
-            RateLogErr(sw_qd, "[M1] address reused: the engine destroyed "
+            RateLogErr(sw_qd, "[LIFE] address reused: the engine destroyed "
                      + (e.objRead != 0 ? "ANOTHER CHARACTER (handle " + S((long long)e.objIndex) + "/" + S((long long)e.objSerial) + ")"
                                        : std::string("an object with no character handle (not a character)"))
                      + " at the address of uid=" + S((long long)e.uid) + "'s " + std::string(e.dead != 0 ? "dead" : "live")
@@ -3173,7 +4157,8 @@ long long g_unloadWithdrawnTwin = 0, g_unloadWithdrawnPlayer = 0, g_despawnKeptP
 // claim with no local copy (never built, or already gone) and is normal, not a failure.
 long long g_peerGoneDestroyed = 0, g_peerGoneWithdrawn = 0, g_peerGoneAbsent = 0, g_peerGoneDestroyFailed = 0;
 // ... and the context platoons those announcements built (RetirePeerContextPlatoons, at the foot of
-// this file beside the rest of the context-platoon code; declared here so the [M1] report can read them).
+// this file beside the rest of the context-platoon code; declared here so the [LIFE] report can read them).
+long long g_ctxRetiredOnWithdraw = 0, g_ctxRetireWithdrawFailed = 0;   /* T-1599: the NOT-LIVE withdrawal's retire (RetireContextPlatoonAfterWithdraw) */
 long long g_peerGoneRecreated = 0, g_peerGoneRetired = 0, g_peerGoneRetireFailed = 0, g_peerGoneRetireUnreadable = 0, g_peerGoneRetireKeptMembers = 0;
 // H030: 1 if the character's faction is the player's (Faction+0x250 PlayerInterface* != 0), 0 if not, -1 faulted. POD.
 static int IsPlayerFactionPod(::Character* c)
@@ -3746,7 +4731,7 @@ void ApplyRemoteUnload(unsigned int uid, int kind)
 {
     ++g_unloadRecv;
     static swlogbudget::Gate s_qUnload;   /* each character's UNLOAD lines: about 5 a minute */
-    SW_RATELOG(s_qUnload, "[M1] <- UNLOAD", (unsigned long long)uid, SW_UIDKEY, "[M1] <- UNLOAD uid=" + S(uid));   /* M7a3f2 */
+    SW_RATELOG(s_qUnload, "[LIFE] <- UNLOAD", (unsigned long long)uid, SW_UIDKEY, "[LIFE] <- UNLOAD uid=" + S(uid));   /* M7a3f2 */
     Character* c = FindSpawned(uid);
     if (c == 0)
     {
@@ -3757,8 +4742,8 @@ void ApplyRemoteUnload(unsigned int uid, int kind)
         {
             DropStaleTraces(uid, raw, true);
             ++g_unloadDroppedStale;
-            if (const int sw_qd = QuietLogDecide(&s_rlUnloadDroppedStale, "[M1] UNLOAD uid", (unsigned long long)(uid), SW_UIDKEY))
-                RateLogOut(sw_qd, "[M1] UNLOAD uid=" + S(uid) + " - no live registered copy, but a stale trace was held: dropped WITHOUT touching the object"
+            if (const int sw_qd = QuietLogDecide(&s_rlUnloadDroppedStale, "[LIFE] UNLOAD uid", (unsigned long long)(uid), SW_UIDKEY))
+                RateLogOut(sw_qd, "[LIFE] UNLOAD uid=" + S(uid) + " - no live registered copy, but a stale trace was held: dropped WITHOUT touching the object"
                          " (unloadDroppedStale " + S(g_unloadDroppedStale) + ")");
             return;
         }
@@ -3777,17 +4762,17 @@ void ApplyRemoteUnload(unsigned int uid, int kind)
         if (twinsleep::WithdrawBranch(IsTwinUid(uid) ? 1 : 0, player ? 1 : 0, kind, -1) != twinsleep::kUnchanged)
         {
             TwinSleepQueue(uid, kind);
-            DebugLog("[M1] UNLOAD uid=" + S(uid) + " - a shared-save twin: puppet withdrawn, character NOT destroyed, row kept (H030); queued - "
+            DebugLog("[LIFE] UNLOAD uid=" + S(uid) + " - a shared-save twin: puppet withdrawn, character NOT destroyed, row kept; queued - "
                      + std::string(kind == twinsleep::kKindRunnerRuns ? "its runner still runs it: its squad is put to sleep at the runner's last spot when this game's engine does not keep that spot, else it waits with its AI off for the runner's SPAWN"
                                    : kind == twinsleep::kKindNeverTake ? "a REVOKE named no winner: its squad is put to sleep (taken only as the last resort)"
                                    : "nobody runs it: taken here if this game's engine keeps its squad's spot, else its squad is put to sleep"));
             return;
         }
         UnpuppetForOwnership(uid);   // the local AI has it again, as after a handoff
-        DebugLog("[M1] UNLOAD uid=" + S(uid) + " - the watched player / a player-faction character: puppet withdrawn, character NOT destroyed, row kept (H030)");
+        DebugLog("[LIFE] UNLOAD uid=" + S(uid) + " - the watched player / a player-faction character: puppet withdrawn, character NOT destroyed, row kept");
         return;
     }
-    DebugLog("[M1] UNLOAD uid=" + S(uid) + " - the owner withdrew it (its engine put it away, or its announcement was withdrawn); retiring our copy (not a death)");
+    DebugLog("[LIFE] UNLOAD uid=" + S(uid) + " - the owner withdrew it (its engine put it away, or its announcement was withdrawn); retiring our copy (not a death)");
     g_copyRemovalAlive = 1;   /* T-850 fold 1 (M3): the removal below is of a living person - its squad here is not ended by it */   /* M7a3f2: the old text named one cause for every UNLOAD */
     ApplyRemoteDespawn(uid);
     g_copyRemovalAlive = 0;
@@ -3827,7 +4812,7 @@ static int RemoveLocalCopy(unsigned int uid, ::Character* c, const char* what, b
     if (c == GetTarget() || IsPlayerFactionPod(c) == 1)
     {
         ++g_despawnKeptPlayer;
-        ErrorLog(std::string("[M1] ") + what + " uid=" + S(uid) + " names the watched player / a player-faction character: withdrawn, NOT destroyed (H030)");
+        ErrorLog(std::string("[LIFE] ") + what + " uid=" + S(uid) + " names the watched player / a player-faction character: withdrawn, NOT destroyed");
         return -1;
     }
     /* T-850 fold 1 (M3): a living person's copy removed because its runner said so (UNLOAD: put away alive or withdrawn; PEER GONE; a
@@ -3855,11 +4840,11 @@ static int RemoveLocalCopy(unsigned int uid, ::Character* c, const char* what, b
     // destroy keeps its retired row: its body is still standing at that address.
     if (destroyed) MirrorRelease(c, uid, false, kP141RouteRemoveCopy, what);   // 4
 
-    DebugLog(std::string("[M1] ") + what + " applied uid=" + S(uid)
+    DebugLog(std::string("[LIFE] ") + what + " applied uid=" + S(uid)
              + (destroyed ? " - copy destroyed, matching the authority"
                           : " - copy WITHDRAWN but NOT destroyed (the engine refused, or the world"
                             " is gone). It is safe to hold, but the peer's world now has a body the"
-                            " authority does not (F322)."));
+                            " authority does not."));
     return destroyed ? 1 : 0;
 }
 
@@ -3889,7 +4874,7 @@ void ApplyRemoteDespawn(unsigned int uid)
         // only where it still carries THIS uid.
         DropStaleTraces(uid, raw, false);
         ++g_despawnDroppedStale;
-        DebugLog("[M1] DESPAWN uid=" + S(uid) + " - no live registered copy (retired, released, or never"
+        DebugLog("[LIFE] DESPAWN uid=" + S(uid) + " - no live registered copy (retired, released, or never"
                  " registered), so it was dropped WITHOUT touching the object: puppet forgotten, map entry"
                  " erased, row released. A body that still exists is left to this engine"
                  " (despawnDroppedStale).");
@@ -3940,9 +4925,9 @@ int DropPeerOwnedCopy(unsigned int uid, int departed)
         GodForgetCopy(uid);   // T-1205 review fold 10: the god mode was the gone game's word - it does not outlive it here
         CopyKoWordOwnerGone(uid);   // T-540 D1: no awake word will come from the gone game - its knocked-out word and a knockout hold end
         ++g_peerGoneWithdrawn;
-        DebugLog("[M1] peer gone: uid=" + S(uid)
-                 + (player ? " - the watched player / a player-faction character" : (twinQueued ? " - a shared-save twin, queued for the twin sleep (T-1007 (J2): a departure - put to sleep)" : " - a shared-save twin"))
-                 + ": puppet withdrawn, character NOT destroyed, row kept (H030)");
+        DebugLog("[LIFE] peer gone: uid=" + S(uid)
+                 + (player ? " - the watched player / a player-faction character" : (twinQueued ? " - a shared-save twin, queued for the twin sleep (a departure - put to sleep)" : " - a shared-save twin"))
+                 + ": puppet withdrawn, character NOT destroyed, row kept");
         return 0;
     }
     const int r = RemoveLocalCopy(uid, c, "PEER GONE");
@@ -4065,6 +5050,24 @@ int IsUidPlayerCharAnyThread(unsigned int uid)
     if (coopown::OwnedMirrorHas(&g_pcNpcMirror, uid)) return 0;
     return -1;
 }
+/* T-1552 F2438 fold H (store.cpp SetSendCut, personrec::CutForSend's player test): uid is a player's character - this game's own (the
+   never-release list, UidWasPlayerChar) or another player's: the player-character table's sweep classed its body a player character /
+   player-faction person (PlayerCharClassOf: this game's player faction, the watched character, or a faction a player's record names).
+   A squad record holding one goes whole. MAIN THREAD */
+bool UidAnyPlayersChar(unsigned int uid)
+{
+    return UidWasPlayerChar(uid) || (uid != 0 && g_pcPlayerSet.find(uid) != g_pcPlayerSet.end());
+}
+#ifdef SW_DEV_BUILD
+/* T-1586 TEST-ONLY takentest playerchar (net/session.cpp SessionTakenTest): the lowest uid of the player-character table that is another
+   player's - not this game's, not on this game's never-release list - with a body here and a runner recorded here; 0 none. MAIN THREAD */
+unsigned int OtherPlayerCharHere()
+{
+    for (std::set<unsigned int>::const_iterator it = g_pcPlayerSet.begin(); it != g_pcPlayerSet.end(); ++it)
+        if (!net::IsUidMine(*it) && !UidWasPlayerChar(*it) && FindSpawned(*it) != 0 && net::TakenPrevRunnerSlot(*it) >= 0) return *it;
+    return 0u;
+}
+#endif
 
 // The copy's horizontal distance from (x, z); -1 when its position cannot be read (SafeReadPosition, F316).
 static float CopyDistXZ(::Character* c, float x, float z)
@@ -4102,8 +5105,8 @@ int RepeatSpawnAct(unsigned int uid, float x, float y, float z)
     if (step == stalecopy::kStepFreshKept)
     {
         ++g_spawnStaleCopyFreshKept;
-        if (const int sw_qd = QuietLogDecide(&s_rlSpawnStaleCopyFreshKept, "[M1] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
-            RateLogOut(sw_qd, "[M1] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot but " + F1(distSample)
+        if (const int sw_qd = QuietLogDecide(&s_rlSpawnStaleCopyFreshKept, "[LIFE] spawn uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[LIFE] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot but " + F1(distSample)
                      + " from its owner's fresh MOVE sample (" + F1(sx) + "," + F1(sz) + ") - the SPAWN came late; the copy is kept and the"
                      " SPAWN ignored (spawnStaleCopyFreshKept " + S(g_spawnStaleCopyFreshKept) + ")");
         return stalecopy::kSpawnIgnore;
@@ -4117,7 +5120,7 @@ int RepeatSpawnAct(unsigned int uid, float x, float y, float z)
         const bool carryKept = (keep == stalecopy::kKeepCarrying);
         if (carryKept) ++g_spawnStaleCopyCarryKept;
         if (carryKept ? g_spawnStaleCopyCarryKept <= 20 : g_spawnStaleCopyKept <= 20)
-            DebugLog("[M1] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot - stale, but kept ("
+            DebugLog("[LIFE] spawn uid " + S(uid) + ": its copy here stands " + F1(dist) + " units from the SPAWN's spot - stale, but kept ("
                      + std::string(stalecopy::StaleCopyKeepName(keep))
                      + (carryKept ? std::string(" - body uid ") + S(CarryingUidOf(uid)) : std::string())
                      + "); the SPAWN is ignored (spawnStaleCopyKept " + S(g_spawnStaleCopyKept)
@@ -4141,10 +5144,10 @@ int RepeatSpawnAct(unsigned int uid, float x, float y, float z)
     if (r == 1) ++g_spawnStaleCopyRetired;
     /* PROBE P143 BEGIN */ if (r == 1 && !rebuild) net::P143CopyGone(uid, "stale copy destroyed by a SPAWN far from it", 0, -1, -1, true, x, y, z, p143MoveAge); /* PROBE P143 END */
     if (r == 1 && !rebuild) net::LostCopyNote(uid, true, x, y, z);
-    DebugLog("[M1] spawn uid " + S(uid) + ": its copy here stood " + F1(dist) + " units from the SPAWN's spot (" + F1(x) + "," + F1(z)
+    DebugLog("[LIFE] spawn uid " + S(uid) + ": its copy here stood " + F1(dist) + " units from the SPAWN's spot (" + F1(x) + "," + F1(z)
              + ") - stale; " + std::string(r == 1 ? "copy destroyed"
                                            : r == 0 ? "the engine refused the destroy - old body stands, nothing booked"
-                                                    : "withdrawn, not destroyed (H030) - old body stands, nothing booked")
+                                                    : "withdrawn, not destroyed - old body stands, nothing booked")
              + std::string(r != 1 ? (rebuild ? ", no second copy made" : "")
                                   : (rebuild ? ", and the copy is made at the SPAWN's spot"
                                              : ", and booked as a lost copy there: that spot is not loaded here"))
@@ -4163,9 +5166,9 @@ int RetireCopyOwnerUnloaded(unsigned int uid, float x, float y, float z)
     if (CarryFarKeepHere(uid) == 1)   /* T-1467: a copy carrier holding a body this game runs stays while the body's hand-over is undecided (read live) */
     {
         ++g_farUnloadedCarryKept;
-        if (const int sw_qd = QuietLogDecide(&s_rlFarUnloadedCarryKept, "[M1] uid", (unsigned long long)(uid), SW_UIDKEY))
-            RateLogOut(sw_qd, "[M1] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here, but this copy carries a body this game runs"
-                     " whose hand-over to the carrier's game is not decided - NOT retired (T-1467; farUnloadedCarryKept " + S(g_farUnloadedCarryKept) + ")");
+        if (const int sw_qd = QuietLogDecide(&s_rlFarUnloadedCarryKept, "[LIFE] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[LIFE] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here, but this copy carries a body this game runs"
+                     " whose hand-over to the carrier's game is not decided - NOT retired (farUnloadedCarryKept " + S(g_farUnloadedCarryKept) + ")");
         return -2;
     }
     /* PROBE P143 BEGIN */ const double p143MoveAge = PuppetLastMoveAgeSec(uid); /* PROBE P143 END */
@@ -4176,10 +5179,10 @@ int RetireCopyOwnerUnloaded(unsigned int uid, float x, float y, float z)
         /* PROBE P143 BEGIN */ net::P143CopyGone(uid, "copy destroyed: its owner's character is in an area not loaded here", 0, -1, -1, true, x, y, z, p143MoveAge); /* PROBE P143 END */
         net::LostCopyNote(uid, true, x, y, z);
     }
-    DebugLog("[M1] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here - the copy"
+    DebugLog("[LIFE] uid=" + S(uid) + ": its owner's character is at " + F1(x) + "," + F1(z) + ", in an area not loaded here - the copy"
              " cannot be placed there: " + std::string(r == 1 ? "copy destroyed, and booked as a lost copy at that spot"
                                                       : r == 0 ? "the engine refused the destroy - old body stands, nothing booked"
-                                                               : "withdrawn, not destroyed (H030) - old body stands, nothing booked")
+                                                               : "withdrawn, not destroyed - old body stands, nothing booked")
              + " (farUnloadedRetired " + S(g_farUnloadedRetired) + ")");
     return r;
 }
@@ -4331,6 +5334,7 @@ int MirrorReclaimDestroyed()
                 TagsForgetUid(uid);
                 MedicalForgetCopy(uid);
                 coop::DlgLockForgetUid(uid);   /* T-1429 s14: the dialogue lock key book holds live characters only */
+                coop::StoreUidElseForget(uid);   /* T-1586 (T3452) re-check fold 1: his body here is gone - an old squad's keep of him ends */
             }
         }
     }
@@ -4370,6 +5374,7 @@ void MirrorRetire(const void* obj)
 bool RetireOnDestroy(const void* obj, const char* reason)
 {
     if (obj == 0) return false;
+    UidKeepNoteDestroyed(obj);   /* T-1552 F2438 fold C: a body waiting for its uid is destroyed - its wait ends (any thread: noted, applied on the main thread) */
     DestroyRowCheck c;
     DestroyRowCheckOf(obj, &c);
     LONG wasDestroyed = 1;
@@ -4543,7 +5548,7 @@ void RetireStaleUid(unsigned int uid)
     if (net::SendDespawn(uid))
     {
         ++g_staleUidSent;
-        DebugLog("[net] -> DESPAWN uid=" + S(uid) + " (F337: its address was recycled and"
+        DebugLog("[net] -> DESPAWN uid=" + S(uid) + " (its address was recycled and"
                  " re-adopted under another uid, so this one is gone)");
     }
     else ++g_staleUidSendFailed;
@@ -4582,7 +5587,7 @@ int MirrorUsed()
 // it away" - two completely different failures behind one log line. T092 produced 173
 // `MOVE for unknown uid` and **172 of them were a single uid** the host never despawned, whose
 // trail reads: adopted, driven, drifted 253 -> 373 -> 493 -> 609 units, then
-// `[P034] RETIRED - its handle no longer resolves`. It was still alive on the authority; it had
+// `[WITHDRAW] RETIRED - its handle no longer resolves`. It was still alive on the authority; it had
 // simply fallen so far behind that it left the CLIENT's streamed region.
 //
 // Address compares only, retired rows included - that is the entire point.
@@ -4649,7 +5654,7 @@ static void DumpOneHandle(const char* label, Character* c)
 #ifdef SW_DEV_BUILD   /* T-879 G: P009 is a DEV probe - the line's text and its building are the test build's only; the handle reads feed only this line */
     if (c == 0 || !PlausibleObject(c))
     {
-        DebugLog(std::string("[P009] ") + label + ": character unreadable");
+        DebugLog(std::string("[CHARREAD] ") + label + ": character unreadable");
         return;
     }
 
@@ -4661,7 +5666,7 @@ static void DumpOneHandle(const char* label, Character* c)
 
     std::stringstream ss;
     ss.imbue(std::locale::classic());
-    ss << "[P009] " << label << " obj=" << P(c)
+    ss << "[CHARREAD] " << label << " obj=" << P(c)
        << " handle='" << h.toString() << "'"
        << " valid=" << (h ? "YES" : "NO")
        << " type=" << S((long long)h.type)
@@ -4679,7 +5684,7 @@ void ReportHandle(unsigned int uid)
     Character* spawned = FindSpawned(uid);
     if (spawned == 0)
     {
-        DebugLog("[P009] no local object for uid " + S(uid));
+        DebugLog("[CHARREAD] no local object for uid " + S(uid));
         return;
     }
     DumpOneHandle("SPAWNED (factory-created)", spawned);
@@ -4695,13 +5700,13 @@ bool SetSpawnFaction(const std::string& factionName)
     if (factionName.empty())
     {
         g_spawnFactionName.clear();
-        DebugLog("[M1] spawn faction cleared - spawns inherit the reference character's"
-                 " faction again (they will be allies, F093)");
+        DebugLog("[LIFE] spawn faction cleared - spawns inherit the reference character's"
+                 " faction again (they will be allies)");
         return true;
     }
     if (coop::GameWorldPtr() == 0 || !PlausiblePtr(coop::GameWorldPtr()->factionDirectory))
     {
-        ErrorLog("[M1] spawn faction refused: faction manager unavailable");
+        ErrorLog("[LIFE] spawn faction refused: faction manager unavailable");
         return false;
     }
 
@@ -4711,13 +5716,13 @@ bool SetSpawnFaction(const std::string& factionName)
     Faction* f = coop::GameWorldPtr()->factionDirectory->findFactionByName(factionName);
     if (!PlausibleObject(f))
     {
-        ErrorLog("[M1] spawn faction refused: '" + factionName + "' did not resolve"
+        ErrorLog("[LIFE] spawn faction refused: '" + factionName + "' did not resolve"
                  " - use the 'factions' command to list real names");
         return false;
     }
 
     g_spawnFactionName = factionName;
-    DebugLog("[M1] spawn faction set to '" + factionName + "' (" + P(f) + ")");
+    DebugLog("[LIFE] spawn faction set to '" + factionName + "' (" + P(f) + ")");
     return true;
 }
 
@@ -4727,7 +5732,7 @@ void SetSpawnContainerMode(int mode)
     g_spawnNewSquad = true;
     g_spawnWithLabel.clear();
     g_spawnKeepContainer = true;   /* overridden by the new squad whenever one is made (CreateAt's forced container) */
-    DebugLog("[M1] explicit-faction local spawns will use container=a NEW empty squad of that faction (spawncontainer new, TEST-ONLY)");
+    DebugLog("[LIFE] explicit-faction local spawns will use container=a NEW empty squad of that faction (spawncontainer new, TEST-ONLY)");
 }
 
 bool SetSpawnContainerWith(const std::string& label, std::string* why)
@@ -4736,7 +5741,7 @@ bool SetSpawnContainerWith(const std::string& label, std::string* why)
     g_spawnNewSquad = false;
     g_spawnWithLabel = label;
     g_spawnKeepContainer = true;   /* overridden by <label>'s squad whenever it is found (CreateAt's forced container) */
-    DebugLog("[M1] explicit-faction local spawns will use container=the NPC squad of lever-made '" + label + "' run here (spawncontainer with:, TEST-ONLY)");
+    DebugLog("[LIFE] explicit-faction local spawns will use container=the NPC squad of lever-made '" + label + "' run here (spawncontainer with:, TEST-ONLY)");
     return true;
 #else
     (void)label;
@@ -4750,21 +5755,21 @@ void SetSpawnContainer(bool keep)
     g_spawnNewSquad = false;
     g_spawnWithLabel.clear();
     g_spawnKeepContainer = keep;
-    DebugLog(std::string("[M1] explicit-faction spawns will use container=")
+    DebugLog(std::string("[LIFE] explicit-faction spawns will use container=")
              + (keep ? "reference platoon (kept)"
-                     : "NULL (engine-chosen) - the T029 runaway variant, F106"));
+                     : "NULL (engine-chosen) - the runaway variant"));
 }
 
 void ListFactions(const std::string& filter, int maxCount)
 {
     if (coop::GameWorldPtr() == 0 || !PlausiblePtr(coop::GameWorldPtr()->factionDirectory))
     {
-        ErrorLog("[M1] factions: faction manager unavailable");
+        ErrorLog("[LIFE] factions: faction manager unavailable");
         return;
     }
 
     const lektor<Faction*>* all = coop::GameWorldPtr()->factionDirectory->allFactions();
-    if (all == 0) { ErrorLog("[M1] factions: allFactions returned null"); return; }
+    if (all == 0) { ErrorLog("[LIFE] factions: allFactions returned null"); return; }
 
     std::string want;
     for (size_t i = 0; i < filter.size(); ++i) want += (char)tolower((unsigned char)filter[i]);
@@ -4782,15 +5787,15 @@ void ListFactions(const std::string& filter, int maxCount)
             for (size_t k = 0; k < nm.size(); ++k) low += (char)tolower((unsigned char)nm[k]);
             if (low.find(want) == std::string::npos) continue;
         }
-        if (shown < maxCount) { DebugLog("[M1] faction: '" + nm + "'"); ++shown; }
+        if (shown < maxCount) { DebugLog("[LIFE] faction: '" + nm + "'"); ++shown; }
     }
-    DebugLog("[M1] factions: " + S(shown) + " shown of " + S(total)
+    DebugLog("[LIFE] factions: " + S(shown) + " shown of " + S(total)
              + (want.empty() ? "" : (" matching '" + filter + "'")));
 }
 
 void ListTemplates(const std::string& filter, int maxCount)
 {
-    if (coop::GameWorldPtr() == 0) { ErrorLog("[M1] templates: no GameWorld"); return; }
+    if (coop::GameWorldPtr() == 0) { ErrorLog("[LIFE] templates: no GameWorld"); return; }
 
     lektor<GameData*> list;
     coop::GameWorldPtr()->gamedata.listRecordsOfType(list, RECORD_CHARACTER);
@@ -4813,11 +5818,11 @@ void ListTemplates(const std::string& filter, int maxCount)
         }
         if (shown < maxCount)
         {
-            DebugLog("[M1] template: '" + nm + "'");
+            DebugLog("[LIFE] template: '" + nm + "'");
             ++shown;
         }
     }
-    DebugLog("[M1] templates: " + S(shown) + " shown of " + S(total)
+    DebugLog("[LIFE] templates: " + S(shown) + " shown of " + S(total)
              + " CHARACTER entries" + (want.empty() ? "" : (" matching '" + filter + "'")));
 }
 
@@ -4991,7 +5996,7 @@ void WorldCensus()
 {
     if (!PlausiblePtr(coop::GameWorldPtr()))
     {
-        ErrorLog("[P025] census: no GameWorld - nothing to count (this is a REFUSAL, not a"
+        ErrorLog("[CENSUS] census: no GameWorld - nothing to count (this is a REFUSAL, not a"
                  " count of zero)");
         return;
     }
@@ -5003,7 +6008,7 @@ void WorldCensus()
     size_t n = all.size();
     if (n > 20000)
     {
-        ErrorLog("[P025] census: update list size " + S((long long)n)
+        ErrorLog("[CENSUS] census: update list size " + S((long long)n)
                  + " is implausible - refusing to walk it");
         return;
     }
@@ -5071,14 +6076,14 @@ void WorldCensus()
     std::string at = "n/a";
     if (cn > 0) at = F1((float)(cx / (double)cn)) + "," + F1((float)(cz / (double)cn));
 
-    DebugLog("[P025] census total=" + S(total)
+    DebugLog("[CENSUS] census total=" + S(total)
              + " ours=" + S(mine)
              + " notOurs=" + S(total - mine)
              + " unreadable=" + S(unreadable)
              + " oursCentroidXZ=" + at
              + " peer[total,registered,unregistered]=" + S(peerTotal) + "," + S(peerRegistered) + "," + S(peerTotal - peerRegistered)
              + " races:" + (races.empty() ? std::string(" none") : races));
-    DebugLog("[P025] census factions:" + (facs.empty() ? std::string(" none") : facs));
+    DebugLog("[CENSUS] census factions:" + (facs.empty() ? std::string(" none") : facs));
 }
 
 // P031 / F261 - WHICH PEOPLE, not how many.
@@ -5112,7 +6117,7 @@ void WorldRoster()
 {
     if (!PlausiblePtr(coop::GameWorldPtr()))
     {
-        ErrorLog("[P031] roster: no GameWorld - nothing to list (this is a REFUSAL, not an"
+        ErrorLog("[ROSTER] roster: no GameWorld - nothing to list (this is a REFUSAL, not an"
                  " empty roster)");
         return;
     }
@@ -5122,7 +6127,7 @@ void WorldRoster()
     size_t n = all.size();
     if (n > 20000)
     {
-        ErrorLog("[P031] roster: update list size " + S((long long)n)
+        ErrorLog("[ROSTER] roster: update list size " + S((long long)n)
                  + " is implausible - refusing to walk it");
         return;
     }
@@ -5189,7 +6194,7 @@ void WorldRoster()
             byHandle[key] = line;
     }
 
-    DebugLog("[P031] roster n=" + S(total)
+    DebugLog("[ROSTER] roster n=" + S(total)
              + " ours=" + S(mine)
              + " notOurs=" + S(total - mine)
              + " unreadable=" + S(unreadable)
@@ -5201,9 +6206,9 @@ void WorldRoster()
     // them is void. That has to be visible in the run, not discovered later.
     for (std::map<std::string, std::string>::const_iterator r = byHandle.begin();
          r != byHandle.end(); ++r)
-        DebugLog("[P031] r " + r->first + r->second);
+        DebugLog("[ROSTER] r " + r->first + r->second);
 
-    DebugLog("[P031] roster end");
+    DebugLog("[ROSTER] roster end");
 }
 
 void ReportSpawns()
@@ -5216,7 +6221,7 @@ void ReportSpawns()
     // the second should track the first. `despawnOffThread` is the falsification counter for F321's
     // one-run measurement that destruction is main-thread: if it is ever non-zero, that measurement
     // did not generalise and the send was correctly refused rather than corrupting the transport.
-    ss << "[M1] REPORT spawned=" << S((long long)g_spawned.size())
+    ss << "[LIFE] REPORT spawned=" << S((long long)g_spawned.size())
        << " despawnSent=" << S(g_despawnSent)
        << " despawnApplied=" << S(g_despawnApplied)
        << " despawnUnknown=" << S(g_despawnUnknown)
@@ -5265,6 +6270,7 @@ void ReportSpawns()
        << " peerGoneAbsent=" << S(g_peerGoneAbsent) << " peerGoneDroppedStale=" << S(g_peerGoneDroppedStale)
        << " peerGoneDestroyFailed=" << S(g_peerGoneDestroyFailed)
        << " peerGoneRetired=" << S(g_peerGoneRetired) << " peerGoneRecreated=" << S(g_peerGoneRecreated)
+       << " ctxRetiredOnWithdraw=" << S(g_ctxRetiredOnWithdraw) << " ctxRetireWithdrawFailed=" << S(g_ctxRetireWithdrawFailed)
        << " peerGoneRetireFailed=" << S(g_peerGoneRetireFailed)
        << " peerGoneRetireUnreadable=" << S(g_peerGoneRetireUnreadable)
        << " peerGoneRetireKeptMembers=" << S(g_peerGoneRetireKeptMembers)
@@ -5386,14 +6392,14 @@ void ReportHealth(unsigned int uid)
     Character* c = FindSpawned(uid);
     if (c == 0 || !PlausibleObject(c))
     {
-        DebugLog("[M3] health: no local object for uid " + S(uid));
+        DebugLog("[ATTACK] health: no local object for uid " + S(uid));
         return;
     }
 
     MedicalSystem* med = (MedicalSystem*)((char*)c + 0x458);
     if (!PlausiblePtr(med))
     {
-        DebugLog("[M3] health: medical unreadable for uid " + S(uid) + " (" + P(med) + ")");
+        DebugLog("[ATTACK] health: medical unreadable for uid " + S(uid) + " (" + P(med) + ")");
         return;
     }
 
@@ -5402,12 +6408,12 @@ void ReportHealth(unsigned int uid)
     {
         // Refuse and SAY WHAT WAS REFUSED - T018's lesson (F073): a silent refusal cannot be
         // told apart from a wrong offset.
-        DebugLog("[M3] health: implausible part count " + S(count) + " for uid " + S(uid)
+        DebugLog("[ATTACK] health: implausible part count " + S(count) + " for uid " + S(uid)
                  + " - offset or accessor wrong, nothing read");
         return;
     }
 
-    std::string line = "[M3] health uid=" + S(uid) + " blood=" + F1(med->blood)
+    std::string line = "[ATTACK] health uid=" + S(uid) + " blood=" + F1(med->blood)
                      + " parts=" + S(count);
     for (int i = 0; i < count; ++i)
     {
@@ -5571,14 +6577,14 @@ void CheckForEngineClamp(unsigned int uid, MedicalSystem* med, int count)
         if (wrote <= ceiling + 0.01f) continue;       // we never wrote above the bound
 
         int sw_qd = kLogGateDrop;   /* T-1546 d */
-        if ((sw_qd = QuietLogDecide(&s_rlClampLogged, "[P018] uid", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
+        if ((sw_qd = QuietLogDecide(&s_rlClampLogged, "[CLAMP] uid", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
         ++g_clampLogged;
         bool clamped = (p->flesh > ceiling - 0.01f && p->flesh < ceiling + 0.01f);
-        RateLogOut(sw_qd, std::string("[P018] uid=") + S(uid) + " part=" + S(i)
+        RateLogOut(sw_qd, std::string("[CLAMP] uid=") + S(uid) + " part=" + S(i)
                  + " we wrote f=" + F1(wrote) + " over ceil=" + F1(ceiling)
                  + "; engine now holds f=" + F1(p->flesh)
-                 + (clamped ? "  <-- ENGINE CLAMPED IT (U-10: it does clamp on its own)"
-                            : "  <-- UNCHANGED (U-10: the engine does NOT clamp; parity holds)"));
+                 + (clamped ? "  <-- ENGINE CLAMPED IT (it does clamp on its own)"
+                            : "  <-- UNCHANGED (the engine does NOT clamp; parity holds)"));
     }
 }
 
@@ -5731,7 +6737,7 @@ bool ApplyHealth(unsigned int uid, const float* parts, int count, float blood)
     {
         // The two copies disagree about their own anatomy - writing by index would put the
         // wound on the wrong limb, which is worse than not writing it. Refuse and SAY SO.
-        ErrorLog("[M3b] health apply refused for uid=" + S(uid) + ": peer has " + S(count)
+        ErrorLog("[HIT] health apply refused for uid=" + S(uid) + ": peer has " + S(count)
                  + " parts, we have " + S(local));
         return false;
     }
@@ -6055,7 +7061,7 @@ std::map<unsigned int, unsigned int> g_carryMineSaid;   // owner 1783: carrier -
 void CarryLog(const char* what, unsigned int carrier, unsigned int body)
 {
     static swlogbudget::Gate s_qCarry;   /* each carrier's carry lines: about 5 a minute */
-    SW_RATELOG(s_qCarry, "[K1] carry", (unsigned long long)carrier, SW_UIDKEY, std::string("[K1] carry ") + what + " carrier uid=" + S(carrier) + " body uid=" + S(body));
+    SW_RATELOG(s_qCarry, "[KOCOPY] carry", (unsigned long long)carrier, SW_UIDKEY, std::string("[KOCOPY] carry ") + what + " carrier uid=" + S(carrier) + " body uid=" + S(body));
 }
 
 // owner 1783 (T-1411): a carry wish this game does not carry out (now, or at all), with its reason - once per wish and reason
@@ -6065,7 +7071,7 @@ void CarryRefuseLog(const std::string& s)
     static swlogbudget::Gate s_qCarryRefuse;   /* each carrier's refusal lines (every caller names "carrier uid=") */
     char kt[32];
     const unsigned long long k = swlogbudget::KeyAfter(s.c_str(), "carrier uid=", kt, sizeof(kt));
-    SW_RATELOG(s_qCarryRefuse, "[K1] carry refusal", k, kt[0] != 0 ? kt : (const char*)0, s);
+    SW_RATELOG(s_qCarryRefuse, "[KOCOPY] carry refusal", k, kt[0] != 0 ? kt : (const char*)0, s);
 }
 
 // owner 1783: why the mod itself made one of this game's OWN carriers let go (carrier uid -> reason, when), so CarryWatchTick's
@@ -6316,15 +7322,15 @@ DWORD g_p306CarryAt = 0;
 void P306Start(const char* road, ::Character* body, unsigned int uid)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if (body == 0 || uid == 0 || !PlausibleObject(body) || (sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] P306 drop of", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
+    if (body == 0 || uid == 0 || !PlausibleObject(body) || (sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] DROP drop of", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
     int slot = -1;
     for (int i = 0; i < kP306Slots; ++i) if (g_p306W[i].uid == uid) slot = i;
     for (int i = 0; i < kP306Slots && slot < 0; ++i) if (g_p306W[i].uid == 0) slot = i;
-    if (slot < 0) { RateLogOut(sw_qd, "[PROBE] P306 drop of uid=" + S(uid) + " (" + road + ") NOT watched: all 4 watches busy"); return; }
+    if (slot < 0) { RateLogOut(sw_qd, "[PROBE] DROP drop of uid=" + S(uid) + " (" + road + ") NOT watched: all 4 watches busy"); return; }
     P306Watch& w = g_p306W[slot];
     w.uid = uid; w.ch = body; w.t0 = ::GetTickCount(); w.lastLine = 0; w.phase = 0; w.drop = ++g_p306Drops; w.havePrev = 0; w.road = road;
     ++g_p306Lines;
-    RateLogOut(sw_qd, "[PROBE] P306 drop#" + S(w.drop) + " START road=" + road + " body uid=" + S(uid) + " mine=" + S(net::IsUidMine(uid) ? 1 : 0)
+    RateLogOut(sw_qd, "[PROBE] DROP drop#" + S(w.drop) + " START road=" + road + " body uid=" + S(uid) + " mine=" + S(net::IsUidMine(uid) ? 1 : 0)
              + " - read every frame (at most ~60 a second) for 2.5 s, then at 5 s and 8 s (line " + S(g_p306Lines) + " of " + S(kP306DropCap) + ")");
 }
 // T-1411 (F1259) P306 c: the engine carry step's gates. During a carry the carried body's vt+0x268 routine (0x5CCF90, every frame)
@@ -6517,7 +7523,7 @@ std::string P306GateText(::Character* c)
     return t;
 }
 // T-1411 P306 c: every frame (at most ~60 a second) for the first 0.5 s after each pick-up (P306Pickup's after / own-carrier lines) -
-// `[PROBE] P306 carryfast#<n> t=<ms>ms ..`. Cap 150 lines a launch.
+// `[PROBE] DROP carryfast#<n> t=<ms>ms ..`. Cap 150 lines a launch.
 struct P306Fast { unsigned int uid; ::Character* ch; DWORD t0; DWORD last; int n; };
 const int kP306FastSlots = 4, kP306FastCap = 150;
 P306Fast g_p306F[kP306FastSlots];
@@ -6540,13 +7546,13 @@ void P306Pickup(const char* when, ::Character* body, unsigned int bodyUid, ::Cha
 {
     if (body != 0 && std::strncmp(when, "before", 6) != 0 && PlausibleObject(body)) P306FastStart(body, bodyUid);   /* P306 c */
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if (body == 0 || (sw_qd = QuietLogDecide(&s_rlP306PickLines, "[PROBE] P306 pickup", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop || !PlausibleObject(body)) return;
+    if (body == 0 || (sw_qd = QuietLogDecide(&s_rlP306PickLines, "[PROBE] DROP pickup", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop || !PlausibleObject(body)) return;
     P306OgreLook();
     std::vector<float> own;
     P306OwnPcs(&own);
     ++g_p306PickLines;
     if (std::strncmp(when, "after", 5) != 0) ++g_p306Picks;
-    RateLogOut(sw_qd, "[PROBE] P306 pickup#" + S(g_p306Picks) + " " + when + " body uid=" + S(bodyUid) + " mine=" + S(net::IsUidMine(bodyUid) ? 1 : 0)
+    RateLogOut(sw_qd, "[PROBE] DROP pickup#" + S(g_p306Picks) + " " + when + " body uid=" + S(bodyUid) + " mine=" + S(net::IsUidMine(bodyUid) ? 1 : 0)
              + " carried=" + S(BeingCarried(body) ? 1 : 0) + P306Text(body, own, 0, 0)
              + " | carrier " + (carrier != 0 && PlausibleObject(carrier) ? "uid=" + S(carrierUid) + " mine=" + S(net::IsUidMine(carrierUid) ? 1 : 0) + P306Text(carrier, own, 0, 0) : std::string("none"))
              + " (line " + S(g_p306PickLines) + " of " + S(kP306PickCap) + ")");
@@ -6558,13 +7564,13 @@ void CarryDropSpotLine(const char* road, ::Character* carrier, unsigned int carr
     if (body == 0 || !PlausibleObject(body)) bodyUid = 0;
     if (bodyUid != 0) P306Start(road, body, bodyUid);   // PROBE P306
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlDropSpotLogged, "[K1] put-down spot", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop) return;
+    if ((sw_qd = QuietLogDecide(&s_rlDropSpotLogged, "[KOCOPY] put-down spot", (unsigned long long)(bodyUid), SW_UIDKEY)) == kLogGateDrop) return;
     ++g_dropSpotLogged;
     float b[3] = { 0.0f, 0.0f, 0.0f };
     const bool bodyRead = bodyUid != 0 && DropSpotReadPod(body, b) == 1;
     Ogre::Vector3 cp(0.0f, 0.0f, 0.0f);
     const bool carrierRead = carrier != 0 && PlausibleObject(carrier) && SafeReadPosition(carrier, &cp);
-    RateLogOut(sw_qd, std::string("[K1] put-down spot (") + road + "): body uid=" + S(bodyUid)
+    RateLogOut(sw_qd, std::string("[KOCOPY] put-down spot (") + road + "): body uid=" + S(bodyUid)
              + (bodyUid == 0 ? std::string(" (not named)") : net::IsUidMine(bodyUid) ? std::string(" (this game's)") : std::string(" (another game's)"))
              + " +0x48=" + (bodyRead ? "(" + F1(b[0]) + "," + F1(b[1]) + "," + F1(b[2]) + ")" : std::string("unread"))
              + " carrier uid=" + S(carrierUid)
@@ -6698,7 +7704,7 @@ int CarryGraceRead(::Character* cc, void** apOut, float* grace)
 }
 std::string CarryGraceF(float v) { char b[32]; _snprintf(b, sizeof(b) - 1, "%.3f", (double)v); b[sizeof(b) - 1] = 0; return std::string(b); }
 void CarryGraceLine(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
-if ((sw_qd = QuietLogDecide(&s_rlCarryGraceLines, "[K1] carry grace", LogKindKey(s), 0)) == kLogGateDrop) return; ++g_carryGraceLines; RateLogOut(sw_qd, s); }
+if ((sw_qd = QuietLogDecide(&s_rlCarryGraceLines, "[KOCOPY] carry grace", LogKindKey(s), 0)) == kLogGateDrop) return; ++g_carryGraceLines; RateLogOut(sw_qd, s); }
 /* the hold ends here (an event: the answer, the carrier's game gone, the carry's end) - the engine's countdown goes on from the held value */
 void CarryGraceHoldEnd(unsigned int bodyUid, unsigned int carrierUid, const char* why)
 {
@@ -6796,8 +7802,8 @@ void OwnCarryWatch(DropCarriedObjectFn drop)
         }
         if (act == carryhand::kWatchHanded)
         {
-            CarryKeepNote(false, bodyUid, carrierUid, "this game's own body was handed to the carrier's game (T-1467): no carry break");
-            CarryLog("ended here (handed over: the carrier's game runs the body now - no break sent, T-1467)", carrierUid, bodyUid);
+            CarryKeepNote(false, bodyUid, carrierUid, "this game's own body was handed to the carrier's game: no carry break");
+            CarryLog("ended here (handed over: the carrier's game runs the body now - no break sent)", carrierUid, bodyUid);
             CarryGraceForget(bodyUid, carrierUid, "the carrier's game took the body (ACK)");   /* T-1467 attempt 2 */
             HandoffCarryForget(bodyUid);
             g_ownCarried.erase(it++);
@@ -6862,7 +7868,7 @@ void HandOverSweep(DWORD now)
         if (cooptalk::TalkHandOverExpired(g_handOvers[i], (unsigned long)now))
         {
             ++g_handOverExpired;
-            DebugLog("[K1] hand-over mark ran out: body uid=" + S(g_handOvers[i].body) + " carrier uid=" + S(g_handOvers[i].carrier)
+            DebugLog("[KOCOPY] hand-over mark ran out: body uid=" + S(g_handOvers[i].body) + " carrier uid=" + S(g_handOvers[i].carrier)
                      + " NPC uid=" + S(g_handOvers[i].taker) + " - the NPC's copy never came to carry the person here");
             g_handOvers.erase(g_handOvers.begin() + i);
         }
@@ -6917,10 +7923,15 @@ const size_t kInViewOff = 0x1A9;        // Character +0x1A9: in this game's came
 // rule, 0x5C94D0:41-84, asked for the other camera), where the engine's own loaded-area test passes; then T-1411's carry keep as
 // before. The engine's view pass then keeps the character's in-view byte and every-frame flag on as for a player-faction character
 // (decomp_5c94d0:38-40, :128-139).
-// T-1494 (owner decision 1926 d; F2204): mode near ALSO keeps a character standing within g_fdNearR (horizontal x, z) of any
-// player's character - this game's own and every copy of another player's (towngen.cpp TownGenPlayerPositions, the town check-up's
-// own player test) - where the same loaded-area test passes: off camera the engine's rotation (0x7862F0) moves it in jumps. The
-// release behaviour is 'near' (a camera OR a player near); `fightdetail off|camera|all` and `near <R>` (TEST-ONLY, DEV) only measure.
+// T-1494 (owner decision 1926 d; F2204): mode near ALSO keeps a character standing within g_fdNearR (horizontal x, z) of a player's
+// character (towngen.cpp TownGenPlayerPositions, the town check-up's own player test, each position tagged this game's own player
+// character or a copy of another player's) where the same loaded-area test passes: off camera the engine's rotation (0x7862F0)
+// moves it in jumps. Which player's characters count depends on who runs the character (fightdetail::NearDecide): one this game
+// runs - within R of ANOTHER player's character; a copy of a character another game runs - within R of this game's OWN player
+// character, and only while this game runs faster than normal speed (the publish's fast flag); one whose runner is not known -
+// within R of any player's character. The release behaviour is 'near' (a camera OR the near rule); `fightdetail
+// off|camera|all|nearany` and `near <R>` (TEST-ONLY, DEV) only measure - nearany is the untagged test (within R of any player's
+// character, whoever runs it), kept for comparing.
 // THE OTHER GAMES' CAMERAS: a fixed array of views, double-buffered. Only the MAIN thread writes it (FightDetailTick, when a camera
 // arrived, changed, went stale or left): it fills the buffer the hook is not reading, then publishes it with one InterlockedExchange
 // of g_fdCamPub (a full barrier: the views and the count are written before the index). The hook (AI worker) reads the published
@@ -6928,15 +7939,18 @@ const size_t kInViewOff = 0x1A9;        // Character +0x1A9: in this game's came
 // engine's AI-worker wait (coop.cpp TickWaitAi), so a rebuild and a view pass do not overlap in practice; were one to read a
 // half-written buffer, the worst is one wrong answer for one character for one pass (P322's reviewed form, F1488). The character's
 // own position is the field the engine's test itself reads (Character +0x48, decomp_5c6f30:21), read guarded.
-// THE PLAYER CHARACTERS' POSITIONS (T-1494, near mode): the same double buffer - g_fdNearX / g_fdNearZ / g_fdNearN, published by one
-// InterlockedExchange of g_fdNearPub; only the MAIN thread writes them (FightDetailTick -> FdNearPublish, every
-// fightdetail::kNearPublishMs, near mode only; an empty list at the world's teardown). A count of -1 = more player characters than
-// fightdetail::kMaxNear: every character is near (counted, overBound). g_fdNearR: one aligned float the main thread writes
-// (`fightdetail near <R>`), the hook reads.
-// COPIES: the hook cannot tell on the AI worker whether this game decides a character (no thread-safe owner test by character
-// exists), so a copy of another game's character another camera sees is kept updated too - wasted work only (its hits here are
-// thrown away, combat.cpp detour_hitByMelee), counted in kept. Likewise in near mode a copy near a player is kept - and a copy of a
-// player's character always is (it stands at its own published position): wasted work only, kept so.
+// THE PLAYER CHARACTERS' POSITIONS (T-1494, both near modes): the same double buffer - g_fdNearX / g_fdNearZ / g_fdNearTag
+// (fightdetail::kTagOwn / kTagRemote) / g_fdNearN, and per buffer g_fdNearFast (1 = this game ran faster than normal speed at the
+// publish: fightdetail::SpeedFast of replicate.cpp's g_gameSpeedM), published by one InterlockedExchange of g_fdNearPub; only the
+// MAIN thread writes them (FightDetailTick -> FdNearPublish, every fightdetail::kNearPublishMs, near and nearany modes only; an
+// empty list at the world's teardown). A count of -1 = more player characters than fightdetail::kMaxNear: every character is near
+// (counted, overBound). g_fdNearR: one aligned float the main thread writes (`fightdetail near|nearany <R>`), the hook reads.
+// WHO RUNS A CHARACTER (near mode), asked on the AI worker only for a character already within R of a published position: its uid
+// from the registry's flat index (FindSpawnedUid - address compares, any thread, see g_index) and the owned mirror
+// (net::IsUidMineAnyThread; a 'not mine' is proof only while net::OwnedMirrorExactAnyThread). A character with no uid, or a 'not
+// mine' while the mirror is not exact, is judged by the untagged test (within R of any player's character).
+// CAMERAS do not ask who runs a character: a copy of another game's character another camera sees is kept updated too - wasted
+// work only (its hits here are thrown away, combat.cpp detour_hitByMelee), counted in kept.
 volatile long g_fdMode = fightdetail::kDefaultMode;
 camview::View g_fdCam[2][camview::kMaxCams];
 volatile long g_fdCamN[2] = { 0, 0 };
@@ -6945,7 +7959,11 @@ int g_fdCamSlot[2][camview::kMaxCams];             // T-1497: each published vie
 unsigned long g_fdCamAt[2][camview::kMaxCams];
 volatile long long g_fdKept = 0;   // the hook's extra 'keep' answers (approximate, as g_keepTestTurned: the AI worker adds to it)
 volatile long long g_fdKeptCam = 0, g_fdKeptNear = 0;   // T-1494: of them, by a camera / by a player near (approximate likewise)
+volatile long long g_fdKeptNearRun = 0, g_fdKeptNearCopy = 0, g_fdKeptNearUnk = 0;   // of g_fdKeptNear (near mode): runs here / a copy / runner not known
+volatile long long g_fdSkipOwnOnly = 0, g_fdSkipCopySlow = 0, g_fdSkipCopyRemote = 0;   // near-rule refusals by reason (a camera may still keep the character)
 float g_fdNearX[2][fightdetail::kMaxNear], g_fdNearZ[2][fightdetail::kMaxNear];   // T-1494: player characters' x, z (double-buffered)
+unsigned char g_fdNearTag[2][fightdetail::kMaxNear];   // each position's tag: fightdetail::kTagOwn (this game's own player character) / kTagRemote (a copy)
+volatile long g_fdNearFast[2] = { 0, 0 };   // each buffer's fast flag: 1 = this game ran faster than normal speed at its publish
 volatile long g_fdNearN[2] = { 0, 0 };   // T-1494: each buffer's count; -1 = more than kMaxNear (every character near)
 volatile long g_fdNearPub = 0;
 volatile float g_fdNearR = fightdetail::kNearDefaultR;   // T-1494: the near radius (main thread writes, the hook reads)
@@ -7003,23 +8021,39 @@ int FdZoneKeepsPod(float x, float z)
 
 // ANY THREAD (the AI worker), after the engine's test said no: does fight detail mode `mode` keep this character updated? near:
 // when it stands within g_fdNearR of a published player-character position (fightdetail::NearKeeps - asked first, the cheapest)
-// or, when no player is near, a published camera keeps it; camera: when a published camera keeps it (camview::AnyKeeps - the
-// distance first, the view only for a camera in range); all: always. Then only where the engine's own loaded-area test passes
-// (camview::Keeps); a refusal is counted (g_fdZoneRefused / g_fdZoneUnread), a keep by its reason (g_fdKeptNear / g_fdKeptCam).
+// AND then the near rule for who runs it keeps it (FindSpawnedUid and the owned mirror, asked only past the distance test, then
+// fightdetail::NearDecide; a refusal counted by its reason), or, when the near rule did not keep it, a published camera keeps it;
+// nearany: the same with the untagged distance test alone (no lookup); camera: when a published camera keeps it
+// (camview::AnyKeeps - the distance first, the view only for a camera in range); all: always. Then only where the engine's own
+// loaded-area test passes (camview::Keeps); a refusal is counted (g_fdZoneRefused / g_fdZoneUnread), a keep by its reason
+// (g_fdKeptNear and its split by who runs it / g_fdKeptCam).
 bool FightDetailKeeps(const void* character, long mode)
 {
-    if (mode != fightdetail::kAll && mode != fightdetail::kCamera && mode != fightdetail::kNear) return false;
+    const bool nearMode = mode == fightdetail::kNear || mode == fightdetail::kNearAny;
+    if (mode != fightdetail::kAll && mode != fightdetail::kCamera && !nearMode) return false;
     float p[3] = { 0.0f, 0.0f, 0.0f };
     const bool read = FdReadPosPod(character, p) != 0;
     bool nearK = false, cam = false;
-    if (mode == fightdetail::kNear && read)
+    int nearHow = fightdetail::kNearNo;
+    if (nearMode && read)
     {
         const long nb = g_fdNearPub & 1;
         long nn = g_fdNearN[nb];
         if (nn > fightdetail::kMaxNear) nn = fightdetail::kMaxNear;
         nearK = fightdetail::NearKeeps(g_fdNearX[nb], g_fdNearZ[nb], (int)nn, p[0], p[2], g_fdNearR);
+        if (nearK && mode == fightdetail::kNear)
+        {
+            const unsigned int uid = FindSpawnedUid(character);
+            const bool mine = uid != 0 && net::IsUidMineAnyThread(uid);
+            const int kind = fightdetail::RunKind(uid, mine, net::OwnedMirrorExactAnyThread());
+            nearHow = fightdetail::NearDecide(kind, g_fdNearX[nb], g_fdNearZ[nb], g_fdNearTag[nb], (int)nn, g_fdNearFast[nb] != 0, p[0], p[2], g_fdNearR);
+            nearK = fightdetail::NearHowKeeps(nearHow);
+            if (nearHow == fightdetail::kNearSkipOwnOnly) ++g_fdSkipOwnOnly;
+            else if (nearHow == fightdetail::kNearSkipCopySlow) ++g_fdSkipCopySlow;
+            else if (nearHow == fightdetail::kNearSkipCopyRemote) ++g_fdSkipCopyRemote;
+        }
     }
-    if ((mode == fightdetail::kCamera || (mode == fightdetail::kNear && !nearK)) && read)
+    if ((mode == fightdetail::kCamera || (nearMode && !nearK)) && read)
     {
         const long b = g_fdCamPub & 1;
         long n = g_fdCamN[b];
@@ -7031,6 +8065,9 @@ bool FightDetailKeeps(const void* character, long mode)
     if (camview::Keeps(false, true, zone))
     {
         if (nearK) ++g_fdKeptNear; else if (cam) ++g_fdKeptCam;
+        if (nearHow == fightdetail::kNearKeepRun) ++g_fdKeptNearRun;
+        else if (nearHow == fightdetail::kNearKeepCopy) ++g_fdKeptNearCopy;
+        else if (nearHow == fightdetail::kNearKeepUnk) ++g_fdKeptNearUnk;
         return true;
     }
     ++g_fdZoneRefused;
@@ -7052,20 +8089,20 @@ unsigned long long detour_KeepUpdatedTest(void* character)
     return 1;
 }
 
-// MAIN THREAD, at the mod's carry log points (a pick-up or a drop of `bodyUid` by `carrierUid`): one [K1] carry keep line - whether
+// MAIN THREAD, at the mod's carry log points (a pick-up or a drop of `bodyUid` by `carrierUid`): one [KOCOPY] carry keep line - whether
 // the being-carried byte is set now (so the hook keeps the body updated) and whether it is in this game's view now. About 5 lines a minute per body.
 void CarryKeepNote(bool on, unsigned int bodyUid, unsigned int carrierUid, const char* why)
 {
     if (on) ++g_carryKeepOn; else ++g_carryKeepOff;
     static swlogbudget::Gate s_qCarryKeep;   /* each body's keep lines: about 5 a minute */
-    const int keepGate = QuietLogDecide(&s_qCarryKeep, "[K1] carry keep", (unsigned long long)bodyUid, SW_UIDKEY);
+    const int keepGate = QuietLogDecide(&s_qCarryKeep, "[KOCOPY] carry keep", (unsigned long long)bodyUid, SW_UIDKEY);
     if (keepGate == kLogGateDrop) return;
     ::Character* const body = bodyUid != 0 ? FindSpawned(bodyUid) : 0;
     unsigned char carried = 0, inView = 0;
     const bool readable = body != 0 && PlausibleObject(body);
     const int c3d4 = (readable && CarryReadByte(body, kBeingCarriedOff, &carried)) ? (int)carried : -1;
     const int c1a9 = (readable && CarryReadByte(body, kInViewOff, &inView)) ? (int)inView : -1;
-    const std::string keepLine = std::string("[K1] carry keep ") + (on ? "on" : "off") + ": body uid=" + S(bodyUid) + " carrier uid=" + S(carrierUid) + " - " + why
+    const std::string keepLine = std::string("[KOCOPY] carry keep ") + (on ? "on" : "off") + ": body uid=" + S(bodyUid) + " carrier uid=" + S(carrierUid) + " - " + why
              + "; being-carried byte now " + (c3d4 < 0 ? std::string("unread") : S((long long)c3d4))
              + (c3d4 == 1 ? " (kept updated as if on this game's camera)" : c3d4 == 0 ? " (no longer kept by the hook)" : "")
              + ", in view now " + (c1a9 < 0 ? std::string("unread") : S((long long)c1a9))
@@ -7084,7 +8121,7 @@ void InstallCarryKeep()
     if (kKeepUpdatedTestRva == 0) g_keepTestHook = carrykeep::kHookNoRow;
     else g_keepTestHook = (coop::AddHook((void*)(base + kKeepUpdatedTestRva), (void*)&detour_KeepUpdatedTest, (void**)&g_keepTestOrig) == coop::SUCCESS)
                           ? carrykeep::kHookOn : carrykeep::kHookFailed;
-    DebugLog(std::string("[K1] T-1411 carry keep (keep-updated test 1.0.65 0x5C6F30 / 1.0.68 0x5C79C0): ") + carrykeep::HookText(g_keepTestHook));
+    DebugLog(std::string("[KOCOPY] carry keep (keep-updated test 1.0.65 0x5C6F30 / 1.0.68 0x5C79C0): ") + carrykeep::HookText(g_keepTestHook));
 }
 
 // T-1481 (owner decision 1921 b; spawn.h, common/fightdetail.h, common/camview.h): THE MAIN-THREAD HALF - this game's camera sent
@@ -7097,9 +8134,12 @@ std::vector<float> g_fdFrameMs;   // the phase's frame times (ms), for the 95th 
 double g_fdPhaseStart = 0.0, g_fdPrevFrame = 0.0;
 long long g_fdKeptAtPhase = 0, g_fdZoneRefusedAtPhase = 0, g_fdZoneUnreadAtPhase = 0;
 long long g_fdKeptCamAtPhase = 0, g_fdKeptNearAtPhase = 0;   // T-1494
+long long g_fdKeptNearRunAtPhase = 0, g_fdKeptNearCopyAtPhase = 0, g_fdKeptNearUnkAtPhase = 0;   // the near rule's split at the phase's start
+long long g_fdSkipOwnOnlyAtPhase = 0, g_fdSkipCopySlowAtPhase = 0, g_fdSkipCopyRemoteAtPhase = 0;
 bool g_fdNearEver = false;   // T-1494: the player positions published since the world's start (or the switch to near)
 DWORD g_fdNearAt = 0;        // ... last at (GetTickCount)
 int g_fdNearLast = 0;        // ... how many in the last publish (the bound when more were found)
+int g_fdNearFastLast = 0;    // ... the last publish's fast flag
 bool g_fdStarted = false;
 const size_t kFdFullOff = 0xE4;   // Character +0xE4: the every-frame update flag (set by 0x5C94D0 :30 / :102-145, read by 0x7862F0 :47) - read only
 
@@ -7182,29 +8222,34 @@ void FdCamsPublish()
 
 // T-1494: the player characters' positions into the buffer the hook is not reading (towngen.cpp TownGenPlayerPositions; none when
 // there is no world, or `empty`), then published as the cameras are (see g_fdNearPub). More than kMaxNear: published as -1 ('all
-// near') and counted.
+// near') and counted. Each position's tag (own / a copy) and the buffer's fast flag are written with them, before the publish.
 void FdNearPublish(DWORD now, bool empty)
 {
     const long w = 1 - (g_fdNearPub & 1);
     int over = 0;
-    int n = empty ? 0 : TownGenPlayerPositions(g_fdNearX[w], g_fdNearZ[w], fightdetail::kMaxNear, &over);
+    int n = empty ? 0 : TownGenPlayerPositions(g_fdNearX[w], g_fdNearZ[w], fightdetail::kMaxNear, &over, g_fdNearTag[w]);
     if (n < 0) { n = 0; over = 0; }
     if (n > fightdetail::kMaxNear) n = fightdetail::kMaxNear;
+    const bool fast = !empty && fightdetail::SpeedFast(GameSpeedRecentM());
+    g_fdNearFast[w] = fast ? 1 : 0;
     g_fdNearN[w] = over != 0 ? -1 : n;
     InterlockedExchange(&g_fdNearPub, w);   // a full barrier: the positions and the count are written before the hook can see this buffer
     g_fdNearAt = now;
     g_fdNearEver = !empty;
     g_fdNearLast = n;
+    g_fdNearFastLast = fast ? 1 : 0;
     if (empty) return;
     ++g_fdCamPhase.nearPubs;
+    if (fast) ++g_fdCamPhase.nearFastPubs;
     if (n > g_fdCamPhase.nearMax) g_fdCamPhase.nearMax = n;
     if (over != 0) ++g_fdCamPhase.nearOver;
 }
 
-// Every frame, near mode only: the player positions published every fightdetail::kNearPublishMs.
+// Every frame, in both near modes (near, nearany): the player positions published every fightdetail::kNearPublishMs.
 void FdNearTick(DWORD now)
 {
-    if (g_fdMode != fightdetail::kNear) { g_fdNearEver = false; return; }   // a switch back to near publishes at once
+    const long mode = g_fdMode;
+    if (mode != fightdetail::kNear && mode != fightdetail::kNearAny) { g_fdNearEver = false; return; }   // a switch back to a near mode publishes at once
     if (fightdetail::NearPublishDue(g_fdNearEver, g_fdNearAt, now)) FdNearPublish(now, false);
 }
 
@@ -7273,6 +8318,12 @@ void FdPhaseStart(double now)
     g_fdKeptAtPhase = g_fdKept;
     g_fdKeptCamAtPhase = g_fdKeptCam;
     g_fdKeptNearAtPhase = g_fdKeptNear;
+    g_fdKeptNearRunAtPhase = g_fdKeptNearRun;
+    g_fdKeptNearCopyAtPhase = g_fdKeptNearCopy;
+    g_fdKeptNearUnkAtPhase = g_fdKeptNearUnk;
+    g_fdSkipOwnOnlyAtPhase = g_fdSkipOwnOnly;
+    g_fdSkipCopySlowAtPhase = g_fdSkipCopySlow;
+    g_fdSkipCopyRemoteAtPhase = g_fdSkipCopyRemote;
     g_fdZoneRefusedAtPhase = g_fdZoneRefused;
     g_fdZoneUnreadAtPhase = g_fdZoneUnread;
     fightdetail::CamsClear(&g_fdCamPhase);
@@ -7395,8 +8446,15 @@ void FightDetailReport()
     c.kept = g_fdKept - g_fdKeptAtPhase;
     c.keptCam = g_fdKeptCam - g_fdKeptCamAtPhase;
     c.keptNear = g_fdKeptNear - g_fdKeptNearAtPhase;
+    c.keptNearRun = g_fdKeptNearRun - g_fdKeptNearRunAtPhase;
+    c.keptNearCopy = g_fdKeptNearCopy - g_fdKeptNearCopyAtPhase;
+    c.keptNearUnk = g_fdKeptNearUnk - g_fdKeptNearUnkAtPhase;
+    c.skipOwnOnly = g_fdSkipOwnOnly - g_fdSkipOwnOnlyAtPhase;
+    c.skipCopySlow = g_fdSkipCopySlow - g_fdSkipCopySlowAtPhase;
+    c.skipCopyRemote = g_fdSkipCopyRemote - g_fdSkipCopyRemoteAtPhase;
     c.nearR = g_fdNearR;
     c.nearLast = g_fdNearLast;
+    c.nearFast = g_fdNearFastLast;
     c.zoneRefused = g_fdZoneRefused - g_fdZoneRefusedAtPhase;
     c.zoneUnread = g_fdZoneUnread - g_fdZoneUnreadAtPhase;
     DebugLog(fightdetail::ReportLine((int)g_fdMode, secs, g_fdFrames, p95, m, c, g_fdOwnRange, FdHookWord()));
@@ -7422,9 +8480,9 @@ void FightDetailWorldTeardown()
     g_fdStarted = false;
 }
 
-// MAIN THREAD (command_channel.cpp, DEV build only; TEST-ONLY): `fightdetail` (show) or `fightdetail off|camera|all|near [R]` - the
-// ending phase's REPORT line, the mode (and for near the radius R, fightdetail::kNearMinR..kNearMaxR; none given keeps the current
-// R), a new phase.
+// MAIN THREAD (command_channel.cpp, DEV build only; TEST-ONLY): `fightdetail` (show) or `fightdetail off|camera|all|near [R]|nearany
+// [R]` - the ending phase's REPORT line, the mode (and for near and nearany the radius R, fightdetail::kNearMinR..kNearMaxR; none
+// given keeps the current R), a new phase.
 std::string FightDetailCommand(const std::string& arg)
 {
     if (arg.empty() || arg == "show")
@@ -7437,12 +8495,13 @@ std::string FightDetailCommand(const std::string& arg)
     std::string rest = sp == std::string::npos ? std::string() : arg.substr(sp + 1);
     while (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
     const int m = fightdetail::ParseMode(word);
+    const bool nearMode = m == fightdetail::kNear || m == fightdetail::kNearAny;
     float r = g_fdNearR;
-    if (m < 0 || (!rest.empty() && (m != fightdetail::kNear || !fightdetail::ParseNearR(rest, &r))))
+    if (m < 0 || (!rest.empty() && (!nearMode || !fightdetail::ParseNearR(rest, &r))))
     {
-        DebugLog("[DETAIL] fightdetail '" + arg + "' refused: usage fightdetail [off|camera|all|near [R]] (R " + S((long long)fightdetail::kNearMinR)
+        DebugLog("[DETAIL] fightdetail '" + arg + "' refused: usage fightdetail [off|camera|all|near [R]|nearany [R]] (R " + S((long long)fightdetail::kNearMinR)
                  + ".." + S((long long)fightdetail::kNearMaxR) + ")");
-        return "error fightdetail usage: fightdetail [off|camera|all|near [R]] (R 100..20000)";
+        return "error fightdetail usage: fightdetail [off|camera|all|near [R]|nearany [R]] (R 100..20000)";
     }
     FightDetailReport();   // the phase that ends here
     const long was = g_fdMode;
@@ -7454,10 +8513,10 @@ std::string FightDetailCommand(const std::string& arg)
     DebugLog(std::string("[DETAIL] fight detail mode ") + fightdetail::ModeName((int)was) + " -> " + fightdetail::ModeName(m)
              + " (a new phase; cameras known " + S((long long)g_fdCamsKnown) + ", tested " + S((long long)g_fdCamsTested)
              + "; near R " + S((long long)g_fdNearR) + "; keep-updated hook " + FdHookWord() + ")");
-    return std::string("ok fightdetail ") + fightdetail::ModeName(m) + (m == fightdetail::kNear ? " nearR=" + S((long long)g_fdNearR) : std::string());
+    return std::string("ok fightdetail ") + fightdetail::ModeName(m) + (nearMode ? " nearR=" + S((long long)g_fdNearR) : std::string());
 }
 
-// PROBE-START: P303 - T-1411 (F1199 / F1200) LOG ONLY: the reads replicate.cpp's [PROBE] P303 lines use; nothing written.
+// PROBE-START: P303 - T-1411 (F1199 / F1200) LOG ONLY: the reads replicate.cpp's [PROBE] COPYBODY lines use; nothing written.
 unsigned int P303OwnerWord(unsigned int body, double* ageSec)
 {
     std::map<unsigned int, P303Word>::const_iterator it = g_p303Word.find(body);
@@ -7496,7 +8555,7 @@ void P306Tick()
         if (w.uid == 0) continue;
         if (FindSpawned(w.uid) != w.ch || !PlausibleObject(w.ch))
         {
-            if (const int sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] P306 drop", (unsigned long long)(w.uid), SW_UIDKEY)) { ++g_p306Lines; RateLogOut(sw_qd, "[PROBE] P306 drop#" + S(w.drop) + " END body uid=" + S(w.uid) + " gone (no longer this registered character)"); }
+            if (const int sw_qd = QuietLogDecide(&s_rlP306Lines, "[PROBE] DROP drop", (unsigned long long)(w.uid), SW_UIDKEY)) { ++g_p306Lines; RateLogOut(sw_qd, "[PROBE] DROP drop#" + S(w.drop) + " END body uid=" + S(w.uid) + " gone (no longer this registered character)"); }
             w.uid = 0; continue;
         }
         const DWORD age = now - w.t0;
@@ -7504,11 +8563,11 @@ void P306Tick()
         if (age <= 2500) due = w.lastLine == 0 || now - w.lastLine >= 16;   /* every frame, at most ~60 lines a second */
         else if (w.phase == 0 && age >= 5000) { due = true; w.phase = 1; }
         else if (w.phase == 1 && age >= 8000) { due = true; w.phase = 2; }
-        if (due && QuietLogPass(&s_rlP306Lines, "[PROBE] P306 drop", (unsigned long long)(w.uid), SW_UIDKEY))
+        if (due && QuietLogPass(&s_rlP306Lines, "[PROBE] DROP drop", (unsigned long long)(w.uid), SW_UIDKEY))
         {
             ++g_p306Lines;
             w.lastLine = now;
-            DebugLog("[PROBE] P306 drop#" + S(w.drop) + " t=" + S((long long)age) + "ms body uid=" + S(w.uid) + " mine=" + S(net::IsUidMine(w.uid) ? 1 : 0)
+            DebugLog("[PROBE] DROP drop#" + S(w.drop) + " t=" + S((long long)age) + "ms body uid=" + S(w.uid) + " mine=" + S(net::IsUidMine(w.uid) ? 1 : 0)
                      + " carried=" + S(BeingCarried(w.ch) ? 1 : 0) + P306Text(w.ch, own, w.prev98, &w.havePrev)
                      + " (line " + S(g_p306Lines) + " of " + S(kP306DropCap) + ")");
         }
@@ -7526,7 +8585,7 @@ void P306Tick()
         ++g_p306FastLines;
         unsigned int fcu = 0;
         ::Character* flc = BeingCarried(f.ch) ? LocalCarrierOf(f.ch, &fcu) : 0;
-        DebugLog("[PROBE] P306 carryfast#" + S(f.n) + " t=" + S((long long)age) + "ms body uid=" + S(f.uid) + " mine=" + S(net::IsUidMine(f.uid) ? 1 : 0)
+        DebugLog("[PROBE] DROP carryfast#" + S(f.n) + " t=" + S((long long)age) + "ms body uid=" + S(f.uid) + " mine=" + S(net::IsUidMine(f.uid) ? 1 : 0)
                  + " carried=" + S(BeingCarried(f.ch) ? 1 : 0) + P306Text(f.ch, own, 0, 0) + P306GateText(f.ch)
                  + " | carrier " + (flc != 0 ? "uid=" + S(fcu) + " mine=" + S(net::IsUidMine(fcu) ? 1 : 0) + P306Text(flc, own, 0, 0) : std::string("none here"))
                  + " (line " + S(g_p306FastLines) + " of " + S(kP306FastCap) + ")");
@@ -7541,7 +8600,7 @@ void P306Tick()
         unsigned int cu = 0;
         ::Character* lc = LocalCarrierOf(c, &cu);
         ++g_p306CarryLines;
-        DebugLog("[PROBE] P306 carry body uid=" + S(u) + " mine=" + S(net::IsUidMine(u) ? 1 : 0) + " carried=1" + P306Text(c, own, 0, 0) + P306GateText(c)
+        DebugLog("[PROBE] DROP carry body uid=" + S(u) + " mine=" + S(net::IsUidMine(u) ? 1 : 0) + " carried=1" + P306Text(c, own, 0, 0) + P306GateText(c)
                  + " | carrier " + (lc != 0 ? "uid=" + S(cu) + " mine=" + S(net::IsUidMine(cu) ? 1 : 0) + P306Text(lc, own, 0, 0) : std::string("none here (hand link)"))
                  + " (line " + S(g_p306CarryLines) + " of " + S(kP306CarryCap) + ")");
     }
@@ -7768,7 +8827,7 @@ void RestJudgeEnd(unsigned int uid, RestWant& w, int verdict, float off, const c
     else if (verdict == kRestVerdictMissed) ++g_restMissed;
     else ++g_restJudgedGone;
     static swlogbudget::Gate s_qRestJudged;   /* each character's rest verdict lines: about 5 a minute */
-    SW_RATELOG(s_qRestJudged, "[R3] rest judged", (unsigned long long)uid, SW_UIDKEY, "[R3] rest judged " + std::string(what) + " uid=" + S(uid) + " frames=" + S(f)
+    SW_RATELOG(s_qRestJudged, "[REST] rest judged", (unsigned long long)uid, SW_UIDKEY, "[REST] rest judged " + std::string(what) + " uid=" + S(uid) + " frames=" + S(f)
              + (off >= 0.0f ? " off=" + RestF(off) : std::string(" off=?"))
              + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps));
 }
@@ -7808,7 +8867,7 @@ void NoteRestWant(unsigned int uid, const float* rest, unsigned int fromPeer)
 void RestLog(unsigned int uid, const RestWant& w, float off, const char* what)
 {
     static swlogbudget::Gate s_qRest;   /* each character's rest lines: about 5 a minute */
-    SW_RATELOG(s_qRest, "[R3] rest", (unsigned long long)uid, SW_UIDKEY, "[R3] rest " + std::string(what) + " uid=" + S(uid) + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps)
+    SW_RATELOG(s_qRest, "[REST] rest", (unsigned long long)uid, SW_UIDKEY, "[REST] rest " + std::string(what) + " uid=" + S(uid) + " delta=" + RestF(w.deltaLen) + " steps=" + S((long long)w.steps)
              + (off >= 0.0f ? " off=" + RestF(off) : std::string(" off=?")));
 }
 
@@ -8054,7 +9113,7 @@ void GetupLogAfter(unsigned int uid, GetupWatch& w, ::Character* c)
         after = BehaviourString(c) + " ragdoll=" + S((long long)GetupIsRagdoll(c))
               + " gettingUp(+0x278)=" + S((long long)GetupFlag(c));
     const std::string fate = w.logArmed ? std::string("unresolved") : (w.logFate.empty() ? std::string("?") : w.logFate);
-    DebugLog("[G1] getup pulse #" + S(w.logNo) + " uid=" + S(uid) + " BEFORE " + w.logBefore
+    DebugLog("[GETUP] getup pulse #" + S(w.logNo) + " uid=" + S(uid) + " BEFORE " + w.logBefore
              + " | AFTER " + S((long long)(::GetTickCount() - w.logAt)) + "ms " + after + " fate=" + fate);
     w.logBefore.clear(); w.logFate.clear(); w.logArmed = false;
 }
@@ -8096,7 +9155,7 @@ static bool KnockdownMustWait(unsigned int uid, Character* c)
         {
             h->second.stuckNoted = true;
             ++g_knockHoldStuck;
-            DebugLog("[M4] knockdown hold: rebuild flag stuck uid=" + S((long long)uid) + " for "
+            DebugLog("[WOUND] knockdown hold: rebuild flag stuck uid=" + S((long long)uid) + " for "
                      + S((long long)(now - h->second.rebuildSince)) + "ms - still holding (knockHoldStuck="
                      + S(g_knockHoldStuck) + ")");
         }
@@ -8178,7 +9237,7 @@ static int KoCrippledPod(const void* c)
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
-// T-540 (T3024, LOG ONLY): the task fields as the [M4] KO pose line ends: none (no body or no task), unreadable, or the type in hex
+// T-540 (T3024, LOG ONLY): the task fields as the [WOUND] KO pose line ends: none (no body or no task), unreadable, or the type in hex
 static std::string KoTaskText(int got, int type, int b134)
 {
     if (got == 0) return " taskType=none b134=-1";
@@ -8191,7 +9250,7 @@ static std::string KoTaskText(int got, int type, int b134)
 // is off it is left to the copy's own engine, which knocks the copy out itself from the unconscious flag / clock the same STATE
 // gave it - the first time and at every later STATE of the knockdown that still finds the bit off (src/common/kolook.h
 // KoPoseRoad). The bit seen on at a later STATE (the copy's engine turned its ragdoll on but has not set 4) writes it then.
-// T-540 (T3024, log only): one [M4] KO pose line for EVERY decision on a pose-4 STATE, one per kind per knockdown per copy
+// T-540 (T3024, log only): one [WOUND] KO pose line for EVERY decision on a pose-4 STATE, one per kind per knockdown per copy
 // (kolook.h KoPoseLogKind / KoPoseLogFirst: written, written after left, left, left again), about 5 lines a minute per
 // character; koPoseRoadWrite[bit1,bitUnreadable] counts every pose-4 write by its bit. Live reads.
 // MAIN THREAD.
@@ -8215,13 +9274,13 @@ static bool KoPoseLeftToEngine(unsigned int uid, Character* c, int prone, bool l
     {
         const int kind = coopkolook::KoPoseLogKind(road, leftBefore);
         static swlogbudget::Gate s_qKoPose;   /* each character's KO pose lines: about 5 a minute */
-        const int koGate = coopkolook::KoPoseLogFirst(&g_koPoseLogSeen[uid], kind) ? QuietLogDecide(&s_qKoPose, "[M4] KO pose", (unsigned long long)uid, SW_UIDKEY) : (int)kLogGateDrop;
+        const int koGate = coopkolook::KoPoseLogFirst(&g_koPoseLogSeen[uid], kind) ? QuietLogDecide(&s_qKoPose, "[WOUND] KO pose", (unsigned long long)uid, SW_UIDKEY) : (int)kLogGateDrop;
         if (koGate != kLogGateDrop)
         {
             int taskType = -1, b134 = -1;
             const int gotTask = KoBodyTaskPod(c, &taskType, &b134);
             // the old pose-road reads beside the bit, log only (inRagdoll, limp = any pose 2-4); the task read last (P341's)
-            const std::string koLine = "[M4] KO pose uid=" + S((long long)uid) + " " + coopkolook::KoPoseLogKindText(kind)
+            const std::string koLine = "[WOUND] KO pose uid=" + S((long long)uid) + " " + coopkolook::KoPoseLogKindText(kind)
                      + " poseBefore=" + S((long long)(int)c->poseState()) + " ragBit=" + coopkolook::KoRagBitText(bit)
                      + " crippled=" + S((long long)KoCrippledPod(c)) + " latch=" + S((long long)(latchDowns ? 1 : 0))
                      + " inRagdoll=" + S((long long)GetupIsRagdoll(c)) + " limp=" + S((long long)CopyLimpPod(c))
@@ -8545,10 +9604,10 @@ static void ApplyHeldLatch(unsigned int uid, Character* c, const ProneParkEntry&
     const float left = coopkolook::HeldKoTimerLeft(e.koTimer, (unsigned long)waited);
     ApplyLatch(c, e.latchBits, e.nextKnockoutAt, left);
     ++g_latchAppliedAfterPark;
-    if (const int sw_qd = QuietLogDecide(&s_rlLatchParkLogged, "[M4] knock-out latch applied", (unsigned long long)(uid), SW_UIDKEY))
+    if (const int sw_qd = QuietLogDecide(&s_rlLatchParkLogged, "[WOUND] knock-out latch applied", (unsigned long long)(uid), SW_UIDKEY))
     {
         ++g_latchParkLogged;
-        RateLogOut(sw_qd, "[M4] knock-out latch applied (parked) uid=" + S((long long)uid)
+        RateLogOut(sw_qd, "[WOUND] knock-out latch applied (parked) uid=" + S((long long)uid)
                  + " unc=" + S((long long)((e.latchBits & kLatchUnconcious) != 0 ? 1 : 0))
                  + " koT=" + F1(left) + " (the owner's koT " + F1(e.koTimer) + " less " + S((long long)waited)
                  + " ms held; latchAppliedAfterPark " + S(g_latchAppliedAfterPark) + ")");
@@ -8599,10 +9658,10 @@ void ProneParkTick()
             c->setPoseState((PoseState)prone);
             ++g_proneAppliedAfterPark;
             // R1-a-b (review-r1a LOW-4): the same line session.cpp prints for an immediate write.
-            if (const int sw_qd = QuietLogDecide(&s_rlProneParkLogged, "[M4] STATE corrected", (unsigned long long)(uid), SW_UIDKEY))
+            if (const int sw_qd = QuietLogDecide(&s_rlProneParkLogged, "[WOUND] STATE corrected", (unsigned long long)(uid), SW_UIDKEY))
             {
                 ++g_proneParkLogged;
-                RateLogOut(sw_qd, "[M4] STATE corrected (parked) uid=" + S(uid) + " prone " + S(before)
+                RateLogOut(sw_qd, "[WOUND] STATE corrected (parked) uid=" + S(uid) + " prone " + S(before)
                          + " -> " + S(prone) + " (authority)");
             }
         }
@@ -8721,7 +9780,7 @@ void P158Edge(const char* what, unsigned int carrierUid, ::Character* carrier, u
     std::string goal, job = "-";
     int orders = -1;
     if (TaskGoalOfChar(carrier, &goal, &orders)) job = "'" + goal + "'";
-    DebugLog(std::string("[P158] carry ") + what + " carrier=" + S(carrierUid) + " '" + P158Name(carrier) + "' fac='" + fac
+    DebugLog(std::string("[CARRIED] carry ") + what + " carrier=" + S(carrierUid) + " '" + P158Name(carrier) + "' fac='" + fac
              + "' body=" + S(bodyUid) + " '" + P158Name(body) + "' bodyKO=" + S((long long)CopyDowned(body)) + " pos=" + pos
              + " sinceLast=" + since + " count=" + S(n) + " crime=" + P158CrimeText(body) + " job=" + job);
 }
@@ -8749,6 +9808,108 @@ int g_carryLetGoNext = 0;
 long long g_burnCopyNoCarrier = 0;
 long long BurnCopyNoCarrierCount() { return g_burnCopyNoCarrier; }   /* T-1262 review fold 7: effect.cpp ReportEffect */
 
+/* T-1623: THE PUT-DOWN MEMO (CarryDropMemoNote, spawn.h). The carrier is found by walking the mirror with guarded reads (Carries: its
+   carry flag and the hand it carries); its running task is Character +0x648 (the body) -> +0x68, named from its vtable's compiler
+   type information (vtable[-1] -> the object locator, +12 the type descriptor's offset, the name 16 bytes in); the caller as its
+   offset in the game's image (0 outside it). Rows are claimed by an interlocked count, published by `ready` and numbered by `gen`
+   (raised before each write; a reader keeps its copy only when `ready` and `gen` are unchanged after it). CarryLetGoTailFor
+   (MAIN THREAD, the "own let go" line) takes the newest row of its carrier and body, at most swreportlog::kCarryMemoMs old; with none
+   it names the carrier's task now and caller=none. */
+struct CarryDropMemo { volatile LONG ready; volatile LONG gen; unsigned int carrier, body; DWORD at; unsigned long long callerRva; char task[64]; };
+const int kCarryDropMemoRows = 16;
+CarryDropMemo g_carryDropMemo[kCarryDropMemoRows];
+volatile LONG g_carryDropMemoNext = 0;
+static void CarryTaskClassPod(const void* ch, char* out, int cap)
+{
+    out[0] = 0;
+    if (ch == 0) return;
+    const uintptr_t imgStart = (uintptr_t)::GetModuleHandleA(0);
+    __try
+    {
+        const IMAGE_DOS_HEADER* const dos = (const IMAGE_DOS_HEADER*)imgStart;
+        const uintptr_t imgSize = ((const IMAGE_NT_HEADERS64*)(imgStart + (uintptr_t)dos->e_lfanew))->OptionalHeader.SizeOfImage;
+        const char* const cb = *(const char* const*)((const char*)ch + 0x648);
+        if (cb == 0 || ((uintptr_t)cb & 7) != 0) return;
+        const char* const task = *(const char* const*)(cb + 0x68);
+        if (task == 0 || ((uintptr_t)task & 7) != 0) return;
+        const uintptr_t vt = *(const uintptr_t*)task;
+        if (vt <= imgStart || vt - imgStart >= imgSize) return;
+        const uintptr_t col = *(const uintptr_t*)(vt - sizeof(void*));
+        if (col <= imgStart || col - imgStart >= imgSize) return;
+        const char* const nm = (const char*)(imgStart + *(const unsigned int*)(col + 12) + 16);
+        int i = 0;
+        for (; i < cap - 1 && nm[i] != 0; ++i) out[i] = nm[i];
+        out[i] = 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+static unsigned long long CarryCallerRvaPod(const void* ret)
+{
+    const uintptr_t imgStart = (uintptr_t)::GetModuleHandleA(0);
+    __try
+    {
+        const IMAGE_DOS_HEADER* const dos = (const IMAGE_DOS_HEADER*)imgStart;
+        const uintptr_t imgSize = ((const IMAGE_NT_HEADERS64*)(imgStart + (uintptr_t)dos->e_lfanew))->OptionalHeader.SizeOfImage;
+        const uintptr_t at = (uintptr_t)ret;
+        return (at > imgStart && at - imgStart < imgSize) ? (unsigned long long)(at - imgStart) : 0ULL;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0ULL; }
+}
+void CarryDropMemoNote(void* body, const void* ret)
+{
+    if (body == 0 || !PlausibleObject(body)) return;
+    ::Character* carrier = 0;
+    unsigned int carrierUid = 0;
+    for (int i = 0; i < kMaxMirror && carrier == 0; ++i)
+    {
+        if (g_mirror[i].dead) continue;
+        ::Character* const ch = (::Character*)g_mirror[i].obj;
+        if (ch == 0 || ch == (::Character*)body || !PlausibleObject(ch)) continue;
+        if (Carries(ch, (::Character*)body)) { carrier = ch; carrierUid = g_mirror[i].uid; }
+    }
+    if (carrier == 0 || carrierUid == 0) return;
+    const LONG at = ::InterlockedIncrement(&g_carryDropMemoNext);
+    CarryDropMemo& row = g_carryDropMemo[(unsigned long)at % (unsigned long)kCarryDropMemoRows];
+    ::InterlockedExchange(&row.ready, 0);
+    ::InterlockedIncrement(&row.gen);
+    row.carrier = carrierUid;
+    row.body = FindSpawnedUid(body);
+    row.at = ::GetTickCount();
+    row.callerRva = CarryCallerRvaPod(ret);
+    CarryTaskClassPod(carrier, row.task, (int)sizeof(row.task));
+    ::InterlockedExchange(&row.ready, 1);
+}
+std::string CarryLetGoTailFor(unsigned int carrierUid, unsigned int bodyUid, ::Character* carrierCh)
+{
+    const DWORD now = ::GetTickCount();
+    int found = 0;
+    DWORD bestAge = 0;
+    unsigned long long callerRva = 0;
+    char task[64];
+    task[0] = 0;
+    for (int i = 0; i < kCarryDropMemoRows; ++i)
+    {
+        const CarryDropMemo& row = g_carryDropMemo[i];
+        const LONG gen0 = ::InterlockedCompareExchange(const_cast<volatile LONG*>(&row.gen), 0, 0);
+        if (row.ready == 0) continue;
+        const unsigned int rowCarrier = row.carrier, rowBody = row.body;
+        const DWORD rowAt = row.at;
+        const unsigned long long rowCaller = row.callerRva;
+        char rowTask[64];
+        std::memcpy(rowTask, row.task, sizeof(rowTask));
+        rowTask[sizeof(rowTask) - 1] = 0;
+        if (::InterlockedCompareExchange(const_cast<volatile LONG*>(&row.gen), 0, 0) != gen0 || row.ready == 0) continue;   /* rewritten while copied */
+        if (swreportlog::CarryMemoMatches(rowCarrier, rowBody, rowAt, carrierUid, bodyUid, now) == 0) continue;
+        const DWORD age = now - rowAt;
+        if (found != 0 && age >= bestAge) continue;
+        found = 1; bestAge = age; callerRva = rowCaller;
+        std::memcpy(task, rowTask, sizeof(task));
+    }
+    if (found == 0) CarryTaskClassPod(carrierCh, task, (int)sizeof(task));
+    std::string goal;
+    TaskGoalOfChar(carrierCh, &goal, 0);
+    return swreportlog::CarryLetGoTail(found, std::string(task), goal, callerRva);
+}
 void CarryWatchTick()
 {
     for (int i = 0; i < MirrorCapacity(); ++i)
@@ -8767,7 +9928,7 @@ void CarryWatchTick()
         // owner 1783: this game's own carrier's carry edges, both the let-go and the pick-up (a swap logs both)
         if (was != 0)
             CarryLog((std::string("own let go (this game's carrier; ") + (net::IsUidMine(was) ? "this game's own body" : "another game's body")
-                     + "; reason: " + OwnDropWhyTake(uid) + ")").c_str(), uid, was);
+                     + "; reason: " + OwnDropWhyTake(uid) + ")" + CarryLetGoTailFor(uid, was, c)).c_str(), uid, was);   /* T-1623: task, goal, caller */
         if (now != 0)
             CarryLog((std::string("own pick-up (this game's carrier picked up ") + (net::IsUidMine(now) ? "this game's own body" : "another game's body")
                      + " - the engine here: a player order, this game's AI, or a test lever)").c_str(), uid, now);
@@ -8920,7 +10081,7 @@ void CarryApplyTick()
         if (cc == 0 || !PlausibleObject(cc))
         {
             ++g_carryWishDropped;   // owner 1783: with its reason
-            CarryRefuseLog("[K1] carry wish dropped: carrier uid=" + S(carrierUid) + " is not a character here (gone or not yet made) - its game's word (body uid="
+            CarryRefuseLog("[KOCOPY] carry wish dropped: carrier uid=" + S(carrierUid) + " is not a character here (gone or not yet made) - its game's word (body uid="
                            + S(w.body) + ") is dropped");
             g_carryWant.erase(it++);
             continue;
@@ -8929,7 +10090,7 @@ void CarryApplyTick()
         if (!net::RemoteMayWriteStill(carrierUid, w.peer))
         {
             ++g_carryWishDropped;   // owner 1783: with its reason
-            CarryRefuseLog("[K1] carry wish dropped: carrier uid=" + S(carrierUid) + " - the game that sent its word (body uid=" + S(w.body)
+            CarryRefuseLog("[KOCOPY] carry wish dropped: carrier uid=" + S(carrierUid) + " - the game that sent its word (body uid=" + S(w.body)
                            + ") no longer drives it here (a handoff since); the word is dropped");
             g_carryWant.erase(it++);
             continue;
@@ -8943,7 +10104,7 @@ void CarryApplyTick()
             if (said == g_carryMineSaid.end() || said->second != w.body)
             {
                 g_carryMineSaid[carrierUid] = w.body;
-                CarryRefuseLog("[K1] carry refused: carrier uid=" + S(carrierUid) + " is driven by this game now - its own carry stands; the other game's word (body uid="
+                CarryRefuseLog("[KOCOPY] carry refused: carrier uid=" + S(carrierUid) + " is driven by this game now - its own carry stands; the other game's word (body uid="
                                + S(w.body) + ") is dropped (said once per carrier and body; repeats counted in carryConflictMine)");
             }
             g_carryWant.erase(it++);
@@ -8963,7 +10124,7 @@ void CarryApplyTick()
                     if (!w.notedNotReady)
                     {
                         w.notedNotReady = true; ++g_carryNotReady;
-                        CarryRefuseLog("[K1] carry drop waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(held) + " - the carrier or what it holds is not fully built here yet; tried again each frame");
+                        CarryRefuseLog("[KOCOPY] carry drop waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(held) + " - the carrier or what it holds is not fully built here yet; tried again each frame");
                     }
                     ++it;
                     continue;
@@ -8977,7 +10138,7 @@ void CarryApplyTick()
                     if (!w.notedBedHold)
                     {
                         w.notedBedHold = true; ++g_bedDropHeldForBed;
-                        CarryRefuseLog("[K1] carry drop held: carrier uid=" + S(carrierUid) + " body uid=" + S(held)
+                        CarryRefuseLog("[KOCOPY] carry drop held: carrier uid=" + S(carrierUid) + " body uid=" + S(held)
                                        + " - a bed request from the carrier's game is pending; the bed is entered from this carry");
                     }
                     ++it;
@@ -9005,7 +10166,7 @@ void CarryApplyTick()
             if (!w.notedNoBody)
             {
                 w.notedNoBody = true; ++g_carryNoLocalBody;
-                CarryRefuseLog("[K1] carry waiting: carrier uid=" + S(carrierUid) + " should carry body uid=" + S(w.body) + " - that body is not a character here yet");
+                CarryRefuseLog("[KOCOPY] carry waiting: carrier uid=" + S(carrierUid) + " should carry body uid=" + S(w.body) + " - that body is not a character here yet");
             }
             ++it;
             continue;
@@ -9028,7 +10189,7 @@ void CarryApplyTick()
                 if (!w.notedNotReady)
                 {
                     w.notedNotReady = true; ++g_carryNotReady;
-                    CarryRefuseLog("[K1] carry swap waiting: carrier uid=" + S(carrierUid) + " holds body uid=" + S(held) + ", should carry body uid=" + S(w.body)
+                    CarryRefuseLog("[KOCOPY] carry swap waiting: carrier uid=" + S(carrierUid) + " holds body uid=" + S(held) + ", should carry body uid=" + S(w.body)
                                    + " - the carrier or what it holds is not fully built here yet; tried again each frame");
                 }
                 ++it;
@@ -9059,7 +10220,7 @@ void CarryApplyTick()
             {
                 w.notedOwedEnd = true;
                 ++g_carryHeldOwedEnd;
-                CarryRefuseLog("[K1] carry held: body uid=" + S(w.body) + " carrier uid=" + S(carrierUid)
+                CarryRefuseLog("[KOCOPY] carry held: body uid=" + S(w.body) + " carrier uid=" + S(carrierUid)
                                + " - this game ended that carry and its end is still owed; the carrier's STATE predates its put-down");
             }
             ++it;
@@ -9071,7 +10232,7 @@ void CarryApplyTick()
             if (g_bedOutForCarry.insert(w.body).second)
             {
                 ++g_bedOutForCarryQueued;
-                CarryRefuseLog("[K1] carry held: body uid=" + S(w.body) + " carrier uid=" + S(carrierUid)
+                CarryRefuseLog("[KOCOPY] carry held: body uid=" + S(w.body) + " carrier uid=" + S(carrierUid)
                                + " - this game's own body is in a bed or cage here; taken out at the safe point first, the pick-up follows");
             }
             ++it;
@@ -9092,10 +10253,10 @@ void CarryApplyTick()
             {
                 w.notedTeamAwake = true;
                 ++g_carryOwnFactionAwakeAccepted;
-                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[K1] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
+                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[KOCOPY] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
                 {
                     ++g_carryTeamAwakeLogged;
-                    RateLogOut(sw_qd, "[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
+                    RateLogOut(sw_qd, "[KOCOPY] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
                              + CarryLyingText(body) + "); carrier uid=" + S(carrierUid) + " is another game's copy in this game's own faction"
                              " - picked up as the engine's own carry by a squad member");
                 }
@@ -9104,10 +10265,10 @@ void CarryApplyTick()
             {
                 w.notedTeamAwake = true;
                 ++g_carryTeamAwakeAccepted;
-                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[K1] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
+                if (const int sw_qd = QuietLogDecide(&s_rlCarryTeamAwakeLogged, "[KOCOPY] carry taken", (unsigned long long)(carrierUid), SW_UIDKEY))
                 {
                     ++g_carryTeamAwakeLogged;
-                    RateLogOut(sw_qd, "[K1] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
+                    RateLogOut(sw_qd, "[KOCOPY] carry taken: body uid=" + S(w.body) + " is driven by this game and awake and standing here ("
                              + CarryLyingText(body) + "); carrier uid=" + S(carrierUid) + " is a player character of teammate slot "
                              + S((long long)carrierSlot) + " - picked up as the engine's own carry");
                 }
@@ -9132,7 +10293,7 @@ void CarryApplyTick()
                     if (net::SendCarryBreak(w.body, carrierUid)) ++g_carryBreakSent;
                     {
                         static swlogbudget::Gate s_qCarryRefusedOwn;   /* each body's refusal lines: about 5 a minute */
-                        SW_RATELOG(s_qCarryRefusedOwn, "[K1] carry refused own body", (unsigned long long)w.body, SW_UIDKEY, "[K1] carry refused: body uid=" + S(w.body) + " is driven by this game and is not carried here: " + why
+                        SW_RATELOG(s_qCarryRefusedOwn, "[KOCOPY] carry refused own body", (unsigned long long)w.body, SW_UIDKEY, "[KOCOPY] carry refused: body uid=" + S(w.body) + " is driven by this game and is not carried here: " + why
                                  + "; carrier uid=" + S(carrierUid) + " - break sent");
                     }
                 }
@@ -9145,7 +10306,7 @@ void CarryApplyTick()
             if (!w.notedNotReady)
             {
                 w.notedNotReady = true; ++g_carryNotReady;
-                CarryRefuseLog("[K1] carry waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - "
+                CarryRefuseLog("[KOCOPY] carry waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - "
                                + (!CharacterBuilt(cc, 0) ? "the carrier" : "the body") + " is not fully built here yet (CharacterBuilt); tried again each frame");
             }
             ++it;
@@ -9163,7 +10324,7 @@ void CarryApplyTick()
                 if (!w.notedNotReady)
                 {
                     w.notedNotReady = true; ++g_carryNotReady;
-                    CarryRefuseLog("[K1] carry waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - the body is carried here by "
+                    CarryRefuseLog("[KOCOPY] carry waiting: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - the body is carried here by "
                                    + (other == 0 ? std::string("a carrier not found here") : "carrier uid=" + S(otherUid) + ", not fully built here yet")
                                    + "; tried again each frame");
                 }
@@ -9180,7 +10341,7 @@ void CarryApplyTick()
                     if (!w.notedConflict)
                     {
                         w.notedConflict = true; ++g_carryConflictMine;
-                        CarryRefuseLog("[K1] carry refused: body uid=" + S(w.body) + " is carried here by this game's own carrier uid=" + S(otherUid)
+                        CarryRefuseLog("[KOCOPY] carry refused: body uid=" + S(w.body) + " is carried here by this game's own carrier uid=" + S(otherUid)
                                        + " - it does not let go on the other game's word (no hand-over mark); carrier uid=" + S(carrierUid) + " not given it");
                     }
                     ++it;
@@ -9193,7 +10354,7 @@ void CarryApplyTick()
             if (!w.notedCapped)
             {
                 w.notedCapped = true; ++g_carryRateCapped;
-                CarryRefuseLog("[K1] carry held: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - 3 pick-ups per carrier per 30 s reached; tried again later");
+                CarryRefuseLog("[KOCOPY] carry held: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body) + " - 3 pick-ups per carrier per 30 s reached; tried again later");
             }
             ++it;
             continue;
@@ -9223,7 +10384,7 @@ void CarryApplyTick()
             if (handOver >= 0)
             {
                 ++g_handOverLetGo;
-                DebugLog("[K1] hand-over: our carrier uid=" + S(otherUid) + " let go of body uid=" + S(w.body) + " and the NPC's copy uid="
+                DebugLog("[KOCOPY] hand-over: our carrier uid=" + S(otherUid) + " let go of body uid=" + S(w.body) + " and the NPC's copy uid="
                          + S(carrierUid) + " carries it, as the NPC's own game says");
                 g_handOvers.erase(g_handOvers.begin() + handOver);
             }
@@ -9232,7 +10393,7 @@ void CarryApplyTick()
         else
         {
             ++g_carryRefusedByEngine;   // retried on a later tick, inside the cap
-            CarryRefuseLog("[K1] carry refused by the engine: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body)
+            CarryRefuseLog("[KOCOPY] carry refused by the engine: carrier uid=" + S(carrierUid) + " body uid=" + S(w.body)
                            + " - pickupObject left the body uncarried; tried again within the cap");
             ++it;
         }
@@ -9291,7 +10452,7 @@ void CarryExitSaveLog()
         const unsigned int body = it->second.body, carrier = it->first;
         if (body == 0 || !net::IsUidMine(body)) continue;
         static swlogbudget::Gate s_qExitSave;   /* each body's exit-save lines */
-        SW_RATELOG(s_qExitSave, "[K1] exit save", (unsigned long long)body, SW_UIDKEY, "[K1] exit save: own body uid=" + S(body) + " pos=" + CarryExitPosText(body) + " held by copy uid=" + S(carrier) + " pos="
+        SW_RATELOG(s_qExitSave, "[KOCOPY] exit save", (unsigned long long)body, SW_UIDKEY, "[KOCOPY] exit save: own body uid=" + S(body) + " pos=" + CarryExitPosText(body) + " held by copy uid=" + S(carrier) + " pos="
                  + CarryExitPosText(carrier) + " word=1 heldHere=" + (g_ownCarried.count(body) != 0 ? "1" : "0"));
     }
     for (std::map<unsigned int, OwnCarry>::const_iterator it = g_ownCarried.begin(); it != g_ownCarried.end(); ++it)
@@ -9299,7 +10460,7 @@ void CarryExitSaveLog()
         std::map<unsigned int, CarryWant>::const_iterator w = g_carryWant.find(it->second.carrier);
         if (w != g_carryWant.end() && w->second.body == it->first) continue;   /* said above */
         static swlogbudget::Gate s_qExitSaveHeld;   /* each body's exit-save lines */
-        SW_RATELOG(s_qExitSaveHeld, "[K1] exit save", (unsigned long long)it->first, SW_UIDKEY, "[K1] exit save: own body uid=" + S(it->first) + " pos=" + CarryExitPosText(it->first) + " held by copy uid=" + S(it->second.carrier)
+        SW_RATELOG(s_qExitSaveHeld, "[KOCOPY] exit save", (unsigned long long)it->first, SW_UIDKEY, "[KOCOPY] exit save: own body uid=" + S(it->first) + " pos=" + CarryExitPosText(it->first) + " held by copy uid=" + S(it->second.carrier)
                  + " pos=" + CarryExitPosText(it->second.carrier) + " word=0 heldHere=1");
     }
 }
@@ -9314,7 +10475,7 @@ void CarryHandOverNote(unsigned int body, unsigned int carrier, unsigned int tak
     h.body = body; h.carrier = carrier; h.taker = taker; h.ms = (unsigned long)::GetTickCount();
     g_handOvers.push_back(h);
     ++g_handOverNoted;
-    DebugLog("[K1] hand-over mark: our carrier uid=" + S(carrier) + " gives body uid=" + S(body) + " to the NPC uid=" + S(taker)
+    DebugLog("[KOCOPY] hand-over mark: our carrier uid=" + S(carrier) + " gives body uid=" + S(body) + " to the NPC uid=" + S(taker)
              + " - it lets go when the NPC's copy is told to carry it (within " + S((long long)(cooptalk::kTalkHandOverMs / 1000)) + " s)");
 }
 
@@ -9682,10 +10843,10 @@ void GetupPulseTick()
             {
                 ++g_getupGoalCleared;
                 if (w.pulseCrawl) ++g_getupCrawlRolledBack;   // T-178 crawl1
-                if (const int sw_qd = QuietLogDecide(&s_rlGetupClearLogged, "[G1-b] getup goal cleared", (unsigned long long)(uid), SW_UIDKEY))
+                if (const int sw_qd = QuietLogDecide(&s_rlGetupClearLogged, "getup goal cleared", (unsigned long long)(uid), SW_UIDKEY))
                 {
                     ++g_getupClearLogged;
-                    RateLogOut(sw_qd, "[G1-b] getup goal cleared #" + S(g_getupClearLogged) + " uid=" + S(uid) + " goal='" + goal
+                    RateLogOut(sw_qd, "getup goal cleared #" + S(g_getupClearLogged) + " uid=" + S(uid) + " goal='" + goal
                              + "' ragdoll=" + S((long long)rag) + " " + S((long long)(now - armed)) + "ms after the pulse");
                 }
             }
@@ -10356,12 +11517,22 @@ long long g_bedCopyDropPosted = 0;    // copy: a limp copy's getDropped posted (
 long long g_bedCopyDropTimeout = 0;   // copy: request still pending or still a ragdoll after kBedDropWaitMs - out of the bed for this want
 
 // arrest2: setPrisonMode 0x3305C0 (c, on, cage). 1 called, -1 faulted, 0 no address.
+// T-1557 review F1: caging another game's character's COPY - setPrisonMode hands a captive that has an owner to the cage's owner
+// through changeSlaveOwner 0x32E3F0 (decomp_3305c0.txt:121-142) - runs in the mod's let-through mode (as CaptureApplyOwnerToCopy),
+// so items.cpp detour_capOwner lets that change through on the copy, as the owner's engine makes it on its own character. Our own
+// character's call is not: its change is marked there for MSG_SLAVE.
 int PosePrisonPod(::Character* c, bool on, void* cage)
 {
     if (kSetPrisonModeRva == 0) return 0;
     const SetPrisonModeFn fn = (SetPrisonModeFn)((uintptr_t)::GetModuleHandleA(0) + kSetPrisonModeRva);
-    __try { fn(c, on, cage); return 1; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    const unsigned int u = (on && c != 0) ? FindSpawnedUid(c) : 0;
+    const bool ofCopy = u != 0 && !net::IsUidMineAnyThread(u);
+    const long was = ofCopy ? CapApplyThreadSwap((long)::GetCurrentThreadId()) : 0;
+    int r = 1;
+    __try { fn(c, on, cage); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { r = -1; }
+    if (ofCopy) CapApplyThreadSwap(was);
+    return r;
 }
 
 // arrest2 engine read 1-3 (cloud/ANSWERS.md "arrest2 - answers"): setPrisonMode, isFreeSlot and the sentence run at the K2
@@ -12348,7 +13519,7 @@ void InstallPoseLayerStart()
     {
         g_layerStartOn = 1;
         DebugLog("[POSE] layer start hook ON: the layer play hooked; " + counts
-                 + " - a layer-1 state is a pose unless a refuse-list starter started it or it has no start note (decision 1236 a)");
+                 + " - a layer-1 state is a pose unless a refuse-list starter started it or it has no start note");
     }
     else
     {
@@ -13608,6 +14779,7 @@ struct OrphanEmptiedAt { int havePos; float x, z; void* platoon; std::vector<con
 long g_orphanGen = -1;
 DWORD g_orphanLastMs = 0;
 long long g_orphanRemoved = 0, g_orphanSkipped = 0, g_orphanFaulted = 0, g_orphanQueued = 0;
+long long g_orphanWriterKept = 0; std::set<std::string> g_orphanWriterKeptLogged;   /* T-1552: noted people spared because this game is their squad's registered writer; squads logged */
 long long g_orphanSkipWhy[coopor::kWhyCount] = { 0 };
 struct OrphanAgg { std::string faction; int sx, sy, slot; long long n; DWORD t0; unsigned long notedMs; };
 std::map<const void*, OrphanAgg> g_orphanAgg;
@@ -13699,7 +14871,7 @@ void OrphanFlush(bool all)
             static swlogbudget::Gate s_qOrphan;   /* each faction's removal lines: about 5 a minute */
             SW_RATELOG(s_qOrphan, "[ORPHAN] removed", swlogbudget::KeyOf(it->second.faction.c_str()), it->second.faction.c_str(), "[ORPHAN] removed " + S(it->second.n) + " people of '" + it->second.faction + "' in " + S((long long)it->second.sx) + ","
                      + S((long long)it->second.sy) + ": unregistered in an area slot " + S((long long)it->second.slot)
-                     + " holds (noted " + S((long long)(it->second.notedMs / 1000)) + "s) - the holder's world wins (decision 37)");
+                     + " holds (noted " + S((long long)(it->second.notedMs / 1000)) + "s) - the holder's world wins");
         }
         g_orphanAgg.erase(it++);
     }
@@ -13748,6 +14920,7 @@ void OrphanPurgeTick(long worldGen)
     if (worldGen != g_orphanGen)
     {
         g_orphanGen = worldGen; g_orphanQ.clear(); g_orphanSkipSeen.clear(); g_orphanNoteT.clear(); g_orphanNotedSeen.clear();
+        g_orphanWriterKeptLogged.clear();   /* T-1552 fold: the kept lines are once per squad in a world */
         g_orphanCarrierTried.clear(); g_orphanBedTried.clear(); g_orphanOwnDropTried.clear();
         g_orphanCageQueued.clear(); g_orphanCageTried.clear(); g_orphanCageOut.clear();   /* raw pointers into the freed world */
         g_orphanPairBody.clear(); g_orphanPairCopy.clear(); g_orphanPairRefusedSeen.clear(); g_orphanSameCageSeen.clear(); g_orphanSameCageMultiSeen.clear(); g_orphanCageSeats.clear();
@@ -13833,6 +15006,11 @@ void OrphanPurgeTick(long worldGen)
             s.cageAddr = kSetPrisonModeRva != 0 ? 1 : 0;
             s.cageQueued = g_orphanCageQueued.count((const void*)c) != 0 ? 1 : 0;
             s.cageTried = g_orphanCageTried.count((const void*)c) != 0 ? 1 : 0;
+            void* wPlatoon = 0;   /* T-1552: the squad's registered writer, read live now - the grant can arrive after the note (run T3378: ~4 s after the load) */
+            if (s.areaOther == 1 && s.known == 0) { SquadView wsv; if (ReadSquadOf(c, &wsv) == 1 && PlausibleObject(wsv.platoon)) { wPlatoon = wsv.platoon; s.squadWriter = (StoreSquadWriterHere(wPlatoon) == 1 && UidKeepListedFreeHere(c) == 1) ? 1 : 0; } }
+            if (wPlatoon != 0 && s.squadWriter == 0 && UidKeepElseWriterHere(c) == 1) s.squadWriter = 1;   /* T-1586 (T3452): its own squad's record lists nothing for it and another squad's record this game writes lists it free here - kept for that writer, as a listed person is */
+            if (wPlatoon != 0 && s.squadWriter == 0) s.squadAskOut = StoreSquadWriterAskOut(wPlatoon);   /* T-1552: this game's take or ask for the squad is unanswered on a live link - the clean-up waits for the answer */
+            if (wPlatoon != 0 && s.squadWriter == 0 && s.squadAskOut == 0) s.squadAskOut = UidKeepElseAskOut(c);   /* T-1586 (T3452) review fold 2: held for the writer of another squad's record listing it - the clean-up waits for that record's answer */
             if (havePos == 1 && !px.empty())
             {
                 const int mineFight = OrphanCombatPod(c) == 1 ? 1 : 0;
@@ -13909,6 +15087,15 @@ void OrphanPurgeTick(long worldGen)
             int why = coopor::kWhyNone;
             const int act = coopor::Decide(s, &why);
             if (act == coopor::kActNone) { OrphanRelease(c); if (coopor::PairReleaseOnAct(act) != 0) OrphanUnpair(c); break; }   /* T-304 (1): not an orphan now - its decisions are its own again */
+            if (act == coopor::kActKeepWriter)   /* T-1552: this game writes its squad - not an orphan; the sweep adopts it */
+            {
+                OrphanRelease(c); if (coopor::PairReleaseOnAct(act) != 0) OrphanUnpair(c);
+                ++g_orphanWriterKept;
+                const std::string wid = wPlatoon != 0 ? StoreWorldIdOf(wPlatoon) : std::string("?");
+                if (g_orphanWriterKeptLogged.size() < 16 && g_orphanWriterKeptLogged.insert(wid).second)
+                    DebugLog("[ORPHAN] kept a person of squad '" + wid + "' in " + S((long long)sec.x) + "," + S((long long)sec.y) + ": an area another game holds, but this game is the squad's registered writer - not an orphan, not removed (orphanWriterKept=" + S(g_orphanWriterKept) + "; one line per squad, the first 16)");
+                break;
+            }
             if (act == coopor::kActSkip || act == coopor::kActLater)
             {
                 if (coopor::PairReleaseOnAct(act) != 0) OrphanUnpair(c);   /* left standing: its copy may justify another body */
@@ -13981,7 +15168,7 @@ void OrphanPurgeTick(long worldGen)
                 if (s.dupOfLiveCopy != 0 && s.nearPlayer != 0)   /* the near-player wait was skipped for it */
                 {
                     ++g_orphanDupRemoved;
-                    DebugLog("[ORPHAN] T-304: removed an unregistered duplicate of the other game's copy uid=" + S(dupUid) + " ('" + fname
+                    DebugLog("[ORPHAN] removed an unregistered duplicate of the other game's copy uid=" + S(dupUid) + " ('" + fname
                              + "', same template and faction within " + S((long long)coopor::kDupCopyR) + " units) although a player stood within "
                              + S((long long)kOrphanNearR) + " units (orphanDupRemoved=" + S(g_orphanDupRemoved) + ")");
                 }
@@ -14030,7 +15217,8 @@ std::string OrphanReportDetail()
     t += "]=";
     for (int w = 1; w < coopor::kWhyCount; ++w) { if (w > 1) t += ","; t += S(g_orphanSkipWhy[w]); }
     t += " orphan[faulted,noted,pending]=" + S(g_orphanFaulted) + "," + S(g_orphanQueued) + "," + S((long long)g_orphanQ.size());
-    t += " orphanT304[dupRemoved,held,released,holdFull,heldNow,holdRefused,holdNotOurs]=" + S(g_orphanDupRemoved) + "," + S(g_orphanHoldN)
+    t += " orphanWriterKept=" + S(g_orphanWriterKept);
+    t += " orphanHold[dupRemoved,held,released,holdFull,heldNow,holdRefused,holdNotOurs]=" + S(g_orphanDupRemoved) + "," + S(g_orphanHoldN)
          + "," + S(g_orphanHoldReleased) + "," + S(g_orphanHoldFull) + "," + S((long long)g_orphanHeld.size())
          + "," + S(g_orphanHoldRefused) + "," + S(g_orphanHoldNotOurs);
     t += " orphanCagedDup[removed,cageOutCalled,cageOutFailed,queuedNow,triedNow]=" + S(g_orphanCagedDupRemoved) + "," + S(g_orphanCageOutCalled)
@@ -14886,7 +16074,7 @@ std::string KitGiveCommand(const std::string& arg)
     std::string sid, nText, extra;
     long n = 1;
     const std::string usage = "error kitgive: usage kitgive <ownUid> <itemSid> [n 1..5]";
-    if (!(is >> uid >> sid) || uid == 0 || sid.size() > 200) return usage;
+    if (!(is >> uid >> sid) || uid == 0 || sid.size() > (size_t)gameid::kLeverIdMax) return usage;   /* T-1579 T3636: past kGameIdMax, so an over-long item can be made */
     if (is >> nText)
     {
         std::istringstream ns(nText);
@@ -15130,12 +16318,14 @@ int PrisonPutInOutcome(unsigned int uid)
 }
 
 void SlaveAskRecv(unsigned int uid, int from, int want, unsigned int fromPeer);   /* slave1 block below */
+void OwnerAskRecv(const cooprison::PrisonMsg& m, unsigned int fromPeer);         /* slave1 block below: the owner ask */
 void ApplyRemotePrison(const cooprison::PrisonMsg& m, unsigned int fromPeer)
 {
     if (m.kind == cooprison::kPrisonFreed) { FreedRecv(m, fromPeer); return; }   // T-980: a copy's game freed our prisoner
     if (m.kind == cooprison::kPrisonJoinAsk) { HireJoinAskRecv(m.uid, m.freerUid, fromPeer); return; }   // T-980: hire the prisoner our character freed
     if (m.kind == cooprison::kPrisonJoinNo) { HireJoinNoRecv(m.uid, m.freerUid, (int)m.joinNo, fromPeer); return; }   // T-980: the freer's game did not
     if (m.kind == cooprison::kPrisonSlaveAsk) { SlaveAskRecv(m.uid, m.slaveFrom, m.slaveWant, fromPeer); return; }   // a copy's slave-state change
+    if (m.kind == cooprison::kPrisonOwnerAsk) { OwnerAskRecv(m, fromPeer); return; }   // a copy's slave-owner change
     if (cooprison::PrisonIsLockKind(m.kind)) { RestraintApplyRemote(m, fromPeer); return; }   // P42: a restraint lock (word or request)
     if (m.kind == cooprison::kPrisonBedRefused)   // the owner could not put it in the bed - our copy comes out at the next scan
     {
@@ -15644,8 +16834,12 @@ static unsigned long long kBailConfirmRva = 0; static AddrReg kBailConfirmRva_re
 /* P11 (items.cpp capture block, namespace coop): */
 void CaptureNoteState(unsigned int uid, int want);                                 // ANY THREAD: H4 - inside a slaver's processing
 unsigned int CaptureOwnerUidOf(const void* c);                                     // MAIN THREAD: the slave-owner hand's uid
+bool CapGapNotedAnyThread(unsigned int uid);   // items.cpp, T-1565: the capture road left this character's owner hand empty
+void CapGapForget(unsigned int uid);           // items.cpp, T-1565: that gap is over
 void CaptureOwnerHandFacts(const void* c, int* handType, int* charRes, int* squadRes);   // ANY THREAD: the owner hand's type and the engine's two lookups of it (slavewire.h SlaveOwnerHereOf)
 int CaptureApplyOwnerToCopy(unsigned int uid, ::Character* c, unsigned int ownerUid);   // K2 safe point: the owner's hand; 1 applied or already so
+std::string CaptureOwnerSquadOf(const void* c);                                    // MAIN THREAD: the owner hand's squad world id ("" none)
+int CaptureApplyOwnerToOwn(unsigned int uid, ::Character* c, unsigned int ownerUid);    // K2 safe point: an owner ask's change on OUR character; 1 applied
 
 namespace {
 typedef void (*SlaveSetFn)(void* sb, int s);
@@ -15654,6 +16848,9 @@ SlaveSetFn      g_slaveSetOrig = 0;
 SlavePeriodicFn g_slavePerOrig = 0;
 uintptr_t       g_slaveSetEntry = 0;    // base + rva: the HOOKED entry, so an apply passes the detour (and its tid guard)
 int             g_slaveSetHook = 0, g_slavePerHook = 0;   // 1 armed, -1 AddHook failed, -2 no table address
+unsigned long long g_slavePerEntry = 0;  // base + rva of periodicUpdate 0x5A44C0 (T-1557 fold D2: the upper bound of 0x5A4050's call sites)
+DWORD           g_slavePerTls = TLS_OUT_OF_INDEXES;   // T-1557 fold D2: non-zero on a thread inside periodicUpdate 0x5A44C0 (TlsAlloc, not __declspec(thread): this DLL loads late)
+bool SlaveInPeriodic() { return g_slavePerTls != TLS_OUT_OF_INDEXES && ::TlsGetValue(g_slavePerTls) != 0; }
 volatile LONG   g_slaveApplyTid = 0;
 const size_t    kSlaveSbOff = 0x1A0;    // Character -> StateBroadcastData* (getStateBroadcast 0x5E1440, the P084 probe's read)
 const size_t    kSlaveMeOff = 0x10;     // StateBroadcastData -> Character* me
@@ -15883,7 +17080,7 @@ void SellWindowTick()
                                      (unsigned long long)(uintptr_t)(ok ? now : 0), worldGone))
         return;
     ++g_sellEnded;
-    DebugLog("[TALK] T478 sell window ended without a sale: slaver npc uid=" + S((long long)g_sellArm.npcUid) + " seller uid="
+    DebugLog("[TALK] sell window ended without a sale: slaver npc uid=" + S((long long)g_sellArm.npcUid) + " seller uid="
              + S((long long)g_sellArm.sellerUid) + " ownNear=" + S((long long)g_sellArm.n)
              + (worldGone ? " (the world is gone)" : " (closed, cancelled or replaced - no longer the engine's trading window)")
              + " - the sale note is cleared; nobody sold, no money moved");
@@ -15897,7 +17094,7 @@ void SellNoteStateSent(unsigned int uid, int st, unsigned int ownerUid)
         if (g_sellSentWatch[i] != uid) continue;
         g_sellSentWatch[i] = g_sellSentWatch[--g_sellSentWatchN];
         ++g_sellStateSent;
-        DebugLog("[TALK] T478 sell: slave state sent uid=" + S((long long)uid) + " slave=" + S((long long)st) + " ownerUid=" + S((long long)ownerUid)
+        DebugLog("[TALK] sell: slave state sent uid=" + S((long long)uid) + " slave=" + S((long long)st) + " ownerUid=" + S((long long)ownerUid)
                  + " (sold here to a slaver another game runs; that game puts its copy in the real slaver's slave list)");
         return;
     }
@@ -15923,14 +17120,14 @@ unsigned long long detour_sellConfirm(void* self)
     if (g == cooptalk::kTalkSellNowOurs)
     {
         ++g_sellNowOurs;
-        DebugLog("[TALK] T478 sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
+        DebugLog("[TALK] sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
                  + " ownNear=" + S((long long)arm.n) + " ENGINE'S OWN: " + cooptalk::TalkSellGateName(g) + " - the sale note is cleared");
         return g_sellOrig(self);
     }
     if (g != cooptalk::kTalkSellRun)
     {
         if (g == cooptalk::kTalkSellCopyGone) ++g_sellRefusedGone; else if (g == cooptalk::kTalkSellNoLink) ++g_sellRefusedLink;
-        ErrorLog("[TALK] T478 sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
+        ErrorLog("[TALK] sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
                  + " ownNear=" + S((long long)arm.n) + " REFUSED: " + cooptalk::TalkSellGateName(g) + " (buyer uid here now " + S((long long)uidNow)
                  + ") - nothing of the sale runs: no money, nobody chained; the window ends as after a confirm");
         return 1;
@@ -15953,7 +17150,7 @@ unsigned long long detour_sellConfirm(void* self)
         if (g_sellSentWatchN < kSellSentWatchCap) g_sellSentWatch[g_sellSentWatchN++] = arm.rows[i];
     }
     g_sellChained += chained;
-    DebugLog("[TALK] T478 sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
+    DebugLog("[TALK] sell confirm slaver npc uid=" + S((long long)arm.npcUid) + " seller uid=" + S((long long)arm.sellerUid)
              + " ownNear=" + S((long long)arm.n) + " RAN: chained=" + S((long long)chained) + " [" + sold + "] purse " + S((long long)before)
              + " -> " + S((long long)after) + " (paid " + (before >= 0 && after >= 0 ? S((long long)(after - before)) : std::string("unread"))
              + ") - each sold character's slave state and owner go to the slaver's game");
@@ -16032,6 +17229,7 @@ void SlaveNoteRefusal(unsigned int uid, int from, int to, int how)   // ANY THRE
 // StateBroadcastData::setSlaveState 0x5A3EB0 - AI worker (updateStateBroadcast / periodicUpdate) or main (tasks, dialogue).
 void detour_setSlaveState(void* sb, int s)
 {
+    const unsigned long long ret = (unsigned long long)(uintptr_t)_ReturnAddress();   /* T-1557 fold D2: the engine's call site (callers reach the entry through the JMP thunk 0x32B46) */
     ::InterlockedIncrement64(&g_slaveSetCalls);
     if (g_slaveApplyTid != 0 && (DWORD)g_slaveApplyTid == ::GetCurrentThreadId())
     {
@@ -16049,10 +17247,28 @@ void detour_setSlaveState(void* sb, int s)
         int cur = -1;
         if (s == 2 && SlaveReadPod(sb, &cur, 0) && cur == 1)   // T-1225 design C: 1 -> 2 (0x5A44C0 or 0x5A4050) - slavewire.h SlaveOwnEscapeDecide
         {
+            const int escCaller = slaveblk::EscapeCallerOf(SlaveInPeriodic(), ret, (unsigned long long)g_slaveSetEntry, g_slavePerEntry);
+            if (escCaller == slaveblk::kEscPeriodic) ::TlsSetValue(g_slavePerTls, (LPVOID)2);   /* the periodic check asked this slave's escape (detour_sbPeriodicUpdate reads it) */
+            int awaitPending = 0;
+            const bool awaiting = StoreSlaveAwaitingAnyThread(uid, &awaitPending);
+            if (slaveblk::EscapeHeld(cur, s, awaiting, escCaller))
+            {   /* T-1557: the slave waits for its owner's character (its squad's record names it by key; not made here yet) - the
+                   missing owner is a gap the mod made, not the owner's absence: the engine's AUTOMATIC escape (0x5A44C0 / 0x5A4050,
+                   fold D2) is not run (as the refusal below) */
+                StoreSlaveEscapeHeldNote(uid, awaitPending);
+                return;
+            }
+            if (StoreSlaveReturnHoldAnyThread(uid, cur, s, escCaller))
+            {
+                return;   /* decision 2034: a returning captive's periodic distance escape - placed by its owner at the slave tick */
+            }
+            if (awaiting) StoreSlaveEscapePassedNote(uid);   /* fold D2: a cage walk-out, dialogue release or rescue frees it, as single player */
             const int runner = SlaveAreaRunnerNow(c);
             int handType = -1, charRes = -1, squadRes = -1, ownerHere = 0;
             CaptureOwnerHandFacts(c, &handType, &charRes, &squadRes);   // the engine's own lookups, at the moment of the change
-            if (coopslave::SlaveOwnEscapeDecide(cur, s, runner, MySlotForWire(), handType, charRes, squadRes, &ownerHere))
+            if (handType >= 0 && handType != coopslave::kSlaveHandNone) CapGapForget(uid);   /* T-1565: the hand names somebody - no gap */
+            const bool modGap = CapGapNotedAnyThread(uid);   /* T-1565: an empty hand is refused only when the capture road left it so */
+            if (coopslave::SlaveOwnEscapeDecide(cur, s, runner, MySlotForWire(), handType, charRes, squadRes, modGap, &ownerHere))
             {
                 /* Refused: the setter is not run, so no state, stamp or 250 countdown (decomp_5a3eb0.txt). Left as it is (review
                    finding 2, Read): 0x5A4050 still sends the slave's own dialogue event after its setter call (0x684BD0
@@ -16066,6 +17282,7 @@ void detour_setSlaveState(void* sb, int s)
             }
         }
         g_slaveSetOrig(sb, s);
+        if (s == 0) CapGapForget(uid);                  // T-1565: freed - the capture gap note ends with the slavery
         SlaveMarkDirty(uid);                            // SlaveTick sends it when it differs from the last value sent
         return;
     }
@@ -16076,14 +17293,26 @@ void detour_setSlaveState(void* sb, int s)
     if (!inBail) SlaveAskNote(uid, cur, s);             // SlaveTick asks the owner when this game runs the area
 }
 
+
 // StateBroadcastData::periodicUpdate 0x5A44C0 - AI worker (periodicUpdateStateBroadcast 0x5A4750). Only states 2 and 3 are
 // written directly here; 1 -> 2 goes through the (hooked) setter.
 void detour_sbPeriodicUpdate(void* sb)
 {
     int before = -1;
     double tsBefore = 0.0;
-    if (!SlaveReadPod(sb, &before, &tsBefore) || before <= 0) { g_slavePerOrig(sb); return; }
+    const bool mark = g_slavePerTls != TLS_OUT_OF_INDEXES && ::TlsGetValue(g_slavePerTls) == 0;   /* T-1557 fold D2: this thread is inside 0x5A44C0 */
+    if (mark) ::TlsSetValue(g_slavePerTls, (LPVOID)1);
+    if (!SlaveReadPod(sb, &before, &tsBefore) || before <= 0) { g_slavePerOrig(sb); if (mark) ::TlsSetValue(g_slavePerTls, 0); return; }
     g_slavePerOrig(sb);   // its 1 -> 2 is the setter's (detour_setSlaveState)
+    const bool asked = mark && ::TlsGetValue(g_slavePerTls) == (LPVOID)2;   /* the setter was asked this slave's escape inside this check */
+    if (mark) ::TlsSetValue(g_slavePerTls, 0);
+    if (before == 1 && mark && !asked && StoreSlaveReturnAnyArmed())
+    {   /* decision 2034: the check left it a slave without asking its escape - a returning captive's distance to its owner is read at the slave tick */
+        int now = -1;
+        const void* pc = (SlaveReadPod(sb, &now, 0) && now == 1) ? SlaveMeOfPod(sb) : 0;
+        const unsigned int puid = (pc != 0) ? FindSpawnedUid(pc) : 0;
+        if (puid != 0 && net::IsUidMineAnyThread(puid)) StoreSlaveReturnPassedAnyThread(puid);
+    }
     if (before <= 1) return;
     int after = -1;
     if (!SlaveReadPod(sb, &after, 0) || after == before) return;
@@ -16091,7 +17320,11 @@ void detour_sbPeriodicUpdate(void* sb)
     const void* c = SlaveMeOfPod(sb);
     const unsigned int uid = (c != 0) ? FindSpawnedUid(c) : 0;
     if (uid == 0) return;
-    if (net::IsUidMineAnyThread(uid)) { SlaveMarkDirty(uid); return; }   // T-1225 design C: 2 -> 3, 2/3 -> 0 are this game's own, wherever it stands
+    if (net::IsUidMineAnyThread(uid))
+    {
+        if (after == 0) CapGapForget(uid);   /* T-1565 review fold 3: freed by this direct write (no setter) - the capture gap note ends too */
+        SlaveMarkDirty(uid); return;   // T-1225 design C: 2 -> 3, 2/3 -> 0 are this game's own, wherever it stands
+    }
     if (SlaveRestorePod(sb, before, tsBefore)) { SlaveNoteRefusal(uid, before, after, 2); SlaveAskNote(uid, before, after); }
     else ::InterlockedIncrement64(&g_slaveRestoreFault);
 }
@@ -16142,10 +17375,11 @@ void SlaveApplyToCopy(unsigned int uid, ::Character* c, int want)
         int now = -1;
         SlaveReadPod(sb, &now, 0);
         RateLogOut(sw_qd, "[SLAVE] <- uid=" + S((long long)uid) + " slave=" + S((long long)want) + " (copy was " + S((long long)cur)
-                 + ", reads " + S((long long)now) + " after the setter at the K2 safe point)");
+                 + ", reads " + S((long long)now) + " after the setter at the safe point)");
     }
 }
 } // namespace (slave1)
+
 
 /* P11: the slave1 block's doors for items.cpp's capture code (namespace coop). */
 void SlaveMarkDirtyAny(unsigned int uid) { SlaveMarkDirty(uid); }   /* ANY THREAD: an owned character's owner hand changed */
@@ -16174,6 +17408,8 @@ void InstallSlaves()
         g_slaveSetEntry = base + (uintptr_t)kSlaveSetRva;
         g_slaveSetHook = (coop::AddHook((void*)g_slaveSetEntry, (void*)&detour_setSlaveState, (void**)&g_slaveSetOrig) == coop::SUCCESS) ? 1 : -1;
     }
+    if (g_slavePerTls == TLS_OUT_OF_INDEXES) g_slavePerTls = ::TlsAlloc();   /* T-1557 fold D2 (before the hook arms) */
+    if (kSlavePeriodicRva != 0) g_slavePerEntry = (unsigned long long)(base + (uintptr_t)kSlavePeriodicRva);
     if (kSlavePeriodicRva == 0) g_slavePerHook = -2;
     else
         g_slavePerHook = (coop::AddHook((void*)(base + (uintptr_t)kSlavePeriodicRva), (void*)&detour_sbPeriodicUpdate, (void**)&g_slavePerOrig) == coop::SUCCESS) ? 1 : -1;
@@ -16217,7 +17453,7 @@ void SlaveAskDrain()
             if (QuietLogPass(&s_rlSlaveAskEscNotAsked, "[SLAVE] ask NOT asked uid", (unsigned long long)(uid), SW_UIDKEY))
                 DebugLog("[SLAVE] ask uid=" + S((long long)uid) + " copy change " + S((long long)from) + " -> " + S((long long)want)
                          + " NOT asked: " + coopslave::SlaveAskWhy(d, false) + " (area run by slot " + S((long long)runner) + ", this game slot "
-                         + S((long long)mySlot) + "; T-1225)");
+                         + S((long long)mySlot) + ")");
             continue;
         }
         if (d != coopslave::kAskSend)
@@ -16285,7 +17521,7 @@ void SlaveAskApplyOwn()
                 const std::string name = ReadStdStringPod((const char*)c + 0x18, nm, (int)sizeof(nm)) ? std::string(nm) : std::string("?");
                 DebugLog("[SLAVE] ask REFUSED uid=" + S((long long)uid) + " '" + name + "' slave " + S((long long)a.from) + " -> " + S((long long)a.want)
                          + " asked by the game of slot " + S((long long)a.slot) + ": " + coopslave::SlaveAskWhy(d, true)
-                         + " - ours stays " + S((long long)cur) + " (area run by slot " + S((long long)holder) + "; T-1225)");
+                         + " - ours stays " + S((long long)cur) + " (area run by slot " + S((long long)holder) + ")");
             }
             continue;
         }
@@ -16298,6 +17534,171 @@ void SlaveAskApplyOwn()
         }
     }
     g_slaveAskIn.clear();
+}
+
+/* ---- the owner ask (MSG_PRISON kPrisonOwnerAsk): a slave-owner change this game's engine made on its COPY, outside a slaver's
+   processing, refused there (items.cpp detour_capOwner) and asked of the captive's own game (slavewire.h OwnerAskSenderDecide /
+   OwnerAskOwnDecide). The own game makes it through changeSlaveOwner at the safe point; MSG_SLAVE then takes it to every copy, the
+   asker's included (CaptureApplyOwnerToCopy). ---- */
+static const int kOwnerAskNoteCap = coopslave::kOwnerAskNoteCap;   /* review F5: every captive of one hand-over */
+struct OwnerAskNoteSlot { volatile LONG state; unsigned int uid; unsigned int oldOwner; unsigned int newOwner; char squad[cooprison::kPrisonMaxKey + 1]; };
+static OwnerAskNoteSlot g_ownerAskNote[kOwnerAskNoteCap];   /* ANY THREAD writer: 0 free, 1 being written, 2 ready for SlaveOwnerAskDrain */
+static volatile LONG64 g_ownerAskNoted = 0, g_ownerAskNoteFull = 0;
+static long long g_ownerAskBy[coopslave::kOaSenderCodes] = { 0 };   /* sender decisions (coopslave::kOa*) */
+static volatile LONG64 g_ownerAskAtChange[coopslave::kOaSenderCodes] = { 0 };   /* review F3 / F4: decisions at the change (OwnerAskAtChangeDecide) */
+struct OwnerAskInRow { unsigned int oldOwner; unsigned int newOwner; std::string squad; int slot; };
+static std::map<unsigned int, OwnerAskInRow> g_ownerAskIn;        /* OWN captive uid -> the latest ask received, decided at the safe point */
+static std::map<unsigned int, OwnerAskInRow> g_ownerAskPending;   /* OWN captive uid -> an ask whose new owner has no body here yet */
+static long long g_ownerAskRecv = 0, g_ownerAskAfterSpawn = 0, g_ownerAskPendingDropped = 0;
+static long long g_ownerAskOwnBy[coopslave::kOoOwnerCodes] = { 0 };   /* owner decisions (coopslave::kOo*) */
+static swlogbudget::Gate s_rlOwnerAsk;   /* [SLAVE] owner ask */
+
+// ANY THREAD (items.cpp detour_capOwner, before refusing a copy's owner change - review F3 / F4): true = the copy refuses it (an ask
+// will go from this game, or another game is known to run the area and asks); false = it runs on the copy as before. Counted.
+bool SlaveOwnerAskAtChange(const void* c, unsigned int uid, unsigned int oldOwner, bool oldSquadKnown, unsigned int newOwner)
+{
+    float p[3] = { 0.0f, 0.0f, 0.0f };
+    const int runner = (FdReadPosPod(c, p) == 1) ? AreaHolderSlotTS(SectorOf(p[0], p[2])) : -1;
+    const bool onMain = ::GetCurrentThreadId() == (DWORD)StoreMainThreadId();
+    unsigned int peer = 0;
+    const bool linked = onMain && net::UidOwnerPeer(uid, &peer) && peer != 0 && StorePeerHere(peer) != 0;
+    const int d = coopslave::OwnerAskAtChangeDecide(uid, oldOwner, oldSquadKnown, newOwner, runner, MySlotForWire(), onMain, linked);
+    if (d >= 0 && d < coopslave::kOaSenderCodes) ::InterlockedIncrement64(&g_ownerAskAtChange[d]);
+    return coopslave::OwnerAskAtChangeRefuses(d);
+}
+void SlaveOwnerAskLetNoNote() { ::InterlockedIncrement64(&g_ownerAskNoteFull); }   /* the note could not be kept: the change ran on the copy */
+
+// ANY THREAD (items.cpp detour_capOwner): one refused owner change on a copy; the latest change per copy replaces a waiting one.
+// false: no slot free (the caller lets the change run on the copy and counts it).
+bool SlaveOwnerAskNote(unsigned int uid, unsigned int oldOwner, unsigned int newOwner, const char* oldSquad)
+{
+    int at = -1;
+    for (int i = 0; i < kOwnerAskNoteCap && at < 0; ++i)
+        if (g_ownerAskNote[i].state == 2 && g_ownerAskNote[i].uid == uid && ::InterlockedCompareExchange(&g_ownerAskNote[i].state, 1, 2) == 2) at = i;
+    for (int i = 0; i < kOwnerAskNoteCap && at < 0; ++i)
+        if (::InterlockedCompareExchange(&g_ownerAskNote[i].state, 1, 0) == 0) at = i;
+    if (at < 0) return false;
+    OwnerAskNoteSlot& s = g_ownerAskNote[at];
+    s.uid = uid; s.oldOwner = oldOwner; s.newOwner = newOwner;
+    _snprintf_s(s.squad, sizeof(s.squad), _TRUNCATE, "%s", oldSquad != 0 ? oldSquad : "");
+    ::InterlockedIncrement64(&g_ownerAskNoted);
+    ::InterlockedExchange(&s.state, 2);
+    return true;
+}
+
+static std::string OwnerAskWho(unsigned int u) { return u == coopslave::kOwnerUidUnknown ? std::string("unknown") : S((long long)u); }
+
+// MAIN THREAD (SlaveTick): each refused owner change - asked of the captive's own game when this game runs the copy's area.
+void SlaveOwnerAskDrain()
+{
+    const int mySlot = MySlotForWire();
+    for (int i = 0; i < kOwnerAskNoteCap; ++i)
+    {
+        if (::InterlockedCompareExchange(&g_ownerAskNote[i].state, 1, 2) != 2) continue;   /* claimed: no writer replaces it while it is read */
+        const OwnerAskNoteSlot& s = g_ownerAskNote[i];
+        const unsigned int uid = s.uid, oldOwner = s.oldOwner, newOwner = s.newOwner;
+        std::string squad(s.squad);
+        ::InterlockedExchange(&g_ownerAskNote[i].state, 0);
+        ::Character* c = FindSpawned(uid);
+        const bool here = c != 0 && PlausibleObject(c);
+        if (squad.empty() && oldOwner != 0 && oldOwner != coopslave::kOwnerUidUnknown)   /* a change made off the main thread: the old owner's squad now */
+        {
+            ::Character* oc = FindSpawned(oldOwner);
+            const std::string id = (oc != 0 && PlausibleObject(oc)) ? SquadRecordIdOf(oc) : std::string();   /* review F2: the shared record id */
+            if (id.size() <= cooprison::kPrisonMaxKey) squad = id;
+        }
+        int runner = -1;
+        if (here) { const Ogre::Vector3 pos = c->worldPosition(); runner = AreaHolderSlotTS(SectorOf(pos.x, pos.z)); }
+        unsigned int peer = 0;
+        const bool linked = net::UidOwnerPeer(uid, &peer) && peer != 0 && StorePeerHere(peer) != 0;
+        int d = coopslave::OwnerAskSenderDecide(here, !net::IsUidMine(uid), uid, oldOwner, !squad.empty(), newOwner, runner, mySlot, linked);
+        if (d == coopslave::kOaSend)
+        {
+            cooprison::PrisonMsg m; m.uid = uid; m.kind = cooprison::kPrisonOwnerAsk;
+            m.cageKey = squad; m.ownerOld = oldOwner; m.ownerNew = newOwner;
+            if (!net::SendPrison(m)) d = coopslave::kOaSendFailed;
+        }
+        if (d >= 0 && d < coopslave::kOaSenderCodes) ++g_ownerAskBy[d];
+        if (const int sw_qd = QuietLogDecide(&s_rlOwnerAsk, "[SLAVE] owner ask", (unsigned long long)uid, SW_UIDKEY))
+            RateLogOut(sw_qd, "[SLAVE] owner ask -> uid=" + S((long long)uid) + " old=" + OwnerAskWho(oldOwner) + " oldSquad='" + squad + "' new="
+                     + OwnerAskWho(newOwner) + ": " + coopslave::OwnerAskWhy(d, false) + " (refused on this copy; area run by slot "
+                     + S((long long)runner) + ", this game slot " + S((long long)mySlot) + ")");
+    }
+}
+
+// MAIN THREAD (dispatch): an ask about OUR character, kept for the safe point (the latest per captive wins).
+void OwnerAskRecv(const cooprison::PrisonMsg& m, unsigned int fromPeer)
+{
+    ++g_ownerAskRecv;
+    OwnerAskInRow row;
+    row.oldOwner = m.ownerOld; row.newOwner = m.ownerNew; row.squad = m.cageKey; row.slot = net::PlayerSlotOfKey(fromPeer);
+    g_ownerAskIn[m.uid] = row;
+}
+
+// K2 safe point: one ask decided from the live facts now (ours, alive, the owner's squad, the new owner's body) and applied.
+// afterSpawn: the waited-for new owner's body was just made. Returns the decision.
+static int OwnerAskDecideApply(unsigned int uid, const OwnerAskInRow& a, bool afterSpawn)
+{
+    ::Character* c = FindSpawned(uid);
+    const bool here = c != 0 && PlausibleObject(c);
+    const bool alive = here && !c->hasDied();
+    const unsigned int cur = alive ? CaptureOwnerUidOf(c) : coopslave::kOwnerUidUnknown;
+    const std::string curSquad = alive ? CaptureOwnerSquadOf(c) : std::string();
+    ::Character* nc = (a.newOwner != 0 && a.newOwner != coopslave::kOwnerUidUnknown) ? FindSpawned(a.newOwner) : 0;
+    const bool newHere = nc != 0 && PlausibleObject(nc);
+    int holder = -1;   /* review R1: the asking game runs the captive's area now (as SlaveAskApplyOwn) */
+    if (alive) { const Ogre::Vector3 pos = c->worldPosition(); holder = AreaHolderSlotTS(SectorOf(pos.x, pos.z)); }
+    int d = coopslave::OwnerAskOwnDecide(net::IsUidMine(uid), alive, cur, curSquad, a.oldOwner, a.squad, a.newOwner, newHere, holder, a.slot);
+    if (d == coopslave::kOoPending)   /* kept (again, when the body made is not usable yet) until the new owner's body is made */
+    {
+        const bool hasRow = g_ownerAskPending.find(uid) != g_ownerAskPending.end();
+        if (coopslave::OwnerAskPendingPlace(hasRow, (int)g_ownerAskPending.size(), coopslave::kOwnerAskPendingCap) == 0) d = coopslave::kOoPendingFull;
+        else g_ownerAskPending[uid] = a;
+    }
+    if (d == coopslave::kOoApply && CaptureApplyOwnerToOwn(uid, c, a.newOwner) != 1) d = coopslave::kOoApplyFailed;
+    if (d >= 0 && d < coopslave::kOoOwnerCodes) ++g_ownerAskOwnBy[d];
+    if (d == coopslave::kOoApply && afterSpawn) ++g_ownerAskAfterSpawn;
+    if (const int sw_qd = QuietLogDecide(&s_rlOwnerAsk, "[SLAVE] owner ask", (unsigned long long)uid, SW_UIDKEY))
+        RateLogOut(sw_qd, "[SLAVE] owner ask <- uid=" + S((long long)uid) + " old=" + OwnerAskWho(a.oldOwner) + " oldSquad='" + a.squad + "' new="
+                 + OwnerAskWho(a.newOwner) + " from slot " + S((long long)a.slot) + ": "
+                 + ((d == coopslave::kOoApply && afterSpawn) ? std::string("applied after the new owner's spawn") : std::string(coopslave::OwnerAskWhy(d, true)))
+                 + (d == coopslave::kOoApply ? " - set through changeSlaveOwner, MSG_SLAVE follows" : "")
+                 + " (ours was " + OwnerAskWho(cur) + " of squad '" + curSquad + "', reads " + (alive ? OwnerAskWho(CaptureOwnerUidOf(c)) : std::string("-"))
+                 + ", area run by slot " + S((long long)holder) + ")");
+    return d;
+}
+
+void SlaveOwnerAskApplyOwn()
+{
+    std::map<unsigned int, OwnerAskInRow> in;
+    in.swap(g_ownerAskIn);
+    for (std::map<unsigned int, OwnerAskInRow>::const_iterator it = in.begin(); it != in.end(); ++it)
+    {
+        g_ownerAskPending.erase(it->first);   /* a newer ask replaces the one waiting */
+        OwnerAskDecideApply(it->first, it->second, false);
+    }
+}
+
+// K2 safe point: the bodies made since the last safe point - each waiting ask whose new owner is among them is decided again now.
+static void SlaveOwnerAskMade(const std::set<unsigned int>& arrived)
+{
+    if (g_ownerAskPending.empty()) return;
+    std::vector<std::pair<unsigned int, OwnerAskInRow> > due;
+    for (std::map<unsigned int, OwnerAskInRow>::iterator p = g_ownerAskPending.begin(); p != g_ownerAskPending.end(); )
+    {
+        if (arrived.find(p->second.newOwner) == arrived.end()) { ++p; continue; }
+        due.push_back(*p);
+        g_ownerAskPending.erase(p++);
+    }
+    for (size_t i = 0; i < due.size(); ++i) OwnerAskDecideApply(due[i].first, due[i].second, true);
+}
+
+void SlaveOwnerAskWorldTeardown()
+{
+    g_ownerAskPendingDropped += (long long)g_ownerAskPending.size();
+    g_ownerAskPending.clear();
+    g_ownerAskIn.clear();
+    for (int i = 0; i < kOwnerAskNoteCap; ++i) ::InterlockedExchange(&g_ownerAskNote[i].state, 0);
 }
 
 void SlaveTick()
@@ -16326,19 +17727,22 @@ void SlaveTick()
                  + (runner >= 0 ? std::string("another game runs its area") : std::string("who runs its area is not known (no fresh area map, or frozen)"))
                  + " (slot " + S((long long)runner) + ", this game slot " + S((long long)MySlotForWire()) + ") and its slave-owner hand resolves to nobody here (hand="
                  + (r.owner == coopslave::kOwnerEmpty ? std::string("empty") : (r.owner == coopslave::kOwnerNotHere ? std::string("names somebody not here") : std::string("unreadable")))
-                 + ") - the engine's next 1 -> 2 goes through once the owner is known or the area map names this game (T-1225)");
+                 + ") - the engine's next 1 -> 2 goes through once the owner is known or the area map names this game");
     }
     SlaveAskDrain();
+    SlaveOwnerAskDrain();   /* T-1557: refused owner changes on copies - asked of the captive's own game */
+    StoreSlaveBlockTick();   /* T-1557: bodies and keys that arrived - a slave's owner restored from its squad's record, or its wait ended */
     for (int i = 0; i < kSlaveDirtyCap; ++i)
     {
         if (g_slaveDirty[i] == 0) continue;
         const unsigned int uid = (unsigned int)::InterlockedExchange(&g_slaveDirty[i], 0);
         if (uid == 0 || !net::IsUidMine(uid)) continue;
         SlaveSendFor(uid, FindSpawned(uid), false, "change");
+        StoreSlaveBlockChanged(uid, FindSpawned(uid));   /* T-1557: its squad's record carries the change at its next write */
     }
     if (g_slaveDirtyOverflow != 0 && ::InterlockedExchange(&g_slaveDirtyOverflow, 0) != 0)
         for (std::map<unsigned int, int>::iterator it = g_slaveLastSent.begin(); it != g_slaveLastSent.end(); ++it)
-            if (net::IsUidMine(it->first)) SlaveSendFor(it->first, FindSpawned(it->first), false, "change (overflow)");
+            if (net::IsUidMine(it->first)) { SlaveSendFor(it->first, FindSpawned(it->first), false, "change (overflow)"); StoreSlaveBlockChanged(it->first, FindSpawned(it->first)); }
 }
 
 void SlaveSendWithSpawn(unsigned int uid, const void* character)
@@ -16364,9 +17768,62 @@ void SlaveNoteBad()
     ++g_slaveBad;
 }
 
+/* F2432 D-b: owners whose copy was made since the last safe point (ANY THREAD writer); each slave copy whose kept owner it is gets it */
+static SRWLOCK g_slaveOwnerMadeLock = SRWLOCK_INIT;
+static std::vector<unsigned int> g_slaveOwnerMade;
+static long long g_slaveOwnerKept = 0, g_slaveOwnerLate = 0, g_slaveOwnerMadeFull = 0;
+void SlaveOwnerCopyMade(unsigned int uid)
+{
+    if (uid == 0) return;
+    ::AcquireSRWLockExclusive(&g_slaveOwnerMadeLock);
+    if (g_slaveOwnerMade.size() < 8192) g_slaveOwnerMade.push_back(uid); else ++g_slaveOwnerMadeFull;
+    ::ReleaseSRWLockExclusive(&g_slaveOwnerMadeLock);
+}
+/* MAIN THREAD (the safe point, engine writes allowed): each kept owner whose copy was made is applied to its slave's copy now */
+static void SlaveOwnerMadeDrain()
+{
+    std::vector<unsigned int> made;
+    ::AcquireSRWLockExclusive(&g_slaveOwnerMadeLock); made.swap(g_slaveOwnerMade); const long long full = g_slaveOwnerMadeFull; ::ReleaseSRWLockExclusive(&g_slaveOwnerMadeLock);
+    static int s_fullSaid = 0;
+    if (full > 0 && s_fullSaid == 0)
+    {   /* said once: a made body past the queue's 8192 is not tried against the kept owners (its slave keeps its owner kept) */
+        s_fullSaid = 1;
+        std::ostringstream o;
+        o << "[SLAVE] the queue of made bodies for kept owners was full (8192): " << full << " not queued - a slave copy kept for one of them keeps waiting";
+        DebugLog(o.str());
+    }
+    if (made.empty()) return;
+    const std::set<unsigned int> arrived(made.begin(), made.end());
+    SlaveOwnerAskMade(arrived);   /* T-1557: owner asks waiting for one of these bodies */
+    if (g_slavePendingOwner.empty()) return;
+    for (std::map<unsigned int, unsigned int>::iterator ow = g_slavePendingOwner.begin(); ow != g_slavePendingOwner.end(); )
+    {
+        const unsigned int uid = ow->first, wantOwner = ow->second;
+        if (arrived.find(wantOwner) == arrived.end() || g_slavePending.find(uid) != g_slavePending.end()) { ++ow; continue; }   /* a slave whose state waits too gets its owner with it */
+        if (net::IsUidMine(uid)) { g_slavePendingOwner.erase(ow++); continue; }
+        ::Character* c = FindSpawned(uid);
+        if (c == 0 || !PlausibleObject(c)) { ++ow; continue; }   /* the slave's copy not here: kept */
+        g_slavePendingOwner.erase(ow++);
+        if (CaptureApplyOwnerToCopy(uid, c, wantOwner) == 1)
+        {
+            g_slaveOwnerApplied[uid] = wantOwner;
+            ++g_slaveOwnerLate;
+            if (g_slaveOwnerLate <= 20)
+            {
+                std::ostringstream o;
+                o << "[SLAVE] <- uid=" << uid << " ownerUid " << wantOwner << " applied late: the owner's copy was made after the slave's state landed (kept " << g_slaveOwnerKept
+                  << ", late " << g_slaveOwnerLate << "; the first 20 said)";
+                DebugLog(o.str());
+            }
+        }
+    }
+}
+
 void SlaveSafePointDrain()
 {
     if (!g_slaveAskIn.empty() && !EngineWritesBlocked()) SlaveAskApplyOwn();
+    if (!g_ownerAskIn.empty() && !EngineWritesBlocked()) SlaveOwnerAskApplyOwn();
+    if (!EngineWritesBlocked()) SlaveOwnerMadeDrain();
     if (g_slavePending.empty() || EngineWritesBlocked()) return;
     for (std::map<unsigned int, int>::iterator it = g_slavePending.begin(); it != g_slavePending.end(); )
     {
@@ -16381,8 +17838,13 @@ void SlaveSafePointDrain()
         if (ow != g_slavePendingOwner.end())
         {
             const unsigned int wantOwner = ow->second;
-            g_slavePendingOwner.erase(ow);
-            if (CaptureApplyOwnerToCopy(uid, c, wantOwner) == 1) g_slaveOwnerApplied[uid] = wantOwner;   /* P11 f3 (M7) */
+            ::Character* oc = (wantOwner != 0 && wantOwner != 0xFFFFFFFFu) ? FindSpawned(wantOwner) : 0;   /* 0xFFFFFFFF: nobody this game can name */
+            if (slaveblk::PendingOwnerDecide(wantOwner, oc != 0 && PlausibleObject(oc), 0xFFFFFFFFu) == slaveblk::kPoKeep) ++g_slaveOwnerKept;   /* kept until the owner's copy is made (SlaveOwnerMadeDrain) */
+            else
+            {
+                g_slavePendingOwner.erase(ow);
+                if (CaptureApplyOwnerToCopy(uid, c, wantOwner) == 1) g_slaveOwnerApplied[uid] = wantOwner;   /* P11 f3 (M7) */
+            }
         }
     }
 }
@@ -16397,12 +17859,19 @@ void SlaveForgetUid(unsigned int uid)
     g_slaveFrom.erase(uid);
     g_slaveAskSentTo.erase(uid);
     g_slaveAskIn.erase(uid);
+    g_ownerAskIn.erase(uid);
+    if (g_ownerAskPending.erase(uid) != 0) ++g_ownerAskPendingDropped;
+    CapGapForget(uid);                /* T-1565 review fold 3: the body is gone or no longer this game's - its capture gap note goes */
 }
 
 void SlaveForgetPeer(int slot)
 {
     for (std::map<unsigned int, SlaveAskInRow>::iterator a = g_slaveAskIn.begin(); a != g_slaveAskIn.end(); )
         if (cooppg::PlayerGoneTakesRow(a->second.slot, slot)) g_slaveAskIn.erase(a++); else ++a;
+    for (std::map<unsigned int, OwnerAskInRow>::iterator a = g_ownerAskIn.begin(); a != g_ownerAskIn.end(); )
+        if (cooppg::PlayerGoneTakesRow(a->second.slot, slot)) g_ownerAskIn.erase(a++); else ++a;
+    for (std::map<unsigned int, OwnerAskInRow>::iterator a = g_ownerAskPending.begin(); a != g_ownerAskPending.end(); )
+        if (cooppg::PlayerGoneTakesRow(a->second.slot, slot)) { g_ownerAskPending.erase(a++); ++g_ownerAskPendingDropped; } else ++a;
     for (std::map<unsigned int, int>::iterator f = g_slaveFrom.begin(); f != g_slaveFrom.end(); )
     {
         if (!cooppg::PlayerGoneTakesRow(f->second, slot)) { ++f; continue; }
@@ -16439,10 +17908,26 @@ std::string SlaveReportLine()
          + " askEscapingNotSent=" + S(g_slaveAskBy[coopslave::kAskEscaping])
          + " askInEscapeEndRefused=" + S(g_slaveAskOwnerBy[coopslave::kAskOwnerEscapeEnd])
          + " askEscapeEndNotSent=" + S(g_slaveAskBy[coopslave::kAskEscapeEnd])
-         + " ownEscapingRefused=" + S((long long)g_slaveOwnEscRefused) + " ownEscapingRefusedMapUnknown=" + S((long long)g_slaveOwnEscMapUnknown);
+         + " ownEscapingRefused=" + S((long long)g_slaveOwnEscRefused) + " ownEscapingRefusedMapUnknown=" + S((long long)g_slaveOwnEscMapUnknown)
+         + " | ownerAsk[noted,full,sent,gone,notCopy,newUnknown,same,oldUnknown,noMap,notRunner,notLinked,sendFailed]=" + S((long long)g_ownerAskNoted) + ","
+         + S((long long)g_ownerAskNoteFull) + "," + S(g_ownerAskBy[coopslave::kOaSend]) + "," + S(g_ownerAskBy[coopslave::kOaGone]) + ","
+         + S(g_ownerAskBy[coopslave::kOaNotCopy]) + "," + S(g_ownerAskBy[coopslave::kOaNewUnknown]) + "," + S(g_ownerAskBy[coopslave::kOaSame]) + ","
+         + S(g_ownerAskBy[coopslave::kOaOldUnknown]) + "," + S(g_ownerAskBy[coopslave::kOaNoMap]) + "," + S(g_ownerAskBy[coopslave::kOaNotRunner]) + ","
+         + S(g_ownerAskBy[coopslave::kOaNotLinked]) + "," + S(g_ownerAskBy[coopslave::kOaSendFailed])
+         + " ownerAskIn[recv,applied,appliedAfterSpawn,already,stale,pending,pendingNow,pendingFull,pendingDropped,notOurs,gone,applyFailed,holderUnknown,notHolder]="
+         + S(g_ownerAskRecv) + "," + S(g_ownerAskOwnBy[coopslave::kOoApply]) + "," + S(g_ownerAskAfterSpawn) + "," + S(g_ownerAskOwnBy[coopslave::kOoAlready]) + ","
+         + S(g_ownerAskOwnBy[coopslave::kOoStale]) + "," + S(g_ownerAskOwnBy[coopslave::kOoPending]) + "," + S((long long)g_ownerAskPending.size()) + ","
+         + S(g_ownerAskOwnBy[coopslave::kOoPendingFull]) + "," + S(g_ownerAskPendingDropped) + "," + S(g_ownerAskOwnBy[coopslave::kOoNotOurs]) + ","
+         + S(g_ownerAskOwnBy[coopslave::kOoGone]) + "," + S(g_ownerAskOwnBy[coopslave::kOoApplyFailed]) + "," + S(g_ownerAskOwnBy[coopslave::kOoHolderUnknown]) + ","
+         + S(g_ownerAskOwnBy[coopslave::kOoNotHolder])
+         + " ownerAskAtChange[refusedAsk,refusedNotRunner,ranNewUnknown,ranSame,ranOldUnknown,ranNoMap,ranNotLinked]="
+         + S((long long)g_ownerAskAtChange[coopslave::kOaSend]) + "," + S((long long)g_ownerAskAtChange[coopslave::kOaNotRunner]) + ","
+         + S((long long)g_ownerAskAtChange[coopslave::kOaNewUnknown]) + "," + S((long long)g_ownerAskAtChange[coopslave::kOaSame]) + ","
+         + S((long long)g_ownerAskAtChange[coopslave::kOaOldUnknown]) + "," + S((long long)g_ownerAskAtChange[coopslave::kOaNoMap]) + ","
+         + S((long long)g_ownerAskAtChange[coopslave::kOaNotLinked]);
 }
 
-// " bail[...]" for the [P014] prison token.
+// " bail[...]" for the [MEDICAL] prison token.
 std::string BailReportToken()
 {
     return " sell[hook,calls,local,ran,refusedGone,refusedLink,chained,paid,stateSent,nowOurs,ended,unbound]=" + S((long long)SellConfirmHookState()) + "," + S(g_sellCalls) + ","
@@ -16575,6 +18060,9 @@ std::string TreatReportToken()
 // the owner as a player's release.
 int PieceRecLockLevelOf(const std::string& key, int* level);   // build.cpp: the lock level the cage's piece record carries; 1 = known
 void PieceRecLockLayOwed(const std::string& key);               // build.cpp: that level queued to be laid on the cage again
+int BoxLockCagePod(void* b, int* cage);                         // items.cpp: 1 = b's name read; *cage = 1 when it names a cage
+void* ObjectByPositionKeyHint(const char* key, void* hint);    // items.cpp: the box resolver, the hint checked first
+int BoxAreaLoadState(int sec);                                  // items.cpp (T-1552): area square sec here - 2 loaded and settled (the box lock road's moment), 1 loaded, 0 not
 namespace {
 struct RestraintSide
 {
@@ -16733,14 +18221,44 @@ struct CageRow
     unsigned int uid;   // the caged character last read in it (the safe point's lay names it)
     unsigned long long arrivedSeq;   // fold 2: the event number of the last record taken (CageCagedLive orders it against a free read)
     cagerec::CageState st;
-    CageRow() : uid(0), arrivedSeq(0) {}
+    void* obj;           // T-1552: the cage object the load lay found (a hint: checked again at every use; dropped when its area leaves)
+    DWORD loadLookAt;    // T-1552: a cage the load lay could not find is looked for again from this tick (0 = now)
+    int old;             // T-1616 (c): the kept record came marked old by the world server (cagerec.h kRecCageOld); 0 once this game writes it
+    int repairWaitSaid;  // T-1616 (c): the load lay's wait for the repair decision was counted and said
+    int layOldSaid;      // T-1616 (c): this area lay's decision to lay an old record as saved (occupied / unread) was counted and said
+    CageRow() : uid(0), arrivedSeq(0), obj(0), loadLookAt(0), old(0), repairWaitSaid(0), layOldSaid(0) {}
 };
 std::map<std::string, CageRow> g_cageRows;
 std::map<unsigned int, unsigned long long> g_cgSeenFree;   // this game's own characters the watch read out of any cage after the load ended, with that read's event number
 unsigned long long g_cgEventSeq = 0;   // fold 2: one number per free read and per record taken - their order, not elapsed time, decides
 int g_cgLoadEnded = 0;                 // fold 2: this world's own-record restore edge has run (StoreOwnRestorePending false, gameplay running)
 std::set<unsigned int> g_cgCagedNow;   // characters read caged since their last read out of a cage (a caging's first read is the next one)
+std::map<unsigned int, std::string> g_cgLastCage;   // T-1616 (a): each character the watch reads caged, with the cage id it was last read in
+                                                     // (moved at a read in another cage, dropped at a read out of every cage or when the character is gone)
+std::set<std::string> g_cgLeftQueue;   // T-1616 (a): the cages characters left in this watch pass, read once at its end (CageLeftDrain)
+// T-1616 (c): who sits in each area's cages while their squads sleep - the hands the sleeping squads' saved people are in, read once
+// per area lay (CageSavedRead, store.cpp StoreSleepCagedHands); by area index; dropped when the area is laid again, leaves or the world goes
+struct CageSavedSet { int read, unread, readOther, unreadOther, skippedOther; long long walkUs; std::vector<cagerec::CageHand> hands;
+    CageSavedSet() : read(0), unread(0), readOther(0), unreadOther(0), skippedOther(0), walkUs(0) {}
+    explicit CageSavedSet(int unreadAll) : read(0), unread(unreadAll), readOther(0), unreadOther(0), skippedOther(0), walkUs(0) {} };
+std::map<int, CageSavedSet> g_cgSaved;
+long long g_cgSavedReads = 0, g_cgLaidOccLive = 0, g_cgLaidOccSaved = 0, g_cgLaidUnread = 0;   // T-1616 (c): saved reads; old records laid as saved
+                        // (occupied read live, occupied in the saved records, occupancy not read)
+long long g_cgLeftRead = 0, g_cgLeftChange = 0, g_cgLeftRestamp = 0, g_cgLeftUnread = 0, g_cgLeftQueueFull = 0;   // T-1616 (a): cages read at a leave
+long long g_cgOldIn = 0, g_cgRepaired = 0, g_cgRepairWait = 0, g_cgRepairNotSent = 0, g_cgOldLaidNotHost = 0, g_cgRepairAsked = 0;   // T-1616 (c): records taken
+                        // marked old, repaired, waited, not sent; old records a joiner's game laid as any record; repairs sent to the area's holder
 const size_t kCageRowsMax = 4096;
+// T-1552 the load lay (CageLoadLayScan / CageLoadLayOne): laid on a loaded cage, found already the record's, laid at a record's
+// arrival, cage not found by its key, found but not a cage, no lock / unreadable, write faulted, area left (laid again next load), lines
+long long g_cglLaid = 0, g_cglSame = 0, g_cglArrive = 0, g_cglMiss = 0, g_cglNotCage = 0, g_cglNoLock = 0, g_cglFault = 0, g_cglLeft = 0;
+long long g_cglBlocked = 0, g_cglSafeStale = 0, g_cglEmptyChange = 0;   // fold: engine writes blocked, a queued watch lay skipped at the safe point, an empty cage's change
+unsigned char g_cgAreaLaid[4096];   // fold 3: the door road's area event laid this area (DoorsRecAreaLay) and it has not left since:
+                                    // 1 = settling (one scan), 2 = its cages are laid; cleared at a world teardown and a new link (CageRecAreaReset)
+std::string g_cglNext;             // fold 3: the scan's next row (its lookups go round the rows)
+int g_cglLines = 0;
+const int kCglLinesCap = 200;        // [CAGELOCK] lines per launch
+const int kCglPerScan = 32;          // cage lookups per scan (a lay retried or an empty cage read)
+const DWORD kCglMissWaitMs = 5000;   // a cage not found is looked for again after this
 long long g_cgSeeded = 0, g_cgWritten = 0, g_cgLaid = 0, g_cgLayQueued = 0, g_cgMarkLaid = 0, g_cgAsked = 0, g_cgQueried = 0, g_cgAskFail = 0,
           g_cgHeld = 0, g_cgArrived = 0, g_cgArrivedOlder = 0, g_cgBad = 0, g_cgTaken = 0, g_cgReqRecv = 0, g_cgReqTaken = 0,
           g_cgReqRewrite = 0, g_cgReqSeed = 0, g_cgReqNotHolder = 0, g_cgReqNone = 0, g_cgRefused = 0, g_cgConfirmed = 0,
@@ -16824,6 +18342,7 @@ int CageSend(const std::string& id, CageRow& w, const cagerec::CageLock& lock, i
     long long stamp = 0;
     if (!StoreSendCageRecord(id, pos[0], pos[1], pos[2], b, &stamp)) { ++g_cgSendFailed; CageLog("write " + id + " not sent (no world-server link): " + what); return 0; }
     cagerec::CageOnWrote(w.st, rec, stamp, kind);
+    w.old = 0;   // T-1616 (c): the world server stores this write above the marker - never sent marked old
     if (kind == cagerec::kCwSeed) ++g_cgSeeded; else ++g_cgWritten;
     CageLog(std::string(kind == cagerec::kCwSeed ? "seeded " : "written ") + id + " key='" + w.key + "' - " + what + " - " + CageRecText(rec));
     return 1;
@@ -16877,12 +18396,36 @@ void CageRouteFwd(const std::string& id, CageRow& w, int hold)
         CageLog("sent on " + id + ": a teammate's request this game could not write - " + CageLockText(w.st.fwdLock) + " to the holder");
     }
 }
+// T-1616 (a): the watch read uid in cage nowId ("" = out of every cage). The cage it was last read in, when another, is left: queued to
+// be read once at the end of this watch pass (CageLeftDrain). nowId becomes its last cage.
+void CageLastCageRead(unsigned int uid, const std::string& nowId)
+{
+    std::map<unsigned int, std::string>::iterator lc = g_cgLastCage.find(uid);
+    const int had = (lc != g_cgLastCage.end()) ? 1 : 0;
+    if (cagerec::CageLeftOnRead(had, had != 0 ? lc->second : std::string(), nowId) != 0)
+    {
+        if (g_cgLeftQueue.size() < kCageRowsMax) g_cgLeftQueue.insert(lc->second); else ++g_cgLeftQueueFull;
+    }
+    if (nowId.empty()) { if (had != 0) g_cgLastCage.erase(lc); return; }
+    if (had != 0) lc->second = nowId;
+    else if (g_cgLastCage.size() < kCageRowsMax) g_cgLastCage[uid] = nowId;
+    else ++g_cgFull;
+}
+// T-1616 (a): 1 = the character last read in this cage is still read in THIS cage (cagerec::CageOccupied)
+int CageOccupiedNow(const std::string& id, const CageRow& w)
+{
+    std::map<unsigned int, std::string>::const_iterator lc = (w.uid != 0) ? g_cgLastCage.find(w.uid) : g_cgLastCage.end();
+    const int known = (lc != g_cgLastCage.end()) ? 1 : 0;
+    return cagerec::CageOccupied(w.uid, known, known != 0 ? lc->second : std::string(), id);
+}
 // a character read out of any cage (the watch): its next caged read is a caging's first; this game's own character read free after the
-// load ended is numbered, so its next caging is judged against the records taken since (cagerec::CageCagedLive)
+// load ended is numbered, so its next caging is judged against the records taken since (cagerec::CageCagedLive); the cage it was last
+// read in is left (CageLastCageRead)
 void CageNotCaged(unsigned int uid, bool mine, DWORD now)
 {
     (void)now;
     g_cgCagedNow.erase(uid);
+    CageLastCageRead(uid, std::string());
     if (mine && g_cgLoadEnded != 0 && (g_cgSeenFree.size() < kCageRowsMax || g_cgSeenFree.count(uid) != 0)) g_cgSeenFree[uid] = ++g_cgEventSeq;
 }
 // The lock watch's read of a caged character's cage (RestraintWatchOne): cagerec::CageOnRead. s gets the kept record's lock as the
@@ -16894,6 +18437,7 @@ void CageRecRead(unsigned int uid, const std::string& key, unsigned char f, int 
     if (wp == 0) { if (id.empty()) ++g_cgBad; return; }
     CageRow& w = *wp;
     w.uid = uid;
+    CageLastCageRead(uid, id);   // T-1616 (a): a cage it was last read in before this one is left
     const cagerec::CageLock live = CageLiveLock(key, f, lv);
     const bool first = g_cgCagedNow.insert(uid).second;
     const std::map<unsigned int, unsigned long long>::const_iterator fr = g_cgSeenFree.find(uid);
@@ -16992,7 +18536,14 @@ std::string CageRecReportToken()
          + S(g_cgAnsNotHolder) + "," + S(g_cgAnsNone) + "," + S(g_cgRefused) + "," + S(g_cgConfirmed) + "," + S(g_cgSendFailed) + ","
          + S(g_cgWordRetired) + "," + S(g_cgMapSent) + "," + S(g_cgFwdSent) + "," + S(g_cgGone) + "," + S(g_cgBad) + "," + S(g_cgFull) + ","
          + S(g_cgEventChange) + "," + S(g_cgCagedLive) + "," + S(g_cgFreedOpened) + "," + S(g_cgReqStale) + "," + S(g_cgAnsTaken) + "," + S(g_cgAnsStale) + "," + S((long long)g_cageRows.size())
-         + " cageLevelFromPiece=" + S(g_cgPieceLevel);
+         + " cageLevelFromPiece=" + S(g_cgPieceLevel)
+         + " cageLoadLay[laid,same,atArrival,notFound,notCage,noLock,fault,areaLeft,blocked,safeStale,emptyChange]=" + S(g_cglLaid) + "," + S(g_cglSame) + "," + S(g_cglArrive) + ","
+         + S(g_cglMiss) + "," + S(g_cglNotCage) + "," + S(g_cglNoLock) + "," + S(g_cglFault) + "," + S(g_cglLeft) + "," + S(g_cglBlocked) + "," + S(g_cglSafeStale) + "," + S(g_cglEmptyChange)
+         + " cageLeft[read,change,restamp,unread,queueFull,lastCages]=" + S(g_cgLeftRead) + "," + S(g_cgLeftChange) + "," + S(g_cgLeftRestamp) + "," + S(g_cgLeftUnread) + ","
+         + S(g_cgLeftQueueFull) + "," + S((long long)g_cgLastCage.size())
+         + " cageOld[in,repaired,repairWait,repairNotSent,laidNotHost,repairAsked,laidOccupiedLive,laidOccupiedSaved,laidUnread,savedReads]=" + S(g_cgOldIn) + "," + S(g_cgRepaired)
+         + "," + S(g_cgRepairWait) + "," + S(g_cgRepairNotSent) + "," + S(g_cgOldLaidNotHost) + "," + S(g_cgRepairAsked) + "," + S(g_cgLaidOccLive) + "," + S(g_cgLaidOccSaved)
+         + "," + S(g_cgLaidUnread) + "," + S(g_cgSavedReads);
 }
 
 // One restraint of one character as the watch handles it. Returns RestraintRead's answer: 1 read (s.openHere is this read's),
@@ -17079,11 +18630,313 @@ unsigned char RestraintWatchChar(unsigned int uid, ::Character* c, DWORD now)
 }
 }   // namespace (P42)
 
-void RestraintForget(unsigned int uid) { g_restraint.erase(uid); }
+void RestraintForget(unsigned int uid) { g_restraint.erase(uid); g_cgLastCage.erase(uid); }   // T-1616: its last cage goes with it
 
+// T-1552: the row's cage object - its hint checked again, else found by its key as the box lock road finds a box (the box resolver) -
+// and its lock through the cage's own lock pointer (RestraintRead's read). 1 = read; 0 = not found, not a cage or no lock (counted)
+int CageObjLock(CageRow& w, void** lockOut, unsigned char* f, int* lv)
+{
+    void* cage = (w.obj != 0) ? ObjectByPositionKeyHint(w.key.c_str(), w.obj) : ObjectByPositionKeyHeldMiss(w.key.c_str());   // a miss's NEAR MISS line is not said
+    w.obj = 0;
+    if (cage == 0 || !PlausibleObject(cage)) { ++g_cglMiss; return 0; }
+    int isCage = 0;
+    if (BoxLockCagePod(cage, &isCage) != 1 || isCage == 0) { ++g_cglNotCage; return 0; }
+    void* lock = 0;
+    if (CageLockPtrPod(cage, &lock) != 1 || lock == 0 || !PlausiblePtr(lock) || LockBitsReadPod(lock, f, lv) != 1) { ++g_cglNoLock; return 0; }
+    w.obj = cage; *lockOut = lock;
+    return 1;
+}
+// T-1616 (c), ANY THREAD, crash-guarded: the cage's own hand words (RootObjectBase::handle +0x58, its words from +8: type, C, CS, I, S)
+// and its user count (+0x3E0, the occupant set's size - OrphanCageSeatsPod's read; a prisoner whose people are made is in it). 1 read.
+const size_t kCageHandWordsOff = kSeatCharHandOff + 8;
+int CageHandUsersPod(const void* cage, unsigned int* hand5, unsigned long long* users)
+{
+    __try
+    {
+        const unsigned int* h = (const unsigned int*)((const char*)cage + kCageHandWordsOff);
+        for (int i = 0; i < 5; ++i) hand5[i] = h[i];
+        *users = *(const unsigned long long*)((const char*)cage + kOrphanCageOccOff);
+        return (*users <= 256) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+// T-1616 (c), MAIN THREAD (CageLoadLayOne, for an old record on the world owner's game): the area's saved occupants - read at the first
+// such decision after the area's lay (store.cpp StoreSleepCagedHands: the sleeping squads whose sleep spot is in this area, read
+// whatever the zone grid says yet, or in another area loaded here), kept until the area is laid again, leaves or the world goes.
+// Scope: a cage's prisoner sleeps on the cage's own spot, so his squad's sleep spot is in the cage's area unless the squad is split
+// across areas: a hand named by any squad read counts, and only a squad of the cage's own area that could not be read makes the area
+// 'unread' (an unreadable squad elsewhere would otherwise block every repair). Sleeping squads in areas not loaded here are skipped and
+// counted (cagerec.h CageRepairDecide's accepted risk). A walk that could not run, or an area outside the map, is unread. The walk is
+// timed with two clock reads; its time is printed on the line.
+const CageSavedSet& CageSavedRead(int area)
+{
+    static const CageSavedSet s_none(1);   // an area outside the map: nothing was read, so unread - never repaired from it
+    if (area < 0 || area >= 4096) return s_none;
+    std::map<int, CageSavedSet>::iterator it = g_cgSaved.find(area);
+    if (it != g_cgSaved.end()) return it->second;
+    CageSavedSet& v = g_cgSaved[area];
+    std::vector<unsigned int> h5;
+    LARGE_INTEGER walkT0, walkT1, walkFq;
+    ::QueryPerformanceCounter(&walkT0);
+    const int r = StoreSleepCagedHands(area / 64, area % 64, &h5, &v.read, &v.unread, &v.readOther, &v.unreadOther, &v.skippedOther);
+    ::QueryPerformanceCounter(&walkT1);
+    ::QueryPerformanceFrequency(&walkFq);
+    v.walkUs = (walkFq.QuadPart > 0) ? (long long)((walkT1.QuadPart - walkT0.QuadPart) * 1000000 / walkFq.QuadPart) : 0;
+    if (r != 0) v.unread = 1;
+    for (size_t i = 0; i + 5 <= h5.size(); i += 5) v.hands.push_back(cagerec::CageHandOfWords(&h5[i]));
+    ++g_cgSavedReads;
+    std::string names;
+    for (size_t i = 0; i < v.hands.size() && i < 16; ++i)
+        names += (i != 0 ? " " : "") + S((long long)v.hands[i].w[3]) + "/" + S((long long)v.hands[i].w[4]);
+    DebugLog("[CAGELOCK] saved occupants for area " + S((long long)(area / 64)) + "," + S((long long)(area % 64)) + " read once for this lay: " + S((long long)v.hands.size())
+             + " cage(s) named by sleeping squads' saved people (index/serial: " + (names.empty() ? std::string("none") : names) + "); this area's squads read "
+             + S((long long)v.read) + ", not read " + S((long long)v.unread) + "; other loaded areas' read " + S((long long)v.readOther) + ", not read " + S((long long)v.unreadOther)
+             + "; sleeping squads in areas not loaded here skipped " + S((long long)v.skippedOther) + "; walk " + S(v.walkUs / 1000) + "." + S((v.walkUs % 1000) / 100) + " ms"
+             + (r != 0 ? " - the walk did not run (unread)" : "") + " (savedReads=" + S(g_cgSavedReads) + ")");
+    return v;
+}
+// T-1552 (H-T1552-awakecage), MAIN THREAD: the kept record's lock laid on the cage object itself (CageObjLock). No caged character is
+// needed: an awake prisoner the engine's load put back in the cage finds it locked from the load on. atArrival: a record just taken
+// with the cage's area laid. 1 = decided (laid, already the record's, nothing to lay, the one-time repair written, or the repair asked
+// of the area's holder); 0 = not now (engine writes blocked, the cage not found / unreadable - looked for again after kCglMissWaitMs; a
+// caged character's read still lays it through the watch - the repair not sent, or an empty cage's repair waits for the area's holder).
+int CageLoadLayOne(const std::string& id, CageRow& w, DWORD now, int atArrival)
+{
+    if (w.key.empty() || w.st.have == 0 || w.st.pend != 0 || (w.st.laid != 0 && w.st.laidGen == w.st.r.generation)) return 1;
+    if (EngineWritesBlocked()) { ++g_cglBlocked; return 0; }   // a world loading or tearing down: the next scan lays it
+    void* lock = 0;
+    unsigned char f = 0;
+    int lv = 0;
+    if (CageObjLock(w, &lock, &f, &lv) == 0) { w.loadLookAt = (now + kCglMissWaitMs) | 1u; return 0; }
+    w.loadLookAt = 0;
+    const cagerec::CageLock live = CageLiveLock(w.key, f, lv);
+    // T-1616 (c): on the world owner's game (the hosting setting, on a world this computer does not join - a `store server` game too,
+    // which has no session) a record marked old on a cage nobody sits in is replaced by the cage's saved lock, once - written when this
+    // game holds the area, else sent to the area's holder as this game's change. Who sits in it: the cage's user count and the lock
+    // watch's last cage (live), and the sleeping squads' saved person records, read once per area lay (CageSavedRead)
+    const int host = (ConfigRole() == kRoleHost && !StoreDirJoined()) ? 1 : 0;
+    int occLive = 0, occSaved = 0, unread = 0;
+    unsigned long long users = 0;
+    const CageSavedSet* sv = 0;
+    if (host != 0 && w.old != 0)
+    {
+        unsigned int hw[5] = { 0, 0, 0, 0, 0 };
+        const int handOk = CageHandUsersPod(w.obj, hw, &users);
+        sv = &CageSavedRead(cagerec::CageRecIdArea(id));
+        occLive = ((handOk != 0 && users != 0) || CageOccupiedNow(id, w) != 0) ? 1 : 0;
+        occSaved = (handOk != 0 && cagerec::CageSavedOccupied(sv->hands, cagerec::CageHandOfWords(hw)) != 0) ? 1 : 0;
+        unread = (handOk == 0 || sv->unread != 0) ? 1 : 0;
+    }
+    const int rp = cagerec::CageRepairDecide(host, w.old, cagerec::CageHoldNow(w.st, CageHoldOf(id)), occLive, occSaved, unread);
+    if (rp == cagerec::kCrpWait)
+    {
+        if (w.repairWaitSaid == 0)
+        {
+            w.repairWaitSaid = 1; ++g_cgRepairWait;
+            CageLog("old record " + id + " key='" + w.key + "': stored before this world's conversion, nobody sits in the cage - not laid until the area's holder is known"
+                    " (repairWait=" + S(g_cgRepairWait) + ")");
+        }
+        return 0;
+    }
+    if (rp != cagerec::kCrpLay && cagerec::CageRepairLays(rp) != 0 && w.layOldSaid == 0)
+    {   // an old record on a cage someone sits in, or whose occupancy did not read: laid as any record, never repaired
+        w.layOldSaid = 1;
+        const char* why = "";
+        if (rp == cagerec::kCrpLayLive) { ++g_cgLaidOccLive; why = "occupied (read live: the cage's user count or the lock watch)"; }
+        else if (rp == cagerec::kCrpLaySaved) { ++g_cgLaidOccSaved; why = "occupied (a sleeping squad's saved person record is in this cage)"; }
+        else { ++g_cgLaidUnread; why = "occupancy not read (the cage's hand or user count, or a sleeping squad of its area, did not read)"; }
+        CageLog("old record " + id + " key='" + w.key + "': stored before this world's conversion - " + why + ": laid as saved, not repaired (users=" + S((long long)users)
+                + (sv != 0 ? ", the area's sleeping squads read " + S((long long)sv->read) + " not read " + S((long long)sv->unread) + ", saved cages " + S((long long)sv->hands.size()) : std::string())
+                + "; laidOccupiedLive=" + S(g_cgLaidOccLive) + ", laidOccupiedSaved=" + S(g_cgLaidOccSaved) + ", laidUnread=" + S(g_cgLaidUnread) + ")");
+    }
+    if (rp == cagerec::kCrpWrite)
+    {
+        const cagerec::CageRec was = w.st.r;
+        if (CageSend(id, w, live, cagerec::kCwLive, "one-time repair: nobody sits in the cage and its record was stored before this world's conversion"
+                     " - the cage's saved lock is written") == 0) { ++g_cgRepairNotSent; return 0; }   // not sent: the next scan decides again
+        ++g_cgRepaired;
+        if (g_cglLines < kCglLinesCap)
+        {
+            ++g_cglLines;
+            DebugLog("[CAGELOCK] repaired at cage load " + id + " key='" + w.key + "': empty, its record " + CageRecText(was) + " was stored before this world's"
+                     " conversion - the cage keeps its saved lock " + CageLockText(live) + ", written as gen " + S((long long)w.st.r.generation) + " (repaired=" + S(g_cgRepaired) + ")");
+            if (g_cglLines == kCglLinesCap) DebugLog("[CAGELOCK] line cap reached - no more lines this launch; the cageLoadLay counters on the report line go on");
+        }
+        return 1;
+    }
+    if (rp == cagerec::kCrpAsk)
+    {   // another game holds the area: the saved lock is this game's change over the old record, kept on the cage and sent to the holder
+        const cagerec::CageRec was = w.st.r;
+        cagerec::CagePendSet(w.st, live);
+        w.old = 0;   // asked once: the change road answers it from here (taken, stale - the holder's newer record wins - or held to the next area map)
+        ++g_cgRepairAsked;
+        if (g_cglLines < kCglLinesCap)
+        {
+            ++g_cglLines;
+            DebugLog("[CAGELOCK] repair asked at cage load " + id + " key='" + w.key + "': empty, its record " + CageRecText(was) + " was stored before this world's"
+                     " conversion and another game holds the area - the cage keeps its saved lock " + CageLockText(live) + ", sent to the holder to write (repairAsked="
+                     + S(g_cgRepairAsked) + ")");
+            if (g_cglLines == kCglLinesCap) DebugLog("[CAGELOCK] line cap reached - no more lines this launch; the cageLoadLay counters on the report line go on");
+        }
+        CageRoutePend(id, w, CageHoldOf(id), "one-time repair: nobody sits in the cage and its record was stored before this world's conversion - the cage's saved lock");
+        return 1;
+    }
+    const int d = cagerec::CageOnLoad(w.st, live);
+    if (d == cagerec::kCaMarkLaid) { ++g_cglSame; return 1; }
+    if (d != cagerec::kCaLay) return 1;
+    if (LockBitsWritePod(lock, CageBitsOfLock(w.st.r.lock), w.st.r.lock.level) != 1) { ++g_cglFault; w.loadLookAt = (now + kCglMissWaitMs) | 1u; return 0; }
+    cagerec::CageOnLoadLaid(w.st);
+    ++g_cglLaid;
+    if (atArrival != 0) ++g_cglArrive;
+    if (w.old != 0 && host == 0) ++g_cgOldLaidNotHost;   // T-1616 (c): a joiner's game never repairs - its own save is not the converted world
+    if (g_cglLines < kCglLinesCap)
+    {
+        ++g_cglLines;
+        DebugLog("[CAGELOCK] laid at cage load " + id + " key='" + w.key + "' (" + (atArrival != 0 ? "the record arrived with the cage loaded" : "the cage's area loaded")
+                 + "): the cage read " + CageLockText(live) + " -> the record " + CageRecText(w.st.r)
+                 + (w.old != 0 ? (host == 0 ? " - marked old, not repaired: this game is not the host" : " - marked old, not repaired: someone sits in it or its occupancy did not read") : "")
+                 + " (laid=" + S(g_cglLaid) + ", atArrival=" + S(g_cglArrive) + ")");
+        if (g_cglLines == kCglLinesCap) DebugLog("[CAGELOCK] line cap reached - no more lines this launch; the cageLoadLay counters on the report line go on");
+    }
+    return 1;
+}
+// T-1552 fold 1, MAIN THREAD (RestraintApplyOps, the safe point): the lock a queued watch lay writes - the cage's kept record now
+// (cagerec.h CageSafeLay), never the lock frozen when it was queued. 1 = *out to lay; 0 = nothing to lay (already laid at this generation)
+int CageSafeLayNow(const std::string& key, cagerec::CageLock* out)
+{
+    const std::string id = cagerec::MakeCageRecId(key);
+    std::map<std::string, CageRow>::const_iterator it = id.empty() ? g_cageRows.end() : g_cageRows.find(id);
+    return (it != g_cageRows.end() && cagerec::CageSafeLay(it->second.st, out) != 0) ? 1 : 0;
+}
+// T-1552 fold 2, MAIN THREAD: a laid cage nobody is read caged in - its lock read; a change there is this game's, routed as the watch
+// routes one (CageChangeAtEvent). No engine event names it: doors.cpp's lockDoor / lockButton / unlockJobStep detours name Door
+// objects only; a pick's open is already an event (CageLockPickNote). 1 = a lookup was spent
+int CageEmptyWatchOne(CageRow& w)
+{
+    void* lock = 0;
+    unsigned char f = 0;
+    int lv = 0;
+    if (CageObjLock(w, &lock, &f, &lv) == 0) { w.loadLookAt = (::GetTickCount() + kCglMissWaitMs) | 1u; return 1; }
+    const cagerec::CageLock live = CageLiveLock(w.key, f, lv);
+    if (cagerec::CageEmptyChanged(w.st, live, 0) == 0) return 1;
+    ++g_cglEmptyChange;
+    CageChangeAtEvent(w.key, f, lv, "the empty cage's lock changed here (the load scan's read)");
+    return 1;
+}
+// T-1616 (a), MAIN THREAD (RestraintWatch, at the end of each pass): each cage a character left in the pass - read in another cage or
+// out of every cage (CageLastCageRead) - read once (cagerec::CageLeftDecide). A lock that moved is routed as this game's change
+// (CageChangeAtEvent); a record marked old on a cage whose lock did not move is written again as it is by the area's holder. A cage
+// someone is read in again, or one not loaded or not found, is not read.
+void CageLeftDrain()
+{
+    if (g_cgLeftQueue.empty()) return;
+    std::set<std::string> q;
+    q.swap(g_cgLeftQueue);
+    if (EngineWritesBlocked()) return;   // a world loading or tearing down: its cages get their records at the next load lay
+    for (std::set<std::string>::const_iterator qi = q.begin(); qi != q.end(); ++qi)
+    {
+        std::map<std::string, CageRow>::iterator it = g_cageRows.find(*qi);
+        if (it == g_cageRows.end()) continue;
+        CageRow& w = it->second;
+        if (w.key.empty() || CageOccupiedNow(it->first, w) != 0) continue;   // someone is read in it again: the watch reads it
+        ++g_cgLeftRead;
+        void* lock = 0;
+        unsigned char f = 0;
+        int lv = 0;
+        if (CageObjLock(w, &lock, &f, &lv) == 0) { ++g_cgLeftUnread; CageLog("left " + it->first + " key='" + w.key + "': a character left it - the cage is not loaded or not found, not read"); continue; }
+        const cagerec::CageLock live = CageLiveLock(w.key, f, lv);
+        const int d = cagerec::CageLeftDecide(w.st, live, w.old, cagerec::CageHoldNow(w.st, CageHoldOf(it->first)));
+        if (d == cagerec::kClChange)
+        {
+            ++g_cgLeftChange;
+            CageLog("left " + it->first + " key='" + w.key + "': a character left it and its lock reads " + CageLockText(live) + ", not the record's "
+                    + CageLockText(w.st.pend != 0 ? w.st.pendLock : w.st.r.lock) + " - this game's change (leftChange=" + S(g_cgLeftChange) + ")");
+            CageChangeAtEvent(w.key, f, lv, "the cage a character left, read once at the leave");
+        }
+        else if (d == cagerec::kClRestamp)
+        {
+            if (CageSend(it->first, w, live, cagerec::kCwLive, "a character left it; its record, stored before this world's conversion, holds its lock - written again") != 0)
+                ++g_cgLeftRestamp;
+        }
+    }
+}
+int CageRowsAny() { return g_cageRows.empty() ? 0 : 1; }
+// T-1552, MAIN THREAD (items.cpp BoxApplyScan, once a second): in each area the door road's event laid (g_cgAreaLaid), a cage whose
+// record is not on it yet is looked for again (CageLoadLayOne), and a laid cage nobody sits in is read for a lock change
+// (CageEmptyWatchOne) - at most kCglPerScan lookups a scan, going round the rows (g_cglNext). The area's lay and its leaving are the
+// door road's events (CageRecAreaLay / CageRecAreaLeft), not this scan's.
+void CageLoadLayScanRows(DWORD now);
+void CageLoadLayScan(DWORD now)
+{
+    if (EngineWritesBlocked()) return;
+    CageLoadLayScanRows(now);
+    for (int c = 0; c < 4096; ++c)
+        if (g_cgAreaLaid[c] == 1) g_cgAreaLaid[c] = 2;   // the areas laid since the last scan are acted on from the next one (one scan's settle)
+}
+void CageLoadLayScanRows(DWORD now)
+{
+    if (g_cageRows.empty()) return;
+    int looked = 0;
+    std::map<std::string, CageRow>::iterator it = g_cageRows.lower_bound(g_cglNext);
+    for (size_t n = 0; n < g_cageRows.size(); ++n, ++it)
+    {
+        if (it == g_cageRows.end()) it = g_cageRows.begin();
+        if (looked >= kCglPerScan) { g_cglNext = it->first; return; }
+        CageRow& w = it->second;
+        const int c = cagerec::CageRecIdArea(it->first);
+        if (c < 0 || g_cgAreaLaid[c] != 2 || w.st.have == 0 || w.st.pend != 0) continue;
+        if (w.loadLookAt != 0 && (int)(now - w.loadLookAt) < 0) continue;
+        if (w.st.laid == 0 || w.st.laidGen != w.st.r.generation) { ++looked; CageLoadLayOne(it->first, w, now, 0); continue; }
+        if (CageOccupiedNow(it->first, w) != 0) continue;   // the character last read in it is read in THIS cage: the lock watch reads it
+        looked += CageEmptyWatchOne(w);
+    }
+    g_cglNext.clear();
+}
+// T-1552 fold 3, MAIN THREAD (build.cpp, beside DoorsRecAreaLay - the door road's event: area c's record list is complete and its zone
+// walked): its kept cage records are laid on their cages by the scans from here (CageLoadLayScan)
+void CageRecAreaLay(int c)
+{
+    if (c < 0 || c >= 4096) return;
+    if (g_cgAreaLaid[c] == 0) { g_cgAreaLaid[c] = 1; g_cgSaved.erase(c); }   // laid from the scan after the next one ends (one scan's settle:
+                                                     // the event is not proven to follow the engine's own lay of the area's furniture locks);
+                                                     // T-1616 (c): this lay reads its sleeping squads' saved people afresh
+    for (std::map<std::string, CageRow>::iterator it = g_cageRows.begin(); it != g_cageRows.end(); ++it)
+        if (cagerec::CageRecIdArea(it->first) == c) { it->second.loadLookAt = 0; it->second.layOldSaid = 0; }
+}
+// T-1552 re-check fold, MAIN THREAD (doors.cpp DoorsRecLinkReset / DoorsWorldTeardown, where the door road clears its own area marks):
+// no area counts as laid until its next load event. worldGone: the world is torn down - every cage object is gone, and each record is
+// laid again over the next world's load (cagerec.h CageOnAreaLeft)
+void CageRecAreaReset(int worldGone)
+{
+    std::memset(g_cgAreaLaid, 0, sizeof(g_cgAreaLaid));
+    g_cglNext.clear();
+    if (worldGone != 0) { g_cgLastCage.clear(); g_cgLeftQueue.clear(); }   // T-1616 (a): every character and cage of that world is gone
+    g_cgSaved.clear();   // T-1616 (c): every area's next lay reads its sleeping squads again
+    for (std::map<std::string, CageRow>::iterator it = g_cageRows.begin(); it != g_cageRows.end(); ++it)
+    {
+        it->second.obj = 0; it->second.loadLookAt = 0;
+        if (worldGone != 0) cagerec::CageOnAreaLeft(it->second.st);
+    }
+}
+// T-1552 fold 3, MAIN THREAD (build.cpp, beside DoorsRecAreaLeft - the frame area c leaves): its cages are gone; each record is laid
+// again at the area's next lay, over the save's lock (cagerec.h CageOnAreaLeft) - unless a change of this game waits
+void CageRecAreaLeft(int c)
+{
+    if (c < 0 || c >= 4096) return;
+    g_cgAreaLaid[c] = 0;
+    g_cgSaved.erase(c);   // T-1616 (c): read again at its next lay
+    for (std::map<std::string, CageRow>::iterator it = g_cageRows.begin(); it != g_cageRows.end(); ++it)
+    {
+        if (cagerec::CageRecIdArea(it->first) != c) continue;
+        CageRow& w = it->second;
+        w.obj = 0; w.loadLookAt = 0;
+        if (w.st.pend == 0 && w.st.laid != 0) ++g_cglLeft;
+        cagerec::CageOnAreaLeft(w.st);
+    }
+}
 // T-860, MAIN THREAD (store.cpp ApplyRemoteRecord): a cage record from the world server (cagerec::CageOnArrive). A change made on this
 // game since its last read is taken first (it is newer than a record that does not hold it); the record is laid at the cage's next read.
-void CageRecordArrive(const std::string& id, const std::vector<char>& bytes)
+void CageRecordArrive(const std::string& id, const std::vector<char>& bytes, unsigned recFlags)
 {
     cagerec::CageRec r;
     const int d = bytes.empty() ? cagerec::kCrShort : cagerec::DecodeCageRec(&bytes[0], bytes.size(), &r);
@@ -17102,11 +18955,15 @@ void CageRecordArrive(const std::string& id, const std::vector<char>& bytes)
     if (cagerec::CageOnArrive(w.st, r, liveKnown, live) == 0) { ++g_cgArrivedOlder; return; }
     w.arrivedSeq = ++g_cgEventSeq;
     ++g_cgArrived;
+    w.old = (recFlags & cagerec::kRecCageOld) != 0 ? 1 : 0;   // T-1616 (c): stored before this world's conversion (the world server's mark)
+    if (w.old != 0) { ++g_cgOldIn; w.repairWaitSaid = 0; w.layOldSaid = 0; }
     if (hadPend != 0 && w.st.pend == 0) ++g_cgTaken;
     CageLog("record " + id + " in: " + CageRecText(r)
-            + (hadPend != 0 && w.st.pend == 0 ? " - holds this game's change" : (w.st.pend != 0 ? " - does NOT hold this game's change " + CageLockText(w.st.pendLock) + ": kept, not laid" : " - laid on this game's cage at its next read"))
-            + " (arrived=" + S(g_cgArrived) + ")");
+            + (hadPend != 0 && w.st.pend == 0 ? " - holds this game's change" : (w.st.pend != 0 ? " - does NOT hold this game's change " + CageLockText(w.st.pendLock) + ": kept, not laid" : " - laid on this game's cage now if it is loaded, else at its load"))
+            + (w.old != 0 ? " - marked old: stored before this world's conversion" : "") + " (arrived=" + S(g_cgArrived) + ")");
     if (w.st.pend != 0 && hadPend == 0) CageRoutePend(id, w, CageHoldOf(id), "changed here since the last read");
+    const int area = cagerec::CageRecIdArea(id);
+    if (w.st.pend == 0 && area >= 0 && g_cgAreaLaid[area] == 2) CageLoadLayOne(id, w, ::GetTickCount(), 1);   // T-1552: the cage's area is laid already
 }
 // T-860, MAIN THREAD (store.cpp): the world server took this game's cage write sent with that stamp
 void CageRecordEcho(const std::string& id, int hasStamp, long long stamp)
@@ -17290,7 +19147,7 @@ void RestraintWatch()
     for (std::map<unsigned int, RestraintRec>::iterator it = g_restraint.begin(); it != g_restraint.end(); )
     {
         ::Character* gc = FindSpawned(it->first);
-        if (gc == 0 || !PlausibleObject(gc)) g_restraint.erase(it++); else ++it;
+        if (gc == 0 || !PlausibleObject(gc)) { g_cgLastCage.erase(it->first); g_restraint.erase(it++); } else ++it;   // T-1616: its last cage goes with it
     }
     for (int i = 0; i < MirrorCapacity(); ++i)
     {
@@ -17299,6 +19156,7 @@ void RestraintWatch()
         if (!MirrorSlot(i, &uid, &c) || uid == 0 || !PlausibleObject(c)) continue;
         RestraintWatchChar(uid, c, now);
     }
+    CageLeftDrain();   // T-1616 (a): the cages left in this pass, each read once
     ::QueryPerformanceCounter(&t1);
     ::QueryPerformanceFrequency(&fq);
     ++g_rsScans;
@@ -17438,7 +19296,7 @@ static void LockTestPickRun(const RestraintOp& op)
     _snprintf_s(cs, sizeof(cs), _TRUNCATE, "%p", cage);
     RestraintLog(std::string("locktest ") + (pick ? "pick" : "release") + ": picker uid=" + S((long long)op.by) + " prisoner uid="
                  + S((long long)op.uid) + " cage=" + cs + " task=" + S((long long)task) + " given=" + S((long long)given)
-                 + (why.empty() ? std::string() : " REFUSED (" + why + ")") + " - TEST-ONLY lever P42");
+                 + (why.empty() ? std::string() : " REFUSED (" + why + ")") + " - TEST-ONLY lever");
 #ifdef SW_DEV_BUILD
 // PROBE-START: P214
     if (given == 1) P214NoteFreed(op.uid);   /* PROBE P214: this prisoner's dialogue events are traced for the rest of the launch */
@@ -17623,7 +19481,7 @@ void RestraintSafePointDrain()
         {
             const int e = (mine && PoseInSomethingPod(c) == 2) ? EscapeOrderPod(c) : 0;
             RestraintLog("locktest escape uid=" + S((long long)op.uid) + " result=" + (e == 1 ? "ordered" : (e < 0 ? "fault" : "refused (not ours or not caged)"))
-                         + " - GET_OUT_OF_CAGE_ESCAPE as a player's order; TEST-ONLY lever P42");
+                         + " - GET_OUT_OF_CAGE_ESCAPE as a player's order; TEST-ONLY lever");
             continue;
         }
         std::string key, outer;
@@ -17639,7 +19497,7 @@ void RestraintSafePointDrain()
             nf = (op.op == kRestraintOpLeverOpen) ? (unsigned char)(f & ~cooprison::kLockFlagLocked)
                                                   : (unsigned char)((f | cooprison::kLockFlagLocked) & ~cooprison::kLockFlagBroken);
             nlv = lv;
-            why = "TEST-ONLY lever P42 (as a pick's result)";
+            why = "TEST-ONLY lever (as a pick's result)";
         }
         else
         {
@@ -17659,7 +19517,12 @@ void RestraintSafePointDrain()
                 why = "a copy's game opened it (a rescuer) - our word follows";
             }
             else if (op.op == kRestraintOpCageLay)
-                why = "the cage's record (T-860: the record beats the save)";
+            {   // T-1552 fold 1: the kept record now, never the lock frozen at the queue (a newer one may be laid already)
+                cagerec::CageLock cur;
+                if (CageSafeLayNow(op.key, &cur) == 0) { ++g_cglSafeStale; continue; }
+                nf = CageBitsOfLock(cur); nlv = cur.level;
+                why = "the cage's record (the record beats the save)";
+            }
             else
             {
                 if (mine) continue;   // the owner's word is written on copies only
@@ -17757,16 +19620,16 @@ static std::string LockTestPickCommand(int mode, unsigned int pickerUid, int pic
     const std::string who = "picker uid=" + S((long long)pickerUid) + " prisoner uid=" + S((long long)prisonerUid) + " task=" + S((long long)task);
     if (!why.empty())
     {
-        RestraintLog("locktest " + m + " REFUSED (" + why + "): " + who + " - TEST-ONLY lever P42");
+        RestraintLog("locktest " + m + " REFUSED (" + why + "): " + who + " - TEST-ONLY lever");
         return "error locktest " + m + ": " + why;
     }
     if (!RestraintQueue(prisonerUid, 0, mode == cooprison::kLockTestPick ? kRestraintOpLeverPick : kRestraintOpLeverRelease, 0, 0, std::string()))
     {
-        RestraintLog("locktest " + m + " REFUSED (queue full): " + who + " - TEST-ONLY lever P42");
+        RestraintLog("locktest " + m + " REFUSED (queue full): " + who + " - TEST-ONLY lever");
         return "error locktest " + m + ": queue full";
     }
     g_restraintOps.back().by = pickerUid;
-    RestraintLog("locktest " + m + " queued for the safe point: " + who + chosen + " - TEST-ONLY lever P42");
+    RestraintLog("locktest " + m + " queued for the safe point: " + who + chosen + " - TEST-ONLY lever");
     return "ok locktest " + m + " queued: " + who + chosen;
 }
 
@@ -17833,13 +19696,13 @@ std::string LockTestCommand(const std::string& arg)
     if (m == "escape")
     {
         if (!RestraintQueue(uid, 0, kRestraintOpLeverEscape, 0, 0, std::string())) return "error locktest: queue full";
-        if (!pick.empty()) RestraintLog("locktest escape uid=" + S((long long)uid) + " queued for the safe point -" + pick + " - TEST-ONLY lever P42");
+        if (!pick.empty()) RestraintLog("locktest escape uid=" + S((long long)uid) + " queued for the safe point -" + pick + " - TEST-ONLY lever");
         return "ok locktest escape queued" + pick;
     }
     if ((m == "open" || m == "close") && lockKind != 0)
     {
         if (!RestraintQueue(uid, lockKind, m == "open" ? kRestraintOpLeverOpen : kRestraintOpLeverClose, 0, 0, std::string())) return "error locktest: queue full";
-        RestraintLog("locktest " + m + " uid=" + S((long long)uid) + " " + what + " queued for the safe point" + pick + " - TEST-ONLY lever P42");
+        RestraintLog("locktest " + m + " uid=" + S((long long)uid) + " " + what + " queued for the safe point" + pick + " - TEST-ONLY lever");
         return "ok locktest " + m + " queued" + pick;
     }
     return "error locktest usage: read <uid|near> | open|close <uid|near> shackles|cage | escape <uid|near> | pick|release <pickerUid|me> <prisonerUid|near>";
@@ -17932,7 +19795,7 @@ void PrisonWorldTeardown()
     g_outNoPardon.clear(); g_prisonIn.clear(); g_prisonReported.clear(); g_prisonReleaseIn.clear(); g_prisonReleaseFrom.clear(); g_prisonOps.clear(); g_bailPending.clear();
     g_bedAsk.clear(); g_bedCarriedAt.clear(); g_bedRefusedKey.clear(); g_bedIn.clear(); g_bedOutForCarry.clear();
     g_bedHandoffs.clear(); g_bedTempRefused.clear(); g_bedOutForCarryFails.clear();
-    g_restraint.clear(); g_restraintOps.clear(); g_cageRows.clear(); g_cgSeenFree.clear(); g_cgCagedNow.clear(); g_cgLoadEnded = 0;   /* P42; T-860 */
+    g_restraint.clear(); g_restraintOps.clear(); g_cageRows.clear(); g_cgSeenFree.clear(); g_cgCagedNow.clear(); g_cgLoadEnded = 0; g_cgLastCage.clear(); g_cgLeftQueue.clear(); g_cgSaved.clear();   /* P42; T-860 */
     g_cageAsk.clear(); g_cageMiss.clear();
     ActOwedClear("the world is being torn down");   /* T-860 */
 }
@@ -17950,7 +19813,7 @@ std::string PrisonReportToken()
          + S(g_prisonNoSlot) + "," + S(g_prisonStillCarried) + "," + S(g_prisonFailed) + "," + S(g_prisonLocked) + ","
          + S((long long)g_prisonIn.size()) + "," + S(g_prisonSentenced) + "," + S(g_prisonSentenceFailed) + "," + S(g_prisonOpsDropped)
          + "," + S(g_prisonNoHand) + "," + S(g_poseCageInExec)
-         + " T-1211 putInHold[held,caged,refused,open]=" + S(g_putInHeld) + "," + S(g_putInHeldCaged) + "," + S(g_putInHeldRefused) + "," + S((long long)g_putInHold.size())
+         + " putInHold[held,caged,refused,open]=" + S(g_putInHeld) + "," + S(g_putInHeldCaged) + "," + S(g_putInHeldRefused) + "," + S((long long)g_putInHold.size())
          + " arrest3[releaseSent,releaseSendFailed,releaseRecv,released,releaseNotCaged,releaseFailed,refusedSent,refusedRecv,refusedApplied,releaseHoldNow]="
          + S(g_prisonReleaseSent) + "," + S(g_prisonReleaseSendFailed) + "," + S(g_prisonReleaseRecv) + "," + S(g_prisonReleased)
          + "," + S(g_prisonReleaseNotCaged) + "," + S(g_prisonReleaseFailed) + "," + S(g_prisonRefusedSent) + ","
@@ -17979,7 +19842,7 @@ void InstallRagdollRest()
 {
     if (kRagdollRescueRva == 0 || kRagdollTranslateRva == 0 || kNotifyRagdollNeedsAnUpdateRva == 0)
     {
-        ErrorLog("[R3] rest hook NOT installed - RagdollRescue / RagdollTranslate / NotifyRagdollNeedsAnUpdate missing from the address table");
+        ErrorLog("[REST] rest hook NOT installed - RagdollRescue / RagdollTranslate / NotifyRagdollNeedsAnUpdate missing from the address table");
         return;
     }
     const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
@@ -17990,11 +19853,11 @@ void InstallRagdollRest()
         g_ragdollTick    = (RagdollTickFn)(base + (uintptr_t)kRagdollTickRva);
         g_ragdollTickArg = (const float*)(base + (uintptr_t)kRagdollTickArgRva);
     }
-    else ErrorLog("[R3] RagdollTick / RagdollTickArg missing from the address table - a moved ragdoll's node is not refreshed");
+    else ErrorLog("[REST] RagdollTick / RagdollTickArg missing from the address table - a moved ragdoll's node is not refreshed");
     coop::HookStatus st = coop::AddHook((void*)(base + (uintptr_t)kRagdollRescueRva),
                                                   (void*)&detour_ragdollRescue, (void**)&g_origRagdollRescue);
     if (st == coop::SUCCESS && g_origRagdollRescue != 0) InterlockedExchange(&g_restHookArmed, 1);
-    DebugLog(std::string("[R3] rest hook: below-ground rescue 0x7D38D0 AddHook ")
+    DebugLog(std::string("[REST] rest hook: below-ground rescue 0x7D38D0 AddHook ")
              + (st == coop::SUCCESS ? "SUCCESS" : "FAILED")
              + (g_restHookArmed != 0 ? " (armed)" : " (NOT armed - no copy's ragdoll will be moved)"));
 }
@@ -18062,7 +19925,7 @@ void WatchSample(TaskWatch& w, const char* why)
 
     Ogre::Vector3 p = c->worldPosition();
     unsigned int ms = ::GetTickCount() - w.startTick;
-    DebugLog("[P011] uid=" + S(w.uid) + " t+" + S((long long)ms) + "ms " + why
+    DebugLog("[SPAWNTIME] uid=" + S(w.uid) + " t+" + S((long long)ms) + "ms " + why
              + " goal='" + goal + "' hasOrders=" + S(orders)
              + " pos=" + F1(p.x) + "," + F1(p.y) + "," + F1(p.z));
     w.lastGoal   = goal;
@@ -18081,7 +19944,7 @@ void WatchTask(unsigned int uid, int seconds)
     if (slot < 0) for (int i = 0; i < 2; ++i) if (!g_watch[i].active) { slot = i; break; }
     if (slot < 0)
     {
-        ErrorLog("[P011] watch refused: both slots busy - only 2 characters can be watched");
+        ErrorLog("[SPAWNTIME] watch refused: both slots busy - only 2 characters can be watched");
         return;
     }
 
@@ -18093,7 +19956,7 @@ void WatchTask(unsigned int uid, int seconds)
     w.primed     = false;
     w.lastOrders = -1;
     w.lastGoal.clear();
-    DebugLog("[P011] watching uid=" + S(uid) + " for " + S(seconds)
+    DebugLog("[SPAWNTIME] watching uid=" + S(uid) + " for " + S(seconds)
              + "s - logging every CHANGE of goal/hasOrders (diagnostic only)");
     WatchSample(w, "START");
 }
@@ -18108,7 +19971,7 @@ void WatchTaskTick()
         if ((int)(::GetTickCount() - w.endTick) >= 0)
         {
             WatchSample(w, "END");
-            DebugLog("[P011] watch on uid=" + S(w.uid) + " finished");
+            DebugLog("[SPAWNTIME] watch on uid=" + S(w.uid) + " finished");
             w.active = false;
         }
     }
@@ -18132,7 +19995,7 @@ void ReportTask(unsigned int uid)
     Character* c = FindSpawned(uid);
     if (c == 0 || !PlausibleObject(c))
     {
-        DebugLog("[M1] tasks: no local object for uid " + S(uid));
+        DebugLog("[LIFE] tasks: no local object for uid " + S(uid));
         return;
     }
 
@@ -18143,18 +20006,18 @@ void ReportTask(unsigned int uid)
     void* ai = GetCharacterAI(c);
     if (!PlausibleObject(ai))
     {
-        DebugLog("[M1] tasks: AI unreadable for uid " + S(uid));
+        DebugLog("[LIFE] tasks: AI unreadable for uid " + S(uid));
         return;
     }
     AITaskSytem* ts = *(AITaskSytem**)((char*)ai + 0x20);
     if (!PlausibleObject(ts))
     {
-        DebugLog("[M1] tasks: task system unreadable for uid " + S(uid));
+        DebugLog("[LIFE] tasks: task system unreadable for uid " + S(uid));
         return;
     }
 
     Ogre::Vector3 p = c->worldPosition();
-    DebugLog("[M1] tasks uid=" + S(uid) + " goal='" + ts->describeCurrentGoal() + "'"
+    DebugLog("[LIFE] tasks uid=" + S(uid) + " goal='" + ts->describeCurrentGoal() + "'"
              + " pos=" + F1(p.x) + "," + F1(p.y) + "," + F1(p.z)
              + " hasOrders=" + S(ts->hasPendingOrders() ? 1 : 0) + OrderListWords(c) + JobTargetWords(uid, p.x, p.y, p.z) + TaskAnimWords(c));
 }
@@ -18316,6 +20179,31 @@ bool TaskGoalOfChar(::Character* c, std::string* goal, int* hasPendingOrders)
 // building goes as its raw handle (per-process slots: H025 asks whether two processes that loaded the
 // same save mint the same ones) plus the building's position so a resolved-but-different building shows.
 // ============================================================================================
+/* T-1590 H-T1590-obsolete (hometownrec.h HtResidentDecide): the reads the engine's first wake-up setup makes of a squad with a home town
+   (0x4FFAD0:121-134) - its role (Platoon+0xC0; 0xB a resident), the town version it was made for (basetown, Platoon+0xE0), and the
+   town's own entry (+0x40) and its replacement (+0x338, 0 none), both kept: the engine's rule uses each (HtResidentDecide). The
+   engine takes the town through the home town's vtable slot +0x268, which gives 0 for 'Nowhere'; that slot is not called here - the
+   town is read raw and 'Nowhere' is told by HtResidentGate (BdWildTownPod). Raw reads, no engine call. *roleRead / *verRead: 1 read,
+   0 not (town 0: the versions are not read) */
+void HtResidentReadPod(const void* platoon, const void* town, int* roleRead, int* role, int* verRead, unsigned long long* base, unsigned long long* t40, unsigned long long* t338)
+{
+    *roleRead = 0; *role = -1; *verRead = 0; *base = 0; *t40 = 0; *t338 = 0;
+    if (platoon == 0) return;
+    __try { *role = *(const int*)((const char*)platoon + 0xC0); *roleRead = 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *role = -1; *roleRead = 0; }
+    if (town == 0) return;
+    __try
+    {
+        const unsigned long long b = (unsigned long long)*(void* const*)((const char*)platoon + 0xE0);
+        const unsigned long long e = (unsigned long long)*(void* const*)((const char*)town + 0x40), r = (unsigned long long)*(void* const*)((const char*)town + 0x338);
+        *base = b; *t40 = e; *t338 = r; *verRead = 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *base = 0; *t40 = 0; *t338 = 0; *verRead = 0; }
+}
+void* BdWildTownPod();   /* build.cpp: the wilderness town 'Nowhere' (TownList+0x180F8), 0 not read */
+long long g_htResidentKept = 0, g_htResidentUnread = 0;   /* home-town sets skipped (HtResidentGate): a resident with another version's town; a resident whose versions did not read */
+long long HtResidentCounts(long long* unread) { if (unread != 0) *unread = g_htResidentUnread; return g_htResidentKept; }   /* store.cpp's home-town REPORT */
+int PlatoonHomeTownPod(const void* platoon, void** town);   /* below */
 namespace {
 
 unsigned long long kTownListRva = 0; static coop::AddrReg kTownListRva_reg("TownList", &kTownListRva);   /* P8h: the address table fills this. Steam_1.0.65 0x21330A0 */   // DAT_1421330A0 - a POINTER to the global TownList (T121)
@@ -18475,9 +20363,37 @@ typedef void (*SetHomeBuildingFn)(void* ownerships, const hand& h, int st);
 struct CtxCampOwed { std::string ctxKey, campKey; int st; };
 std::map<void*, CtxCampOwed> g_ctxCampOwed;
 long long g_ctxCampOwedAdded = 0, g_ctxCampOwedGiven = 0, g_ctxCampOwedGone = 0, g_ctxCampOwedFull = 0, g_ctxCampOwedFailed = 0, g_ctxCampKeyUnknownIn = 0, g_ctxCampBuildingDropped = 0;
+static bool PlatoonIdPod(void* platoon, std::string* out);   /* below */
+/* T-1590 H-T1590-obsolete: asked before every home-town set the mod makes (SetHomeTownPod; ConfigurePlatoonPod's copy road), at the
+   moment of the set. kResSet: set. Else not set - the engine's own result stands, its home building decides - counted (htResident on
+   the [STORE] home-town REPORT) with one line each, the first 500 */
+static int HtResidentGate(void* platoon, void* town)
+{
+    int roleRead = 0, role = -1, verRead = 0; unsigned long long base = 0, t40 = 0, t338 = 0;
+    HtResidentReadPod(platoon, town, &roleRead, &role, &verRead, &base, &t40, &t338);
+    void* const wild = BdWildTownPod();
+    const int d = hometown::HtResidentDecide((wild != 0 && town == wild) ? 1 : 0, roleRead, role, verRead, base, t40, t338);
+    if (d == hometown::kResSet) return d;
+    if (d == hometown::kResKept) ++g_htResidentKept; else ++g_htResidentUnread;
+    if (g_htResidentKept + g_htResidentUnread > 500) return d;
+    char tn[128], en[128], rn[128], bn[128], hn[128]; std::string id; void* home = 0;
+    if (!PlatoonIdPod(platoon, &id)) id = "?";
+    if (!ReadObjectSid(town, tn, 128)) std::strcpy(tn, "?");
+    if (!ReadGameDataSid((const void*)t40, en, 128)) std::strcpy(en, t40 == 0 ? "none" : "?");
+    if (!ReadGameDataSid((const void*)t338, rn, 128)) std::strcpy(rn, t338 == 0 ? "none" : "?");
+    if (!ReadGameDataSid((const void*)base, bn, 128)) std::strcpy(bn, base == 0 ? "none" : "?");
+    if (PlatoonHomeTownPod(platoon, &home) != 1 || home == 0 || !ReadObjectSid(home, hn, 128)) std::strcpy(hn, home == 0 ? "none" : "?");
+    DebugLog("[HT] home town of squad '" + id + "' " + P(platoon) + " NOT set to town '" + std::string(tn) + "' (its entry '" + std::string(en) + "', its replacement '" + std::string(rn) + "'): "
+             + (d == hometown::kResKept ? std::string("a resident (role 0xB) made for town version '") + bn + "' - the engine's wake check would retire it"
+                                        : "role " + S((long long)role) + " - " + (roleRead == 0 ? std::string("its role did not read") : std::string("a resident whose town versions did not read")))
+             + "; its home building decides (home town now '" + std::string(hn) + "') (htResidentKept=" + S(g_htResidentKept) + " htResidentUnread=" + S(g_htResidentUnread) + ", first 500 lines)");
+    return d;
+}
+/* 1 called, 0 no address or a fault, 2 not called: HtResidentGate (a resident the engine would retire with that town) */
 int SetHomeTownPod(void* platoon, void* town, int st)
 {
     if (platoon == 0 || town == 0 || kSetHomeTownRva == 0) return 0;
+    if (HtResidentGate(platoon, town) != hometown::kResSet) return 2;
     __try { ((SetHomeTownFn)((uintptr_t)::GetModuleHandleA(0) + kSetHomeTownRva))((char*)platoon + 0x148, town, st); return 1; }   /* the embedded Ownerships, as ConfigurePlatoonPod */
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
@@ -18550,7 +20466,7 @@ void detour_removeOwned(void* pot, void* h)
     if (readBefore != 1 || HomeHandCopyPod(pot, after) != 1) { ::InterlockedIncrement64(&g_homeBlankUnread); return; }
     if (RawHandIsEmpty(before) || !RawHandIsEmpty(after)) return;   /* not a home blanked: an owned object removed */
     ::InterlockedIncrement64(&g_homeBlankNoted);
-    coop::StoreNoteSquadHomeBlank(pot);
+    coop::StoreNoteSquadHomeBlank(pot, _ReturnAddress());   /* T-1610 e: with the engine's code that called removeOwnedObject */
 }
 // P1b (b): after the host takes a squad over, the client's own copy is asleep under the same id. The host's live
 // announcement is the truth: the sleeping copy is destroyed and the context copy created fresh (no duplicate).
@@ -18645,7 +20561,7 @@ void CarryPeerPlatoonId(Faction* faction, void* platoon, const std::string& id)
     else { state->stringFields["platoon stringID"] = id; ++g_staleIdCarried; }
     const std::string clashText = where == copysq::kCopiedIdHeldElsewhere
         ? "NOT carried - a squad of faction '" + holder.faction + "'" + (holder.own != 0 ? std::string(" (this game's own player faction)") : std::string()) + " platoon " + P((void*)holder.platoon)
-          + " holds that id (one save file per squad id - T-1474)"
+          + " holds that id (one save file per squad id)"
         : std::string("NOT carried - another squad of the faction holds that id");
     DebugLog("[STALE] context squad " + P(platoon) + " id='" + id + "': "
              + (r == coopsp::kCarryYes ? "carries the other game's id (live field + saved entry)" : (r == coopsp::kCarrySkipClash ? clashText : "NOT carried - no state record"))
@@ -18712,8 +20628,8 @@ bool ConfigurePlatoonPod(void* platoon, int st, void* town, const unsigned char*
         *(int*)((char*)platoon + 0x118) = 0;                                   // messageOnActivation: createRandomSquad clears CM_EMPTY
         ((SetSquadTypeFn)(base + kSetSquadTypeRva))(platoon, st);
         void* own = (char*)platoon + 0x148;                                    // embedded Ownerships
-        if (town != 0) ((SetHomeTownFn)(base + kSetHomeTownRva))(own, town, st);
-        if (haveBuilding) { const hand lh = LocalHandFromRaw(handRaw); SetHomeBuildingOwn(own, lh, st); }
+        if (haveBuilding) { const hand lh = LocalHandFromRaw(handRaw); SetHomeBuildingOwn(own, lh, st); }   /* T-1590 piece 2 (b), T3406: the building first - the engine's set sets the home town to the building's town (0x7EBE40) */
+        if (town != 0 && HtResidentGate(platoon, town) == hometown::kResSet) ((SetHomeTownFn)(base + kSetHomeTownRva))(own, town, st);   /* then the running game's own home town, which may differ from its building's - not a resident's the engine would retire it with (H-T1590-obsolete) */
         *activeOut = *(void**)((char*)platoon + 0x1D8);                        // ActivePlatoon*
         return *activeOut != 0;
     }
@@ -18926,6 +20842,11 @@ int SquadIdHeldAnywhere(void* self, const std::string& id, copysq::IdHolder* hol
 } // namespace
 /* T-1474 (spawn.h): the every-faction holder question for store.cpp (the raid lend build): SquadIdHeldAnywhere with no squad left out.
    *holderText (may be 0): the holder's faction and address when held. MAIN THREAD. */
+void CopyOwnerSquadIdCarry(::Faction* f, void* platoon, const std::string& id)   /* T-1552 F2590 (spawn.h) */
+{
+    CarryPeerPlatoonId((Faction*)f, platoon, id);
+}
+int CopyOwnerSquadRemove(::Faction* f, void* platoon) { return DestroyPlatoonPod((Faction*)f, platoon) != 0 ? 1 : 0; }   /* review fold D2 (spawn.h) */
 int SquadIdHeldHere(const std::string& id, std::string* holderText)
 {
     copysq::IdHolder hd; long long unread = 0;
@@ -18941,12 +20862,12 @@ void InstallHomeWatch()
     if (g_homeOwnTls == TLS_OUT_OF_INDEXES) { ErrorLog("[STORE] squad home hook NOT installed: no thread slot for the mod's own calls - a world squad's home reaches the world server on the heartbeat's 30 s floor only"); return; }
     const uintptr_t base = (uintptr_t)::GetModuleHandleA(0);
     g_homeHookOn = (coop::AddHook((void*)(base + (uintptr_t)kSetHomeBuildingRva), (void*)&detour_setHomeBuilding, (void**)&orig_setHomeBuilding) == coop::SUCCESS && orig_setHomeBuilding != 0) ? 1 : 0;
-    if (g_homeHookOn != 0) DebugLog("[STORE] squad home hook installed: Ownerships::setHomeBuilding - a world squad's new home building marks its record due (T-1084)");
+    if (g_homeHookOn != 0) DebugLog("[STORE] squad home hook installed: Ownerships::setHomeBuilding - a world squad's new home building marks its record due");
     else ErrorLog("[STORE] squad home hook NOT installed: Ownerships::setHomeBuilding did not take - a world squad's home reaches the world server on the heartbeat's 30 s floor only");
-    if (kHomeBlankRva == 0) { ErrorLog("[STORE] squad home blank hook NOT installed: Ownerships_removeOwnedObject has no row - a blanked home is not sent as none (T-1334)"); return; }
+    if (kHomeBlankRva == 0) { ErrorLog("[STORE] squad home blank hook NOT installed: Ownerships_removeOwnedObject has no row - a blanked home is not sent as none"); return; }
     g_homeBlankHookOn = (coop::AddHook((void*)(base + (uintptr_t)kHomeBlankRva), (void*)&detour_removeOwned, (void**)&orig_removeOwned) == coop::SUCCESS && orig_removeOwned != 0) ? 1 : 0;
-    if (g_homeBlankHookOn != 0) DebugLog("[STORE] squad home blank hook installed: Ownerships::removeOwnedObject - a world squad's home blanked by the engine marks its record due and none (T-1334)");
-    else ErrorLog("[STORE] squad home blank hook NOT installed: Ownerships::removeOwnedObject did not take - a blanked home is not sent as none (T-1334)");
+    if (g_homeBlankHookOn != 0) DebugLog("[STORE] squad home blank hook installed: Ownerships::removeOwnedObject - a world squad's home blanked by the engine marks its record due and none");
+    else ErrorLog("[STORE] squad home blank hook NOT installed: Ownerships::removeOwnedObject did not take - a blanked home is not sent as none");
 }
 std::string HomeWatchReport()
 {
@@ -19183,6 +21104,35 @@ void* SpawnBuildingFromSentHand(const unsigned char* handRaw32)
 {
     return (handRaw32 == 0 || RawHandIsEmpty(handRaw32)) ? 0 : ResolveBuilding(handRaw32);
 }
+/* T-1590 piece 2 (b) (hometownrec.h): the squad's home town, Ownerships+0x30, read raw - 1 read (*town 0: none), 0 a fault */
+int PlatoonHomeTownPod(const void* platoon, void** town)
+{
+    if (town == 0) return 0;
+    *town = 0;
+    if (platoon == 0) return 0;
+    __try { *town = *(void* const*)((const char*)platoon + 0x148 + 0x30); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *town = 0; return 0; }
+}
+/* the town of string id `sid` here (ResolveTown) - 0 none */
+void* SpawnTownBySid(const std::string& sid)
+{
+    int how = 0;
+    return ResolveTown(sid, &how);
+}
+/* Ownerships::setHomeTown (SetHomeTownPod) with the squad's own type (Platoon+0xA8), read back: 1 the home town is `town` now, 0 not,
+   2 not set: a resident the engine's wake check would retire with that town (H-T1590-obsolete) - the engine's own town stays */
+int PlatoonSetHomeTownPod(void* platoon, void* town)
+{
+    if (platoon == 0 || town == 0) return 0;
+    int st = 0;
+    __try { st = *(const int*)((const char*)platoon + 0xA8); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    const int r = SetHomeTownPod(platoon, town, st);
+    if (r == 2) return 2;
+    if (r != 1) return 0;
+    void* now = 0;
+    return (PlatoonHomeTownPod(platoon, &now) == 1 && now == town) ? 1 : 0;
+}
 
 bool SendContextFor(unsigned int uid, ::Character* c)
 {
@@ -19197,10 +21147,11 @@ bool SendContextFor(unsigned int uid, ::Character* c)
     float bx = 0, by = 0, bz = 0;
     void* bld = ResolveBuilding(hraw);
     if (bld == 0 || !ObjectPosition(bld, &bx, &by, &bz)) { bx = by = bz = 0.0f; }
-    // P1: the platoon's string id is the squad's world id (the same save loads the same ids on both instances; F433/F436
-    // for characters). std::string by value from a raw RVA: hidden return slot in RDX.
+    // P1: the squad's world id - the id its records are filed under (store.cpp StoreRecordIdOf: the id the store bound the squad to, else
+    // the engine's own id). A copy squad of another game's squad whose engine id was renamed here (another squad of its faction holds that
+    // id) is announced under its stored id, never the engine's (T-1586 T3464: Outlaw_13 built here as Outlaw_21). "" unread: counted.
     std::string platoonId;
-    if (PlausibleObject(platoon) && !PlatoonIdPod(platoon, &platoonId)) { platoonId.clear(); ++g_platoonIdFaultCtx; }   /* F667: the same guarded body as the roster's */
+    if (PlausibleObject(platoon)) { platoonId = StoreRecordIdOf(platoon); if (platoonId.empty()) ++g_platoonIdFaultCtx; }
     /* the age of this game's current world load (store.cpp StoreWorldLoadAgeMs; kLoadAgeUnknown before its first running tick); the
        receiver weighs it against its own (squadorigin.h OwnIdLiftedByLoadAge) */
     const unsigned int loadAgeMs = coop::StoreWorldLoadAgeMs();
@@ -19208,9 +21159,9 @@ bool SendContextFor(unsigned int uid, ::Character* c)
     /* where this game's copy came from, read from its own state (built from the record, from the save, or running here): a receiver's
        copy from a record or a save gives way to a running one (sameidpair.h YieldOrder) */
     const int copyOrigin = (PlausibleObject(platoon) && !platoonId.empty()) ? coop::StorePlatoonOwnCopyOrigin(platoon, platoonId) : sameid::kCopyUnknown;
-    unsigned int keySerial = 0, keyType = 0;
-    if (!DlgLockKeyForContext(uid, &keySerial, &keyType)) { keySerial = 0; keyType = 0; }   /* T-1429 s14 (F1907 SHOULD-FIX 2): the character's lasting dialogue lock key travels with it (0 / 0 = none held here) */
-    if (!net::SendContext(uid, squadSid, squadType, townSid, hraw, craw, bx, by, bz, memberType, platoonId, loadAgeMs, birthWire, sameid::WireOfOrigin(copyOrigin), campKey, keySerial, keyType)) { ++g_ctxSendFailed; return false; }
+    unsigned int keySerial = 0, keyType = 0, keyIndex = uidkeep::kNoKeyIndex;
+    if (!DlgLockKeyForContext(uid, &keySerial, &keyType, &keyIndex)) { keySerial = 0; keyType = 0; keyIndex = uidkeep::kNoKeyIndex; }   /* T-1575 F2495: with the key's index */   /* T-1429 s14 (F1907 SHOULD-FIX 2): the character's lasting dialogue lock key travels with it (0 / 0 = none held here) */
+    if (!net::SendContext(uid, squadSid, squadType, townSid, hraw, craw, bx, by, bz, memberType, platoonId, loadAgeMs, birthWire, sameid::WireOfOrigin(copyOrigin), campKey, keySerial, keyType, keyIndex)) { ++g_ctxSendFailed; return false; }
     ++g_ctxSent;
     SW_QUIETLOG(g_qCtxSent, "[CTX] ->", 0, 0, "[CTX] -> uid=" + std::string(S(uid)) + " squad='" + squadSid + "' squadType=" + S(squadType) + " town='" + townSid
              + "' campKey='" + campKey + "' building=" + (bld ? "resolved" : "none") + " bpos=" + F1(bx) + "," + F1(by) + "," + F1(bz) + " member=" + S(memberType) + " loadAgeMs=" + (loadAgeMs == sqorigin::kLoadAgeUnknown ? std::string("unknown") : S((long long)loadAgeMs)) + " origin=" + sameid::OriginWord(copyOrigin));
@@ -19234,14 +21185,14 @@ void WorldRosterFull(int page)
 {
     if (!PlausiblePtr(coop::GameWorldPtr()))
     {
-        ErrorLog("[P031] roster full: no GameWorld - nothing to list (this is a REFUSAL, not an empty roster)");
+        ErrorLog("[ROSTER] roster full: no GameWorld - nothing to list (this is a REFUSAL, not an empty roster)");
         return;
     }
     const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
     const size_t n = all.size();
     if (n > 20000)
     {
-        ErrorLog("[P031] roster full: update list size " + S((long long)n) + " is implausible - refusing to walk it");
+        ErrorLog("[ROSTER] roster full: update list size " + S((long long)n) + " is implausible - refusing to walk it");
         return;
     }
     if (page < 1) page = 1;
@@ -19336,7 +21287,7 @@ void WorldRosterFull(int page)
             const long long pages = (rows <= 0) ? 1 : ((rows + kRosterPage - 1) / kRosterPage);
             const long long first = (long long)(page - 1) * (long long)kRosterPage;
             long long idx = 0, printed = 0;
-            DebugLog("[P031] rf tally page=" + S((long long)page) + " of " + S(pages)
+            DebugLog("[ROSTER] rf tally page=" + S((long long)page) + " of " + S(pages)
                      + " rows=" + S(rows) + " n=" + S(total) + " mine=" + S(mineN) + " puppet=" + S(puppetN)
                      + " noUid=" + S(noUidN) + " spawnCauseTowngen=" + S(towngenN)
                      + " buildingResolved=" + S(bldResolved) + " contextUnreadable=" + S(ctxFail)
@@ -19352,9 +21303,9 @@ void WorldRosterFull(int page)
             {
                 if (idx < first || idx >= first + (long long)kRosterPage) continue;
                 ++printed;
-                DebugLog("[P031] rf" + r->second);
+                DebugLog("[ROSTER] rf" + r->second);
             }
-            DebugLog("[P031] rf end page=" + S((long long)page) + " of " + S(pages) + " printed=" + S(printed)
+            DebugLog("[ROSTER] rf end page=" + S((long long)page) + " of " + S(pages) + " printed=" + S(printed)
                      + " notOnThisPage=" + S(rows - printed));
         }
     }
@@ -19618,6 +21569,15 @@ void SetContextApply(bool on) { g_contextOn = on; DebugLog(std::string("[CTX] co
    carry the same id (each game numbers its own), and they must be two rows. The address is a safe key: the map is cleared at world
    teardown (ForgetContextPlatoons), before any faction is freed. */
 static std::string CtxIdKey(const void* faction, const std::string& id) { return coopctx::CtxKeyMake(id, P(faction)); }
+/* THE ONE ENTRY STEP onto the context list (ctxkey.h CtxRowPut) - the announcement road (PrepareContextForSpawn) and the copy that follows
+   its owner's split (EnterSplitCopyPlatoon, store.cpp CmMove): the row; the slot of the owner of the person put in it, recorded before the
+   squad is built (that player leaving retires it); and a NOT-LIVE note of the squad's earlier holder forgotten - a new holder of the
+   squad. MAIN THREAD (the list has no lock) */
+static void CtxEnterRow(const std::string& key, void* platoon, unsigned int uid)
+{
+    coopctx::CtxRowPut(&g_ctxPlatoons, &g_ctxPlatoonSlot, key, platoon, net::OwnerSlotOf(uid));
+    StoreForgetRunnerWithdrew(coopctx::CtxKeyIdOf(key));
+}
 /* M7a3f3 T-425 [m7a3f3-sc3]: 1 = the platoon another game's CONTEXT built here under `faction` for squad id `platoonId` is plausible and awake (its live copy) */
 int CtxPlatoonLiveForId(const void* faction, const std::string& platoonId)
 {
@@ -19661,6 +21621,25 @@ static int SameIdCopyJudge(Faction* faction, const PendingContext& pc, unsigned 
     return sameid::YieldGate(v, inWorld, ownerIsAnnouncer, sameid::YieldOrder(*originOut, pc.peerOrigin, ownAge, peerAge, mySeat, pc.peerSlot));
 }
 
+/* THE CONTEXT SQUAD OF THIS KEY THAT FELL ASLEEP HERE is put away: its row goes and it is destroyed, so the announcement makes a fresh
+   one. *row is the end afterwards; nothing is done when it stands awake or there is none. MAIN THREAD. */
+static void CtxPutAwaySlept(std::map<std::string, void*>::iterator* row, const std::string& key)
+{
+    std::map<std::string, void*>::iterator& pit = *row;
+    if (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second) && PlatoonAsleepPod(pit->second) == 1)
+    {
+        void* old = pit->second;
+        StoreUnbindPlatoon(old);
+        g_ctxPlatoons.erase(pit); pit = g_ctxPlatoons.end(); g_ctxPlatoonSlot.erase(key);
+        /* destroyed through the faction that HOLDS it (Platoon+0x10), not the incoming one: Faction::removeSquad unlinks only from
+           the faction it is called on, so any other faction would keep the freed squad on its sleeping list for the save to walk into */
+        Faction* oldF = (Faction*)ReadPlatoonFactionPod(old);
+        if (!PlausibleObject(oldF)) { ++g_ctxSupersedeFailed; ErrorLog("[CTX] platoon " + P(old) + " key='" + key + "' asleep - its faction is unreadable, NOT destroyed; creating a fresh one"); }
+        else if (DestroyPlatoonPod(oldF, old) == 1) { ++g_ctxSupersededAsleep; DebugLog("[CTX] platoon " + P(old) + " key='" + key + "' was ASLEEP here (the peer took the squad over) - destroyed, superseded by the live announcement"); }
+        else { ++g_ctxSupersedeFailed; ErrorLog("[CTX] platoon " + P(old) + " key='" + key + "' asleep - removeSquad FAULTED; creating a fresh one anyway"); }
+    }
+}
+
 // M-B / H026 - before CreateAt: build (or reuse) the platoon this uid's context names. Returns true when a
 // container + home were produced; false leaves the old path (container NULL) untouched and counts why.
 bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, const Ogre::Vector3& pos,
@@ -19697,9 +21676,12 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
     }
     else
     {
-        town = BuildingGetTown(building);
-        if (town) ++g_ctxTownFromBuilding;
-        else { int how = 0; town = ResolveTown(pc.townSid, &how); if (town) ++g_ctxTownFromSid; else ++g_ctxNoTown; }
+        {   /* T-1590 piece 2 (b), T3406 (F2535): the home town the running game sent (its live Ownerships+0x30) when it is found here - a home
+               town changed while the building stays put differs from the building's town; else the building's town as before */
+            int how = 0; town = ResolveTown(pc.townSid, &how);
+            if (town) ++g_ctxTownFromSid;
+            else { town = BuildingGetTown(building); if (town) ++g_ctxTownFromBuilding; else ++g_ctxNoTown; }
+        }
     }
     const unsigned int* hw = (const unsigned int*)pc.hand;   // vtbl(8) type(4) container(4) containerStamp(4) index(4) serial(4)
     // P1: one local platoon per announced squad id AND faction when the id is known (older senders: the M-B template|building|town key)
@@ -19885,11 +21867,13 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
                 }
             }
         }
+        CtxPutAwaySlept(&pit, key);   /* first: the search below meets it under the same id and would stop there, and another holder of the id would stand through the making below */
+        int freed = 0;
         for (int guard = 0; !ownId && guard < 4; ++guard)   /* inv7a3: never for an id this game minted */
         {
             void* asleep = StoreFindSleepingCopy(faction, pc.platoonId, 0, "same-id supersede");   /* T-1555 F2392: never this game's own raid squad (lent: the lend's original) */
             if (asleep == 0) break;
-            if (pit != g_ctxPlatoons.end() && pit->second == asleep) break;   // handled by the branch below
+            if (pit != g_ctxPlatoons.end() && pit->second == asleep) break;   // the live squad itself, never a holder to remove
             if (handedOver != 0 && yieldVerdict != sameid::kVerdictYield)
             {   /* T-1318 attempt 4 (owner 1626, design A, site 8): a squad this game HANDED over - its sleeping copy goes only when the copy's own
                    records are all given (coopsquad::SupersedeAsleepDestroys over SleepersTakenSlotNow: >= 0, or unread with the index's whole
@@ -19902,14 +21886,19 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
                     {
                         ++g_ctxSupersedeKeptLines;
                         RateLogOut(sw_qd, "[CTX] sleeping platoon " + P(asleep) + " id='" + pc.platoonId + "' KEPT - not superseded: this game handed the squad over, but its own sleeping records name a person not given (taken "
-                                 + S((long long)taken) + "; T-1318 attempt 4, the engine's records; supersedeKeptNotGiven=" + S(g_ctxSupersedeKeptNotGiven) + ")");
+                                 + S((long long)taken) + "; the engine's records; supersedeKeptNotGiven=" + S(g_ctxSupersedeKeptNotGiven) + ")");
                     }
                     break;
                 }
             }
             StoreUnbindPlatoon(asleep);
-            if (DestroyPlatoonPod(faction, asleep) == 1) { ++g_ctxSupersededAsleep; DebugLog("[CTX] sleeping platoon " + P(asleep) + " id='" + pc.platoonId + "' (this save's own copy) destroyed - superseded by the live announcement (P1c)"); }
+            if (DestroyPlatoonPod(faction, asleep) == 1) { ++freed; ++g_ctxSupersededAsleep; DebugLog("[CTX] sleeping platoon " + P(asleep) + " id='" + pc.platoonId + "' (this save's own copy) destroyed - superseded by the live announcement"); }
             else { ++g_ctxSupersedeFailed; break; }
+        }
+        {   /* the context squad standing here was made while one of those held the id: it takes the id now, before a save lists it under its own number */
+            const int standing = (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second) && !IsPlayerFaction(faction) && !IsPeerFaction(faction)) ? 1 : 0;
+            std::string liveId; const int idRead = (standing != 0 && PlatoonIdPod(pit->second, &liveId)) ? 1 : 0;
+            if (coopsp::CarryIdAgain(freed, standing, idRead, liveId == pc.platoonId ? 1 : 0) != 0) CarryPeerPlatoonId(faction, pit->second, pc.platoonId);
         }
         /* an AWAKE platoon of this game's that still answers to the announced id after the roads above (one the same-id copy rule
            keeps, or one whose retire was refused or failed) is counted and named here, not destroyed; the store's pair guard keeps
@@ -19918,18 +21907,7 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
         if (awake != 0 && !(pit != g_ctxPlatoons.end() && pit->second == awake) && g_ctxAwakeSameIdSeen.insert(pc.platoonId).second)
         { ++g_ctxAwakeSameId; DebugLog("[CTX] this save's own AWAKE platoon " + P(awake) + " shares id='" + pc.platoonId + "' with the peer's squad - a duplicate (counted, not destroyed)"); }
     }
-    if (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second) && PlatoonAsleepPod(pit->second) == 1)
-    {
-        void* old = pit->second;
-        StoreUnbindPlatoon(old);
-        g_ctxPlatoons.erase(pit); pit = g_ctxPlatoons.end(); g_ctxPlatoonSlot.erase(key);
-        /* destroyed through the faction that HOLDS it (Platoon+0x10), not the incoming one: Faction::removeSquad unlinks only from
-           the faction it is called on, so any other faction would keep the freed squad on its sleeping list for the save to walk into */
-        Faction* oldF = (Faction*)ReadPlatoonFactionPod(old);
-        if (!PlausibleObject(oldF)) { ++g_ctxSupersedeFailed; ErrorLog("[CTX] platoon " + P(old) + " key='" + key + "' asleep - its faction is unreadable, NOT destroyed; creating a fresh one"); }
-        else if (DestroyPlatoonPod(oldF, old) == 1) { ++g_ctxSupersededAsleep; DebugLog("[CTX] platoon " + P(old) + " key='" + key + "' was ASLEEP here (the peer took the squad over) - destroyed, superseded by the live announcement (P1b)"); }
-        else { ++g_ctxSupersedeFailed; ErrorLog("[CTX] platoon " + P(old) + " key='" + key + "' asleep - removeSquad FAULTED; creating a fresh one anyway"); }
-    }
+    CtxPutAwaySlept(&pit, key);   /* an older sender's key (no squad id) */
     if (pit != g_ctxPlatoons.end() && PlausibleObject(pit->second)) { platoon = pit->second; ++g_ctxPlatoonsReused; g_ctxPlatoonSlot[key] = net::OwnerSlotOf(uid); StoreCtxSleptForget(platoon); if (!pc.platoonId.empty()) StoreCopyHomeCheck(pc.platoonId, 1, 0); /* T-1508: this announcement's building is not applied to a re-used copy - it is checked against its record's home */ }   /* T-1229 fold 1: the other game runs the squad again - a take-back answer from its last sleep here must not adopt a later rebuilt body */
     else
     {
@@ -19948,17 +21926,15 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
                 char tsid[128]; tsid[0] = 0;
                 if (!ReadGameDataSid(squadGd, tsid, (int)sizeof(tsid))) { tsid[0] = '?'; tsid[1] = 0; }
                 DebugLog("[CTX] platoon " + P(platoon) + " key='" + key + "' template setup " + sqtpl::VerdictWord(tv) + " template='" + tsid
-                         + "' packages " + S(tplBefore) + " -> " + S(tplAfter) + " (T-1416; ran=" + S(g_tplSetupRan) + " skipped=" + S(g_tplSetupSkipped)
+                         + "' packages " + S(tplBefore) + " -> " + S(tplAfter) + " (ran=" + S(g_tplSetupRan) + " skipped=" + S(g_tplSetupSkipped)
                          + " faulted=" + S(g_tplSetupFaulted) + ")");
                 // PROBE-START: P323
-                DebugLog("[PROBE] P323 tplsetup platoon=" + P(platoon) + " verdict=" + sqtpl::VerdictWord(tv) + " pkgsBefore=" + S(tplBefore)
+                DebugLog("[PROBE] BLOW tplsetup platoon=" + P(platoon) + " verdict=" + sqtpl::VerdictWord(tv) + " pkgsBefore=" + S(tplBefore)
                          + " pkgsAfter=" + S(tplAfter) + " curPkg=" + P(tplCur) + " template='" + tsid + "'");
                 // PROBE-END: P323
             }
         }
-        g_ctxPlatoons[key] = platoon; ++g_ctxPlatoonsCreated;
-        StoreForgetRunnerWithdrew(coopctx::CtxKeyIdOf(key));   /* a new holder of the squad: a NOT-LIVE note of its earlier holder no longer applies */
-        g_ctxPlatoonSlot[key] = net::OwnerSlotOf(uid);   /* the owner OnSpawn recorded before this copy is built: that player leaving retires it */
+        CtxEnterRow(key, platoon, uid); ++g_ctxPlatoonsCreated;   /* the row, its owner's slot (that player leaving retires it), a NOT-LIVE note of an earlier holder forgotten */
         std::string copyId;   /* a player's copy squad: its fresh id when another squad holds the engine's ("" = the engine's kept) */
         if (IsStandInFaction(faction) || IsPlayerFaction(faction)) CopySquadIdCheck(faction, platoon, engineId, &copyId, "context");
         if (!pc.platoonId.empty() && !IsPlayerFaction(faction) && !IsPeerFaction(faction)) CarryPeerPlatoonId(faction, platoon, pc.platoonId);   /* inv7e: before the bind, so the clash test sees only OTHER squads */
@@ -19979,6 +21955,28 @@ bool PrepareContextForSpawn(unsigned int uid, const std::string& factionName, co
     if (!PlausibleObject(active)) { ++g_ctxPlatoonCreateFailed; return false; }
     *containerOut = (RootObjectContainer*)active; *buildingOut = (Building*)building; *memberOut = pc.memberType;
     return true;
+}
+
+/* THE TWIN ROAD'S IN-PLACE BOOKS (AdoptExistingTwin; RestoredRowAsCopy, RestoredRowGiveUp and YieldedBodyTwinBooks, below): a body of this game's own save, registered under uid, is
+   another game's copy where it stands - marked a twin (an UNLOAD withdraws it and never destroys it - WithdrawNotDestroy - and TwinSleep's
+   rule that no body ends frozen, owner 750, takes it), its uid wait ended by the other game's word, and the uid marked released here.
+   MAIN THREAD. */
+static void TwinInPlaceBooks(unsigned int uid, ::Character* c)
+{
+    g_twinUids.insert(uid);
+    {   /* adopted as another game's copy - its wait is over, ended by the other game's SPAWN (a row of another handle was another body's) */
+        UkSync();
+        std::map<const void*, uidkeep::WaitBook::Row>::iterator wr = g_ukWait.rows.find((const void*)c);
+        if (wr != g_ukWait.rows.end())
+        {
+            ObjId wid0; std::memset(&wid0, 0, sizeof(wid0));
+            const int same = (CaptureObjId(c, &wid0) && wid0.serial == wr->second.serial && wid0.index == wr->second.index) ? 1 : 0;   /* T-1575 F2495: serial + index */
+            const std::string w = wr->second.wid; const unsigned int s = wr->second.serial;
+            g_ukWait.rows.erase(wr);
+            UkWaitEnded(w, s, same != 0 ? uidkeep::kEndCopy : uidkeep::kEndOther);
+        }
+    }
+    net::MarkReleasedHere(uid);   /* this game's own save-born body is now another game's copy IN PLACE: the squad holding it is this game's own, not one its engine formed around a copy (store.cpp BlockSquadWrite) */
 }
 
 // H027 - the client already holds this character (same handle): register IT as the uid's object, with the same
@@ -20024,7 +22022,7 @@ bool AdoptExistingTwin(unsigned int uid, const Ogre::Vector3& authorityPos, cons
     {
         ++g_twinRefusedFull;
         if (coopuid::LogRefusal(g_twinRefusedFull))   // mirror1 fold (review-mirror1 #6 #12): says why; rate-limited
-            ErrorLog("[M1] twin NOT adopted uid " + S(uid) + " - the uid table refused it (" + MirrorRefusalWhy()
+            ErrorLog("[LIFE] twin NOT adopted uid " + S(uid) + " - the uid table refused it (" + MirrorRefusalWhy()
                      + "); the character stays with this engine's AI and is not driven (twinRefusedFull="
                      + S(g_twinRefusedFull) + "; logged for the first 5 and every 100th).");
         return false;
@@ -20036,11 +22034,13 @@ bool AdoptExistingTwin(unsigned int uid, const Ogre::Vector3& authorityPos, cons
 // PROBE-END: P210
 #endif
     coop::ItemOwnParkNoteUid(uid);   /* stolen marks parked for this uid are tried at the next ItemsTick */
+    coop::BdSmithCharHere(uid);   /* T-1558 review fold 1: a crafting bench waiting for this character as its smith is set at the next PowerDrain */
+    StoreSlaveBlockBodyHere(uid);   /* T-1557: a twin adopted - its own slave entry, and slaves waiting for it as their owner */
+    coop::ItemOwnRegisterBody(uid, (const void*)c);   /* its hand and its squad's listed beside its uid: a stolen mark naming an earlier body of this uid is moved to this one */
+    SlaveOwnerCopyMade(uid);   /* a slave copy whose owner was kept for this body gets it at the next safe point */
     TrackForLiveness(uid, c, true);   // a twin is our own save's character: authored
     ++g_twinAdopted;
-    g_twinUids.insert(uid);
-    g_ukWait.Erase((const void*)c);   /* T-1429 s17: adopted as another game's copy - its wait for the grant is over */
-    net::MarkReleasedHere(uid);   /* this game's own save-born body is now another game's copy IN PLACE: the squad holding it is this game's own, not one its engine formed around a copy (store.cpp BlockSquadWrite) */
+    TwinInPlaceBooks(uid, c);   /* a twin, its wait ended, released here */
     // User decision 2026-09-02: the shared character is taken over where THIS instance's AI had walked it during the
     // pre-sync window (same save, same start, ~40 s of independent simulation); place it at the authority's position
     // ONCE, at adoption, with the engine's own placement (the catch-up snap's call), so it does not run in from
@@ -20050,13 +22050,54 @@ bool AdoptExistingTwin(unsigned int uid, const Ogre::Vector3& authorityPos, cons
     const float moved = sqrtf(dx * dx + dz * dz);
     if (moved > 1.0f && PlausibleObject(c->movement)) { P071NotePlacement(uid, c, 4, authorityPos.x, authorityPos.y, authorityPos.z); /* PROBE P071 */ c->movement->teleportTo(authorityPos, -1); ++g_twinPlaced; g_twinPlacedDist += moved; }
     Ogre::Vector3 p = c->worldPosition();
-    DebugLog("[M1] adopted EXISTING character as uid=" + S(uid) + " obj=" + P(c) + " (same handle as the authority's - no twin) at "
+    DebugLog("[LIFE] adopted EXISTING character as uid=" + S(uid) + " obj=" + P(c) + " (same handle as the authority's - no twin) at "
              + F1(p.x) + "," + F1(p.y) + "," + F1(p.z));
     const std::string q(1, (char)34);
     DebugLog("[VERDICT] {" + q + "ev" + q + ":" + q + "twin_adopted" + q + "," + q + "uid" + q + ":" + S(uid) + "," + q + "placedFrom" + q + ":" + F1(moved) + "}");
     return true;
 }
 
+/* T-1586 fold 1 (F2551): a put-away row of a uid this game released, back in the uid table (worldsync.cpp ValidateAdopted's restore,
+   another game running the uid now), made that game's copy by the twin road: AdoptRemotePuppet (its AI off, driven only by the recorded
+   owner's moves - net/session.cpp OnMove), then the twin's in-place books (TwinInPlaceBooks). 1 = adopted; 0 = refused, nothing marked
+   (the caller puts the row away again and retries at a later pass). MAIN THREAD. */
+int RestoredRowAsCopy(unsigned int uid)
+{
+    ::Character* c = FindSpawned(uid);
+    if (c == 0) return 0;
+    AdoptRemotePuppet(uid);
+    if (!HasPuppet(uid)) return 0;
+    TwinInPlaceBooks(uid, c);
+    return 1;
+}
+/* T-1586 re-check F2 (H030): a body this game gave up at a two-body yield (net/session.cpp RosterApplyAnswer's dual-run yield, OnTakenRefused's
+   player give-up), made the other game's puppet in place, takes the twin's in-place books as RestoredRowAsCopy's does when it came from this
+   game's own world (twinsleep::YieldTwinMark: a puppet now, and its liveness row authored - worldsync.cpp LivenessAuthoredBody; a copy built
+   from a SPAWN is not), so a later UNLOAD withdraws it and never destroys it (WithdrawNotDestroy). 1 = marked. MAIN THREAD. */
+int YieldedBodyTwinBooks(unsigned int uid)
+{
+    ::Character* c = FindSpawned(uid);
+    if (c == 0) return 0;
+    if (twinsleep::YieldTwinMark(HasPuppet(uid) ? 1 : 0, LivenessAuthoredBody(uid, c) ? 1 : 0) == 0) return 0;
+    TwinInPlaceBooks(uid, c);
+    return 1;
+}
+/* T-1586 re-check C2 (owner 750): the last refused copy of a restored released row (worldsync.cpp RestoredReleasedRow) - the body, still
+   live here, goes to the twin road and its sleep queue of the runner-still-runs kind (TwinSleepQueue twinsleep::kKindRunnerRuns): put to
+   sleep at the runner's spot, or waiting for the runner's SPAWN, or taken as the last resort within the queue's bound - never left running
+   free or frozen. Marked a twin first (TwinInPlaceBooks), so an UNLOAD withdraws it and never destroys it. 1 = queued; 0 = no live body to
+   queue (FindSpawned finds none: the row is put away again and left). MAIN THREAD. */
+int RestoredRowGiveUp(unsigned int uid)
+{
+    ::Character* c = FindSpawned(uid);
+    if (c == 0) return 0;
+    const bool aiWasOff = IsSuppressed(c);   /* a copy refused at an unreadable position had its AI shut first */
+    TwinInPlaceBooks(uid, c);
+    TwinSleepQueue(uid, twinsleep::kKindRunnerRuns);
+    if (aiWasOff)   /* the sleep call opens it before the body goes, so its held switch never outlives the body */
+        for (size_t i = 0; i < g_twinSleepQ.size(); ++i) if (g_twinSleepQ[i].uid == uid) g_twinSleepQ[i].aiOff = 1;
+    return 1;
+}
 /* Would AdoptExistingTwin register a body of this game's own world as uid's copy now: the uid's CONTEXT names a hand that resolves to
    a character no uid holds (its lookups, nothing written). The lost-copy SPAWN gate lets such a SPAWN through wherever its spot is:
    the twin is adopted (moved to the SPAWN's spot when it stands elsewhere), no new copy is made; a spot this engine does not keep
@@ -20101,9 +22142,9 @@ long long CopyJoinSkippedIgnoredCount() { return g_copyJoinSkippedIgnored; }
 void CopyJoinSkippedIgnored(unsigned int uid)
 {
     ++g_copyJoinSkippedIgnored;
-    if (const int sw_qd = QuietLogDecide(&s_rlCopyJoinSkippedIgnored, "[M1] copy uid", (unsigned long long)(uid), SW_UIDKEY))
-        RateLogOut(sw_qd, "[M1] copy uid=" + S(uid) + ": its SPAWN was ignored (the copy was already here) - no placement read, not counted in copyJoinGiven"
-                 " (copyJoinSkippedIgnored=" + S(g_copyJoinSkippedIgnored) + "; owner 1640)");
+    if (const int sw_qd = QuietLogDecide(&s_rlCopyJoinSkippedIgnored, "[LIFE] copy uid", (unsigned long long)(uid), SW_UIDKEY))
+        RateLogOut(sw_qd, "[LIFE] copy uid=" + S(uid) + ": its SPAWN was ignored (the copy was already here) - no placement read, not counted in copyJoinGiven"
+                 " (copyJoinSkippedIgnored=" + S(g_copyJoinSkippedIgnored) + ")");
 }
 void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int staleRow)
 {
@@ -20112,7 +22153,7 @@ void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int
     SquadView sv;
     if (ReadSquadOf(c, &sv) != 1) return;
     std::string wid;
-    if (!PlausibleObject(sv.platoon) || !PlatoonIdPod(sv.platoon, &wid)) wid.clear();
+    if (PlausibleObject(sv.platoon)) wid = StoreRecordIdOf(sv.platoon);   /* T-1586 (T3464) review fold B: the stored id, as the hand-over list is keyed (a renamed copy too) */
     void* f = PlausibleObject(sv.platoon) ? ReadPlatoonFactionPod(sv.platoon) : 0;
     const int given = (f != 0 && !wid.empty() && HandedOverHas(f, wid)) ? 1 : 0;
     const int dup = StoreIsWakeDup(sv.platoon) == 1 ? 1 : 0;
@@ -20125,12 +22166,12 @@ void CopyJoinedLine(unsigned int uid, int viaContext, const void* ctxActive, int
     {
         if (given != 0) ++g_copyJoinCtxLines;
         else ++g_copyJoinLines;
-        if ((sw_qe16 = QuietLogDecide(&s_rlCopyJoinLines, "[M1] copy joined platoon", (unsigned long long)uid, SW_UIDKEY)) == kLogGateDrop) return;
+        if ((sw_qe16 = QuietLogDecide(&s_rlCopyJoinLines, "[LIFE] copy joined platoon", (unsigned long long)uid, SW_UIDKEY)) == kLogGateDrop) return;
     }
-    RateLogOut(sw_qe16, "[M1] copy uid=" + S(uid) + " joined platoon " + P(sv.platoon) + " id='" + wid + "' via " + (ctx != 0 ? "context" : (viaContext != 0 ? "engine (the context step's platoon is not its own)" : "engine"))
+    RateLogOut(sw_qe16, "[LIFE] copy uid=" + S(uid) + " joined platoon " + P(sv.platoon) + " id='" + wid + "' via " + (ctx != 0 ? "context" : (viaContext != 0 ? "engine (the context step's platoon is not its own)" : "engine"))
              + "; " + P(sv.platoon) + " given here=" + S((long long)given) + ", on dup-wake road=" + S((long long)dup) + (staleRow != 0 ? ", over a stale row" : "")
              + (wrong != 0 ? " - PLACED WRONG: the engine put another game's copy into a squad this game gave away / a refused wake" : (given != 0 ? " - placed right: its own context squad (it carries the announced id)" : ""))
-             + " (copyJoinGiven=" + S(g_copyJoinGiven) + ", copyJoinCtxGiven=" + S(g_copyJoinCtxGiven) + ", ctxStaleRowRan=" + S(g_ctxStaleRowRan) + "; T-1318 attempt 5; every PLACED WRONG one, the first 40 of the others)");
+             + " (copyJoinGiven=" + S(g_copyJoinGiven) + ", copyJoinCtxGiven=" + S(g_copyJoinCtxGiven) + ", ctxStaleRowRan=" + S(g_ctxStaleRowRan) + "; every PLACED WRONG one, the first 40 of the others)");
 }
 
 } // namespace coop
@@ -20139,8 +22180,21 @@ namespace coop {
 // review-p3b: GameWorld::_clearAndDestroyGameWorldStuff frees every platoon; the context map holds Platoon* across it
 void ForgetContextPlatoon(void* platoon)   // review-p3o H1: a single platoon freed through Faction::removeSquad
 {
-    for (std::map<std::string, void*>::iterator it = g_ctxPlatoons.begin(); it != g_ctxPlatoons.end(); ) { if (it->second == platoon) { g_ctxPlatoonSlot.erase(it->first); g_ctxPlatoons.erase(it++); } else ++it; }
+    coopctx::CtxRowsForget(&g_ctxPlatoons, &g_ctxPlatoonSlot, platoon);   /* every row of it, whichever road entered it */
     if (g_ctxCampOwed.erase(platoon) != 0) ++g_ctxCampOwedGone;   /* T-929: its owed home camp goes with it (the address can be reused) */
+}
+/* T-1599: a squad store.cpp's CmMove made here when a copy followed its owner's split - under the owner's squad id, bound - entered on the
+   context list by the announcement road's own step (CtxEnterRow), so the roster's NOT-LIVE retire, its re-creation and the player-gone
+   retire find it as they find an announced squad; it leaves the list by the same roads. Never entered twice, never over another squad's
+   row (ctxkey.h CtxSplitEnterDecide). The decision (kCtxEnter*). MAIN THREAD */
+long long g_ctxSplitEntered = 0, g_ctxSplitEnterSkipped = 0;
+int EnterSplitCopyPlatoon(const void* faction, void* platoon, const std::string& id, unsigned int uid, int runsHere)
+{
+    const std::string key = CtxIdKey(faction, id);   /* the faction the squad was made under, as the announcement road keys it */
+    const int d = coopctx::CtxSplitEnterDecide(g_ctxPlatoons, key, platoon, runsHere);   /* a man this game runs: never */
+    if (d == coopctx::kCtxEnterNew) { CtxEnterRow(key, platoon, uid); ++g_ctxSplitEntered; }
+    else ++g_ctxSplitEnterSkipped;
+    return d;
 }
 /* T-929 part 6: the camp of list key `campKey` is now this game's `town` (BUILT, or named by a match): each group owed that camp gets it
    as its home town, when it is still the context platoon of its key. MAIN THREAD (camp.cpp CpRegSet). */
@@ -20153,10 +22207,10 @@ void CampHomeBuilt(const std::string& campKey, void* town)
         void* const p = it->first;
         const std::map<std::string, void*>::const_iterator c = g_ctxPlatoons.find(it->second.ctxKey);
         if (c == g_ctxPlatoons.end() || c->second != p || !PlausibleObject(p)) { ++g_ctxCampOwedGone; g_ctxCampOwed.erase(it++); continue; }
-        const int ok = SetHomeTownPod(p, town, it->second.st);
-        if (ok) ++g_ctxCampOwedGiven; else ++g_ctxCampOwedFailed;
+        const int ok = SetHomeTownPod(p, town, it->second.st);   /* 2: not set, a resident the engine would retire with that town (H-T1590-obsolete) */
+        if (ok == 1) ++g_ctxCampOwedGiven; else if (ok != 2) ++g_ctxCampOwedFailed;
         if (g_ctxCampOwedGiven + g_ctxCampOwedFailed <= 40)
-            DebugLog("[CTX] platoon " + P(p) + " campKey='" + campKey + "': home town " + (ok ? "given now that its camp is built or matched here" : "NOT given - the engine call faulted")
+            DebugLog("[CTX] platoon " + P(p) + " campKey='" + campKey + "': home town " + (ok == 1 ? "given now that its camp is built or matched here" : ok == 2 ? "NOT given - a resident made for another version of that town (htResidentKept)" : "NOT given - the engine call faulted")
                      + " (campHomeGiven=" + S(g_ctxCampOwedGiven) + " campHomeFailed=" + S(g_ctxCampOwedFailed) + ", first 40 lines)");
         g_ctxCampOwed.erase(it++);
     }
@@ -20180,16 +22234,14 @@ void* ContextPlatoonForActive(void* active)
    matched against this map's platoons, the id taken from the map's key (the announced squad id, the one StoreBindPlatoon bound it under).
    "" = no live copy, no squad, a squad that is not a context platoon (a twin, a hired copy), or an older key with no id. Read BEFORE the
    copy is withdrawn (net/session.cpp's roster NOT-LIVE withdrawal). MAIN THREAD (the map has no lock). */
-std::string ContextWorldIdOfCopy(unsigned int uid)
+struct CtxActiveOf { const void* operator()(void* p) const { return PlausibleObject(p) ? ReadActivePlatoonPod(p) : 0; } };   /* a row's squad's ActivePlatoon, 0 unread */
+std::string ContextKeyOfCopy(unsigned int uid)   /* the same match, the map's whole key ("" = none) */
 {
     ::Character* c = FindSpawned(uid);
     if (!PlausibleObject(c)) return std::string();
-    void* active = coop::SquadActivePlatoonOf(c);
-    if (active == 0) return std::string();
-    for (std::map<std::string, void*>::const_iterator it = g_ctxPlatoons.begin(); it != g_ctxPlatoons.end(); ++it)
-        if (PlausibleObject(it->second) && ReadActivePlatoonPod(it->second) == active) return coopctx::CtxKeyIdOf(it->first);
-    return std::string();
+    return coopctx::CtxKeyOfActive(g_ctxPlatoons, coop::SquadActivePlatoonOf(c), CtxActiveOf());   /* whichever road entered the row */
 }
+std::string ContextWorldIdOfCopy(unsigned int uid) { return coopctx::CtxKeyIdOf(ContextKeyOfCopy(uid)); }
 /* M7a2 [m7a2-cx2] (T803): 1 = `platoon` (a Platoon*, the store's key) is one this map holds - a squad built here for another
    game's announced squad, whose people arrive by SPAWN. Asleep or awake: the entry is set before the first spawn into it and is
    only removed when the platoon is freed, superseded, retired or emptied by a hire. MAIN THREAD (the map has no lock). */
@@ -20245,6 +22297,79 @@ void* ReadPlatoonFactionPod(void* platoon)
 }
 }
 
+/* ONE CONTEXT PLATOON'S RETIREMENT - the step both roads take: the peer-gone road below (a player left) and the roster's NOT-LIVE
+   withdrawal (RetireContextPlatoonAfterWithdraw: the game that ran the squad's people restarted). The row is already out of the map.
+   Awake: put to sleep with the deactivate pair; then the sleeping copy, confirmed in its faction's own list, is unbound and destroyed,
+   and the squad is re-created asleep from its record - the peer-gone road directly (F492), the withdrawal road through the store's
+   runner-restart re-creation and its guards. kRetireDone / kRetireFailed / kRetireUnreadable. MAIN THREAD. */
+enum { kRetireRoadPeerGone = 0, kRetireRoadRunnerWithdrew = 1 };
+enum { kRetireUnreadable = -1, kRetireFailed = 0, kRetireDone = 1 };
+static int RetireContextPlatoonRow(const std::string& key, void* platoon, int road)
+{
+    const char* why = road == kRetireRoadPeerGone ? "peer gone" : "runner restarted";
+    if (!PlausibleObject(platoon)) return kRetireUnreadable;
+    ::Faction* f = (::Faction*)ReadPlatoonFactionPod(platoon);   // Platoon+0x10 (F453)
+    if (!PlausibleObject(f)) return kRetireUnreadable;
+
+    const std::string worldId = coopctx::CtxKeyIdOf(key);   // the squad id alone, without the faction part ("" for an older key)
+
+    const int members = PlatoonHasSessionMembers(platoon);   // review-s6 H2: the guard P1c has - unreadable is not "safe"
+    if (members < 0) return kRetireUnreadable;
+    if (PlatoonAsleepPod(platoon) != 1)          // awake: put it to sleep the way the engine does
+    {
+        if (StoreRetireLocalCopy(platoon) != 1)
+        {
+            ErrorLog(std::string("[CTX] ") + why + ": platoon " + P(platoon) + " key='" + key + "' could not be"
+                     " deactivated - it is left in its faction's active list, emptied. A"
+                     " re-announce of the same id supersedes it.");
+            return kRetireFailed;
+        }
+    }
+    void* asleep = worldId.empty() ? platoon : StoreFindSleepingCopy(f, worldId, platoon, why);   /* T-1555 F2392: the context platoon itself, never this game's own raid squad of the id */
+    if (asleep == 0)
+    {
+        ErrorLog(std::string("[CTX] ") + why + ": platoon id='" + worldId + "' is not in its faction's unloaded"
+                 " list after the deactivate pair - NOT destroyed (no write through a"
+                 " pointer the engine's own lists do not confirm)");
+        return kRetireFailed;
+    }
+    StoreUnbindPlatoon(asleep);
+    if (DestroyPlatoonPod(f, asleep) == 1)
+    {
+        if (!worldId.empty())
+        {
+            if (road == kRetireRoadPeerGone) { const int rc = StoreRecreateSleepingFromRecord(worldId, 0); if (rc == 1) ++g_peerGoneRecreated; }   // F492: the world keeps the squad where it last slept
+            else StoreRecreateAfterRunnerWithdrew(worldId);   /* the note's age and slot, the record's writer, another game's area, a copy that exists */
+        }
+        DebugLog(std::string("[CTX] ") + why + ": context platoon " + P(asleep) + " key='" + key + "' retired"
+                 " (deactivate pair) and destroyed");
+        return kRetireDone;
+    }
+    ErrorLog(std::string("[CTX] ") + why + ": removeSquad FAULTED for " + P(asleep) + " key='" + key
+             + "' - the platoon is asleep and empty, and stays that way");
+    return kRetireFailed;
+}
+
+/* The roster's NOT-LIVE withdrawal (net/session.cpp) took a copy out of the context platoon `key` names (read before the withdrawal).
+   When no person a game runs is left in it (coopsquad::ContextRetireOnWithdraw), it is retired now through the step above - in the
+   same call, before the game's next update discards the emptied awake squad (that discard never reads the NOT-LIVE note) - and its
+   squad re-created asleep from its record. A squad still holding a person a game runs (a hand-over, a copy whose answer has not come)
+   is not touched; a repeated answer finds it gone from the map. 1 = retired. MAIN THREAD. */
+int RetireContextPlatoonAfterWithdraw(const std::string& key, int recorded, int notLive, unsigned int gen)
+{
+    if (key.empty() || coopctx::CtxKeyIdOf(key).empty()) return 0;   /* no squad id: no note was made, nothing could re-create it */
+    std::map<std::string, void*>::iterator it = g_ctxPlatoons.find(key);
+    const int still = it != g_ctxPlatoons.end() ? 1 : 0;
+    const int members = (still != 0 && PlausibleObject(it->second)) ? PlatoonHasSessionMembers(it->second) : -1;
+    if (coopsquad::ContextRetireOnWithdraw(recorded, notLive, gen, still, members) != 1) return 0;
+    void* platoon = it->second;
+    g_ctxPlatoonSlot.erase(key);
+    g_ctxPlatoons.erase(it);   /* out of the map BEFORE the destroy: the removeSquad detour's ForgetContextPlatoon must not walk into an erased node */
+    if (RetireContextPlatoonRow(key, platoon, kRetireRoadRunnerWithdrew) == kRetireDone) { ++g_ctxRetiredOnWithdraw; return 1; }
+    ++g_ctxRetireWithdrawFailed;
+    return 0;
+}
+
 int RetirePeerContextPlatoons(int slot)
 {
     std::vector<std::pair<std::string, void*> > rows;
@@ -20262,50 +22387,10 @@ int RetirePeerContextPlatoons(int slot)
     int retired = 0;
     for (size_t i = 0; i < rows.size(); ++i)
     {
-        void* platoon = rows[i].second;
-        if (!PlausibleObject(platoon)) { ++g_peerGoneRetireUnreadable; continue; }
-        ::Faction* f = (::Faction*)ReadPlatoonFactionPod(platoon);   // Platoon+0x10 (F453)
-        if (!PlausibleObject(f)) { ++g_peerGoneRetireUnreadable; continue; }
-
-        const std::string& key = rows[i].first;
-        const std::string worldId = coopctx::CtxKeyIdOf(key);   // the squad id alone, without the faction part ("" for an older key)
-
-        const int members = PlatoonHasSessionMembers(platoon);   // review-s6 H2: the guard P1c has - unreadable is not "safe"
-        if (members < 0) { ++g_peerGoneRetireUnreadable; continue; }
-        if (PlatoonAsleepPod(platoon) != 1)          // awake: put it to sleep the way the engine does
-        {
-            if (StoreRetireLocalCopy(platoon) != 1)
-            {
-                ++g_peerGoneRetireFailed;
-                ErrorLog("[CTX] peer gone: platoon " + P(platoon) + " key='" + key + "' could not be"
-                         " deactivated - it is left in its faction's active list, emptied. A"
-                         " re-announce of the same id supersedes it (P1c).");
-                continue;
-            }
-        }
-        void* asleep = worldId.empty() ? platoon : StoreFindSleepingCopy(f, worldId, platoon, "peer gone");   /* T-1555 F2392: the context platoon itself, never this game's own raid squad of the id */
-        if (asleep == 0)
-        {
-            ++g_peerGoneRetireFailed;
-            ErrorLog("[CTX] peer gone: platoon id='" + worldId + "' is not in its faction's unloaded"
-                     " list after the deactivate pair - NOT destroyed (F459: no write through a"
-                     " pointer the engine's own lists do not confirm)");
-            continue;
-        }
-        StoreUnbindPlatoon(asleep);
-        if (DestroyPlatoonPod(f, asleep) == 1)
-        {
-            if (!worldId.empty()) { const int rc = StoreRecreateSleepingFromRecord(worldId, 0); if (rc == 1) ++g_peerGoneRecreated; }   // F492: the world keeps the squad where it last slept
-            ++retired; ++g_peerGoneRetired;
-            DebugLog("[CTX] peer gone: context platoon " + P(asleep) + " key='" + key + "' retired"
-                     " (deactivate pair) and destroyed");
-        }
-        else
-        {
-            ++g_peerGoneRetireFailed;
-            ErrorLog("[CTX] peer gone: removeSquad FAULTED for " + P(asleep) + " key='" + key
-                     + "' - the platoon is asleep and empty, and stays that way");
-        }
+        const int rc = RetireContextPlatoonRow(rows[i].first, rows[i].second, kRetireRoadPeerGone);
+        if (rc == kRetireDone) { ++retired; ++g_peerGoneRetired; }
+        else if (rc == kRetireUnreadable) ++g_peerGoneRetireUnreadable;
+        else ++g_peerGoneRetireFailed;
     }
     return retired;
 }
@@ -20338,7 +22423,10 @@ int RetirePeerContextPlatoons(int slot)
 // This still clears EVERYTHING, tombstones included, for the reason above.
 void SpawnWorldTeardown()
 {
-    g_ukWait.Clear();   /* T-1429 s17: the bodies waiting were that world's */
+    UkSync();   /* the destroys noted before the world's end are applied first */
+    g_ukWaitEnd[uidkeep::kEndOther] += (long long)g_ukWait.rows.size();   /* the bodies waiting were that world's: their waits end */
+    g_ukWait.Clear(); g_ukLastWaited = 0; g_ukDecidedWaited = 0; UkRowsNow();
+    g_ukStuckSaid.clear(); g_ukFreshUnread.clear(); g_ukFreshSaid.clear();   /* T-1552s review fold 1, owner 2110: that world's stuck squads and fresh copies */
     const size_t spawned = g_spawned.size();
     DoomClearAll();   // under the destroy table's lock
     for (int i = 0; i < kLiveMemo; ++i) g_liveMemo[i].obj = 0;   // the next world's characters are asked afresh
@@ -20413,12 +22501,13 @@ void SpawnWorldTeardown()
         if (gw->second.armedAt != 0) ++g_getupWatchRemoved;
     g_getup.clear();
     PrisonWorldTeardown();   // review-arrest3 M1
+    SlaveOwnerAskWorldTeardown();   // T-1557: owner asks received or waiting name this world's characters
     g_treat.clear();         // heal1: claims about the same characters
     g_treatTestPend.clear(); // treattest: raises queued for copies of the world that is going
     g_kitGivePend.clear();   // kitgive: items queued for characters of the world that is going
     TreatAddClear();         // the treatment hook's amounts for copies of the world that is going
 
-    DebugLog("[M1] world teardown: forgot " + S((long long)spawned) + " uid->object rows, "
+    DebugLog("[LIFE] world teardown: forgot " + S((long long)spawned) + " uid->object rows, "
              + S((long long)mirrorSlots) + " occupied mirror slots, " + S((long long)indexSlots)
              + " occupied index slots and " + S((long long)twins) + " twin uids");
 }
@@ -20686,7 +22775,7 @@ void P140StartLog(void* c, const P140CharRead& r, int after, const char* cage, i
 {
     const LONGLONG n = ::InterlockedIncrement64(&g_p140Lines);
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlSpawnL20575, "[P140] cage-use start char", 0, 0)) == kLogGateDrop) return;
+    if ((sw_qd = QuietLogDecide(&s_rlSpawnL20575, "[CAGEUSE] cage-use start char", 0, 0)) == kLogGateDrop) return;
     int own = -1;
     const std::string who = P140Who(c, &own);
     const int slave = (c != 0) ? SlaveStateOfCharacter(c) : -1;
@@ -20707,7 +22796,7 @@ void P140StartLog(void* c, const P140CharRead& r, int after, const char* cage, i
     else _snprintf_s(nowW, sizeof(nowW), _TRUNCATE, "?");
     char line[1600];
     _snprintf_s(line, sizeof(line), _TRUNCATE,
-                "[P140] cage-use start char=%s own=%s cage=%s handType=%d sentenceStart=%s hours=%s now=%s slave=%d cageState(+0x2F8)=%d->%d"
+                "[CAGEUSE] cage-use start char=%s own=%s cage=%s handType=%d sentenceStart=%s hours=%s now=%s slave=%d cageState(+0x2F8)=%d->%d"
                 " goal='%s' ordersPending=%d lastPlayerUseCage=%s caller=%s,%s,%s main=%d n=%lld",
                 who.c_str(), P140OwnWord(own), cage, handType, ss, hs, nowW, slave, r.inSome, after,
                 goal.c_str(), orders, agoW, f0, f1, f2, P140OnMain(), (long long)n);
@@ -20819,7 +22908,7 @@ std::string RenameTestCommand(const std::string& arg)
             while (!name.empty() && (name[name.size() - 1] == ' ' || name[name.size() - 1] == '\t')) name.erase(name.size() - 1);
             if (want == 0)
             {
-                const std::string r = "error renametest bought: no T478 buy put a character in this game's player faction this session";
+                const std::string r = "error renametest bought: no buy put a character in this game's player faction this session";
                 DebugLog("[NAME] " + r);
                 return r;
             }
@@ -20858,7 +22947,7 @@ std::string RenameTestCommand(const std::string& arg)
     }
     std::string now;
     if (!NameOf(c, &now)) now = "?";
-    const std::string r = "ok renametest uid=" + S((long long)uid) + " name=" + now + " was=" + was + (bought ? " (bought: the newest T478 buy)" : "")
+    const std::string r = "ok renametest uid=" + S((long long)uid) + " name=" + now + " was=" + was + (bought ? " (bought: the newest buy)" : "")
                           + (hired ? " (hired: the newest own hire)" : "");
     DebugLog("[NAME] " + r);
     return r;
@@ -20879,7 +22968,7 @@ void InstallP140()
         g_p140Hook = (kP140CageUseStartRva == 0) ? -2
             : ((coop::AddHook((void*)(base + (uintptr_t)kP140CageUseStartRva), (void*)&detour_p140CageUseStart, (void**)&g_p140Orig) == coop::SUCCESS) ? 1 : -1);
     }
-    DebugLog(std::string("[P140] probe: cage-use start hook (row CageUseStart) ")
+    DebugLog(std::string("[CAGEUSE] probe: cage-use start hook (row CageUseStart) ")
              + (g_p140Hook == 1 ? "INSTALLED" : (g_p140Hook == -2 ? "NOT INSTALLED (no table row)" : "FAILED"))
              + "; stack capture " + (g_p140Capture != 0 ? "found" : "MISSING")
              + ", unwind lookup " + (g_p140Lookup != 0 ? "found" : "MISSING"));
@@ -20895,14 +22984,14 @@ void P140PlayerOrder(void* pi, int task, void* subject, int queued, const char* 
     const std::string tail = std::string(" cage=") + cage + " queued=" + (queued != 0 ? "1" : "0") + " via=" + (road != 0 ? road : "?");
     if (!P140OnMain() || pi == 0)
     {
-        DebugLog("[P140] player order use-cage char=? own=?" + tail + " (off the main thread: the selection is not walked)");
+        DebugLog("[CAGEUSE] player order use-cage char=? own=?" + tail + " (off the main thread: the selection is not walked)");
         return;
     }
     void* sel[32];
     const int n = P140SelectionPod(pi, sel, 32);
     if (n <= 0)
     {
-        DebugLog(std::string("[P140] player order use-cage char=none own=?") + tail + (n < 0 ? " (the selection read faulted)" : " (no character selected)"));
+        DebugLog(std::string("[CAGEUSE] player order use-cage char=none own=?") + tail + (n < 0 ? " (the selection read faulted)" : " (no character selected)"));
         return;
     }
     for (int k = 0; k < n; ++k)
@@ -20910,7 +22999,7 @@ void P140PlayerOrder(void* pi, int task, void* subject, int queued, const char* 
         P140NoteOrder(sel[k]);
         int own = -1;
         const std::string who = P140Who(sel[k], &own);
-        DebugLog("[P140] player order use-cage char=" + who + " own=" + P140OwnWord(own) + tail);
+        DebugLog("[CAGEUSE] player order use-cage char=" + who + " own=" + P140OwnWord(own) + tail);
     }
 }
 }   /* namespace coop */
@@ -20957,13 +23046,12 @@ std::string P141CopyFacts(unsigned int uid, int* mirrorPass, int* hasRow, std::s
         *hasRow = 1;
         retired = g_mirror[at].dead ? 1 : 0;
         o = g_mirror[at].obj;
-        sIdx = g_mirror[at].hIndex; sSer = g_mirror[at].hSerial;
         if (retired) *why = "retired";                       /* the pointer of a retired row is not used */
         else if (o == 0) *why = "noObject";
         else if (!PlausibleObject(o)) *why = "implausible";
         else
         {
-            const UidMirror* stored = StoredRowOf(o);
+            const UidMirror* stored = StoredRowOf(o);   /* the g_index row holds the stored handle */
             if (stored != 0) { sIdx = stored->hIndex; sSer = stored->hSerial; }
             const int v = LiveCharacterVerdict((::Character*)o);
             *why = std::string(livechar::VerdictName(v)) + "(" + S((long long)v) + ")";
@@ -21010,7 +23098,7 @@ long long g_p141NotOursLines = 0, g_p141NotOursUnlogged = 0, g_p141NotOursUnlogg
 void P141NoteNotOursDestroy(unsigned int uid, const void* obj, const char* reason, int hook)
 {
     int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlP141NotOursLines, "[P141] copy destroyed here", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) { ++g_p141NotOursUnlogged; return; }
+    if ((sw_qd = QuietLogDecide(&s_rlP141NotOursLines, "[COPYBACK] copy destroyed here", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) { ++g_p141NotOursUnlogged; return; }
     ++g_p141NotOursLines;
     std::string asleep = "?", ins = "?";
     if (obj != 0 && PlausibleObject(obj))
@@ -21021,7 +23109,7 @@ void P141NoteNotOursDestroy(unsigned int uid, const void* obj, const char* reaso
         const int v = P141ReadInSomething(obj);
         if (v != -9999) ins = (v != 0) ? "1" : "0";
     }
-    RateLogErr(sw_qd, "[P141] copy destroyed here by the engine, not ours - uid=" + S((long long)uid) + " reason=" + RemovalReasonText(reason)
+    RateLogErr(sw_qd, "[COPYBACK] copy destroyed here by the engine, not ours - uid=" + S((long long)uid) + " reason=" + RemovalReasonText(reason)
              + " asleep=" + asleep + " inSomething=" + ins + " - no despawn sent, no lost-copy booked"
              + (hook == 1 ? " hook=uidNotMine" : " hook=notTheRowCharacter"));
 }
@@ -21071,7 +23159,7 @@ std::string P141LiveCountsLine()
         if (!livechar::Usable(v) && g_liveVerdicts[v] != g_p141LastCounts[v]) moved = true;   /* live / unasked move every frame */
     if (g_p141NotOursUnlogged != g_p141NotOursUnloggedSaid) moved = true;
     if (!moved) return std::string();
-    std::string s = "[P141] copy-check counts";
+    std::string s = "[COPYBACK] copy-check counts";
     for (int v = 0; v < livechar::kVerdicts; ++v)
     {
         const LONG64 n = g_liveVerdicts[v];
@@ -21106,7 +23194,7 @@ void RehandleTick()
         long carryMs = -1;
         std::map<unsigned int, DWORD>::const_iterator ca = g_bedCarriedAt.find(r.uid);
         if (ca != g_bedCarriedAt.end()) { carryMs = (long)(r.at - (ca->second & ~1u)); if (carryMs < 0) carryMs = 0; }
-        DebugLog("[P156] rehandled uid=" + S(r.uid) + (own ? std::string(" own=1") : " own=0 owner=" + S(owner)) + " animal=" + S(r.animal)
+        DebugLog("[REHANDLE] rehandled uid=" + S(r.uid) + (own ? std::string(" own=1") : " own=0 owner=" + S(owner)) + " animal=" + S(r.animal)
                  + " old=" + S(r.oI) + "/" + S(r.oS) + "/" + S(r.oC) + " new=" + S(r.nI) + "/" + S(r.nS) + "/" + S(r.nC)
                  + " oldResolvesSelf=" + S(r.oldSelf) + " newResolvesSelf=" + S(r.newSelf) + " inList=" + S(r.inList)
                  + " dead=" + S(r.dead) + " destroyed=" + S(r.destroyed) + " doomed=" + S(r.doomed)
@@ -21142,8 +23230,8 @@ void RehandleTick()
             DeadlookForgetCopy(uid);
             TagsForgetUid(uid);
         }
-        if (const int sw_qd = QuietLogDecide(&s_rlRehandleRefused, "[M1] uid", (unsigned long long)(uid), SW_UIDKEY))
-            RateLogOut(sw_qd, "[M1] uid=" + S(uid) + ": its copy's engine handle changed and the object at its address is not that copy (another"
+        if (const int sw_qd = QuietLogDecide(&s_rlRehandleRefused, "[LIFE] uid", (unsigned long long)(uid), SW_UIDKEY))
+            RateLogOut(sw_qd, "[LIFE] uid=" + S(uid) + ": its copy's engine handle changed and the object at its address is not that copy (another"
                      " template, animation or AI object, its row destroyed, or the new handle names another character) - the row is finished without"
                      " touching the object, and the owner is asked for a fresh copy" + std::string(hasPos ? "" : " (no streamed spot known)")
                      + " (rehandleRefused " + S(g_rehandleRefused) + ")");
@@ -21172,7 +23260,7 @@ std::string HandleSkewLever(unsigned int uid, bool refuse)
     for (int k = 0; k < livechar::kFpWitnesses; ++k)
         if (row->fp[k] == 0) fpKnown = false;
     LiveMemoForgetAddress(obj);
-    const std::string line = "[M3] handleskew uid=" + S(uid) + " refuse=" + S(refuse ? 1 : 0) + " storedSerial " + S(was) + " -> "
+    const std::string line = "[ATTACK] handleskew uid=" + S(uid) + " refuse=" + S(refuse ? 1 : 0) + " storedSerial " + S(was) + " -> "
                              + S(row->hSerial) + std::string(refuse ? " and the stored fingerprint changed" : "")
                              + (fpKnown ? std::string() : std::string(" (the row stored no fingerprint: the check cannot renote it)"))
                              + " - the next liveness check of the copy meets a handle that is not the stored one";
@@ -21401,7 +23489,7 @@ void P323AiLine(unsigned int uid, const char* moment)
         ++g_p323Ai;
     }
     std::ostringstream ls;
-    ls << "[PROBE] P323 ai " << moment << " uid=" << uid << " side=" << (net::IsUidMine(uid) ? "own" : "copy") << " test=" << (test ? 1 : 0);
+    ls << "[PROBE] BLOW ai " << moment << " uid=" << uid << " side=" << (net::IsUidMine(uid) ? "own" : "copy") << " test=" << (test ? 1 : 0);
     if (c == 0 || !PlausibleObject(c)) { ls << " char=none"; }
     else
     {
@@ -21428,8 +23516,8 @@ void P323AiLine(unsigned int uid, const char* moment)
            << " curPkg=" << P323Hex(r.curPkg) << " pkgs=" << r.pkgs << " contract=" << P323Hex(r.contract)
            << " curGoalType=" << r.curType << " ap98=" << P323Hex(r.ap98) << " pl98=" << P323Hex(r.pl98);
     }
-    if (test && g_p323Ai == kP323AiCap) ls << " (P323 ai line cap reached)";
-    if (!test && g_p323Other == kP323OtherCap) ls << " (P323 other-character line cap reached - later ones are counted only)";
+    if (test && g_p323Ai == kP323AiCap) ls << " (ai line cap reached)";
+    if (!test && g_p323Other == kP323OtherCap) ls << " (other-character line cap reached - later ones are counted only)";
     DebugLog(ls.str());
 }
 /* T2649: the TEST-ONLY attack lever (command_channel.cpp `attack .. name`) struck `victimUid`: one `strike` ai line for every test
@@ -21437,11 +23525,11 @@ void P323AiLine(unsigned int uid, const char* moment)
 void P323AiStrike(unsigned int victimUid)
 {
     if (g_p323Test.find(victimUid) != g_p323Test.end()) P323AiLine(victimUid, "strike");
-    else { std::ostringstream ls; ls << "[PROBE] P323 strike victim uid=" << victimUid << " is not a test squad member on this game"; DebugLog(ls.str()); }
+    else { std::ostringstream ls; ls << "[PROBE] BLOW strike victim uid=" << victimUid << " is not a test squad member on this game"; DebugLog(ls.str()); }
     const std::set<unsigned int> t = g_p323Test;
     for (std::set<unsigned int>::const_iterator it = t.begin(); it != t.end(); ++it)
         if (*it != victimUid && net::IsUidMine(*it)) P323AiLine(*it, "strike");
-    std::ostringstream ss; ss << "[PROBE] P323 strike done victim uid=" << victimUid << " testMembers=" << t.size()
+    std::ostringstream ss; ss << "[PROBE] BLOW strike done victim uid=" << victimUid << " testMembers=" << t.size()
                               << " otherLines=" << g_p323Other << " otherSkipped=" << g_p323OtherSkipped;
     DebugLog(ss.str());
 }
@@ -21491,9 +23579,9 @@ void P323CombatEdge(unsigned int uid, int on, int wasOn, unsigned int targetUid)
     if (g_p323Watch.find(uid) == g_p323Watch.end() || g_p323Flip >= kP323FlipCap) return;
     ++g_p323Flip;
     std::ostringstream ls;
-    ls << "[PROBE] P323 combat uid=" << uid << " " << wasOn << "->" << on << " target=" << targetUid
+    ls << "[PROBE] BLOW combat uid=" << uid << " " << wasOn << "->" << on << " target=" << targetUid
        << " side=" << (net::IsUidMine(uid) ? "own" : "copy") << " n=" << g_p323Flip
-       << (g_p323Flip == kP323FlipCap ? " (P323 combat line cap reached)" : "");
+       << (g_p323Flip == kP323FlipCap ? " (combat line cap reached)" : "");
     DebugLog(ls.str());
 }
 /* T2669 (F1543), T-1416 fix attempt 2: the giver's carried goal at the take (handoff.cpp TakeMemberFromPeer) - its type and name,
@@ -21535,7 +23623,7 @@ void P323TakeOrder(unsigned int uid, int intentType, unsigned int subjectUid, in
     if (pre) for (int k = 0; k < 5; ++k) sumB += g_p323ToPre.counts[k] > 0 ? g_p323ToPre.counts[k] : 0;
     if (rd == 1) for (int k = 0; k < 5; ++k) sumA += r.counts[k] > 0 ? r.counts[k] : 0;
     std::ostringstream ls;
-    ls << "[PROBE] P323 takeorder uid=" << uid << " test=" << (test ? 1 : 0) << " type=" << intentType << " '"
+    ls << "[PROBE] BLOW takeorder uid=" << uid << " test=" << (test ? 1 : 0) << " type=" << intentType << " '"
        << (intentType > 0 ? P323TaskTypeName(intentType) : std::string("none")) << "' subject=" << subjectUid
        << " outcome=" << ((outcome >= 0 && outcome < 6) ? kWord[outcome] : "?")
        << " before=" << (pre ? P323ListsText(g_p323ToPre) : std::string("unread"))
@@ -21544,10 +23632,33 @@ void P323TakeOrder(unsigned int uid, int intentType, unsigned int subjectUid, in
        << " curChanged=" << ((pre && rd == 1) ? (r.curType != g_p323ToPre.curType ? 1 : 0) : -1);
     if (c != 0 && PlausibleObject(c)) ls << " " << BehaviourString(c);
     ls << " skipped=" << g_p323ToSkipped;
-    if (test && g_p323ToLines == kP323ToCap) ls << " (P323 takeorder line cap reached)";
-    if (!test && g_p323ToOther == kP323ToOtherCap) ls << " (P323 takeorder other-character cap reached - later ones are counted only)";
+    if (test && g_p323ToLines == kP323ToCap) ls << " (takeorder line cap reached)";
+    if (!test && g_p323ToOther == kP323ToOtherCap) ls << " (takeorder other-character cap reached - later ones are counted only)";
     DebugLog(ls.str());
     g_p323ToPreUid = 0;
 }
 // PROBE-END: P323
+/* T-1552 F2438 fold D (uidkeep::CopyRetiresWaiting; UkNoteCopyBuilt): a body here that waited with uid listed for it when another game's
+   SPAWN built a fresh copy of uid - the copy is the person here, so the body is removed by the clean-up's own route (the stand-in and
+   orphan clean-ups: g_selfDespawnObj + PurgeDestroyPod, GameWorld::destroy - the destroy detour knows it as this mod's own removal, and a
+   body with no uid announces nothing). Never removed: a player's (this game's player faction, the watched character, an unreadable
+   faction), a body registered under a uid, one in a bed or cage, carried or carrying (or its pose unread). Its squad here, if emptied by
+   it, keeps its record (the person lives on as the copy: StoreNoteOtherRunRemoved kind 2, as a copy removed alive). Returns
+   uidkeep::kCopyRetire when removed, the kCopyKeep* reason when kept, 0 when the removal failed. MAIN THREAD */
+int UkRetireForCopy(::Character* c, unsigned int uid)
+{
+    if (!PlausibleObject(c)) return uidkeep::kCopyKeepOther;
+    const int player = (c == GetTarget() || IsPlayerFactionPod(c) != 0 || UkPlayerFaction(c) != 0) ? 1 : 0;
+    const int pose = player != 0 ? 0 : PoseInSomethingPod((const void*)c);
+    const int poseBusy = (pose != 0 || BeingCarried(c) || CarryFlag(c)) ? 1 : 0;
+    const int talking = player != 0 ? 0 : (TalkWindowHolds((void*)c) != 0 ? 1 : 0);   /* T-1552 F2438 re-check fold: a conversation shows it (or unreadable) */
+    const int act = uidkeep::CopyRetiresWaiting(1, player, FindSpawnedUid(c) != 0 ? 1 : 0, poseBusy, talking);
+    if (act != uidkeep::kCopyRetire) return act;
+    { SquadView sv; void* sq = 0; if (ReadSquadOf(c, &sv) == 1) sq = sv.platoon; StoreNoteOtherRunRemoved(sq, uid, 2, StoreIsDeadPod((void*)c)); }
+    const void* prevSelf = g_selfDespawnObj;
+    g_selfDespawnObj = c;
+    const int r = PurgeDestroyPod(c);
+    g_selfDespawnObj = prevSelf;
+    return r == 1 ? uidkeep::kCopyRetire : 0;
+}
 }   /* namespace coop */

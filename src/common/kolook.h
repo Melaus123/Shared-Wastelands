@@ -130,7 +130,7 @@ inline int KoPoseRoad(int prone, bool latchDowns, int ragdollBit, bool leftBefor
     return leftBefore ? kKoPoseLeaveAgain : kKoPoseLeaveFirst;
 }
 
-/* T-540 (T3024, LOG ONLY - decides nothing): the [M4] KO pose line names every decision KoPoseRoad makes on a copy's knock-out
+/* T-540 (T3024, LOG ONLY - decides nothing): the [WOUND] KO pose line names every decision KoPoseRoad makes on a copy's knock-out
    pose (4), one line per kind per knockdown per copy, the first write included (T3023 F1999: a first write wrote no line, so the
    bit read could not be told from 'unreadable'). Kinds: a write with nothing left before, a write after the pose was left, left
    to the copy's engine the first time, left again. */

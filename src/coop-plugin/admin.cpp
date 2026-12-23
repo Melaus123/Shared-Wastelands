@@ -69,6 +69,7 @@
 #include "medical.h"        // AdminHealOwned
 #include "items.h"          // ItemsNamed, ItemsAdminMake
 #include "handoff.h"        // AdminMoveCharacter, ReadSquadOf
+#include "wayout.h"         // WayOutUnstuck, WayOutSafePointDrain - /unstuck
 #include "replicate.h"      // IsDownedCharacter: the knocked-out test the moves use (LeadCharacter puts a knocked-out one last)
 #include "resurrect.h"      // ResurrectAdminRevive - /revive on the FALLEN tab's own road
 #include "addresses.h"      // GameWorldPtr
@@ -806,6 +807,23 @@ void ReviveTyped(const std::string& typed)
     if (sent == 0) Say(adminwords::NotLinkedLine());
     else if (sent < 0) Say(adminwords::ReviveUsageLine());
 }
+/* /unstuck: answered on this game, never sent. The first of the player's selection that is this game's own character; a knocked-out one is
+   not passed over, it gets its own line (wayout.cpp) */
+void UnstuckTyped()
+{
+    void* sel[64];
+    const int ns = coop::SelectedCharacters(sel, 64);
+    for (int i = 0; i < ns && i < 64; ++i)
+    {
+        ::Character* c = coop::LiveCharacter((::Character*)sel[i]);
+        std::string name;
+        if (!OwnPlayerCharacter(c) || !coop::NameOf(c, &name)) continue;
+        coop::WayOutUnstuck(c, admincmd::CleanText(name, admintool::kNameBytes), Say);
+        return;
+    }
+    DebugLog("[ADMIN] /unstuck: no character selected - said so");
+    Say(adminwords::NoCharacterLine());
+}
 /* /here: this game's own answer from its lead character, never sent */
 void HereTyped()
 {
@@ -877,6 +895,7 @@ void AdminTyped(std::string* typed)
     if (route == adminauth::kRouteLogout) { LogoutTyped(); return; }
     const std::string word = adminauth::FirstWord(*typed);
     if (word == "/help") { const std::vector<std::string> h = adminwords::HelpLines(); for (size_t i = 0; i < h.size(); ++i) Say(h[i]); return; }
+    if (word == "/unstuck") { UnstuckTyped(); return; }
     if (word == "/where") { WhereTyped(*typed); return; }
     if (word == "/medic") { HealTyped(*typed, admincmd::kVerbMedic); return; }
     if (word == "/heal") { HealTyped(*typed, admincmd::kVerbHeal); return; }
@@ -987,8 +1006,11 @@ void AdminTick()
     }
 }
 
+bool AdminOwnsCharacter(void* character) { return OwnPlayerCharacter((::Character*)character); }
+
 void AdminSafePointDrain()
 {
+    WayOutSafePointDrain();
     if ((g_dos.empty() && g_standWait.empty()) || !GameplayRunning() || EngineWritesBlocked()) return;
     const int gen = StoreLinkGen();
     const unsigned now = ::GetTickCount();
@@ -1037,6 +1059,8 @@ void AdminSafePointDrain()
         SendDone(r, todo[i].gen);
     }
 }
+
+bool AdminLinked() { return Linked(); }
 
 bool AdminNow()
 {

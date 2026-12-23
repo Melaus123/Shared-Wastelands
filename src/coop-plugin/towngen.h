@@ -40,6 +40,9 @@ void TownLossReset();
 /* TEST-ONLY lever `townfill force | show` (towngen.cpp TownFillLeverImpl): force starts the refill of the next held town near this
    game's player without the empty-town verdict and the buildings' home answers; show lists the refills running here. MAIN THREAD */
 std::string TownFillLever(const std::string& arg);
+/* TEST-ONLY lever `townpop drop` (towngen.cpp TownPopLeverImpl): the next check-up of a town this game holds near its player lowers
+   group 1's target and cap by one person, once (the holder then writes the town population record). MAIN THREAD */
+std::string TownPopLever(const std::string& arg);
 void TownLossNoteRows(const std::vector<char>& payload);
 /* MAIN THREAD (store.cpp, the frame pump or the exit routine) - this game's own profile save, asked for as save request reqSeq
    (StoreSaveRequestSeq's count), has finished with its own quick.save on disk: the owed rows whose people were made before that
@@ -80,7 +83,9 @@ void* TownOfBuilding(void* building);
 int  TownGenRepairMarks(const std::string& buildingKey, int* repaired, int* owedSettling);   /* T-984 (TEST lever's read), any thread: *repaired 1 = the empty-building repair set this building's residents aside in this world; *owedSettling 1 = an owed residents row for it was made here and no finished save holds it yet (OwedSettling). 0 = empty key */
 int  TownGenPlatoonHomeKey(const void* platoon, char* out, int cap);
 int  TownGenGiveHomeTo(void* platoon, void* building);
+void* TownGenResidentBuildingOf(void* town);   /* T-1590 H-T1590-obsolete TEST-ONLY read (store.cpp HomeTownLever), MAIN THREAD: a loaded building of `town` that can hold residents and no player owns (TfBuildingPod), one with no residents now (+0xD0) preferred, else the first; the choice logged - 0 none loaded here */
 int  TownGenGiveHomeByKey(void* platoon, const char* key);
+int  TownGenTownPopId(void* town, std::string* tid);   /* T-1590 piece 2 (b): the town's population id (townpop.h) from its own sid and area square - 1 written, 0 not readable */
 void* TownGenResidentGroupOf(void* building);   /* T-1334 TEST-ONLY read, MAIN THREAD: the group the building's residents hand (+0xD0) names - 0 none or unread */
 /* A player's house (a building a player owns: the owner's player marker, another player's stand-in, or the build records naming a
    player - townreoffer::PlayerHouseSkips). TownGenPlayerHouse: townreoffer::kHouse* (0 = not one, or the owner unreadable); the
@@ -97,6 +102,13 @@ int  TownGenBuyHeld(void* building);
 int  TownGenBuyHeldGroups(void** out, int cap);
 int  TownGenTownSid(void* town, char* out, int cap);   /* decision 34: the town's string id (guarded), 1 ok 0 fault; any thread */       // forgets the refusal keys (town x cause) and their counts
 void TownGenUnparkAfterPublish();   /* T-1099, MAIN THREAD (store.cpp PublishPendingTowns, at its end): un-parks every parked residents building whose note no longer holds it */
+void TownPopArrive(const std::string& id, const std::vector<char>& bytes);   /* T-1590, MAIN THREAD (store.cpp ApplyRemoteRecord): a town population record (src/common/townpop.h) from the world server */
+void TownPopLinkNew();   /* T-1590, MAIN THREAD (store.cpp at a WELCOME): an unanswered town population write goes back to the accepted record */
+void TownPopEcho(const std::string& id, int hasStamp, long long stamp);   /* T-1590, MAIN THREAD (store.cpp): the world server stored this game's town population write sent with that stamp */
+void TownPopRefuseArrive(const std::string& id, int reason, unsigned int storedGen, unsigned int sentGen);   /* T-1590, MAIN THREAD (items.cpp BoxRefuseArrive): the world server refused this game's town population write */
+void TownPopAfterResidents(void* building);   /* T-1590, MAIN THREAD (worldgen.cpp, after the engine's resident step 0x57F820 ran): the holder writes the change; any other game with a record lays it again */
+int TownPopArtifactsStep(void* town);   /* T-1590, MAIN THREAD (items.cpp, before the engine's artifact hand-out 0x931A90): townpop::kTpArtRun = run it; kTpArtSkip = the world's record says they were handed out - the list was emptied here, skip it; kTpArtHold = the area's records are not in yet - skip it now, asked again at the town's check-up */
+void TownPopAfterArtifacts(void* town);   /* T-1590, MAIN THREAD (items.cpp, after the engine's artifact hand-out ran): the holder writes the mark */
 void TownTimeArrive(const std::string& id, const std::vector<char>& bytes);   /* T-4, MAIN THREAD (store.cpp ApplyRemoteRecord): a town clock record (src/common/towntime.h) from the world server */
 void TownTimeLinkNew();   /* T-4 fold 3, MAIN THREAD (store.cpp at a WELCOME): an unanswered town clock write goes back to the accepted record */
 void TownTimeEcho(const std::string& id, int hasStamp, long long stamp);   /* T-4 fold 2, MAIN THREAD (store.cpp): the world server stored this game's town clock write sent with that stamp */
@@ -112,9 +124,14 @@ void RaidRollRecRefuseArrive(const std::string& id, int reason, unsigned int sto
 int  TownGenTownPos(void* town, float* pos);   /* the town's position (guarded; 0,0 reads as none), 1 read 0 none or fault; main thread */
 /* T-1494 (owner decision 1926 d), MAIN THREAD: the player characters' x, z - this game's own and every copy of another player's (the
    town check-up's own player test, RfCharPod) - into x / z, at most cap. -1 = no world (or no table); else how many were written;
-   *over = 1 when there were more than cap (cap written). The keep-updated hook's near test (spawn.cpp FdNearPublish). */
-int  TownGenPlayerPositions(float* x, float* z, int cap, int* over);
+   *over = 1 when there were more than cap (cap written). remote (when not 0): per position written, 1 = a copy of another player's
+   character, 0 = this game's own player character. The keep-updated hook's near test (spawn.cpp FdNearPublish). */
+int  TownGenPlayerPositions(float* x, float* z, int cap, int* over, unsigned char* remote = 0);
 /* TEST-ONLY `raidnow <faction name>` (T-1122, MAIN THREAD, command_channel.cpp): the faction's war manager timer set so its next
    update rolls a campaign; one [RAID] raidnow line, or a [RAID] raidnow error line. Answers the status text. */
 std::string RaidNowLever(const std::string& rest);
+/* TEST-ONLY `raidqueue <faction name> [delay hours]` (T-1555 queued campaigns, MAIN THREAD, command_channel.cpp): one campaign of the
+   faction queued at the player's base through the engine's own queue 0x9C8540, as the dialogue queues one; one [RAID] raidqueue line.
+   Answers the status text. */
+std::string RaidQueueLever(const std::string& rest);
 }

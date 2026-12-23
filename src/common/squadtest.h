@@ -11,6 +11,7 @@
 // squadtest: n (1..kSquadAddMax) characters made from the CHARACTER record templateSid (default kSquadDefaultTemplate, the
 // Drifter) are hired by this game's own player into the squad of its character ownUid - or, with `first`, of its first living
 // player-faction character (a single-player game gives out no uids).
+// copysquad nearest otherblock (hire.cpp CopySquadNearestLever, the DEV build's form): the pick's squad-number test, CopySquadOtherBlock.
 #pragma once
 
 #include "statswire.h"
@@ -71,6 +72,24 @@ inline bool SquadTestParse(const std::string& args, unsigned int* uid, int* n, s
     if (n != 0) *n = k;
     if (templateSid != 0) *templateSid = sid;
     return true;
+}
+
+// `copysquad nearest otherblock`: a copy is a candidate only when the squad it is in has an id "<faction>_<n>" whose number lies in
+// ANOTHER game's block - decision 31(a) hands numbers out in blocks of 65,536, one per relay slot, so n / 65536 is the slot of the game
+// that numbered the squad (store.cpp GroupBlockOwner, the same split at the LAST underscore). No candidate: an empty id, no numeric
+// tail, a number past 16 blocks, this game's own block, or this game's slot not known (-1).
+inline bool CopySquadOtherBlock(const std::string& wid, int mySlot)
+{
+    if (mySlot < 0) return false;
+    const size_t u = wid.rfind('_');
+    if (u == std::string::npos || u + 1 >= wid.size() || wid.size() - u - 1 > 7) return false;
+    unsigned long n = 0;
+    for (size_t i = u + 1; i < wid.size(); ++i)
+    {
+        if (wid[i] < '0' || wid[i] > '9') return false;
+        n = n * 10ul + (unsigned long)(wid[i] - '0');
+    }
+    return n < 1048576ul && (int)(n / 65536ul) != mySlot;
 }
 
 enum { kStatsTestBad = 0, kStatsTestSquad = 1, kStatsTestShow = 2 };

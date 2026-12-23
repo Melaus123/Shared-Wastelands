@@ -617,7 +617,7 @@ static int HandCtorFaulted()
     GcBuildEmptyHand();
     g_why = "the game's own hand constructor (row Hand_ctor, rva " + at + ") faulted when called to build the empty handle";
     SetCaption("MOD DISABLED: unsupported game version");
-    ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Every address slot was cleared; nothing was"
+    ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Every address slot was cleared; nothing was"
              " hooked and no link was opened; Kenshi runs exactly as it does without this mod.");
     TitleByPattern("the game's hand constructor faulted");   /* owner 97a, as on every road without a usable table */
     return 0;
@@ -637,7 +637,7 @@ static int AddrTestFailRow(const std::string& row, bool byPattern)
     g_why = "TEST LEVER KENSHI_SW_TEST_ADDR_FAIL: the row " + row + " was made to fail its check against this game (the "
             + std::string(byPattern ? "signature" : "table") + " road), as on a build this mod was not made for";
     SetCaption("MOD DISABLED: unsupported game version");
-    ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Every address slot was cleared; nothing was hooked and"
+    ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Every address slot was cleared; nothing was hooked and"
              " no link was opened; Kenshi runs exactly as it does without this mod.");
     TitleByPattern("the TEST LEVER failed one row");   /* owner 97a, as on every road without a usable set */
     return 0;
@@ -660,7 +660,7 @@ static int AddrInitBody()
     {
         g_why = "the game executable's own first 64 KB could not be read (path '" + exe + "')";
         SetCaption("MOD DISABLED: unsupported game version");
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
                  " opened; Kenshi runs exactly as it does without this mod. addrTableLoaded=0 addrEntriesChecked=0"
                  " addrMismatch=0.");
         return 0;
@@ -669,7 +669,7 @@ static int AddrInitBody()
     {
         g_why = "'" + exe + "' is not a 64-bit Windows executable this plugin can fingerprint";
         SetCaption("MOD DISABLED: unsupported game version");
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
                  " opened; Kenshi runs exactly as it does without this mod.");
         return 0;
     }
@@ -688,7 +688,7 @@ static int AddrInitBody()
     {
         g_why = "there is no address table for this executable (fingerprint " + g_fingerprint + "), and " + patternWhy;
         SetCaption("MOD DISABLED: unsupported game version");
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Every address this mod uses was"
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Every address this mod uses was"
                  " read out of ONE build - Kenshi 1.0.65 x64 Steam - and using them on another build would be"
                  " arbitrary code, so nothing was hooked and no link was opened: Kenshi runs exactly as it does"
                  " without this mod. To add support for this build, put its table at '" + g_tablePath + "'."
@@ -715,7 +715,7 @@ static int AddrInitBody()
                                        : "; the first line it refused is line " + N(pr.firstBadLine) + ": '" + pr.firstBad + "'")
                 + ")";
         SetCaption("MOD DISABLED: unsupported game version");
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
                  " opened; Kenshi runs exactly as it does without this mod. addrTableLoaded=1 addrEntriesChecked=0"
                  " addrMismatch=0.");
         g_entryCount = 0;
@@ -832,7 +832,7 @@ static int AddrInitBody()
     {
         g_why = "the address table '" + g_tablePath + "' does not describe this process";
         SetCaption("MOD DISABLED: unsupported game version");
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". addrTableLoaded=1 addrEntriesChecked="
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". addrTableLoaded=1 addrEntriesChecked="
                  + N(g_checked) + " addrMismatch=" + N(g_mismatch) + " addrVarEntries=" + N(g_varEntries)
                  + " addrBindMissing=" + N(g_bindMissing) + " addrUnreadable=" + N(g_unreadable)
                  + " addrLooksHooked=" + N(g_hookedFirst) + " addrHookedAccepted=" + N(g_hookedAccepted)
@@ -886,7 +886,7 @@ static int AddrInitThrew(const char* what)
     try
     {
         g_why = std::string("reading the game executable or the address files raised an exception (") + what + ")";
-        ErrorLog("[ADDR] kenshi-coop is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
+        ErrorLog("[ADDR] Shared Wastelands is DISABLED in this game: " + g_why + ". Nothing was hooked and no link was"
                  " opened; Kenshi runs exactly as it does without this mod.");
         TitleByPattern("AddrInit raised an exception");   /* owner 97a, as on every road without a usable table */
     }

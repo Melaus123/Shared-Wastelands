@@ -8,8 +8,9 @@
 // the line's 'unlocks' (+0x2A0: each listed 0, the current conversation Dialogue+0x190 1), 'unlock but keep me' (+0x2B8: 0) and
 // 'locks' (+0x288: 1) lists, and effect 0x24 'lock this dialog' (Dialogue+0x190 set 1 through operator[] 0x6A3AA0). 0x67C7D0 only
 // reads those lists from the game data into the line object (decomp_67c7d0:245-252) - it writes no table. The game's own save keeps
-// the table (F1853). NOT carried (plain game behaviour, as the owner's design says): the world-wide said-time +0x270 on the line
-// object (reset on every load even in single player - Inferred) and the line's once-only byte +0x1E0 (no reader found).
+// the table (F1853). NOT carried here: the world-wide said-time +0x270 on the line object (the game's own
+// save keeps it - F2447; T-1516 design B carries it in the world server's said table: dlgsaid.cpp, src/common/dlgsaidwire.h) and
+// the line's once-only byte +0x1E0 (no reader found).
 //
 // THE ROADS. (1) A line runs on the main thread: the table before and after g_doActionsOrig (hire.cpp detour_doActions), the changed
 // rows to the world server as CHANGE - only when this game runs the NPC (net::IsUidMine) and this game holds the NPC's lasting key.
@@ -81,6 +82,8 @@ std::map<unsigned int, std::map<void*, int> > g_shadow;   /* uid -> its characte
                                                              by uid, so a Dialogue address the engine reuses never compares) */
 dlglk::KeyBook g_keys;                 /* uid -> the character's lasting key */
 long long g_keyWorld = 0, g_keyTravelled = 0, g_keyDropped = 0, g_keyForgot = 0, g_noSnap = 0, g_snapAtKey = 0;
+long long g_keyNewBeforeRows = 0;   /* T-1575 F2495 review fold 7: a key minted with its index while no lock row had arrived here (an old key's rows could not be seen) */
+long long g_keyOldKept = 0;   /* T-1575 F2495: world bodies keyed by their own handle that kept the old key 'S=;T=' (rows under it, no other uid holds it - rule 1) */
 long long g_keyListed = 0, g_keyListedSame = 0, g_keyListedLines = 0;   /* world bodies keyed by the key their squad's record lists: another than
                                                                             their own handle / the same; the lines of the first */
 const long long kKeyListedLineCap = 20;
@@ -583,7 +586,7 @@ void Report()
         + " blocked=" + N(g_blocked) + " seedOffered=" + N(g_seedOffered) + " loadPasses=" + N(g_seedPasses) + " ownerTaken=" + N(g_ownerTaken)
         + " queued=" + N(g_queued) + " queueFull=" + N(g_queueFull) + " queueSent=" + N(g_queueSent) + " queueOtherWorld=" + N(g_queueOtherWorld) + " queueNotMine=" + N(g_queueNotMine)
         + " queueRefused=" + N(g_queueRefused) + " kept=" + N((long long)g_pending.rows.size())
-        + " keyWorld=" + N(g_keyWorld) + " keyListed=" + N(g_keyListed) + " keyListedSame=" + N(g_keyListedSame) + " keyTravelled=" + N(g_keyTravelled) + " keyDropped=" + N(g_keyDropped) + " keyForgot=" + N(g_keyForgot) + " keyFull=" + N(g_keys.full) + " keys=" + N((long long)g_keys.keys.size()) + " keyTemplate=" + N(g_keyTmpl) + " keyNotNamed=" + N(g_keyNotNamed) + " keyTemplateFault=" + N(g_keyTmplFault) + " keyTemplateNoSid=" + N(g_keyTmplNoSid) + " keyTemplateSidFail=" + N(g_keyTmplSidFail) + " tmplKept=" + N(g_tmplKept) + " tmplQueued=" + N(g_tmplQueued) + " tmplDropped=" + N(g_tmplDropped) + " tmplFull=" + N(g_tmplWaitFull) + " tmplWaiting=" + N((long long)g_hold.Count()) + " seedNoTemplate=" + N(g_tmplSeedSkipped) + " noSnapshot=" + N(g_noSnap) + " snapshotAtKey=" + N(g_snapAtKey)
+        + " keyWorld=" + N(g_keyWorld) + " keyListed=" + N(g_keyListed) + " keyListedSame=" + N(g_keyListedSame) + " keyOldKept=" + N(g_keyOldKept) + " keyNewBeforeRows=" + N(g_keyNewBeforeRows) + " keyTravelled=" + N(g_keyTravelled) + " keyDropped=" + N(g_keyDropped) + " keyForgot=" + N(g_keyForgot) + " keyFull=" + N(g_keys.full) + " keys=" + N((long long)g_keys.keys.size()) + " keyTemplate=" + N(g_keyTmpl) + " keyNotNamed=" + N(g_keyNotNamed) + " keyTemplateFault=" + N(g_keyTmplFault) + " keyTemplateNoSid=" + N(g_keyTmplNoSid) + " keyTemplateSidFail=" + N(g_keyTmplSidFail) + " tmplKept=" + N(g_tmplKept) + " tmplQueued=" + N(g_tmplQueued) + " tmplDropped=" + N(g_tmplDropped) + " tmplFull=" + N(g_tmplWaitFull) + " tmplWaiting=" + N((long long)g_hold.Count()) + " seedNoTemplate=" + N(g_tmplSeedSkipped) + " noSnapshot=" + N(g_noSnap) + " snapshotAtKey=" + N(g_snapAtKey)
         + " offMain=" + N((long long)g_offMain) + " ringLost=" + N((long long)g_ringLost) + " rows=" + N((long long)g_dl.size()) + " lines=" + N(g_lines) + " over=" + N(g_linesOver);
     if (r == g_lastReport) return;
     g_lastReport = r;
@@ -788,15 +791,18 @@ void DlgLockSafePoint()
    him), else its own handle (the file's handle when it came from one), is its lasting key (dlglk::WorldBodyKey); a named character's
    rows are keyed by its template, worked out from this body FIRST, so a named character keeps its own handle and never takes the
    listed key or counts as keyListed. One capped line per key taken from the record. MAIN THREAD. */
-void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, unsigned int listedType)
+void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, unsigned int listedType, unsigned int listedIndex)
 {
     if (uid == 0 || c == 0) return;
     const int named = NoteTemplateOf(uid, c, 0);   /* before the key: WorldBodyKey asks Named; its held changes are released below */
     ObjId id = ObjId();
     const bool own = CaptureObjId(c, &id) && ObjIdValid(id) && id.serial != 0;
-    unsigned int ks = 0, kt = 0;
-    const int how = dlglk::WorldBodyKey(own ? id.serial : 0u, own ? id.type : 0u, listedSerial, listedType, g_keys.Named(uid), &ks, &kt);
-    const int handle = (ks != 0 && g_keys.NoteWorld(uid, ks, kt) == 1) ? 1 : 0;
+    unsigned int ks = 0, kt = 0, ki = dlglk::kNoKeyIndex;
+    const int how = dlglk::WorldBodyKey(own ? id.serial : 0u, own ? id.type : 0u, listedSerial, listedType, g_keys.Named(uid), &ks, &kt,
+                                        own ? id.index : dlglk::kNoKeyIndex, listedIndex, &ki);   /* T-1575 F2495: a key by its own handle is minted "S=;T=;I=" */
+    if (how == dlglk::kWorldKeyOwn && ki != dlglk::kNoKeyIndex && dlglk::OldKeyHolds(g_dl, g_keys, uid, ks, kt) == 1) { ki = dlglk::kNoKeyIndex; ++g_keyOldKept; }   /* rule 1: rows under the old key stay his */
+    else if (how == dlglk::kWorldKeyOwn && ki != dlglk::kNoKeyIndex && g_dl.empty()) ++g_keyNewBeforeRows;   /* review fold 7: counted, not re-keyed later */
+    const int handle = (ks != 0 && g_keys.NoteWorld(uid, ks, kt, ki) == 1) ? 1 : 0;
     if (g_keys.TemplateKnown(uid)) ReleaseHeld(uid);   /* changes held while its template did not read go under the key just noted */
     if (handle != 0) ++g_keyWorld;
     if (handle != 0 && how == dlglk::kWorldKeyListedSame) ++g_keyListedSame;
@@ -804,8 +810,8 @@ void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, 
     {
         ++g_keyListed;
         if (const int sw_qd = (++g_keyListedLines, QuietLogDecide(&s_rlKeyListedLines, "[DLGLOCK] key from the", (unsigned long long)(uid), SW_UIDKEY)))
-            RateLogOut(sw_qd, "[DLGLOCK] key from the squad record uid=" + N(uid) + " key=" + dlglk::NpcKey((int)ks, (int)kt) + " (its own handle "
-                     + dlglk::NpcKey((int)id.serial, (int)id.type) + ")"
+            RateLogOut(sw_qd, "[DLGLOCK] key from the squad record uid=" + N(uid) + " key=" + (ki != dlglk::kNoKeyIndex ? dlglk::NpcKeyFull((int)ks, (int)kt, (int)ki) : dlglk::NpcKey((int)ks, (int)kt)) + " (its own handle "
+                     + dlglk::NpcKeyFull((int)id.serial, (int)id.type, (int)id.index) + ")"
                      + (g_keyListedLines == kKeyListedLineCap ? std::string(" (the last such line - the count is the REPORT's keyListed)") : std::string()));
     }
     if (handle == 0 && named != 1) return;
@@ -815,9 +821,10 @@ void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, 
 
 /* the key the owner's CONTEXT carried (net/session.cpp OnContext); a uid this game runs keeps its own. A named character's key is
    its template's, worked out here from the body this game holds whatever the CONTEXT carried. MAIN THREAD. */
-void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int type)
+void StoreSlaveBlockBodyHere(unsigned int uid); void StoreSlaveBlockForget(unsigned int uid);   /* T-1557: store.cpp (store.h) - the slave block's apply events */
+void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int type, unsigned int index)
 {
-    const int r = g_keys.NoteTravelled(uid, serial, type, (uid != 0 && net::IsUidMine(uid)) ? 1 : 0);
+    const int r = g_keys.NoteTravelled(uid, serial, type, (uid != 0 && net::IsUidMine(uid)) ? 1 : 0, index);   /* T-1575 F2495: with the key's index */
     const int named = NoteTemplateOf(uid, 0);
     if (r == 1 || named == 1)
     {   /* a key learnt late (a copy, a new owner that held none): the world's rows of it are written at the next safe point */
@@ -826,6 +833,7 @@ void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int t
         SnapshotIfNone(uid, FindSpawned(uid));
     }
     else if (r == 2) { ++g_keyDropped; if (g_keys.KeyOf(uid).empty()) g_shadow.erase(uid); }
+    StoreSlaveBlockBodyHere(uid);   /* T-1557: a key learnt here - slaves waiting for this character as their owner are resolved at the slave tick */
 }
 
 /* spawn.cpp MirrorReclaimDestroyed: the uid's character is destroyed and the uid is finished (uids never repeat in a world) - its
@@ -836,12 +844,40 @@ void DlgLockForgetUid(unsigned int uid)
     g_shadow.erase(uid);
     g_tmplDropped += (long long)g_hold.Drop(uid);   /* the uid is finished: its held changes go */
     g_tmplFailSeen.erase(uid);
+    StoreSlaveBlockForget(uid);   /* T-1557: a destroyed slave waits for nobody */
 }
 
 /* the key this game's CONTEXT for `uid` carries (spawn.cpp SendContextFor). MAIN THREAD. */
-bool DlgLockKeyForContext(unsigned int uid, unsigned int* serial, unsigned int* type)
+bool DlgLockKeyForContext(unsigned int uid, unsigned int* serial, unsigned int* type, unsigned int* index)
 {
-    return g_keys.Raw(uid, serial, type) == 1;
+    return g_keys.Raw(uid, serial, type, index) == 1;   /* T-1575 F2495: *index the key's index (kNoKeyIndex: an old key) */
+}
+
+/* T-1557 (slaveblock.h): the key every game shares for the character named `uid` - the same key its lock rows are filed under (a named
+   character's template key, else its lasting key; "" none). MAIN THREAD. */
+std::string DlgLockKeyOfUid(unsigned int uid) { return NpcKeyOf(uid, 0); }
+/* T-1557: the live character here whose shared key is `key` (*uidOut its uid), 0 none - a walk of the registered characters, as the
+   after-load pass's index. A key names one person in a world; the first live body found is taken. MAIN THREAD. */
+void* DlgLockFindByKey(const std::string& key, unsigned int* uidOut)
+{
+    *uidOut = 0;
+    if (key.empty()) return 0;
+    const int cap = MirrorCapacity();
+    std::vector<std::string> ks; std::vector<unsigned int> us; std::vector< ::Character*> bodies;   /* the live characters the key may name */
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* ch = 0;
+        if (!MirrorSlot(i, &u, &ch) || u == 0 || ch == 0) continue;
+        const std::string k = NpcKeyOf(u, ch);
+        if (dlglk::KeyNames(key, k) == 0) continue;   /* T-1575 F2495: exact, or an OLD wanted key "S=;T=" against the full key of its serial + type */
+        ::Character* live = FindSpawned(u);
+        if (live == 0) continue;   /* a retired or released row */
+        ks.push_back(k); us.push_back(u); bodies.push_back(live);
+    }
+    const int at = dlglk::KeyPick(ks, key, false);   /* the exact key first; else the one rule-1 match - twins: none (no member order in this walk), the slave waits */
+    if (at < 0) return 0;
+    *uidOut = us[(size_t)at];
+    return bodies[(size_t)at];
 }
 
 #ifdef SW_DEV_BUILD

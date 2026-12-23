@@ -28,12 +28,13 @@
 
 #include <cstring>
 #include <vector>
+#include "gameid.h"
 
 namespace handwire {
 
 const unsigned int kMsgHand = 84;   /* net/transport.h MSG_HAND, liveenvelope.h kInnerHand, spawnpace.h kMsgHand (store.cpp asserts) */
 const int kSecMax     = 31;   /* section name bytes on the wire */
-const int kSidMax     = 47;   /* base sid bytes on the wire (items.cpp kSidCap 48 with its terminator) */
+const int kSidMax     = (int)gameid::kGameIdMax;   /* base sid bytes on the wire (items.cpp kSidCap is this + 1 with its terminator) */
 const int kDrawSecMax = 15;   /* the engine's draw takes the section name by value: at most 15 bytes stays in the string's own buffer */
 const int kRevertCap  = 20;   /* re-applies in a row before the copy's own hand is left alone */
 /* safe-point passes (one per frame: about 10 s at 60 frames a second) with no re-apply before the count starts again. A planner

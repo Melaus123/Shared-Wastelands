@@ -17,7 +17,7 @@
  * Nothing writes +0x1A9 or +0x250 (the attempt-2 keep list, which wrote +0x250 twice a frame, is removed).
  *
  * The hook runs on the AI worker thread for every character the view pass walks: no allocation, no lock, no log line; the byte is
- * read under the crash guard. The [K1] carry keep lines are written on the main thread at the mod's carry log points.
+ * read under the crash guard. The [KOCOPY] carry keep lines are written on the main thread at the mod's carry log points.
  *
  * Pure: no engine memory, no globals, no Windows; the offline suite drives it. C++03 (VS2010 v100).
  */
@@ -38,7 +38,7 @@ inline bool HookTurnedToKeep(bool engineKeeps, int beingCarriedByte)
     return !engineKeeps && KeepUpdated(engineKeeps, beingCarriedByte);
 }
 
-/* The hook's install state, for the start line and the [K1] carry keep lines. */
+/* The hook's install state, for the start line and the [KOCOPY] carry keep lines. */
 const int kHookNotTried = 0;
 const int kHookOn       = 1;
 const int kHookFailed   = -1;   /* AddHook failed */

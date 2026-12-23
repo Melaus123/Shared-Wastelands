@@ -260,7 +260,7 @@ public:
         const long long unresolved = (long long)open_ + linkDropped_ + dropped_ + stale_ + noSlot_;
         const long long leak = carried_ + stamped_ - (cnt_ + dropped_ + linkDropped_ + stale_ + (long long)open_);
         char line[720];
-        _snprintf(line, sizeof(line) - 1, "[PROBE] P199 LIVEWAIT link=%s secs=%lld n=%lld maxMs=%lld p50Ms=%lld p90Ms=%lld over200=%lld unresolved=%lld how=%s rttMs=%lld open=%d"
+        _snprintf(line, sizeof(line) - 1, "[PROBE] LIVEWAIT LIVEWAIT link=%s secs=%lld n=%lld maxMs=%lld p50Ms=%lld p90Ms=%lld over200=%lld unresolved=%lld how=%s rttMs=%lld open=%d"
                   " p95Ms=%lld over500=%lld openMaxMs=%lld openMaxAt=%s linkDropped=%lld dropped=%lld stale=%lld noSlot=%lld stamped=%lld carried=%lld leak=%lld slowCapped=%ld",
                   link, secs, cnt_, max_, Percentile(b_, cnt_, max_, 50), Percentile(b_, cnt_, max_, 90), over_, unresolved, how, rttMs, open_,
                   Percentile(b_, cnt_, max_, 95), over500_, openMaxMs, StateName(openMaxAt), linkDropped_, dropped_, stale_, noSlot_, stamped_, carried_, leak,
@@ -308,7 +308,7 @@ private:
     {
         if (::InterlockedIncrement(SlowLines()) > (LONG)kSlowLinesMax) { ::InterlockedIncrement(SlowCapped()); return; }
         char line[320];
-        _snprintf(line, sizeof(line) - 1, "[PROBE] P199 SLOW link=%s waitMs=%lld type=%u inner=%u bytesAhead=%lld rank=%d atSec=%.1f winSecs=%lld",
+        _snprintf(line, sizeof(line) - 1, "[PROBE] LIVEWAIT SLOW link=%s waitMs=%lld type=%u inner=%u bytesAhead=%lld rank=%d atSec=%.1f winSecs=%lld",
                   link, w.ms, w.type, w.inner, w.ahead, rank, w.t0 - since_, secs);
         line[sizeof(line) - 1] = 0;
         out->push_back(line);

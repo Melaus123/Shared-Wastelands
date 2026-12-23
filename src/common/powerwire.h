@@ -23,8 +23,10 @@
 #pragma once
 
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
+#include "piecerec.h"   /* T-1587 (F2593): the band rule a bench's work drift is held to (PieceLiveBandLeftOf) and the box's work (coopbrec::BoxCraftWork) */
 
 namespace powerwire {
 
@@ -229,6 +231,179 @@ inline int CraftClickRoute(int single, int writer)
     if (single != 0 || writer == 1) return kCraftRouteRun;
     return writer == 2 ? kCraftRouteAsk : kCraftRouteNone;
 }
+/* THE CRAFT STEP'S FINISHED ORDER: the bench's list head before the step (n0 entries, head item h0, its progress p0) and after it (n1, h1,
+   p1). 1 = an order finished in the step: the list got shorter, its head is another item, or the same head's progress fell (a repeated
+   order started again). An empty list before finishes nothing */
+inline int CraftOrderFinished(long long n0, const void* h0, float p0, long long n1, const void* h1, float p1)
+{
+    if (n0 <= 0) return 0;
+    if (n1 < n0 || h1 != h0) return 1;
+    return (p1 + 0.0001f < p0) ? 1 : 0;
+}
+/* the bench's look notes its craft section (build.cpp PwLook -> TbLiveNoteCraft): at once at a mark (a player's change, a served ask, a
+   finished order), on its first look, else at most once per kCraftNoteGapMs - the list read and the record compare are not made at every
+   update pass */
+const unsigned int kCraftNoteGapMs = 250;
+inline int CraftNoteDue(int marked, int noted, unsigned int sinceNoteMs) { return (marked != 0 || noted == 0 || sinceNoteMs >= kCraftNoteGapMs) ? 1 : 0; }
+/* T-1587: THE CRAFT FINISH COUNT (build.cpp PccFinNote / PccListStep / PccCountStep). Each finished order raises one count per bench; the
+   box write that carries the made item carries it (boxrec.h kBlFlagCraft), the bench's list record carries the count of its list
+   (piecerec.h kPrCraftCount), and the box always goes first.
+   The box record of a crafting bench is not written while (stepping) the bench's craft step runs with an order at its head - the engine
+   puts the made item in the box inside that step - or (finWaiting) a finished order's count is not recorded for the box yet */
+inline int CraftBoxHolds(int stepping, int finWaiting) { return (stepping != 0 || finWaiting != 0) ? 1 : 0; }
+/* the bench's list is not noted for its record while its step runs, a finish is not taken, or the box's STORED record does not hold the
+   finish's count yet (pend: that count, 0 none) */
+inline int CraftListHolds(int stepping, int finWaiting, unsigned int boxStored, unsigned int pend)
+{
+    return (stepping != 0 || finWaiting != 0 || (pend != 0u && boxStored < pend)) ? 1 : 0;
+}
+/* a craft step with an order at its head runs only where its finish can be counted: a slot is claimed (claimed), no finish waits for
+   the bench's look (finWaiting), no earlier finish's count waits for the stored box and the stored list (pending), and this game's
+   runner has compared the bench's stored box and stored list since it took the bench and since each stored lay (cleared:
+   CraftLaidClear). Else the step waits - the order is not shortened and nothing is made. 1 = run */
+inline int CraftStepGo(int claimed, int finWaiting, int pending, int cleared)
+{
+    return (claimed != 0 && finWaiting == 0 && pending == 0 && cleared != 0) ? 1 : 0;
+}
+/* the runner's check before a bench's steps run (a new runner after a crash, a quit or a hand-off, and after each stored lay): the
+   bench's stored box (boxLaid) and its stored list (listLaid) are both laid on this game - a record that does not exist counts 0 once
+   its area's records are laid - and the box's count is no higher than the list's (a higher box count is settled first by the count
+   compare, CraftCountStep). 1 = the steps may run */
+inline int CraftLaidClear(int boxLaid, int listLaid, unsigned int boxCount, unsigned int listCount)
+{
+    return (boxLaid != 0 && listLaid != 0 && boxCount <= listCount) ? 1 : 0;
+}
+/* a main-thread read of a bench's box or list is kept only when no craft step began on the bench while it read: the bench's step
+   number (raised as each step starts, CraftStepSeqs) is the same after the read as at its check. 1 = keep the read */
+inline int CraftReadKept(unsigned long long seqAtCheck, unsigned long long seqAfterRead) { return (seqAtCheck == seqAfterRead) ? 1 : 0; }
+/* T-1587 (T3554): THE BENCH'S BOX IS MARKED FOR ITS WRITE AT EACH CHANGE OF ITS WORK A CRASH MUST NOT LOSE. The work (order progress, bar,
+   input amounts) rides only inside the box's write, and a craft step marks only the bench's piece record - so the box is marked on the
+   change itself, never on a timer: the order list changed (an order added, removed or finished) or, the same order at the head, its
+   progress crossed a tenth (0.1, 0.2, ...) in this step. A runner's crash then loses at most the progress since the last tenth stored.
+   p0 / p1: the head order's progress before / after the step (the bar: T3554 B '[POWER] craft work emptied ... bar 0.176 head 0.176') */
+inline int CraftTenthCrossed(float p0, float p1)
+{
+    if (!(p0 - p0 == 0.0f) || !(p1 - p1 == 0.0f) || !(p1 > p0)) return 0;   /* not a finite number, or no progress */
+    const float a = (p0 < 0.0f) ? 0.0f : (p0 > 1.0f ? 1.0f : p0);
+    const float b = (p1 < 0.0f) ? 0.0f : (p1 > 1.0f ? 1.0f : p1);
+    return ((int)(b * 10.0f) > (int)(a * 10.0f)) ? 1 : 0;
+}
+inline int CraftBoxMarkDue(int listChanged, int sameOrder, float p0, float p1)
+{
+    return (listChanged != 0 || (sameOrder != 0 && CraftTenthCrossed(p0, p1) != 0)) ? 1 : 0;
+}
+/* T-1587 (F2593): THE BENCH'S BOX IS MARKED WHEN ITS WORK DRIFTS A BAND FROM THE WORK LAST SAVED. An input's partly-used amount falls with
+   each craft step and the bar rises, yet neither is an item or order-list change, and the tenth rule above sees only the head order's
+   progress in one step - so a box saved at a full input kept it full while the bench drained it (T3577: the take-over laid fuel 1.000 /
+   bar 0 over A's 0.985 / 0.036). Each input amount, the bar and the head order's progress (full 1) are held to the band of
+   kPieceLiveCraftBands they were saved in, by the band rule with its half-band margin (piecerec::PieceLiveBandLeftOf: reaching empty or
+   full marks at once, a value hovering on an edge never) - the stored work stays within one and a half twentieths of the bench's. The
+   input count or the parts carried changing (an input record added, the bar or a head order appearing) marks; nothing saved with work
+   now marks; work not read now, or a value that is no number or below 0, never marks. The tenth rule is kept. 1 = mark */
+inline int CraftWorkValueOk(float v) { return (v - v == 0.0f && v >= 0.0f) ? 1 : 0; }
+inline int CraftWorkDriftDue(const coopbrec::BoxCraftWork& saved, const coopbrec::BoxCraftWork& now)
+{
+    if (now.have == 0 || !coopbrec::BoxCraftWorkValid(now)) return 0;
+    if (((now.flags & coopbrec::kBwBar) != 0u && CraftWorkValueOk(now.bar) == 0) || ((now.flags & coopbrec::kBwHead) != 0u && CraftWorkValueOk(now.head) == 0)) return 0;
+    for (unsigned int i = 0; i < now.n; ++i) if (CraftWorkValueOk(now.amt[i]) == 0) return 0;
+    if (saved.have == 0 || !coopbrec::BoxCraftWorkValid(saved)) return 1;   /* nothing (or nothing readable) saved: the work now is saved */
+    if (saved.flags != now.flags || saved.n != now.n) return 1;
+    const int bands = piecerec::kPieceLiveCraftBands;
+    if ((now.flags & coopbrec::kBwBar) != 0u && piecerec::PieceLiveBandLeftOf(saved.bar, now.bar, 1.0f, bands) != 0) return 1;
+    if ((now.flags & coopbrec::kBwHead) != 0u && piecerec::PieceLiveBandLeftOf(saved.head, now.head, 1.0f, bands) != 0) return 1;
+    for (unsigned int i = 0; i < now.n; ++i) if (piecerec::PieceLiveBandLeftOf(saved.amt[i], now.amt[i], 1.0f, bands) != 0) return 1;
+    return 0;
+}
+/* review fold 2: WHICH SAVED WORK the drift is measured from. This game's own last work (written, copied or marked) stands only while no
+   stored record newer than the one kept when it was set has come - the box's mark rule (BoxRecW::markKeptGen: a record above the
+   generation kept at the mark is newer). A newer stored record (another game's write after a take-over, or this game's own write
+   answered) is the saved work then. ownKeptGen / keptGenNow: the stored generation kept when the own work was set / now (0 none).
+   1 = measure from this game's own work */
+inline int CraftDriftOwnCurrent(int ownHave, unsigned int ownKeptGen, unsigned int keptGenNow)
+{
+    return (ownHave != 0 && keptGenNow <= ownKeptGen) ? 1 : 0;
+}
+/* review fold 1: the runner's drift read is taken only while no craft step holds the bench's box (BdCraftFinishAny / BdCraftFinishHolds:
+   a step running or a finish not counted - the test the box's copy and write make) and no step began across the read (the step number
+   at the check and after the read the same). 1 = the read is kept */
+inline int CraftDriftLookGo(int holds, unsigned long long seqAtCheck, unsigned long long seqAfterRead)
+{
+    return (holds == 0 && CraftReadKept(seqAtCheck, seqAfterRead) != 0) ? 1 : 0;
+}
+/* EACH BENCH'S STEP NUMBER, kept per bench (its id: the bench object) for as long as the bench runs here - never with the bench's
+   finish slot, which is let go when idle and claimed by another bench: a step that begins and ends between a read's check and its end,
+   finish or not (a step takes ingredients and moves amounts even when it makes nothing), changes the number. Numbers come from one
+   counter and are never given twice, a forgotten bench's included (Of 0 = no step since it was forgotten) */
+struct CraftStepSeqs
+{
+    std::map<unsigned long long, unsigned long long> seq;
+    std::map<unsigned long long, std::string> box;   /* each bench's box key, kept when the bench is cleared: a box is matched on it, the
+                                                        bench's object is never read to find it (it may be gone) */
+    unsigned long long last;
+    CraftStepSeqs() : last(0ULL) {}
+    unsigned long long Begin(unsigned long long bench) { ++last; seq[bench] = last; return last; }
+    unsigned long long Of(unsigned long long bench) const
+    {
+        std::map<unsigned long long, unsigned long long>::const_iterator it = seq.find(bench);
+        return (it != seq.end()) ? it->second : 0ULL;
+    }
+    void BoxSet(unsigned long long bench, const std::string& key) { box[bench] = key; }
+    /* 1 = the bench's kept box key is key */
+    int BoxIs(unsigned long long bench, const std::string& key) const
+    {
+        std::map<unsigned long long, std::string>::const_iterator it = box.find(bench);
+        return (!key.empty() && it != box.end() && it->second == key) ? 1 : 0;
+    }
+    /* the step numbers of bench self and of every bench whose kept box key is key, summed (0 = no step on any) */
+    unsigned long long SumFor(const std::string& key, unsigned long long self) const
+    {
+        unsigned long long sum = 0ULL;
+        for (std::map<unsigned long long, unsigned long long>::const_iterator it = seq.begin(); it != seq.end(); ++it)
+            if ((self != 0ULL && it->first == self) || BoxIs(it->first, key) != 0) sum += it->second;
+        return sum;
+    }
+    void Forget(unsigned long long bench) { seq.erase(bench); box.erase(bench); }
+    void Clear() { seq.clear(); box.clear(); }
+};
+/* a finish's count is settled once the stored box and the stored list both hold it */
+inline int CraftPendDone(unsigned int boxStored, unsigned int listStored, unsigned int pend)
+{
+    return (pend != 0u && boxStored >= pend && listStored >= pend) ? 1 : 0;
+}
+/* the next finish's count: above the stored box's and the list's */
+inline unsigned int CraftCountNext(unsigned int boxCount, unsigned int listCount)
+{
+    const unsigned int m = (boxCount > listCount) ? boxCount : listCount;
+    return (m < 0xFFFFFFFFu) ? m + 1u : m;
+}
+/* THE RUNNER'S COMPARE (listKnown: the list's count is known from its record or this game's own finishes). kCcRemove: the stored box's
+   count is above the list's and the list's head order makes the box's last finished product - that order finished and its item is in the
+   box: it leaves the head. kCcAdopt: above, but the head is not that product (the list changed) or the list is empty: nothing is removed,
+   the list takes the box's count. kCcWait: above, but the box names no product - nothing is removed or taken and the bench's steps keep
+   waiting (an adopt would run the finished order again). kCcNone: nothing */
+const int kCcNone = 0, kCcRemove = 1, kCcAdopt = 2, kCcWait = 3;
+inline int CraftCountStep(int listKnown, unsigned int boxCount, unsigned int listCount, int headHave, unsigned int headProd, unsigned int boxProd)
+{
+    if (listKnown == 0 || boxCount <= listCount) return kCcNone;
+    if (boxProd == 0u) return kCcWait;
+    return (headHave != 0 && headProd == boxProd) ? kCcRemove : kCcAdopt;
+}
+/* the list's count is known to the compare: once the bench's stored list is laid here (listLaid) a list with no stored craft record
+   counts 0, as does a list record with no count; before that, only from a record or this game's own finishes */
+inline int CraftListKnown(int listLaid, int countKnown, int storedHave) { return (listLaid != 0 || countKnown != 0 || storedHave != 0) ? 1 : 0; }
+/* AFTER A COMPARE THAT CHANGED THE LIST (kCcRemove or kCcAdopt: the list now holds the box's count): that count is pending, as a finish's
+   is - the bench is not cleared and its steps wait until the stored list holds it (CraftPendDone), so a crash before the changed list is
+   stored cannot leave a later finish's count in the box over a stored list that still holds the removed order. The count pending, 0 none */
+inline unsigned int CraftComparePend(int step, unsigned int boxCount) { return (step == kCcRemove || step == kCcAdopt) ? boxCount : 0u; }
+/* THE LIST'S RECORD ROAD (listRoad 1: a town bench's building record, or a player's bench whose piece record carries its live values).
+   A laid area counts a missing list record as 0 only on a bench whose list has such a road, and a compare's count is pending only there
+   (and only with a world-server link): a bench with no list record road has no stored list to settle a pending count, and a 0 count would
+   let every new runner remove the head order again */
+inline int CraftListKnownOnRoad(int listRoad, int listLaid, int countKnown, int storedHave) { return CraftListKnown(listRoad != 0 ? listLaid : 0, countKnown, storedHave); }
+inline unsigned int CraftComparePendOnRoad(int linked, int listRoad, int step, unsigned int boxCount) { return (linked != 0 && listRoad != 0) ? CraftComparePend(step, boxCount) : 0u; }
+/* a town bench whose list with a new count is not stored yet notes it again even when the compare finds no change - once no write of its
+   record waits for the world server's answer (a refused or dropped write leaves none waiting). 1 = note now */
+inline int CraftListRenote(int unstored, int writePending) { return (unstored != 0 && writePending == 0) ? 1 : 0; }
 /* T-1192: the writer's verdict on a CRAFT_ASK: it writes the bench, the bench is here and is a crafting bench, the product's record (and a
    row record named) exists here, and the asker is the bench owner's game or a teammate's (POWER_ASK's rule) */
 inline unsigned char CraftAskVerdict(int writerHere, int benchHere, int recordsHere, int askerOk)
@@ -284,6 +459,24 @@ inline int CraftSlotPlan(int slotSet, float slotProg, long long listCount, int s
 {
     if (listCount <= 0) return (slotSet != 0 && slotProg < 1.0f) ? kCraftSlotClose : kCraftSlotLeave;
     return (slotSet != 0 && sameRecord != 0 && slotProg < 1.0f) ? kCraftSlotLeave : kCraftSlotSet;
+}
+/* T-1587 review fold: A BAR WRITTEN ONTO A CRAFTING BENCH by any road but the stored box's own lay (build.cpp PccWorkLay) - the take-over
+   (PwBarTakeNow), the kept lay (BdKeptExtras), a record's apply (PwLiveApply). The bar IS the slot's progress (above), so it is written
+   only over a list the read found holding an order (listRead 1, listCount > 0) - an open slot over an empty list is the T1884 crash
+   shape - and only as a finite number (a NaN slot is never closed: CraftSlotPlan's NaN < 1.0 is false). boxOnly 1 (the world-server
+   link is up: the stored box's work is the bench's one source, PwLiveApply's craftBoxWins) refuses it whatever the list. Any piece that
+   is no crafting bench: 1 (its bar is its own) */
+inline int CraftBarFinite(float v)
+{
+    unsigned int u = 0u;
+    std::memcpy(&u, &v, sizeof u);
+    return ((u & 0x7F800000u) != 0x7F800000u) ? 1 : 0;   /* the bits: never folded away as v == v can be */
+}
+inline int CraftBarWriteOk(int craftBench, int boxOnly, int listRead, long long listCount, float bar)
+{
+    if (craftBench == 0) return 1;
+    if (boxOnly != 0 || listRead == 0 || listCount <= 0) return 0;
+    return CraftBarFinite(bar);
 }
 inline const char* CraftVerdictWhy(unsigned char v)
 {

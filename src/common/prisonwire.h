@@ -36,6 +36,14 @@
  * the change was made) and u8 want (the state the engine set), each 0..3 (SlaveStateEnum) and different. The owner applies it to its
  * own character through the same setter only when the sender runs the character's area (slavewire.h SlaveAskOwnerDecide).
  *
+ * kind kPrisonOwnerAsk (copy's game -> owner): this game's engine changed the slave owner of its COPY of `uid` outside a slaver's
+ * processing (changeSlaveOwner 0x32E3F0 - a hand-over by this game's people in an area this game runs; refused on the copy). The cage
+ * key carries the OLD owner's squad world id (the engine's squad id, as coop::SquadKeyOf reads it; empty when the copy's hand named
+ * nobody or the squad could not be read), no outer key; after the outer key: u32 old owner uid (0 nobody, kOwnerAskUnknown a
+ * character no game replicates) and u32 new owner uid (0 nobody; never kOwnerAskUnknown, never `uid`, never the old owner). The owner
+ * makes the change on its own character through changeSlaveOwner only while that character's owner is still the old one by squad
+ * (slavewire.h OwnerAskOwnDecide); MSG_SLAVE then brings every copy to it.
+ *
  * kind kPrisonFreed (copy's game -> owner): this game's engine raised the unlock event 0xD (EventTriggerEnum 13, the event the
  * release task and the pick task send) on its COPY of the prisoner `uid`, with this game's own character `freerUid` as the freer.
  * The owner raises the same event on its own prisoner with its copy of that character as the freer, so the owner's game picks the
@@ -81,6 +89,8 @@ const unsigned char kPrisonSlaveAsk = 9;    /* a slave-state change this game's 
 const unsigned char kPrisonFreed = 10;     /* a copy's unlock event 0xD with this game's character as the freer, to the prisoner's owner */
 const unsigned char kPrisonJoinAsk = 11;   /* the owner's prisoner joins the freer: the freer's game is asked to hire it */
 const unsigned char kPrisonJoinNo = 12;    /* the freer's game did not ask for the hire (reason kJoinNo*) */
+const unsigned char kPrisonOwnerAsk = 13;  /* a slave-owner change this game's engine made on its copy of `uid`, to the owner */
+const unsigned int  kOwnerAskUnknown = 0xFFFFFFFFu;   /* kPrisonOwnerAsk's old owner: a character no game replicates */
 const int kPrisonSlaveStateMax = 3;         /* SlaveStateEnum: 0 NOT_SLAVE, 1 IS_SLAVE, 2 ESCAPING_SLAVE, 3 EX_SLAVE (slavewire.h) */
 const unsigned int  kPrisonMaxKey = 48;  /* as coopstate::kPoseStrMax */
 
@@ -96,6 +106,7 @@ const int kPrisonDecodeBadFreer = 9;   /* kPrisonFreed / kPrisonJoinAsk / kPriso
 const int kPrisonDecodeBadReason = 10; /* kPrisonJoinNo with a reason outside 1..kJoinNoMax */
 const int kPrisonDecodeBadLocks = 11;  /* kPrisonFreed with a lock bit other than kFreedLockShackles / kFreedLockCage */
 const int kPrisonDecodeBadLeft = 12;   /* kPrisonFreed with a freedLeft byte other than 0 or 1 (T-1296) */
+const int kPrisonDecodeBadOwner = 13;  /* kPrisonOwnerAsk whose owners fail PrisonOwnerAskOk, or with an outer key */
 /* kPrisonFreed's lock byte: the restraints the freer's game read open on its copy as it sent the message */
 const unsigned char kFreedLockShackles = 1, kFreedLockCage = 2, kFreedLocksAll = 3;
 /* kPrisonJoinNo reasons (the freer's game: JoinAskDecide below, or the hire road's own refusal to ask) */
@@ -111,6 +122,11 @@ inline bool PrisonFreerOk(unsigned int uid, unsigned int freerUid) { return free
 inline bool PrisonSlaveAskOk(unsigned char from, unsigned char want)
 {
     return from <= kPrisonSlaveStateMax && want <= kPrisonSlaveStateMax && from != want;
+}
+/* kPrisonOwnerAsk: a real change to a character that can be named (or to nobody), and never the captive as its own owner */
+inline bool PrisonOwnerAskOk(unsigned int uid, unsigned int oldOwner, unsigned int newOwner)
+{
+    return uid != 0 && newOwner != kOwnerAskUnknown && newOwner != uid && oldOwner != newOwner;
 }
 
 /* P42: a DoorLock as it travels - +0x20 locked, +0x21 broken, +0x00 lockLevel (build/read-locks.md 2.1, Confirmed there) */
@@ -139,8 +155,10 @@ struct PrisonMsg
     unsigned char joinNo;     /* kPrisonJoinNo only: kJoinNo* (1..kJoinNoMax) */
     unsigned char freedLocks; /* kPrisonFreed only: kFreedLock* bits */
     unsigned char freedLeft;  /* kPrisonFreed only (T-1296, protocol 228): 1 the freer's copy left its cage after the event (absent: 0) */
+    unsigned int ownerOld;    /* kPrisonOwnerAsk only: the copy's owner when its engine changed it (the cage key: that owner's squad) */
+    unsigned int ownerNew;    /* kPrisonOwnerAsk only: the owner that engine set */
     PrisonMsg() : uid(0), kind(0), sentence(2), permanent(0), lockFlags(0), lockLevel(0), slaveFrom(0), slaveWant(0), freerUid(0), joinNo(0),
-                  freedLocks(0), freedLeft(0)
+                  freedLocks(0), freedLeft(0), ownerOld(0), ownerNew(0)
     { pos[0] = 0.0f; pos[1] = 0.0f; pos[2] = 0.0f; }
 };
 
@@ -152,7 +170,7 @@ const int kPrisonDecodeBadSentence = 4;   /* kPrisonIn with a sentence byte abov
 inline bool PrisonKindOk(unsigned char k)
 {
     return k == kPrisonIn || k == kPrisonRelease || k == kPrisonRefused || k == kPrisonDeath || k == kPrisonBedIn || k == kPrisonBedRefused
-        || k == kPrisonShackleLock || k == kPrisonCageLock || k == kPrisonSlaveAsk || PrisonCarriesFreer(k);
+        || k == kPrisonShackleLock || k == kPrisonCageLock || k == kPrisonSlaveAsk || PrisonCarriesFreer(k) || k == kPrisonOwnerAsk;
 }
 /* a float whose exponent bits are not all set (not an infinity, not a NaN) - read by its bits, whatever the floating-point mode */
 inline bool PrisonPosFinite(float f) { unsigned int u; std::memcpy(&u, &f, 4); return (u & 0x7F800000u) != 0x7F800000u; }
@@ -173,10 +191,12 @@ inline bool EncodePrison(std::vector<char>* b, const PrisonMsg& m)
     if (PrisonCarriesFreer(m.kind) && !PrisonFreerOk(m.uid, m.freerUid)) return false;
     if (m.kind == kPrisonJoinNo && (m.joinNo < 1 || m.joinNo > kJoinNoMax)) return false;
     if (m.kind == kPrisonFreed && ((m.freedLocks & ~kFreedLocksAll) != 0 || m.freedLeft > 1)) return false;
+    if (m.kind == kPrisonOwnerAsk && (!PrisonOwnerAskOk(m.uid, m.ownerOld, m.ownerNew) || !m.outerKey.empty())) return false;
     const size_t at = b->size();
     b->resize(at + 4 + 1 + 1 + m.cageKey.size() + 1 + m.outerKey.size() + (m.kind == kPrisonIn ? 1 : 0) + (m.kind == kPrisonBedIn ? 12 : 0)
               + (m.kind == kPrisonBedRefused ? 1 : 0) + (PrisonIsLockKind(m.kind) ? 5 : 0) + (m.kind == kPrisonSlaveAsk ? 2 : 0)
-              + (PrisonCarriesFreer(m.kind) ? 4 : 0) + (m.kind == kPrisonJoinNo ? 1 : 0) + (m.kind == kPrisonFreed ? 2 : 0));
+              + (PrisonCarriesFreer(m.kind) ? 4 : 0) + (m.kind == kPrisonJoinNo ? 1 : 0) + (m.kind == kPrisonFreed ? 2 : 0)
+              + (m.kind == kPrisonOwnerAsk ? 8 : 0));
     char* p = &(*b)[at];
     std::memcpy(p, &m.uid, 4); p += 4;
     *p++ = (char)m.kind;
@@ -192,6 +212,7 @@ inline bool EncodePrison(std::vector<char>* b, const PrisonMsg& m)
     if (PrisonCarriesFreer(m.kind)) std::memcpy(p + m.outerKey.size(), &m.freerUid, 4);
     if (m.kind == kPrisonJoinNo) p[m.outerKey.size() + 4] = (char)m.joinNo;
     if (m.kind == kPrisonFreed) { p[m.outerKey.size() + 4] = (char)m.freedLocks; p[m.outerKey.size() + 5] = (char)m.freedLeft; }
+    if (m.kind == kPrisonOwnerAsk) { std::memcpy(p + m.outerKey.size(), &m.ownerOld, 4); std::memcpy(p + m.outerKey.size() + 4, &m.ownerNew, 4); }
     return true;
 }
 
@@ -270,6 +291,13 @@ inline int DecodePrison(const char* p, size_t size, PrisonMsg* out)
             m.freedLeft = (size - off >= 6) ? (unsigned char)p[off + 5] : (unsigned char)0;   /* T-1296: an older game's FREED has none - 0 */
             if (m.freedLeft > 1) return kPrisonDecodeBadLeft;
         }
+    }
+    if (m.kind == kPrisonOwnerAsk)   /* the copy's owner and the owner its engine set */
+    {
+        if (size - off < 8) return kPrisonDecodeTooShort;
+        std::memcpy(&m.ownerOld, p + off, 4);
+        std::memcpy(&m.ownerNew, p + off + 4, 4);
+        if (!m.outerKey.empty() || !PrisonOwnerAskOk(m.uid, m.ownerOld, m.ownerNew)) return kPrisonDecodeBadOwner;
     }
     if (out) *out = m;
     return kPrisonDecodeOk;

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace coopslave {
@@ -190,19 +191,164 @@ inline int SlaveOwnerHereOf(int handType, int charRes, int squadRes)
    owner is known, or the map names this game, the engine's next 1 -> 2 goes through (both routines repeat it: 0x5A44C0 every
    periodic update, 0x5A4050 every frame). The cost: while the map is unknown, a real escape from an owner that is truly gone
    waits for the map.
+   T-1565: the empty hand is refused only when the capture road noted that IT left this character's owner empty (modGap:
+   items.cpp CapGapNote at g_capOwnerNoSlaver, forgotten once the hand names somebody or the slave is freed). An empty hand the
+   game itself made - 'The Slaves' start characters have no owner (decomp_62a780.txt:392-399, Read) - lets the engine's own
+   1 -> 2 stand, as single player (0x5A44C0 marks such a slave escaping at once, decomp_5a44c0.txt:98-114 - Read; T3540,
+   log-B.start.txt:2472 / :3151 - Confirmed on the plain game). kOwnerNotHere and kOwnerUnreadable: as before.
    Known remaining case (Inferred, not folded): a copy of the owner counts as present even when it is stale, downed or alone on
    this game, so its engine can still judge a false escape by distance or by a downed squad; the area's game is not asked. */
-inline bool SlaveOwnEscapeRefused(int cur, int want, bool areaKnownHere, int ownerHere)
+inline bool SlaveOwnEscapeRefused(int cur, int want, bool areaKnownHere, int ownerHere, bool modGap)
 {
     return cur == 1 && want == 2 && !areaKnownHere
-        && (ownerHere == kOwnerEmpty || ownerHere == kOwnerNotHere || ownerHere == kOwnerUnreadable);
+        && ((ownerHere == kOwnerEmpty && modGap) || ownerHere == kOwnerNotHere || ownerHere == kOwnerUnreadable);
 }
 /* The decision detour_setSlaveState makes on one of OUR characters, from the facts it reads at the moment of the change. */
-inline bool SlaveOwnEscapeDecide(int cur, int want, int runnerSlot, int mySlot, int handType, int charRes, int squadRes, int* ownerHereOut)
+inline bool SlaveOwnEscapeDecide(int cur, int want, int runnerSlot, int mySlot, int handType, int charRes, int squadRes, bool modGap,
+                                 int* ownerHereOut)
 {
     const int ownerHere = SlaveOwnerHereOf(handType, charRes, squadRes);
     if (ownerHereOut != 0) *ownerHereOut = ownerHere;
-    return SlaveOwnEscapeRefused(cur, want, SlaveAreaKnownHere(runnerSlot, mySlot), ownerHere);
+    return SlaveOwnEscapeRefused(cur, want, SlaveAreaKnownHere(runnerSlot, mySlot), ownerHere, modGap);
+}
+
+/* ---- a slave-OWNER change made on a COPY (changeSlaveOwner 0x32E3F0, items.cpp detour_capOwner) ----
+   One road per call. The mod's own apply pass (CapApplyRequest, CaptureApplyOwnerToCopy, the owner ask's apply) runs; a character no
+   game replicates is the engine's own business; our own character's change runs and MSG_SLAVE carries it; a copy inside a slaver's
+   processing is refused and the capture request (MSG_CAPTURE kCapFlagOwner) carries it; a copy outside one is refused too - the
+   copy keeps its owner until the owner's MSG_SLAVE says otherwise - and the change is asked of the owner (MSG_PRISON kPrisonOwnerAsk)
+   when this game runs the copy's area, as for a slave-state change: there the people who made the change (a slaver's hand-over of
+   its slaves, FUN_140680560) are this game's, and the owner's engine never sees it. */
+const int kOwnRoadApply   = 0;   /* the mod's own apply pass: run */
+const int kOwnRoadNoUid   = 1;   /* no game replicates the character: run */
+const int kOwnRoadOwn     = 2;   /* our own character: run, MSG_SLAVE carries it */
+const int kOwnRoadCapture = 3;   /* a copy inside a slaver's processing: refused, the capture request carries it */
+const int kOwnRoadAsk     = 4;   /* a copy outside a slaver's processing: refused, noted for the owner ask */
+inline int OwnerChangeRoad(bool applyThread, unsigned int uid, bool mine, bool inCapture)
+{
+    if (applyThread) return kOwnRoadApply;
+    if (uid == 0) return kOwnRoadNoUid;
+    if (mine) return kOwnRoadOwn;
+    if (inCapture) return kOwnRoadCapture;
+    return kOwnRoadAsk;
+}
+
+const unsigned int kOwnerUidUnknown = 0xFFFFFFFFu;   /* an owner that is not a replicated character (cooprison::kOwnerAskUnknown) */
+/* The sender, one refused change on a copy (main thread, from the note the detour left): asked only when the copy is still here and
+   still a copy, the change names a character the owner can find (or nobody), the old owner can be recognised on the owner's game
+   (its uid, or its squad's world id), this game is KNOWN to run the copy's area (a fresh area map naming this game's slot), and the
+   captive's own game is connected. */
+const int kOaSend        = 0;
+const int kOaGone        = 1;   /* the copy is not on this game any more */
+const int kOaNotCopy     = 2;   /* this game owns the character now (the copy was taken over): nothing to ask */
+const int kOaNewUnknown  = 3;   /* the new owner is a character no game replicates (or the captive itself) */
+const int kOaSame        = 4;   /* the old and the new owner are the same */
+const int kOaOldUnknown  = 5;   /* the old owner is neither a replicated character nor in a squad whose id could be read */
+const int kOaNoMap       = 6;   /* who runs the area is not known (no fresh area map, or no slot of this game) */
+const int kOaNotRunner   = 7;   /* another game runs the copy's area: its own engine makes its own changes */
+const int kOaNotLinked   = 8;   /* the captive's own game is not connected */
+const int kOaSendFailed  = 9;   /* the send was refused (counted at the call site) */
+const int kOaSenderCodes = 10;
+inline int OwnerAskSenderDecide(bool copyHere, bool copy, unsigned int uid, unsigned int oldOwner, bool oldSquadKnown, unsigned int newOwner,
+                                int runnerSlot, int mySlot, bool linked)
+{
+    if (!copyHere) return kOaGone;
+    if (!copy) return kOaNotCopy;
+    if (newOwner == kOwnerUidUnknown || newOwner == uid) return kOaNewUnknown;
+    if (oldOwner == newOwner) return kOaSame;
+    if (oldOwner == kOwnerUidUnknown && !oldSquadKnown) return kOaOldUnknown;
+    if (runnerSlot < 0 || mySlot < 0) return kOaNoMap;
+    if (runnerSlot != mySlot) return kOaNotRunner;
+    if (!linked) return kOaNotLinked;
+    return kOaSend;
+}
+/* T-1557 review F3 / F4: decided at the change, BEFORE the copy refuses it (items.cpp detour_capOwner through spawn.cpp
+   SlaveOwnerAskAtChange), from the same facts the sender reads. The copy refuses only when an ask will go from this game (kOaSend),
+   or when another game is known to run the area (kOaNotRunner: that game's engine makes the change and asks). Every other answer - a
+   new owner the owner cannot name, no change, an old owner that cannot be recognised, no area map, the captive's own game not
+   connected - lets the change run on the copy as before (counted by reason): refused there, it would happen on no game. linkKnown:
+   the captive's game's link is read on the main thread only; a change made off it is taken as linked here and the drain decides
+   the link again (a kOaNotLinked there is counted). */
+inline int OwnerAskAtChangeDecide(unsigned int uid, unsigned int oldOwner, bool oldSquadKnown, unsigned int newOwner, int runnerSlot, int mySlot,
+                                  bool linkKnown, bool linked)
+{
+    return OwnerAskSenderDecide(true, true, uid, oldOwner, oldSquadKnown, newOwner, runnerSlot, mySlot, !linkKnown || linked);
+}
+inline bool OwnerAskAtChangeRefuses(int d) { return d == kOaSend || d == kOaNotRunner; }
+/* T-1557 review F5: the notes the detour leaves for the drain (spawn.cpp g_ownerAskNote, one row per captive, drained once per slave
+   tick) hold every captive of one slaver's hand-over; a change whose note cannot be kept is let run on the copy (counted), never
+   refused unasked. */
+const int kOwnerAskNoteCap = 256;
+
+/* The owner's stale check: the ask was made from the owner the copy had. Two games can name two different people of one squad as
+   the owner (T3336: A's copy named 4194546, B's own character 4194556, both of the caravan's squad), so the old owner is matched by
+   its squad's RECORD id - the id every game shares (review F2: a copy squad's engine id is this game's own, its record id the
+   owner's; handoff.cpp SquadRecordIdOf); the same uid matches too. An ask made when the copy's hand named nobody matches only an owner hand that names
+   nobody; an owner named on the copy never matches nobody here. */
+inline bool OwnerAskFresh(unsigned int curOwner, const std::string& curSquad, unsigned int oldOwner, const std::string& oldSquad)
+{
+    if (oldOwner == 0) return curOwner == 0;
+    if (curOwner == 0) return false;
+    if (oldOwner != kOwnerUidUnknown && curOwner == oldOwner) return true;
+    return !oldSquad.empty() && curSquad == oldSquad;
+}
+/* The owner, one ask about its own character (at the safe point, and again when a waited-for owner's body is made): applied only
+   when the character is ours and alive, not already owned by the new owner, still owned by the old owner (OwnerAskFresh), the asking
+   game is known here to run the captive's area (review R1: as SlaveAskOwnerDecide), and the new owner is a character on this game (a
+   copy is fine) or nobody. A new owner not here yet waits for its body (kOoPending). */
+const int kOoApply       = 0;
+const int kOoNotOurs     = 1;
+const int kOoGone        = 2;   /* not on this game, or dead */
+const int kOoAlready     = 3;   /* ours is already owned by the new owner */
+const int kOoStale       = 4;   /* ours is not owned by the old owner (by squad or uid) */
+const int kOoPending     = 5;   /* the new owner has no body on this game yet: kept until its SPAWN */
+const int kOoApplyFailed = 6;   /* the engine's call could not be made (counted at the call site) */
+const int kOoPendingFull = 7;   /* the waiting list is full: refused (counted at the call site) */
+const int kOoHolderUnknown = 8;   /* review R1: who runs the captive's area is not known here (as SlaveAskOwnerDecide's kAskHolderUnknown) */
+const int kOoNotHolder   = 9;   /* review R1: the asking game does not run the captive's area (as kAskSenderNotHolder) */
+const int kOoOwnerCodes  = 10;
+inline int OwnerAskOwnDecide(bool mine, bool alive, unsigned int curOwner, const std::string& curSquad, unsigned int oldOwner,
+                             const std::string& oldSquad, unsigned int newOwner, bool newHere, int holderSlot, int senderSlot)
+{
+    if (!mine) return kOoNotOurs;
+    if (!alive) return kOoGone;
+    if (newOwner != kOwnerUidUnknown && curOwner == newOwner) return kOoAlready;
+    if (!OwnerAskFresh(curOwner, curSquad, oldOwner, oldSquad)) return kOoStale;
+    if (holderSlot < 0 || senderSlot < 0) return kOoHolderUnknown;
+    if (holderSlot != senderSlot) return kOoNotHolder;
+    if (newOwner != 0 && !newHere) return kOoPending;
+    return kOoApply;
+}
+/* The waiting list (asks whose new owner has no body here yet): bounded; one row per captive, the latest ask replacing its row.
+   1 replace the captive's row, 2 add a row, 0 full (the ask is refused, counted and logged). Emptied at world teardown. */
+const int kOwnerAskPendingCap = 32;
+inline int OwnerAskPendingPlace(bool captiveHasRow, int used, int cap)
+{
+    if (captiveHasRow) return 1;
+    return (used < cap) ? 2 : 0;
+}
+inline const char* OwnerAskWhy(int d, bool owner)
+{
+    if (owner)
+        switch (d)
+        {
+        case kOoApply: return "applied"; case kOoNotOurs: return "refused: not ours"; case kOoGone: return "refused: not here or dead";
+        case kOoAlready: return "already so"; case kOoStale: return "stale (ours is not owned by the old owner's squad)";
+        case kOoPending: return "pending (the new owner has no body here yet)"; case kOoApplyFailed: return "refused: the engine's call failed";
+        case kOoPendingFull: return "refused: the waiting list is full";
+        case kOoHolderUnknown: return "refused: who runs the captive's area is not known here";
+        case kOoNotHolder: return "refused: the asking game does not run the captive's area";
+        default: return "?";
+        }
+    switch (d)
+    {
+    case kOaSend: return "sent"; case kOaGone: return "not sent: the copy is gone"; case kOaNotCopy: return "not sent: own character";
+    case kOaNewUnknown: return "not sent: the new owner is not a replicated character"; case kOaSame: return "not sent: no change";
+    case kOaOldUnknown: return "not sent: the old owner cannot be recognised (no uid, no squad id)";
+    case kOaNoMap: return "not sent: who runs the area is not known"; case kOaNotRunner: return "not sent: another game runs the area";
+    case kOaNotLinked: return "not linked: the captive's own game is not connected"; case kOaSendFailed: return "not sent: the send was refused";
+    default: return "?";
+    }
 }
 
 inline const char* SlaveAskWhy(int d, bool owner)

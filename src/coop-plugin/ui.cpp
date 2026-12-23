@@ -76,6 +76,7 @@
 #include <mygui/MyGUI_EditBox.h>
 #include <mygui/MyGUI_ISubWidgetText.h>   /* ui7: the text's measured line height (getFontHeight, virtual) */
 #include <mygui/MyGUI_Window.h>
+#include <mygui/MyGUI_ListBox.h>         /* one column of such a list: its row height (UiListSkinRead) */
 #include <mygui/MyGUI_MultiListBox.h>    /* ui2: the worlds and profiles lists - Kenshi's own Load Game list widget */
 #include <mygui/MyGUI_TabControl.h>      /* p47d: `uiclick playerstab` - the management window's tab control */
 #include <mygui/MyGUI_TabItem.h>
@@ -110,6 +111,8 @@ static unsigned long long kMig3CloseTheOtherBits = 0; static coop::AddrReg kMig3
 #include "settings.h"                     /* mp5: SettingsHostChoices / SettingsLiveValue - the Game options screen */
 #include "../common/modorder.h"           /* T-1375: PUT MY MODS IN THE WORLD'S ORDER - its words */
 #include "../common/rulesfile.h"          /* rules.txt: the world's rules as GAME OPTIONS opens on them */
+#include "../common/updatecopy.h"         /* HoldsWorld: a played world's folder or a new one's */
+#include "../common/updatebackup.h"       /* T-1584: the one-time backup before an update - HostDue and its lines */
 #include "../common/optionvalue.h"        /* T-1202: the world server's own check of a row (store_main.cpp OptionValueOk's body) */
 #include "../common/stewardrules.h"       /* FirstHostingPress: only a world's first hosting puts this game's values in its rules */
 #include "command_channel.h"              /* U2: PathNextToDll - where SharedWastelandsServer.exe and the mod folder are */
@@ -124,10 +127,14 @@ static unsigned long long kMig3CloseTheOtherBits = 0; static coop::AddrReg kMig3
 #include "../common/joinstage.h"         /* coopjoin::kHoldPress - the JOIN press's load held for the world's operator */
 #include "../common/uidrive.h"           /* pp1: the TEST-ONLY UI driver verbs' name table (uiclick / uipick / uitype / uistate) */
 #include "../common/pausemenu.h"         /* T-514: where the pause menu's rows go, hidden three or not */
+#include "../common/playerstab.h"         /* EscapeHash: a '#' in a caption */
+#include "../common/modsask.h"            /* T-1634: mods-ask.cfg - the worlds whose mods question is not asked again */
 #include "../common/tagcfg.h"            /* T-1153: tags.cfg - the three name-tag parts the MULTIPLAYER window keeps */
 #include "../common/ownrec.h"            /* uishot: the host-left texts the uipreview verb shows (coopown::HostLeftTitle ...) */
 #include "../common/worldreset.h"        /* RESET WORLD: the name the world as it was keeps (ResetCountNext, ResetOldWorldPick) */
 #include "../common/keeprun.h"           /* HOST GAME's keep-running box: host.key, "running now", stop.request and their words */
+#include "../common/storelink.h"         /* T-1578 fold 2: coopstore::ModVersionText - the world's mod version a refusal named */
+#include "../common/modversion.h"        /* T-1578 fold 2: this game's own mod version (older or newer world server) */
 #include "../common/typingfocus.h"      /* T-1393: is the player typing - the key-focus widget a writable text box */
 #include "../common/datadir.h"           /* PP3d: IdentityRefusesHostJoin / IdentityMayReplace, the identity box's buttons */
 #include "soak.h"                         /* uishot: GameplayRunning - a title preview is refused in a world and back */
@@ -475,8 +482,7 @@ static volatile LONG64 g_panelXClosed      = 0;
 static volatile LONG64 g_panelTooSmall     = 0;
 /* U2-b, all EVENTS (6a lesson 1: the units are said once and the names carry no Ticks suffix because
    none of these is booked per tick).  panelBackdrop / panelBackdropFailed: the opaque surface behind the
-   panel was created, or could not be.  panelGrown: the 40% x 70% box was below the comfort target for
-   this parent and was grown, centred.  panelResized: the parent rectangle CHANGED under an open panel
+   panel was created, or could not be.  panelResized: the parent rectangle CHANGED under an open panel
    and the panel was taken down to be laid out again at the new one - this is the counter that reports
    the defect of 2026-09-05, where the first opening was laid out from a half-screen rectangle and only
    a close-and-reopen picked up the maximised one. */
@@ -490,7 +496,6 @@ static volatile LONG64 g_panelBackdropReused = 0;
 static volatile LONG64 g_panelResizeSettling = 0;
 static volatile LONG64 g_panelArmBusy        = 0;
 static volatile LONG64 g_panelBackdropFailed = 0;
-static volatile LONG64 g_panelGrown          = 0;
 static volatile LONG64 g_panelResized        = 0;
 /* TITLE PUMP ONLY (review-u2 H-1): the mismatching size first seen and WHEN, so a size that keeps
    moving can be told from one that has settled.  0 in g_panelMismatchSinceMs means no mismatch is
@@ -665,6 +670,14 @@ static long            g_profDlg = 0, g_profBusy = 0, g_profEverShown = 0;
 static long long       g_profListGen = 0, g_profListShown = -1;
 static long long       g_profSeqSeen = 0;
 static std::string     g_profSay;
+/* T-1584: the one-time update backup on the title panel. g_ubHostName: a HOST press waiting for its backup (it goes on the moment the
+   backup ends - nothing waits for the end line, owner 2075); g_ubSay: a joiner's start / end line on PROFILES' own message line
+   (PanelProfStatus). */
+static std::string     g_ubHostName, g_ubSay;
+static int             g_ubLineShown = 0;
+static int             g_ubPanelOn = 0;       /* the progress panel shows the running copy */
+static DWORD           g_ubPanelTriedAt = 0;  /* a panel that could not be shown is tried again a second later */
+static std::string     g_ubPanelWords;
 static int             g_profPushWanted = 0;
 static const int       kProfReqNew = 1, kProfReqDelete = 2;   /* coopprof::kReqNew / kReqDelete (src/common/profiles.h), as command_channel.cpp passes them */
 static volatile LONG64 g_profilesShown = 0, g_profPicked = 0, g_profNewAsked = 0, g_profDeleteConfirmed = 0, g_profRefusedAtCap = 0, g_profRefusedShown = 0;
@@ -835,8 +848,8 @@ static std::vector<std::string> g_modsOrderWrittenFor;
    words would have shown (shown = 1); the [MODS] refused line above says why, this line says which road. */
 static void ModsOrderWriteFailed(const char* road, int shown)
 {
-    ErrorLog(std::string("[UI] T-1375: YES on the MOD ORDER box (") + road + ") - the mod order was NOT changed (the [MODS] line above says why); "
-             + (shown != 0 ? "the 'could not be changed' words are shown (owner 1710 a)" : "nothing is shown - the order no longer differs"));
+    ErrorLog(std::string("[UI] YES on the MOD ORDER box (") + road + ") - the mod order was NOT changed (the [MODS] line above says why); "
+             + (shown != 0 ? "the 'could not be changed' words are shown" : "nothing is shown - the order no longer differs"));
 }
 static int UiOptAdminNow() { return (g_optInWorld != 0 && AdminNow()) ? 1 : 0; }
 static int UiOptControlsLit() { return coopui::OptControlsLit(g_optInWorld, UiOptAdminNow()); }
@@ -1275,7 +1288,7 @@ static void PanelProfModeEnd(const char* why)
 {
     if (g_profMode == 0) return;
     g_profMode = 0;
-    DebugLog(std::string("[UI] T-201 PP6': PROFILES leaves SELECT mode (") + why + ") - its main button is PLAY again");
+    DebugLog(std::string("[UI] PROFILES leaves SELECT mode (") + why + ") - its main button is PLAY again");
 }
 static DWORD       g_pressAtMs       = 0;
 static startprog::Watch g_pressWatch;           /* T-1403: when the world server's start-up progress last moved (from the press) */
@@ -1372,7 +1385,7 @@ static bool IdBoxRefuseHostJoin(const char* what)
 {
     const int kind = IdentitySessionOnlyKind();
     if (!coopdata::IdentityRefusesHostJoin(kind)) return false;
-    ErrorLog(std::string("[UI] PP3d: ") + what + " refused - this game's identity is " + (kind == 1 ? "UNREADABLE" : "DAMAGED")
+    ErrorLog(std::string("[UI] ") + what + " refused - this game's identity is " + (kind == 1 ? "UNREADABLE" : "DAMAGED")
              + " (session-only). The panel is closed and the " + coopui::IdBoxTitle(kind) + " box is shown; nothing was started.");
     IdBoxRaise(kind, 0);
     return true;
@@ -1475,7 +1488,7 @@ static std::string PanelLiveBlock()
        once into the intro, so it cannot be overwritten by moving between screens.  The mods sentence is store.cpp's. */
     {
         long long modsSeq = 0;
-        const std::string r = coopui::PanelRefusalText(StoreRefusedReason(), StoreModsRefusal(&modsSeq), f.role == kRoleHost ? 1 : 0);   /* T-201 N1b */
+        const std::string r = coopui::PanelRefusalText(StoreRefusedReason(), StoreModsRefusal(&modsSeq), f.role == kRoleHost ? 1 : 0, StoreModVersionRefusal());   /* T-201 N1b; T-1578: refusal 17's versions */
         if (!r.empty()) out += "\n\n" + r;
     }
 
@@ -1495,14 +1508,18 @@ static std::string PanelLiveBlock()
    SHOW / HIDE, and both buttons greyed once no lookup website answered (coopui::PanelNetAddrButtonsOn). */
 static int PanelHostingGamePort();
 static const coopui::PanelGeom& PanelGeomNow();
+static int g_hostingLabelCol = 0;   /* T-1631: HOSTING's label column as last laid out (PanelLayout); 0 = not yet */
 /* The value as shown: wrapped to the value's width at the panel's fallback character width (one line or two -
-   PanelLayout gives the row one row or two by it). */
+   PanelLayout gives the row one row or two by it).  T-1631: the value's width is HOSTING's own, after its label column (until
+   HOSTING is first laid out: INTERNET ADDRESS's sixteen letters at two thirds of a line, as UiLabelDrawnW's estimate). */
 static std::string PanelNetAddrShownText()
 {
     const coopui::PanelGeom& g = PanelGeomNow();
     const std::string line = coopui::PanelNetAddrLine(g_netAddrState, g_netAddrIp, PanelHostingGamePort(), g_netAddrShown, g_netAddrPending);
     if (g.rowH <= 0) return line;
-    return coopui::PanelWrapText(line, coopui::PanelNetAddrValueW(g.innerW, coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW);
+    const int W = coopui::PanelLayoutInnerWIn(g, coopui::kLayHosting);
+    const int col = g_hostingLabelCol > 0 ? g_hostingLabelCol : coopui::PanelLabelColOf(16 * g.lineH * 2 / 3, g.rowH, W);
+    return coopui::PanelWrapText(line, coopui::PanelNetAddrValueW(W, col, coopui::PanelGapOf(g.rowH)) / coopui::kPanelTextCharW);
 }
 /* T-631 (owner 570) - THE RADMIN / HAMACHI ADDRESS ROW'S WIDGETS from g_hostVpn*: the label names the VPN found, the value
    is its address and the game port in the open (friends on that network type it, as LOCAL ADDRESS), COPY greyed with none.
@@ -1642,6 +1659,7 @@ static std::string PanelProfStatus()
 {
     std::string s = coopui::PanelProfileCapLine((unsigned)g_profList.size(), g_profCapUi);
     if (!g_profSay.empty()) s = s.empty() ? g_profSay : g_profSay + "\n\n" + s;
+    if (!g_ubSay.empty()) s = s.empty() ? g_ubSay : g_ubSay + "\n\n" + s;   /* T-1584: the joiner's backup line first */
     if (g_profList.empty() && s.empty()) s = "You have no profile in this world yet.";   /* ui2b: caps as the button */
     return s;
 }
@@ -1695,7 +1713,7 @@ static void PanelPushStatus(MyGUI::Gui* gui, int force)
 static bool PanelGoAllowed()
 {
     const bool joinedLive = (g_panelMode == 1 && g_panelScreen == 2 && ConfigRole() == kRoleClient && StoreWelcomedThisLink() != 0 && StoreLinkIsUp());
-    return g_pressBusy == 0 && !joinedLive
+    return g_pressBusy == 0 && !joinedLive && StoreUpdateBackupBusy(0) == 0 && g_ubHostName.empty()   /* T-1584: not while a backup runs */
         && (g_panelScreen != 1 || coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, g_resetProc != 0 ? 1 : 0) != 0);   /* the keep-running box asks no password (owner 1508 b) */
 }
 static void PanelNameCheck(MyGUI::Gui* gui)
@@ -1733,7 +1751,7 @@ static void PanelNameSaveNote(const std::string& err)
 {
     if (err.empty()) return;
     ErrorLog("[UI] words1: the player name was not saved: " + err);   /* the file error is the log's, not the player's */
-    const std::string line("Your name couldn't be saved. You'll need to enter it again next time.");
+    const std::string line("Your name couldn't be saved. Enter it again next time.");
     PanelSetStatus(g_panelStatus.empty() ? line : g_panelStatus + "\n\n" + line);
 }
 
@@ -1780,7 +1798,7 @@ static void PanelPushWorlds(MyGUI::Gui* gui)
     /* while a reset runs nothing else touches a world: NEW WORLD, DELETE WORLD and GAME OPTIONS greyed (coopui::WorldButtonLit) */
     const int resetRunning = g_resetProc != 0 ? 1 : 0;
     b = UiBtn(gui, n.newWorldBtn); if (b) b->setEnabled(coopui::WorldButtonLit(1, resetRunning) != 0);
-    b = UiBtn(gui, n.deleteBtn);  if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0);
+    b = UiBtn(gui, n.deleteBtn);  if (b) b->setEnabled(coopui::WorldButtonLit(g_worldSel.empty() ? 0 : 1, resetRunning) != 0 && StoreUpdateBackupBusy(0) == 0);   /* T-1584: greyed while a backup runs */
     if (b) b->setCaption(MyGUI::UString(PanelKeepPickRunning() != 0 ? keeprun::kStopBtn : "DELETE WORLD"));   /* STOP WORLD for a world running now */
     b = UiBtn(gui, n.resetBtn);   if (b) b->setEnabled(PanelResetLit() != 0);   /* greyed: no pick, this game hosts or has opened a world, or a reset runs */
     b = UiBtn(gui, n.renameBtn);  if (b) b->setEnabled(PanelResetLit() != 0);   /* T-1505 (decision 1954): RESET WORLD's rule exactly */
@@ -2023,7 +2041,7 @@ static void PanelPushProfiles(MyGUI::Gui* gui)
     MyGUI::Button* b;
     b = UiBtn(gui, n.profPlay);   if (b) { b->setCaption(MyGUI::UString(coopui::ProfMainButtonText(g_profMode))); b->setEnabled(ready && PanelProfPicked() != 0); }   /* T-201 PP6' (owner 143) */
     b = UiBtn(gui, n.profNew);    if (b) b->setEnabled(ready && coopui::PanelProfileNewAllowed((unsigned)count, g_profCapUi) != 0);   /* greyed at the cap */
-    b = UiBtn(gui, n.profDelete); if (b) b->setEnabled(ready && PanelProfPicked() != 0 && (g_profMode == 0 || PanelProfOfflineEditable()));   /* T-201 PP6' (owner 178a): from CHANGE too - this game edits the world's file while it is not running */
+    b = UiBtn(gui, n.profDelete); if (b) b->setEnabled(ready && PanelProfPicked() != 0 && (g_profMode == 0 || PanelProfOfflineEditable()) && StoreUpdateBackupBusy(0) == 0);   /* T-201 PP6' (owner 178a): from CHANGE too - this game edits the world's file while it is not running */
     b = UiBtn(gui, n.chooseBtn);  if (b) b->setEnabled(waiting != 0);   /* mp4's greyed Choose my profile, lit while a pick waits */
 }
 /* T-1096 part 3 (owner 1224; the approved page) - NEW PROFILE's START WITH row and IMPORT FROM SINGLE PLAYER, pushed with the rest. The
@@ -2089,10 +2107,10 @@ static void PanelPushStart(MyGUI::Gui* gui)
                 ml->setSubItemNameAt(1, k, MyGUI::UString(played.c_str()));
                 if (k < 8) shown += std::string(k ? " | " : "") + "'" + g_impSaves[k].first + "' = '" + played + "'";
             }
-            if (const int sw_qd = QuietLogDecide(&s_rlImpListLines, "[UI] T-1383", 0, 0))
+            if (const int sw_qd = QuietLogDecide(&s_rlImpListLines, "[UI]", 0, 0))
             {
                 ++g_impListLines;
-                RateLogOut(sw_qd, "[UI] T-1383: the import picker shows " + coopui::PanelNum((long long)g_impSaves.size()) + " row(s)): " + shown);
+                RateLogOut(sw_qd, "[UI] the import picker shows " + coopui::PanelNum((long long)g_impSaves.size()) + " row(s)): " + shown);
             }
             g_impListShown = g_impListGen;
         }
@@ -2143,7 +2161,7 @@ static void PanelProfAction(int act, size_t picked)   /* ui2: picked = the list'
     const std::string which = r ? " - profile " + coopui::PanelNum((long long)r->num) + " '" + r->name + "'" : std::string(" with no row picked");
     if (act == kActProfPlay && g_profMode == 1)   /* T-201 PP6' (owner 143): SELECT - back to HOST GAME with that profile; nothing starts */
     {
-        DebugLog("[UI] T-201 PP6': SELECT pressed" + which);
+        DebugLog("[UI] SELECT pressed" + which);
         if (r == 0) return;
         g_hostProfNum = r->num;
         g_hostProfNew.clear();
@@ -2203,14 +2221,14 @@ static void PanelImpOpen(const std::string& name)
     {   /* T-1383 fold (review item 4): the last answer said CREATOR - it may be from before another player's first profile; ask again */
         g_impReaskGen = StoreSpAnswerGen();
         g_impReasked = StoreSpImportReask() ? 1 : 0;
-        DebugLog(std::string("[UI] T-1383: the import picker asks the world again whether this import would make the world's creator")
+        DebugLog(std::string("[UI] the import picker asks the world again whether this import would make the world's creator")
                  + (g_impReasked ? std::string() : std::string(" - NOT SENT (no link): no creator tick boxes this time")));
     }
     g_dlgText = spimport::kPickText;
     g_profDlg = coopui::kProfDlgImport;
-    DebugLog("[UI] T-1096: NEXT on NEW PROFILE for '" + name + "' - IMPORT FROM SINGLE PLAYER with " + coopui::PanelNum((long long)g_impSaves.size())
+    DebugLog("[UI] NEXT on NEW PROFILE for '" + name + "' - IMPORT FROM SINGLE PLAYER with " + coopui::PanelNum((long long)g_impSaves.size())
              + " single-player save(s)" + (g_profMode == 1 ? std::string(" (CHANGE - made at the HOST press)") : std::string())
-             + (g_startState.creator ? std::string(" - T-1383: the world's first profile, the two creator tick boxes show") : std::string(" - T-1383: not the world's first profile, no creator tick boxes")));
+             + (g_startState.creator ? std::string(" - the world's first profile, the two creator tick boxes show") : std::string(" - not the world's first profile, no creator tick boxes")));
 }
 /* T-1096 part 3: IMPORT - the road `profile import <folder>` takes (StoreSpImportRequest: the world decides whether this player may);
    on HOST GAME's CHANGE the world is not running, so the HOST press makes the profile with import (LoadHostPickStep). */
@@ -2219,7 +2237,7 @@ static void PanelImpConfirm()
     std::string folder;
     for (size_t k = 0; k < g_impSaves.size(); ++k) if (!g_impSelFolder.empty() && g_impSaves[k].first == g_impSelFolder) folder = g_impSelFolder;
     const unsigned ask = spimport::CreatorAsk(ImpCreatorShown(), g_impDeadTicked != 0, g_impRelTicked != 0);   /* T-1383; fold: only while the boxes show */
-    DebugLog("[UI] T-1096: IMPORT pressed for '" + g_impName + "' from single-player save '" + folder + "'"
+    DebugLog("[UI] IMPORT pressed for '" + g_impName + "' from single-player save '" + folder + "'"
              + (ImpCreatorShown() ? std::string(" - the world's first profile: ") + spimport::kTickDead + " " + (g_impDeadTicked != 0 ? "ticked" : "unticked")
                                        + ", " + spimport::kTickRelations + " " + (g_impRelTicked != 0 ? "ticked" : "unticked") : std::string()));
     if (folder.empty()) return;
@@ -2273,7 +2291,7 @@ static void PanelProfDlgOk()
             }
             if (attach >= 0)
                 DebugLog("[IMPORT] UI: CHANGE's NEW with import '" + name + "' names this player's own never-played profile " + coopui::PanelNum((long long)fileRows[(size_t)attach].num)
-                         + " - ATTACH, not nameTaken: the HOST press asks the world server for the import on it (T-1452)");
+                         + " - ATTACH, not nameTaken: the HOST press asks the world server for the import on it");
         }
         PanelImpOpen(name);
         return;
@@ -2290,7 +2308,7 @@ static void PanelProfDlgOk()
         std::string say;
         int box = 0;
         const int v = StoreProfileDeleteOffline(g_hostProfWorld, w != 0 ? w->name : g_hostProfWorld, num, pname, &say, &box);
-        DebugLog("[UI] T-201 PP6': Delete confirmed on PROFILES (CHANGE) for profile " + coopui::PanelNum((long long)num) + " - " + coopprof::VerdictName(v)
+        DebugLog("[UI] Delete confirmed on PROFILES (CHANGE) for profile " + coopui::PanelNum((long long)num) + " - " + coopprof::VerdictName(v)
                  + (box != 0 ? std::string(" - the CAN'T DELETE box; its OK returns to HOST GAME") : std::string()));
         if (box != 0)   /* T-220 (owner 180): the world's file could not be edited (its helper runs in another process, or the write failed) */
         {
@@ -2308,7 +2326,7 @@ static void PanelProfDlgOk()
     if (g_profDlg == 1 && g_profMode == 1)   /* T-201 PP6': NEW PROFILE from HOST GAME's CHANGE - the world is not running, it is made at the press */
     {
         const std::string name = coopcfg::CfgTrim(g_fNewWorld);
-        DebugLog("[UI] T-201 PP6': Create pressed on PROFILES (CHANGE) for '" + name + "' - HOST GAME, made at the HOST press");
+        DebugLog("[UI] Create pressed on PROFILES (CHANGE) for '" + name + "' - HOST GAME, made at the HOST press");
         std::string why;
         if (!coopworld::DisplayNameOk(name, &why)) { g_dlgText = why; return; }
         {
@@ -2363,6 +2381,7 @@ static void PanelProfDlgOk()
    help and PLAYERS areas are as tall as their texts too (coopui::PanelLive), and it acts when either's height changes
    (a player joining or leaving changes the list).  TITLE PUMP ONLY. */
 static coopui::PanelGeom g_layGeom;   /* rowH 0 = no panel built yet */
+static coopui::PanelListSkin g_layListSkin;   /* the lists' frame and row height, measured at each build (UiListSkinRead) */
 static int g_layParentH = 0, g_layChromeH = coopui::kWindowCXChromeH, g_layShown = -1, g_layAddrShown = -1, g_layTextShown = -1;
 static int g_layPlayersShown = -1;   /* ui5d: HOSTING's PLAYERS half-rows last laid out */
 static int g_layNetShown = -1;                            /* T-510: HOSTING's INTERNET ADDRESS row half-rows last laid out */
@@ -2402,6 +2421,41 @@ static bool UiMeasureText(MyGUI::EditBox* e, UiTextMeasure* m)
     if (cw != 0 && cw != e) { m->insetH = e->getHeight() - cw->getHeight(); if (m->insetH < 0) m->insetH = 0; }
     if (m->textH <= 0 || m->lineH <= 0) { ::InterlockedIncrement64(&g_uiTextMeasureFallback); return false; }
     return true;
+}
+/* T-1631 - THE GAME FONT'S LINE HEIGHT on an edit box of the panel: its text sub-widget's getFontHeight (the reading UiMeasureText
+   makes, with no text needed).  0 = MyGUI reported none (the caller falls back and counts it). */
+static int UiFontLineH(MyGUI::EditBox* e)
+{
+    if (e == 0) return 0;
+    MyGUI::Widget* cw = e->getClientWidget();
+    MyGUI::ISubWidgetText* st = (cw != 0 && cw != e) ? cw->getSubWidgetText() : 0;
+    if (st == 0) st = e->getSubWidgetText();
+    const int h = (st != 0) ? st->getFontHeight() : 0;
+    return h > 0 ? h : 0;
+}
+/* Kenshi's own text-box skin (Kenshi_TextboxStandardText) draws near-black words, for its tan boxes; on a window's dark background they
+   cannot be read.  A line of that skin that sits on the background takes this light colour, the message boxes' own
+   (Kenshi_MessageBox.layout TextColour). */
+static void UiTextOnDark(MyGUI::TextBox* t) { if (t != 0) t->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f)); }
+/* THE LISTS' FRAME AND ROW HEIGHT, measured on the list `ml` just made: a hidden column of its skin (Kenshi_MultiSubListBox, the skin
+   Kenshi_MultiListBox names) answers ListBox::getOptimalHeight - its frame with no item, one row more with one - and the list's own
+   frame is its height less its client area's (the column heads and the borders).  rowPx 0 = MyGUI answered nothing usable: the
+   lists take their half-rows (coopui::PanelListFitHalves), counted in g_uiTextMeasureFallback. */
+static coopui::PanelListSkin UiListSkinRead(MyGUI::MultiListBox* ml, MyGUI::Widget* probe)
+{
+    coopui::PanelListSkin k;
+    MyGUI::ListBox* lb = probe != 0 ? probe->castType<MyGUI::ListBox>(false) : 0;
+    MyGUI::Widget* mc = ml != 0 ? ml->getClientWidget() : 0;
+    if (probe != 0) probe->setVisible(false);
+    if (lb != 0 && mc != 0 && mc != ml)
+    {
+        const int none = lb->getOptimalHeight();
+        lb->addItem(MyGUI::UString("X"));
+        const int row = lb->getOptimalHeight() - none, frame = none + ml->getHeight() - mc->getHeight();
+        if (row > 0 && none >= 0 && frame >= none) { k.rowPx = row; k.framePx = frame; }
+    }
+    if (k.rowPx <= 0) ::InterlockedIncrement64(&g_uiTextMeasureFallback);
+    return k;
 }
 /* ui7: one `[UI] measured <area> ...` line per `key` (the panel: per build of each screen; a box: per build and per changed
    size) - so every run records Kenshi's real line height and text height at its window size.  Slots: 0 status, 1 dialog,
@@ -2445,15 +2499,57 @@ static int PanelLiveTextHalves(MyGUI::Gui* gui, int lay, int innerW, int rowH)
         return PanelTextAreaHalves(gui, NM().dlgText, 1, "dialog", lay, g_dlgText, innerW, rowH);
     return -1;
 }
+/* T-1631 rule 3 - THE LABEL COLUMN: as wide as the screen's longest label (its DRAWN width - TextBox::getTextSize, virtual, as the
+   world buttons' fit line reads) plus one gap (coopui::PanelLabelColOf).  A label MyGUI reports no size for is estimated from its
+   caption at two thirds of a line a letter. */
+static int g_layLabelColShown = -1, g_layListShown = -2, g_layListPxShown = -2;   /* the label column and the list's half-rows / pixels last laid out */
+static int UiLabelDrawnW(MyGUI::Gui* gui, const std::string& name, int lineH)
+{
+    MyGUI::Widget* w = UiFind(gui, name);
+    MyGUI::TextBox* t = (w != 0) ? w->castType<MyGUI::TextBox>(false) : 0;
+    if (t == 0) return 0;
+    const int px = t->getTextSize().width;
+    if (px > 0) return px;
+    int chars = 0;
+    for (const char* c = t->getCaption().asUTF8_c_str(); c != 0 && *c != 0; ++c) ++chars;
+    return chars * lineH * 2 / 3;
+}
+static int PanelLabelColNow(MyGUI::Gui* gui, int lay, int W, int rowH, int lineH, int addr)
+{
+    const UiNames& n = NM();
+    const std::string* labs[4] = { 0, 0, 0, 0 };
+    int k = 0;
+    if (lay == coopui::kLayHost || lay == coopui::kLayHostHint)
+    { labs[k++] = &n.nameLabel; labs[k++] = &n.hostPwLabel; labs[k++] = &n.portLabel; labs[k++] = &n.hostProfLabel; }
+    else if (lay == coopui::kLayJoin || lay == coopui::kLayJoinHint)
+    { labs[k++] = &n.nameLabel; labs[k++] = &n.joinLabel; labs[k++] = &n.joinPortLabel; }
+    else if (coopui::PanelLayIsHosting(lay) != 0)
+    {
+        labs[k++] = &n.steamLabel; labs[k++] = &n.netAddrLabel;
+        if (addr != 0) labs[k++] = &n.homeAddrLabel;   /* with no address found its sentence takes the whole row and the label hides */
+        if (lay == coopui::kLayHostingVpn) labs[k++] = &n.vpnAddrLabel;
+    }
+    else if (lay == coopui::kLayNewWorld || lay == coopui::kLayPassword) labs[k++] = &n.dlgNameLabel;
+    else if (lay == coopui::kLayNewProfile || lay == coopui::kLayNewProfileHint) { labs[k++] = &n.dlgNameLabel; labs[k++] = &n.startLabel; }
+    int longest = 0;
+    for (int i = 0; i < k; ++i) { const int px = UiLabelDrawnW(gui, *labs[i], lineH); if (px > longest) longest = px; }
+    return coopui::PanelLabelColOf(longest, rowH, W);
+}
+/* The layout the panel shows now (PanelLayout's, and the caption's width - PanelPush). */
+static int PanelLayNow()
+{
+    return coopui::PanelLayoutOf((int)g_panelScreen, PanelDlgSub(),
+                                 g_panelScreen == 7 ? (g_startHintShown.empty() ? 0 : 1) : (g_panelNameHintShown.empty() ? 0 : 1),   /* NEW PROFILE's hint line */
+                                 g_hostVpnKind != coopui::kGameVpnNone ? 1 : 0, g_optInWorld);   /* the VPN row; GAME OPTIONS in a world */
+}
 static void PanelLayout(MyGUI::Gui* gui)
 {
     const coopui::PanelGeom& g = g_layGeom;
     if (g.rowH <= 0) return;
-    const int lay  = coopui::PanelLayoutOf((int)g_panelScreen, PanelDlgSub(),
-                                           g_panelScreen == 7 ? (g_startHintShown.empty() ? 0 : 1) : (g_panelNameHintShown.empty() ? 0 : 1),   /* T-1096 part 3: NEW PROFILE's hint line */
-                                           g_hostVpnKind != coopui::kGameVpnNone ? 1 : 0, g_optInWorld);   /* ui5b; T-631: the VPN row; GAME OPTIONS in a world */
+    const int lay  = PanelLayNow();   /* ui5b; T-631: the VPN row; GAME OPTIONS in a world; T-1096 part 3: NEW PROFILE's hint line */
     const int addr = g_hostHomeAddr.empty() ? 0 : 1;
-    const int W = g.innerW;   /* the rows' width: the panel's, on every screen */
+    const int W = coopui::PanelLayoutInnerWIn(g, lay);   /* T-1631 rule 2: this screen's own width (its widest row's) */
+    const int rowH = g.rowH, gap = coopui::PanelGapOf(rowH);
     coopui::PanelLive live(PanelLiveTextHalves(gui, lay, W, g.rowH));   /* ui5c: -1 = no text area on this screen */
     if (lay == coopui::kLayResetWorld)   /* RESET WORLD?'s last paragraph, under its tick box: as tall as its text too */
         live.tail = PanelTextAreaHalves(gui, NM().resetTail, 6, "dialog tail", lay, g_dlgTail, W, g.rowH);
@@ -2469,38 +2565,43 @@ static void PanelLayout(MyGUI::Gui* gui)
     {
         /* ui5d: the PLAYERS area as tall as its text (ui7: measured); -1 (the list's value) until it is pushed */
         live.players = (g_hostingPlayersShown.empty() || g_hostingPlayersShown == "\x01") ? -1
-                     : PanelTextAreaHalves(gui, NM().playersBox, 3, "players", lay, g_hostingPlayersShown, g.innerW, g.rowH);
+                     : PanelTextAreaHalves(gui, NM().playersBox, 3, "players", lay, g_hostingPlayersShown, W, g.rowH);
         live.net = coopui::PanelNetAddrHalves(PanelNetAddrShownText());   /* T-510 */
         live.steam = coopui::PanelSteamRowHalves(SteamInviteReady());   /* one row while Steam runs, two while its line shows */
     }
+    /* T-1631: on a screen too short for the window (1280x720 with HOST GAME's text up), the list gives up rows and scrolls, so no
+       button is ever cut; the text areas keep their heights. */
+    /* The list is a whole number of its own rows (coopui::PanelListFitPx); half-rows only when its skin could not be measured. */
+    live.listPx = coopui::PanelListFitPx(lay, rowH, live, coopui::PanelMaxInnerH(g, g_layChromeH), g_layListSkin);
+    if (live.listPx < 0) live.list = coopui::PanelListFitHalves(lay, rowH, live, coopui::PanelMaxInnerH(g, g_layChromeH));
+    const int labelCol = PanelLabelColNow(gui, lay, W, rowH, g.lineH, addr);
+    if (coopui::PanelLayIsHosting(lay) != 0) g_hostingLabelCol = labelCol;
     const int txt = live.text;
     if (lay == g_layShown && addr == g_layAddrShown && txt == g_layTextShown
         && live.players == g_layPlayersShown && live.net == g_layNetShown && live.steam == g_laySteamShown
         && live.tail == g_layTailShown && live.keep == g_layKeepShown
-        && live.carry == g_layCarryShown && live.creator == g_layCreatorShown && live.note == g_layImpNoteShown) return;
+        && live.carry == g_layCarryShown && live.creator == g_layCreatorShown && live.note == g_layImpNoteShown
+        && live.list == g_layListShown && live.listPx == g_layListPxShown && labelCol == g_layLabelColShown) return;
     const UiNames& n = NM();
     const coopui::PanelRect r = coopui::PanelScreenRect(g, g_layParentH, lay, g_layChromeH, live);
     PanelPlace(gui, n.backdrop, r.left, r.top, r.w, r.h);
     PanelPlace(gui, n.panel,    r.left, r.top, r.w, r.h);
-    const int rowH = g.rowH, gap = coopui::PanelGapOf(rowH);
     PanelPlace(gui, std::string("CoopPanelInner"), g.padX, g.padY, W, coopui::PanelLayoutInnerH(lay, rowH, live));
     const int btnW = coopui::PanelBottomBtnW(W);
     const coopui::PanelBand bb = coopui::PanelSlotBand(lay, coopui::kSlotButtons, rowH, live);
     const coopui::PanelBand sb = coopui::PanelSlotBand(lay, coopui::kSlotStatus, rowH, live);
     const coopui::PanelBand tb = coopui::PanelSlotBand(lay, coopui::kSlotDlgText, rowH, live);
-    const coopui::PanelPairRect nr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotDlgName, rowH, live), 0, 0);
+    const coopui::PanelPairRect nr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotDlgName, rowH, live), 0, 0);
     PanelPlace(gui, n.status,       0,         sb.top, W,         sb.h);
     PanelPlace(gui, n.closeBtn,     0,         bb.top, btnW,      bb.h);   /* BACK bottom-left */
     PanelPlace(gui, n.goBtn,        W - btnW,  bb.top, btnW,      bb.h);   /* HOST / JOIN bottom-right */
     PanelPlace(gui, n.dlgText,      0,         tb.top, W,         tb.h);
     PanelPlace(gui, n.dlgNameLabel, nr.labelX, nr.top, nr.labelW, nr.h);
     PanelPlace(gui, n.dlgNameEdit,  nr.boxX,   nr.top, nr.boxW,   nr.h);
-    {   /* CANCEL bottom-left, the action (CREATE / DELETE ...) bottom-right - but RENAME WORLD shows RENAME before CANCEL (T-1505, the
-           approved page of decision 1954) */
-        const bool okFirst = g_panelScreen == 3 && g_worldDlg == coopui::kWorldDlgRename;
-        PanelPlace(gui, n.dlgCancel, okFirst ? W - btnW : 0, bb.top, btnW, bb.h);
-        PanelPlace(gui, n.dlgOk,     okFirst ? 0 : W - btnW, bb.top, btnW, bb.h);
-    }
+    /* CANCEL bottom-left, the action (CREATE / RENAME / DELETE ...) bottom-right, on every dialog (the tight-menus page: RENAME WORLD and
+       PASSWORD REQUIRED take NEW WORLD's layout) */
+    PanelPlace(gui, n.dlgCancel,    0,         bb.top, btnW,      bb.h);
+    PanelPlace(gui, n.dlgOk,        W - btnW,  bb.top, btnW,      bb.h);
     {   /* RESET WORLD?: the keep-buildings tick box square at the left of its row, its label after it, the last paragraph under them */
         const coopui::PanelBand kb = coopui::PanelSlotBand(lay, coopui::kSlotDlgTick, rowH, live);
         const coopui::PanelBand lb = coopui::PanelSlotBand(lay, coopui::kSlotDlgTail, rowH, live);
@@ -2520,7 +2621,7 @@ static void PanelLayout(MyGUI::Gui* gui)
     if (lay == coopui::kLayNewProfile || lay == coopui::kLayNewProfileHint)
     {   /* T-1096 part 3: START WITH - its label in PROFILE NAME's label column, level with < value > across PROFILE NAME's box width
            (GAME OPTIONS' step width); the hint line under it at the window's width */
-        const coopui::PanelPairRect sr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotStartRow, rowH, live), 0, 0);
+        const coopui::PanelPairRect sr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotStartRow, rowH, live), 0, 0);
         const int stepW = (W * 8) / 100;
         PanelPlace(gui, n.startLabel, sr.labelX,                 sr.top, sr.labelW,                   sr.h);
         PanelPlace(gui, n.startDec,   sr.boxX,                   sr.top, stepW,                       sr.h);
@@ -2548,7 +2649,16 @@ static void PanelLayout(MyGUI::Gui* gui)
     }
     /* ui5c: the two bottom-right buttons PanelBuild placed at the list's fixed row follow the text too. */
     if (coopui::PanelLayIsHosting(lay) != 0)  PanelPlace(gui, n.chooseBtn, W - btnW, bb.top, btnW, bb.h);   /* CHOOSE PROFILE */
-    if (lay == coopui::kLayProfiles) PanelPlace(gui, n.profPlay,  W - btnW, bb.top, btnW, bb.h);   /* PLAY */
+    if (lay == coopui::kLayProfiles)
+    {
+        PanelPlace(gui, n.profPlay,  W - btnW, bb.top, btnW, bb.h);   /* PLAY */
+        /* T-1631: the list and NEW PROFILE / DELETE PROFILE at the live bands too (the list shrinks on a short screen) */
+        const coopui::PanelBand plb = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH, live);
+        const coopui::PanelBand pkb = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH, live);
+        PanelPlace(gui, n.profList,   0,            plb.top, W,      plb.h);
+        PanelPlace(gui, n.profNew,    0,            pkb.top, btnW,   pkb.h);
+        PanelPlace(gui, n.profDelete, btnW + gap,   pkb.top, btnW,   pkb.h);
+    }
     /* ui5d: HOSTING's PLAYERS box at its live band (PanelBuild made it at the list's value).  The STEAM row: its label and INVITE
        FRIENDS one row tall at the row's top, the line between them from PanelSteamLineDy down to the row's bottom, so it wraps to
        a second line beside the label column with its first line level with both. */
@@ -2558,7 +2668,7 @@ static void PanelLayout(MyGUI::Gui* gui)
         PanelPlace(gui, n.playersBox, 0, pb.top, W, pb.h);
         const int invW = coopui::PanelInviteBtnW(W);
         const int lineDy = coopui::PanelSteamLineDy(rowH);
-        const coopui::PanelPairRect sr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotSteamRow, rowH, live), 0, invW + gap);
+        const coopui::PanelPairRect sr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotSteamRow, rowH, live), 0, invW + gap);
         PanelPlace(gui, n.steamLabel,    sr.labelX, sr.top,          sr.labelW, rowH);
         PanelPlace(gui, n.steamLine,     sr.boxX,   sr.top + lineDy, sr.boxW,   sr.h - lineDy);
         PanelPlace(gui, n.inviteOpenBtn, W - invW,  sr.top,          invW,      rowH);
@@ -2575,13 +2685,13 @@ static void PanelLayout(MyGUI::Gui* gui)
        right, each button the width of LOCAL ADDRESS's COPY (PanelAddrBtnW). */
     const int addrBtnW = coopui::PanelAddrBtnW(W);
     const int hostingLay = coopui::PanelLayIsHosting(lay) != 0 ? lay : coopui::kLayHosting;   /* HOSTING's layout: the VPN row's while it shows */
-    const coopui::PanelPairRect ar = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(hostingLay, coopui::kSlotHomeAddr, rowH, live),
+    const coopui::PanelPairRect ar = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(hostingLay, coopui::kSlotHomeAddr, rowH, live),
                                                              0, addrBtnW + gap);   /* under PLAYERS: it follows PLAYERS' live height */
     PanelPlace(gui, n.homeAddrLabel, ar.labelX, ar.top, ar.labelW, ar.h);
     PanelPlace(gui, n.homeAddr, addr != 0 ? ar.boxX : 0, ar.top, addr != 0 ? ar.boxW : ar.boxX + ar.boxW, ar.h);
     PanelPlace(gui, n.copyBtn, W - addrBtnW, ar.top, addrBtnW, ar.h);
     {
-        const coopui::PanelPairRect nr2 = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(hostingLay, coopui::kSlotNetAddr, rowH, live),
+        const coopui::PanelPairRect nr2 = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(hostingLay, coopui::kSlotNetAddr, rowH, live),
                                                                   0, 2 * (addrBtnW + gap));
         PanelPlace(gui, n.netAddrLabel, nr2.labelX,                  nr2.top, nr2.labelW, nr2.h);
         PanelPlace(gui, n.netAddr,      nr2.boxX,                    nr2.top, nr2.boxW,   nr2.h);
@@ -2597,7 +2707,7 @@ static void PanelLayout(MyGUI::Gui* gui)
         const int vpnOn = (hostingLay == coopui::kLayHostingVpn) ? 1 : 0;
         if (vpnOn != 0)
         {
-            const coopui::PanelPairRect vr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(hostingLay, coopui::kSlotVpnAddr, rowH, live),
+            const coopui::PanelPairRect vr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(hostingLay, coopui::kSlotVpnAddr, rowH, live),
                                                                      0, addrBtnW + gap);
             PanelPlace(gui, n.vpnAddrLabel, vr.labelX,    vr.top, vr.labelW, vr.h);
             PanelPlace(gui, n.vpnAddr,      vr.boxX,      vr.top, vr.boxW,   vr.h);
@@ -2613,47 +2723,47 @@ static void PanelLayout(MyGUI::Gui* gui)
     /* T-201 N1b (owner 166): MULTIPLAYER - HOST GAME, JOIN GAME and BACK, a full row each. */
     if (lay == coopui::kLayLanding)
     {
-        const coopui::PanelBand lhb = coopui::PanelSlotBand(lay, coopui::kSlotHostBtn, rowH);
-        const coopui::PanelBand ljb = coopui::PanelSlotBand(lay, coopui::kSlotJoinBtn, rowH);
-        const coopui::PanelBand lbb = coopui::PanelSlotBand(lay, coopui::kSlotButtons, rowH);
+        const coopui::PanelBand lhb = coopui::PanelSlotBand(lay, coopui::kSlotHostBtn, rowH, live);
+        const coopui::PanelBand ljb = coopui::PanelSlotBand(lay, coopui::kSlotJoinBtn, rowH, live);
+        const coopui::PanelBand lbb = coopui::PanelSlotBand(lay, coopui::kSlotButtons, rowH, live);
         PanelPlace(gui, n.modeHost,    W / 5, lhb.top, W - 2 * (W / 5), lhb.h);
         PanelPlace(gui, n.modeJoin,    W / 5, ljb.top, W - 2 * (W / 5), ljb.h);
         PanelPlace(gui, n.landBackBtn, 0,     lbb.top, btnW,            lbb.h);
     }
-    /* T-201 N1b (owner 166): HOST GAME / JOIN GAME - PLAYER NAME the top row, its label level with its box (PanelLabelBoxIn, the
+    /* T-201 N1b (owner 166): HOST GAME / JOIN GAME - PLAYER NAME the top row, its label level with its box (PanelLabelBoxAt, the
        one rule every label follows); the hint's row under the box only while it has a sentence (PanelNameCheck re-runs this when
        it changes), and the rows below it follow. */
     const int hostLay = (lay == coopui::kLayHost || lay == coopui::kLayHostHint) ? 1 : 0;
     const int joinLay = (lay == coopui::kLayJoin || lay == coopui::kLayJoinHint) ? 1 : 0;
     if (hostLay != 0 || joinLay != 0)
     {
-        const coopui::PanelPairRect lm = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotNameRow, rowH), 0, 0);
-        const coopui::PanelBand lh = coopui::PanelSlotBand(lay, coopui::kSlotNameHint, rowH);
+        const coopui::PanelPairRect lm = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotNameRow, rowH, live), 0, 0);
+        const coopui::PanelBand lh = coopui::PanelSlotBand(lay, coopui::kSlotNameHint, rowH, live);
         PanelPlace(gui, n.nameLabel, lm.labelX, lm.top, lm.labelW, lm.h);
         PanelPlace(gui, n.nameEdit,  lm.boxX,   lm.top, lm.boxW,   lm.h);
         if (lh.h > 0) PanelPlace(gui, n.nameHint, lm.boxX, lh.top, lm.boxW, lh.h);
     }
     {
         MyGUI::Widget* hw = UiFind(gui, n.nameHint);
-        if (hw != 0) hw->setVisible(coopui::PanelSlotBand(lay, coopui::kSlotNameHint, rowH).h > 0);
+        if (hw != 0) hw->setVisible(coopui::PanelSlotBand(lay, coopui::kSlotNameHint, rowH, live).h > 0);
     }
     if (hostLay != 0)   /* T-201 N1b: PanelBuild made these at kLayHost's rows */
     {
-        const int fifthW = coopui::PanelFifthBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD (T-1505) */
-        const coopui::PanelBand lb = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH);
-        const coopui::PanelBand kb = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH);
-        const coopui::PanelPairRect pp = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotPortRow, rowH),
+        const coopui::PanelBand lb = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH, live);
+        const coopui::PanelBand kb = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH, live);
+        const coopui::PanelPairRect pp = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotPortRow, rowH, live),
                                                                  coopui::PanelPortBoxW(W), 0);
         PanelPlace(gui, n.worldList,   0,                  lb.top,      W,         lb.h);
         PanelPlace(gui, n.worldEmpty,  12,                 lb.top + 40, W - 44,    rowH);
-        PanelPlace(gui, n.newWorldBtn, 0,                  kb.top,    fifthW,    kb.h);
-        PanelPlace(gui, n.optionsBtn,  fifthW + gap,       kb.top,    fifthW,    kb.h);
-        PanelPlace(gui, n.renameBtn,   2 * (fifthW + gap), kb.top,    fifthW,    kb.h);
-        PanelPlace(gui, n.resetBtn,    3 * (fifthW + gap), kb.top,    fifthW,    kb.h);
-        PanelPlace(gui, n.deleteBtn,   4 * (fifthW + gap), kb.top,    fifthW,    kb.h);
-        {   /* T-1505: each world button's width beside its caption's drawn width (MyGUI TextBox::getTextSize, as the hover notes measure
+        {   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD across the whole row (T-1505), and
+               each world button's width beside its caption's drawn width (MyGUI TextBox::getTextSize, as the hover notes measure
                theirs) - log only, said once per change of what it reads */
             const std::string* const wb[5] = { &n.newWorldBtn, &n.optionsBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };
+            for (int k = 0; k < 5; ++k)
+            {
+                const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 5, k);
+                PanelPlace(gui, *wb[k], sp.x, kb.top, sp.w, kb.h);
+            }
             std::string fit = "[UI] world buttons fit: W=" + coopui::PanelNum((long long)W);
             for (int k = 0; k < 5; ++k)
             {
@@ -2668,12 +2778,12 @@ static void PanelLayout(MyGUI::Gui* gui)
         PanelPlace(gui, n.portLabel,   pp.labelX,          pp.top,      pp.labelW, pp.h);
         PanelPlace(gui, n.portEdit,    pp.boxX,            pp.top,      pp.boxW,   pp.h);
         const int profSideW = coopui::PanelSideBtnW(W);   /* T-201 PP6' (owner 141): PROFILE   <name>   [ CHANGE ] */
-        const coopui::PanelPairRect pr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotProfRow, rowH), 0, profSideW + gap);
+        const coopui::PanelPairRect pr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotProfRow, rowH, live), 0, profSideW + gap);
         PanelPlace(gui, n.hostProfLabel,     pr.labelX,     pr.top, pr.labelW,  pr.h);
         PanelPlace(gui, n.hostProfValue,     pr.boxX,       pr.top, pr.boxW,    pr.h);
         PanelPlace(gui, n.hostProfChangeBtn, W - profSideW, pr.top, profSideW,  pr.h);
         /* T-290: PASSWORD   [box]   [ SHOW ] above PORT, SHOW / HIDE in CHANGE's column */
-        const coopui::PanelPairRect hpw = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotPwRow, rowH), 0, profSideW + gap);
+        const coopui::PanelPairRect hpw = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotPwRow, rowH, live), 0, profSideW + gap);
         PanelPlace(gui, n.hostPwLabel,   hpw.labelX,    hpw.top,  hpw.labelW,   hpw.h);
         PanelPlace(gui, n.hostPwEdit,    hpw.boxX,      hpw.top,  hpw.boxW,     hpw.h);
         PanelPlace(gui, n.hostPwShowBtn, W - profSideW, hpw.top,  profSideW,    hpw.h);
@@ -2688,20 +2798,20 @@ static void PanelLayout(MyGUI::Gui* gui)
     {
         const int sideW = coopui::PanelSideBtnW(W);
         /* the friends list (or its line) under PLAYER NAME, REFRESH under it at the right at the bottom buttons' width, JOIN BY ADDRESS */
-        const coopui::PanelBand fl = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH);
-        const coopui::PanelBand fk = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH);
-        const coopui::PanelBand fa = coopui::PanelSlotBand(lay, coopui::kSlotJoinByAddr, rowH);
+        const coopui::PanelBand fl = coopui::PanelSlotBand(lay, coopui::kSlotList, rowH, live);
+        const coopui::PanelBand fk = coopui::PanelSlotBand(lay, coopui::kSlotListBtns, rowH, live);
+        const coopui::PanelBand fa = coopui::PanelSlotBand(lay, coopui::kSlotJoinByAddr, rowH, live);
         PanelPlace(gui, n.friendList,       0,        fl.top, W,    fl.h);
         /* the line in the list's place: where its rows would be (under the heads' half-row, at the rows' inset), in the rest of
            the list's band, so the panel is the same height with rows or with the line */
         PanelPlace(gui, n.friendEmpty,      12,       fl.top + rowH / 2, W - 24, fl.h - rowH / 2);
         PanelPlace(gui, n.friendRefreshBtn, W - btnW, fk.top, btnW, fk.h);
         PanelPlace(gui, n.joinByAddrLabel,  0,        fa.top, W,    fa.h);
-        const coopui::PanelPairRect jr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotAddrRow, rowH), 0, sideW + gap);
+        const coopui::PanelPairRect jr = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotAddrRow, rowH, live), 0, sideW + gap);
         PanelPlace(gui, n.joinLabel, jr.labelX, jr.top, jr.labelW, jr.h);
         PanelPlace(gui, n.joinEdit,  jr.boxX,   jr.top, jr.boxW,   jr.h);
         PanelPlace(gui, n.pasteBtn,  W - sideW, jr.top, sideW,     jr.h);
-        const coopui::PanelPairRect jp = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(lay, coopui::kSlotPortRow, rowH),
+        const coopui::PanelPairRect jp = coopui::PanelLabelBoxAt(W, labelCol, coopui::PanelSlotBand(lay, coopui::kSlotPortRow, rowH, live),
                                                                  coopui::PanelPortBoxW(W), 0);   /* T-793: PORT under ADDRESS */
         PanelPlace(gui, n.joinPortLabel, jp.labelX, jp.top, jp.labelW, jp.h);
         PanelPlace(gui, n.joinPortEdit,  jp.boxX,   jp.top, jp.boxW,   jp.h);
@@ -2715,6 +2825,7 @@ static void PanelLayout(MyGUI::Gui* gui)
     g_layTailShown = live.tail;
     g_layKeepShown = live.keep;
     g_layCarryShown = live.carry; g_layCreatorShown = live.creator; g_layImpNoteShown = live.note;   /* T-1383 */
+    g_layListShown = live.list; g_layListPxShown = live.listPx; g_layLabelColShown = labelCol;   /* T-1631 */
 }
 static const coopui::PanelGeom& PanelGeomNow() { return g_layGeom; }
 
@@ -2824,7 +2935,15 @@ static void PanelPush(MyGUI::Gui* gui)
         const int ready = SteamInviteReady();
         e = UiEdit(gui, n.steamLine);   /* a wrapping text area (PanelBuild) */
         if (e) { e->setCaption(MyGUI::UString(ready != 0 ? "" : steamfriends::kSteamRowOffText)); e->setVisible(ready == 0); }
-        b = UiBtn(gui, n.inviteOpenBtn); if (b) b->setEnabled(ready != 0 && PanelHostingNow());   /* greyed too once this game no longer hosts */
+        b = UiBtn(gui, n.inviteOpenBtn);
+        if (b)
+        {
+            const bool on = ready != 0 && PanelHostingNow();   /* greyed too once this game no longer hosts */
+            b->setEnabled(on);
+            /* T-1631 (owner 2156): its caption in the light text colour the PLAYERS tab uses - the skin's own is near-black on the
+               dark window */
+            b->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
+        }
     }
     g = UiFind(gui, n.optGroup);     if (g) g->setVisible(g_panelScreen == 6);   /* mp5 */
     PanelPushOptions(gui);
@@ -2848,7 +2967,8 @@ static void PanelPush(MyGUI::Gui* gui)
         MyGUI::Window* pwin = (g != 0) ? g->castType<MyGUI::Window>(false) : 0;
         const std::string title = coopui::PanelTitleFit((g_panelScreen == 8 && g_pwAdmin != 0) ? std::string(coopmods::kModsAdminJoinTitle)   /* T-247 */
                                                         : coopui::PanelScreenTitle((int)g_panelScreen, PanelDlgSub(), g_panelMode == 0 ? 1 : 0, PanelProfTitleWorld(), PanelOptWorldName()),
-                                                        g_layGeom.maxRect.w);   /* ui5b: a long world name is cut with "..." */
+                                                        g_layGeom.rowH > 0 ? coopui::PanelScreenRect(g_layGeom, g_layParentH, PanelLayNow(), g_layChromeH).w
+                                                                           : g_layGeom.maxRect.w);   /* ui5b: a long world name is cut with "..."; T-1631: at this screen's width */
         if (pwin) pwin->setCaption(MyGUI::UString(title.c_str()));
         else ::InterlockedIncrement64(&g_panelCastNull);
     }
@@ -2862,7 +2982,7 @@ static void PanelPush(MyGUI::Gui* gui)
     const bool pressBusy = (g_pressBusy != 0 || g_loadStage != 0);   /* T-201 PP6': the press carries on through the load */
     const bool joinedLive = (g_panelMode == 1 && g_panelScreen == 2 && ConfigRole() == kRoleClient && StoreWelcomedThisLink() != 0 && StoreLinkIsUp());   /* T-201 N1 fold: JOIN would drop the session */
     if (b) { b->setCaption(MyGUI::UString(g_panelMode == 0 ? "HOST" : "JOIN")); b->setEnabled(PanelGoAllowed()); }   /* mp3: Host waits for a picked world; T-201 N1b: PanelNameCheck (below) adds the name */
-    b = UiBtn(gui, n.closeBtn);   if (b) { b->setCaption(MyGUI::UString(pressBusy ? "CANCEL" : "BACK")); b->setEnabled(coopui::LoadCancelAllowed(g_loadStage) != 0); }   /* prof3; T-201 PP6': greyed once Loading / Opening NEW GAME shows */
+    b = UiBtn(gui, n.closeBtn);   if (b) { b->setCaption(MyGUI::UString(pressBusy || !g_ubHostName.empty() ? "CANCEL" : "BACK")); b->setEnabled(coopui::LoadCancelAllowed(g_loadStage) != 0); }   /* T-1584: CANCEL while HOST waits for its backup (it abandons the copy) */   /* prof3; T-201 PP6': greyed once Loading / Opening NEW GAME shows */
     g = UiFind(gui, n.hostGroup); if (g) g->setEnabled(!pressBusy);
     g = UiFind(gui, n.joinGroup); if (g) g->setEnabled(!pressBusy && !joinedLive);
     g = UiFind(gui, n.nameEdit);  if (g) g->setEnabled(!pressBusy && !joinedLive);   /* T-201 N1b: greyed with its screen's boxes */
@@ -3085,6 +3205,20 @@ static void PanelHostingOpen()
     g_panelScreen = 5;
 }
 
+/* T-1586 gap 1 (F2563): DID THIS GAME START THE WORLD SERVER, AND HAS THAT PROCESS ENDED - 1 = it started it (HOST, g_nbProc) and the
+   process has ended (read now, or seen ended by the panel's poll); 0 = it started it and it runs; -1 = this game holds no world server it
+   started (a joiner, a world kept running from an earlier run, or one this game stopped itself). The lease reads it at its lapse. MAIN
+   THREAD. */
+int UiStartedServerGone()
+{
+    if (g_nbProc != 0)
+    {
+        DWORD code = 0;
+        if (::GetExitCodeProcess(g_nbProc, &code) == 0) return -1;
+        return code == STILL_ACTIVE ? 0 : 1;
+    }
+    return g_nbState == coopui::kNbStoppedEarly ? 1 : -1;
+}
 /* The port this computer's world server, started by this game, is listening on while it still runs; 0 = none running. TITLE PUMP. */
 static int PanelNotebookRunningPort()
 {
@@ -3115,7 +3249,7 @@ static int PanelStartNotebook(unsigned short port)
 {
     if (coopdata::IdentityRefusesHostJoin(IdentitySessionOnlyKind()))   /* PP3d: never a world server under a session-only owner id */
     {
-        ErrorLog("[UI] PP3d: the world's notebook was NOT started - this game's identity is unusable (session-only).");
+        ErrorLog("[UI] the world's notebook was NOT started - this game's identity is unusable (session-only).");
         g_nbProgressPath.clear();   /* T-1403 review fold: no server of this press */
         return 0;
     }
@@ -3205,7 +3339,7 @@ static int PanelStartNotebook(unsigned short port)
     {
         _snwprintf(wWalk, 63, g_walkHoldAt > 0 ? L" --walk-hold-at %ld" : L" --walk-slow-sec %ld", g_walkHoldAt > 0 ? g_walkHoldAt : g_walkSlowSec);
         wWalk[63] = 0;
-        DebugLog("[UI] T-1403 TEST-ONLY walkslow: this world server is started with " + std::string(g_walkHoldAt > 0 ? "--walk-hold-at " : "--walk-slow-sec ")
+        DebugLog("[UI] TEST-ONLY walkslow: this world server is started with " + std::string(g_walkHoldAt > 0 ? "--walk-hold-at " : "--walk-slow-sec ")
                  + coopui::PanelNum((long long)(g_walkHoldAt > 0 ? g_walkHoldAt : g_walkSlowSec)) + " (used once)");
         g_walkSlowSec = 0; g_walkHoldAt = 0;
     }
@@ -3262,11 +3396,11 @@ static int PanelStartNotebook(unsigned short port)
                                                                                          how == stewardrules::kPressSendsOwnerChange, true), pressRows, worldopt::ValueOk);
         for (std::map<std::string, std::string>::const_iterator it = chosenRows.begin(); it != chosenRows.end(); ++it) firstRows.push_back(*it);
         if (how == stewardrules::kPressSendsOwnerChange)
-            DebugLog("[UI] T-1399 HOST: world '" + g_worldSel + "' (a later hosting) - " + coopui::PanelNum((long long)firstRows.size())
+            DebugLog("[UI] HOST: world '" + g_worldSel + "' (a later hosting) - " + coopui::PanelNum((long long)firstRows.size())
                      + " GAME OPTIONS row(s) the host changed and the world has not stored go into its rules.txt before the world server starts"
                      + (pressRows.size() > firstRows.size() ? " (" + coopui::PanelNum((long long)(pressRows.size() - firstRows.size())) + " row(s) the world server would refuse left out)" : std::string()));
         if (SettingsFirstHosting())
-            DebugLog("[UI] T-1202 HOST: world '" + g_worldSel + "'s first hosting - " + coopui::PanelNum((long long)firstRows.size())
+            DebugLog("[UI] HOST: world '" + g_worldSel + "'s first hosting - " + coopui::PanelNum((long long)firstRows.size())
                      + " GAME OPTIONS row(s) the host chose go into its rules.txt before the world server starts"
                      + (firstRows.empty() ? std::string(" (none chosen for this world: the world server's defaults)") : std::string())
                      + (pressRows.size() > firstRows.size() ? " (" + coopui::PanelNum((long long)(pressRows.size() - firstRows.size())) + " row(s) the world server would refuse left out)" : std::string()));
@@ -3804,8 +3938,8 @@ static void PanelDeletePress()
         return;
     }
     if (PanelWorldInUse(r->folder)) { PanelDeleteRefused(r->name); return; }
-    g_dlgText = "Delete \"" + r->name + "\"?\n\nThis deletes the world for all players, including bases, items and game"
-                " time. Other players' saves for it will no longer work.";
+    g_dlgText = "Delete \"" + r->name + "\" for all players?\n\nBases, items and game time are lost."
+                " Other players' saves for it stop working.";
     g_worldDlg = 0;
     g_panelScreen = 4;
 }
@@ -4141,7 +4275,6 @@ static void PanelRenamePress()
     g_dlgText.clear();
     g_worldDlg = coopui::kWorldDlgRename;
     g_panelScreen = 3;
-    g_layShown = -1;   /* RENAME before CANCEL: the dialog's buttons placed again (PanelLayout keeps a layout it has placed) */
     DebugLog("[UI] RENAME WORLD opened for '" + r->name + "'");
 }
 /* The rename's end. 0: the world list read again with the world still picked under its new name; the HOST GAME settings and the
@@ -4233,9 +4366,9 @@ static void PressBegin(int mode, const std::string& world, const std::string& ad
     ::InterlockedIncrement64(&g_pressStarted);
     PanelSetStatus(PanelPressLine(mode, world, addr));   /* a friend's game: "Connecting..." */
     if (mode == 1)
-        DebugLog("[UI] T-201 N1: HOST pressed - starting \"" + world + "\" on port " + coopcfg::CfgTrim(g_fPort) + "; the links open on the next title tick");
+        DebugLog("[UI] HOST pressed - starting \"" + world + "\" on port " + coopcfg::CfgTrim(g_fPort) + "; the links open on the next title tick");
     else
-        DebugLog("[UI] T-201 N1: JOIN pressed - connecting to " + relaybridge::AddrForLog(addr) + "; the links open on the next title tick");
+        DebugLog("[UI] JOIN pressed - connecting to " + relaybridge::AddrForLog(addr) + "; the links open on the next title tick");
 }
 static void PressCancel(const char* how)
 {
@@ -4244,7 +4377,7 @@ static void PressCancel(const char* how)
     g_pressWaitStop = 0;
     g_pressKeepFolder.clear(); g_pressKeepToken.clear();   /* T-1254 B1 */
     ::InterlockedIncrement64(&g_pressCancelled);
-    DebugLog(std::string("[UI] T-201 N1: CANCEL (") + how + ") - the " + (mode == 1 ? "HOST" : "JOIN") + " in progress is stopped after "
+    DebugLog(std::string("[UI] CANCEL (") + how + ") - the " + (mode == 1 ? "HOST" : "JOIN") + " in progress is stopped after "
              + coopui::PanelNum((long long)(DWORD)(::GetTickCount() - g_pressAtMs)) + " ms; back to the screen's opening line");
     if (mode == 1) HostLeave("CANCEL on HOST GAME"); else ConfigLeave("CANCEL on JOIN GAME");
     PanelIntro();
@@ -4279,7 +4412,7 @@ static unsigned PressHostProgress(DWORD now, int* pushed)
         if (g_pressWatch.seen != 0 && g_pressWatch.key != "gone")
         {
             const int running = PanelNotebookRunningPort() != 0 ? 1 : 0;
-            DebugLog("[UI] T-1403 HOST: the world server's start-up progress file is gone after " + coopui::PanelNum((long long)(DWORD)(now - g_pressAtMs))
+            DebugLog("[UI] HOST: the world server's start-up progress file is gone after " + coopui::PanelNum((long long)(DWORD)(now - g_pressAtMs))
                      + " ms (last step '" + g_pressProgStep + "') - waiting for the world's answer" + (running ? std::string() : std::string(" (its process has ended: no listening)")));
             /* T2520: the press's dial may have given up (ENet's ~31.5 s). Review fold: the server removes the file on its early exits too - only a
                server still running is listening (a removal in the instant before an early exit can still pass: its dial then meets no port) */
@@ -4300,7 +4433,7 @@ static unsigned PressHostProgress(DWORD now, int* pushed)
         if (row.step != g_pressProgStep)
         {
             g_pressProgStep = row.step; g_pressProgTenth = -1;
-            DebugLog("[UI] T-1403 HOST: the world server's start-up step '" + row.step + "' after " + ms + " ms"
+            DebugLog("[UI] HOST: the world server's start-up step '" + row.step + "' after " + ms + " ms"
                      + (row.m > 0 ? " (" + coopui::PanelNum(row.n) + " / " + coopui::PanelNum(row.m) + ")" : std::string()));
         }
         if (row.step == startprog::kStepRecords && row.m > 0)
@@ -4309,10 +4442,12 @@ static unsigned PressHostProgress(DWORD now, int* pushed)
             if (t > g_pressProgTenth)
             {
                 g_pressProgTenth = t;
-                DebugLog("[UI] T-1403 HOST: the world server has gone through " + coopui::PanelNum(row.n) + " / " + coopui::PanelNum(row.m) + " records after " + ms + " ms");
+                DebugLog("[UI] HOST: the world server has gone through " + coopui::PanelNum(row.n) + " / " + coopui::PanelNum(row.m) + " records after " + ms + " ms");
             }
         }
-        const std::string line = startprog::StatusWithCounts(PanelPressLine(1, g_fWorld, std::string()), true, row);
+        const std::string line = row.step == startprog::kStepBackup && row.m > 0   /* the world server makes the copy itself (no HOST press made it) */
+            ? upbackup::PercentLine(upbackup::kSideHost, upbackup::PercentOf((unsigned long long)row.n, (unsigned long long)row.m))
+            : startprog::StatusWithCounts(PanelPressLine(1, g_fWorld, std::string()), true, row);
         if (line != g_pressProgLine && !(g_pressProgLine.empty() && line == PanelPressLine(1, g_fWorld, std::string())))
         {
             g_pressProgLine = line;
@@ -4352,6 +4487,7 @@ static int PressTick()
     p.dials           = ConfigDialCount();
     p.dialCap         = ConfigDialCap();
     p.refusal         = StoreRefusedReason();
+    p.versionText     = StoreModVersionRefusal();   /* T-1578: refusal 17's sentence */
     p.wrongWorld      = StoreWrongWorldRefusal(&p.openedWorld, &p.theirWorld);   /* T-201 N1 fold */
     p.lobbyGen        = StoreLobbyAnswerGen();   /* T552: the world's profile lobby answer counts as its answer (read before the generation) */
     p.linkGen         = StoreLinkGen();
@@ -4360,7 +4496,7 @@ static int PressTick()
     if (p.mode == 1 && p.worldLinked != 0 && g_pressLinkedAtMs == 0)
     {
         g_pressLinkedAtMs = (now != 0) ? now : 1;
-        DebugLog("[UI] T-201 N1: JOIN - the world server's link came up after " + coopui::PanelNum((long long)(DWORD)(now - g_pressAtMs))
+        DebugLog("[UI] JOIN - the world server's link came up after " + coopui::PanelNum((long long)(DWORD)(now - g_pressAtMs))
                  + " ms; waiting for its WELCOME or profile lobby");
         if (g_friendJoinId != 0) PanelSetStatus("Connected. Joining world...");   /* a friend's game: its second line */
     }
@@ -4372,7 +4508,7 @@ static int PressTick()
     const int v = coopui::PressVerdictOf(p, mods, &box);
     if (v == coopui::kPressWait) return progPushed;
     if (p.mode == 0 && v == coopui::kPressFailed && box == coopui::kPressHostLateText)
-        DebugLog("[UI] T-1403 HOST: the world server's start-up progress did not move for " + coopui::PanelNum((long long)p.stillMs) + " ms"
+        DebugLog("[UI] HOST: the world server's start-up progress did not move for " + coopui::PanelNum((long long)p.stillMs) + " ms"
                  + (g_pressWatch.seen != 0 ? " (last step '" + g_pressProgStep + "')" : std::string(" (no progress read since the press)"))
                  + " - the late box");
     const int mode = g_pressBusy;
@@ -4382,11 +4518,11 @@ static int PressTick()
     if (v == coopui::kPressDone)
     {
         ::InterlockedIncrement64(&g_pressDone);
-        DebugLog("[UI] T-201 N1: " + what + " done after " + ms + " ms - "
+        DebugLog("[UI] " + what + " done after " + ms + " ms - "
                  + (mode == 1 ? "hosting \"" + g_fWorld + "\" on port " + coopui::PanelNum((long long)p.port) + "; the world answered"
                               : std::string("in the host's world: the world server answered"))
                  + (p.notebookUp != 0 ? std::string(" (WELCOME)")
-                                      : " with its profile lobby on link generation " + coopui::PanelNum((long long)p.linkGen) + " - the WELCOME follows a profile pick (T552)"));
+                                      : " with its profile lobby on link generation " + coopui::PanelNum((long long)p.linkGen) + " - the WELCOME follows a profile pick"));
         g_pressKeepFolder.clear(); g_pressKeepToken.clear();   /* T-1254 B1 */
         g_adminJoinPending = 0;   /* T-247: JOIN AS ADMIN's password stays with store.cpp until the world server's RESULT, or its standing at the WELCOME without a login, or a leave (review fold FIX 1) */
         if (mode == 1) { g_fHostPw.clear(); g_hostPwShown = 0; }   /* T-290: hosting started - the box empties (store.cpp keeps this hosting's password) */
@@ -4397,11 +4533,18 @@ static int PressTick()
     }
     ::InterlockedIncrement64(&g_pressFailed);
     /* T-1254 B1: HOST on a world running now answered with the version refusal - an older version's world server runs it (0.4.0 kept
-       worlds write the same host.key); that run is marked (keeprun::OlderRunningMark) */
-    if (mode == 1 && keeprun::OlderRunningMark(g_pressKeepFolder.empty() ? 0 : 1, coopui::RefusalIsVersion(p.refusal) ? 1 : 0) != 0)
+       worlds write the same host.key); that run is marked (keeprun::OlderRunningMark). T-1578 review fold 2: when the refusal names the
+       world server's mod version (reason 17, or a 215+ protocol refusal) and it is above this game's, the run is a NEWER version's - not
+       marked older. */
+    unsigned refusedWorldVer = 0;
+    const int worldNewer = (StoreRefusedWorldModVersion(&refusedWorldVer) != 0 && refusedWorldVer > modversion::Packed()) ? 1 : 0;
+    if (mode == 1 && worldNewer != 0 && !g_pressKeepFolder.empty() && coopui::RefusalIsVersion(p.refusal))
+        DebugLog("[UI] HOST on '" + g_pressKeepFolder + "', running now, was refused by a NEWER mod version's world server ("
+                 + coopstore::ModVersionText(refusedWorldVer) + ", this game " + std::string(modversion::kName) + ") - not marked as an older version's run");
+    if (mode == 1 && keeprun::OlderRunningMark(g_pressKeepFolder.empty() ? 0 : 1, coopui::RefusalIsVersion(p.refusal) ? 1 : 0, worldNewer) != 0)
     {
         g_keepOlderFolder = g_pressKeepFolder; g_keepOlderToken = g_pressKeepToken;
-        DebugLog("[UI] T-1254: HOST on '" + g_keepOlderFolder + "', running now, was answered with the version refusal (" + coopui::PanelNum((long long)p.refusal)
+        DebugLog("[UI] HOST on '" + g_keepOlderFolder + "', running now, was answered with the version refusal (" + coopui::PanelNum((long long)p.refusal)
                  + ") - an older version's world server runs it; while this run is picked HOST writes no password line into its rules.txt and HOST GAME says so");
     }
     g_pressKeepFolder.clear(); g_pressKeepToken.clear();
@@ -4444,7 +4587,7 @@ static int PressTick()
             return 1;
         }
     }
-    ErrorLog("[UI] T-201 N1: " + what + " FAILED after " + ms + " ms - the " + coopui::PressBoxTitle(p.mode) + " box: " + box);
+    ErrorLog("[UI] " + what + " FAILED after " + ms + " ms - the " + coopui::PressBoxTitle(p.mode) + " box: " + box);
     if (mode == 1) HostLeave("a failed HOST"); else ConfigLeave("a failed JOIN");
     ::InterlockedExchange(&g_panelWanted, 0);   /* the box shows once the panel is down; its OK brings the screen back */
     if (modsJoin)
@@ -4461,7 +4604,7 @@ static int PressTick()
         const int orderOnly = !adminRetryNotListed && StoreModsRefusalOrderOnly(0) != 0 ? 1 : 0;
         if (orderOnly != 0) { g_noticeOrderOffer = kNoticeOrderPut; g_noticeAdminOffer = 0; }
         DebugLog(std::string("[UI] MODS DON'T MATCH box: ") + (adminRetryNotListed ? "JOIN AS ADMIN's password was right but this player is not on the admin list - /login's line; "
-                 : std::string()) + (orderOnly != 0 ? "PUT MY MODS IN THE WORLD'S ORDER and OK (the same mods in another order, T-1375)"
+                 : std::string()) + (orderOnly != 0 ? "PUT MY MODS IN THE WORLD'S ORDER and OK (the same mods in another order)"
                  : g_noticeAdminOffer != 0 ? "JOIN AS ADMIN and OK (the world server offers it: on its admin list or the last owner-password prover)" : "OK only (the world server does not offer JOIN AS ADMIN)"));
     }
     else UiRaiseNoticeTitled(box, coopui::PressBoxTitle(p.mode));
@@ -4481,7 +4624,7 @@ static void PressBoxReturnTick()
         {
             UiRaiseNoticeTitled(coopmods::kModsOrderAsk, coopmods::kModsOrderTitle);
             g_noticeOrderOffer = kNoticeOrderAsk;
-            DebugLog("[UI] T-1375: PUT MY MODS IN THE WORLD'S ORDER pressed on the MODS DON'T MATCH box - the MOD ORDER box asks first (YES / NO)");
+            DebugLog("[UI] PUT MY MODS IN THE WORLD'S ORDER pressed on the MODS DON'T MATCH box - the MOD ORDER box asks first (YES / NO)");
             return;   /* g_pressBoxReturn kept: the last box's OK (or NO) returns to JOIN GAME */
         }
         if (order == 2)
@@ -4492,7 +4635,7 @@ static void PressBoxReturnTick()
             {
                 g_modsOrderWrittenFor = w.active;
                 UiRaiseNoticeTitled(coopmods::kModsOrderDone, coopmods::kModsOrderTitle);
-                DebugLog("[UI] T-1375: YES on the MOD ORDER box - this game's mod order now matches the world's; the after-YES MOD ORDER box is shown (a restart is needed)");
+                DebugLog("[UI] YES on the MOD ORDER box - this game's mod order now matches the world's; the after-YES MOD ORDER box is shown (a restart is needed)");
                 return;
             }
             /* owner 1710 a: the 'could not be changed' words in the MOD ORDER box when the write was tried; its OK goes back to JOIN GAME
@@ -4523,7 +4666,7 @@ static void PressBoxReturnTick()
     PanelIntro();
     if (mode == 1) PanelScanWorlds();
     ::InterlockedExchange(&g_panelWanted, 1);
-    DebugLog(std::string("[UI] T-201 N1: the ") + coopui::PressBoxTitle(mode == 1 ? 0 : 1) + " box was closed - back to "
+    DebugLog(std::string("[UI] the ") + coopui::PressBoxTitle(mode == 1 ? 0 : 1) + " box was closed - back to "
              + (mode == 1 ? "HOST GAME" : "JOIN GAME") + " with its opening line; the press works again (no restart)");
 }
 
@@ -4531,8 +4674,9 @@ static void PressBoxReturnTick()
 static void LoadBegin(int mode)
 {
     g_loadStage = 1; g_loadMode = mode; g_loadAtMs = ::GetTickCount(); g_loadVerdict = -1; g_loadTries = 0; g_loadNewAsked = 0; g_loadHeld = 0;
+    if (StoreUpdateBackupBusy(0) == 0) g_ubSay.clear();   /* T-1584: a backup's end line was seen before this press; one that runs keeps its line */
     g_loadFolder.clear(); g_loadProfile.clear();
-    DebugLog(std::string("[AUTOLOAD] T-201 PP6': ") + (mode == 1 ? "HOST" : "JOIN") + " - waiting for the world to admit the profile");
+    DebugLog(std::string("[AUTOLOAD] ") + (mode == 1 ? "HOST" : "JOIN") + " - waiting for the world to admit the profile");
 }
 /* A failure: the box (none when box is empty - the screen's opening line says the rest), the world left, and the box's OK returns
    to HOST GAME / JOIN GAME where the press works again (PressBoxReturnTick). */
@@ -4540,7 +4684,8 @@ static void LoadFail(const std::string& box, const char* title, const std::strin
 {
     const int mode = g_loadMode;
     g_loadStage = 0; g_loadMode = 0; g_profBusy = 0;
-    ErrorLog("[AUTOLOAD] T-201 PP6': " + std::string(mode == 1 ? "HOST" : "JOIN") + " FAILED - " + why
+    StoreUpdateBackupForgetPick("the press failed");   /* T-1584: never sent later */
+    ErrorLog("[AUTOLOAD] " + std::string(mode == 1 ? "HOST" : "JOIN") + " FAILED - " + why
              + (box.empty() ? std::string(" (no box)") : " - the " + std::string(title) + " box: " + box));
     if (mode == 1) HostLeave("a HOST that could not load"); else ConfigLeave("a JOIN that could not load");
     ::InterlockedExchange(&g_panelWanted, 0);
@@ -4557,8 +4702,8 @@ void UiPreloadRefusedBox(int joining)
 {
     const std::string box = joining != 0 ? coopui::kPressJoinNoAnswerText : coopui::kPressHostLateText;
     const char* title = coopui::PressBoxTitle(joining != 0 ? 1 : 0);
-    if (g_loadMode != 0) { LoadFail(box, title, "the held load was refused at the title: the world server's link is down and no dial of it is pending (T-1279)"); return; }
-    ErrorLog("[UI] T-1279: a held load refused at the title (the world server's link is down, no dial pending) - the " + std::string(title) + " box: " + box);
+    if (g_loadMode != 0) { LoadFail(box, title, "the held load was refused at the title: the world server's link is down and no dial of it is pending"); return; }
+    ErrorLog("[UI] a held load refused at the title (the world server's link is down, no dial pending) - the " + std::string(title) + " box: " + box);
     UiRaiseNoticeTitled(box, title);
 }
 static void LoadCancel(const char* how)
@@ -4566,8 +4711,9 @@ static void LoadCancel(const char* how)
     const int mode = g_loadMode;
     const int stage = g_loadStage;
     g_loadStage = 0; g_loadMode = 0; g_profBusy = 0;
+    StoreUpdateBackupForgetPick("the press was cancelled");   /* T-1584: never sent later */
     ::InterlockedIncrement64(&g_pressCancelled);
-    DebugLog(std::string("[AUTOLOAD] T-201 PP6': CANCEL (") + how + ") " + (stage == 2 ? "while the line waited for the engine (T-220: nothing was posted)" : "while the world admitted the profile")
+    DebugLog(std::string("[AUTOLOAD] CANCEL (") + how + ") " + (stage == 2 ? "while the line waited for the engine (nothing was posted)" : "while the world admitted the profile")
              + " - left; back to "
              + (mode == 1 ? "HOST GAME" : "JOIN GAME") + "'s opening line");
     if (mode == 1) HostLeave("CANCEL on HOST GAME"); else ConfigLeave("CANCEL on PROFILES");
@@ -4604,7 +4750,7 @@ static void LoadHostPickStep(unsigned select, int verdict, const std::string& sa
             if (g_loadNewAsked != 0) return;
             if (c.isNew == 0)
                 DebugLog("[IMPORT] HOST - CHANGE's NEW with import names this player's own profile " + coopui::PanelNum((long long)c.num) + " '" + c.name
-                         + "' - asking the world server for the import on it (it attaches when never played; T-1452)");
+                         + "' - asking the world server for the import on it (it attaches when never played)");
             if (!(imp ? StoreSpImportRequest(c.name, g_hostProfImport, g_hostProfImportAsk) : StoreProfileRequest(kProfReqNew, 0, c.name)))   /* T-1383: the creator's ask */
             {
                 LoadFail(coopui::kPressHostLateText, "CAN'T HOST", imp ? "the import's save is not a single-player save any more, or the world's link went down, before the new profile was asked for"
@@ -4613,7 +4759,7 @@ static void LoadHostPickStep(unsigned select, int verdict, const std::string& sa
             }
             g_loadNewAsked = 1;
             ::InterlockedIncrement64(&g_profNewAsked);
-            if (c.isNew != 0) DebugLog("[AUTOLOAD] T-201 PP6': HOST - this player has no profile '" + c.name + "' in the world yet - asking the world to make it");
+            if (c.isNew != 0) DebugLog("[AUTOLOAD] HOST - this player has no profile '" + c.name + "' in the world yet - asking the world to make it");
             return;
         }
         num = c.num;
@@ -4621,7 +4767,7 @@ static void LoadHostPickStep(unsigned select, int verdict, const std::string& sa
     for (size_t k = 0; k < g_profList.size(); ++k) if (g_profList[k].num == num) name = g_profList[k].name;
     if (!StoreProfilePickFromPanel(num)) { LoadFail(coopui::kHostPickFailText, "CAN'T HOST", "the pick could not be sent"); return; }   /* owner 176 C */
     ::InterlockedIncrement64(&g_profPicked);
-    DebugLog("[AUTOLOAD] T-201 PP6': HOST plays profile " + coopui::PanelNum((long long)num) + " '" + name + "' (" + (g_loadNewAsked ? "made now" : "chosen") + ")");
+    DebugLog("[AUTOLOAD] HOST plays profile " + coopui::PanelNum((long long)num) + " '" + name + "' (" + (g_loadNewAsked ? "made now" : "chosen") + ")");
 }
 /* Title pump, every tick (after PressTick). 1 = the screen changed and wants a push. */
 static int LoadTick()
@@ -4640,7 +4786,7 @@ static int LoadTick()
         const int post = coopui::LoadPostStep(ready, (unsigned)shown);
         if (post == coopui::kPostWait)
         {
-            if (g_loadTries++ == 0) DebugLog("[AUTOLOAD] T-201 PP6': a save request is pending (SaveManager+0xA0) - the line stays up until it is done");
+            if (g_loadTries++ == 0) DebugLog("[AUTOLOAD] a save request is pending (SaveManager+0xA0) - the line stays up until it is done");
             return 0;
         }
         if (post == coopui::kPostFail)
@@ -4651,11 +4797,17 @@ static int LoadTick()
         }
         ::InterlockedExchange(&g_panelWanted, 0);
         g_loadStage = 3; g_loadTries = 0; g_loadAtMs = ::GetTickCount();
-        DebugLog("[AUTOLOAD] T-201 PP6': the line was up " + coopui::PanelNum((long long)shown) + " ms; the panel closes; the "
+        DebugLog("[AUTOLOAD] the line was up " + coopui::PanelNum((long long)shown) + " ms; the panel closes; the "
                  + std::string(g_loadVerdict == coopprof::kAutoLoadLoad ? "load" : "NEW GAME window") + " follows at the title's tail once it is gone");
         return 0;
     }
     if (::InterlockedCompareExchange(&g_panelWanted, 0, 0) == 0) { LoadCancel("the panel was closed"); return 0; }
+    if (StoreUpdateBackupTakePickDropped() != 0)   /* T-1584: the pick held through a backup was dropped - the press fails now, not at the admit wait's end */
+    {
+        LoadFail(g_loadMode == 1 ? coopui::kPressHostLateText : coopui::kPressJoinLateText, coopui::PressBoxTitle(g_loadMode == 1 ? 0 : 1), "the profile pick held through the backup was dropped");
+        return 1;
+    }
+    if (upbackup::AdmitClockPaused(StoreUpdateBackupBusy(0) != 0, StoreUpdateBackupPickHeld() != 0)) { g_loadAtMs = ::GetTickCount(); return 0; }   /* T-1584: the admit wait runs from when the held pick goes */
     if (g_loadHeld != 0)   /* the join gate held this load for the world's operator: the roster that shows it in the world releases it */
     {
         const int h = StoreJoinHoldPoll(coopjoin::kHoldPress);
@@ -4681,7 +4833,7 @@ static int LoadTick()
     if (step == coopui::kLoadStepMissing) { LoadFail(coopui::kSaveNotHereText, "CAN'T LOAD", "this profile was played before and its save is not on this computer"); return 1; }
     const int gate = StoreJoinGateAsk("the JOIN press's automatic load", coopjoin::kHoldPress, std::string());   /* the world road only; read live */
     if (gate == 2) { g_loadHeld = 1; return 0; }   /* refused for the operator alone: HELD, not cancelled - nothing new on screen */
-    if (gate != 0) { LoadCancel("M11a S1: the join gate refused the load - the [STORE] JOIN gate line says why"); return 1; }
+    if (gate != 0) { LoadCancel("the join gate refused the load - the [STORE] JOIN gate line says why"); return 1; }
     g_loadVerdict = v; g_loadFolder = folder; g_loadProfile = prof; g_loadStage = 2; g_loadAtMs = ::GetTickCount(); g_loadTries = 0;
     const bool moving = v == coopprof::kAutoLoadLoad && StoreResetCarryMoving() != 0;   /* T-36: this load is Kenshi's import into the reset world */
     const bool importing = moving && StoreSpImportMoving() != 0;   /* T-1096 part 3: the same road carries an import from single player - said as that */
@@ -4749,6 +4901,7 @@ static void PrepTick(MyGUI::Gui* gui)
              + "; the title menu is the normal one (prepCancelled " + coopui::PanelNum((long long)g_prepCancelled) + ")");
     if (g_prepMode == 1) HostLeave("a HOST back at the title without a world"); else ConfigLeave("a JOIN back at the title without a world");
     g_profSay.clear();
+    g_ubSay.clear();
 }
 /* The press opened Kenshi's NEW GAME window: the prepared role waits for it to come up. */
 static void PrepWindowOpened()
@@ -4770,7 +4923,7 @@ static void PanelNameFocusTick(MyGUI::Gui* gui)
     if (im == 0 || w == 0) return;
     im->setKeyFocusWidget(w);
     g_nameFocusWanted = 0;
-    DebugLog("[UI] T-201 N1b: the name-taken box was closed - JOIN GAME with the PLAYER NAME box selected");
+    DebugLog("[UI] the name-taken box was closed - JOIN GAME with the PLAYER NAME box selected");
 }
 /* T-290: PASSWORD REQUIRED's PASSWORD box takes the key focus when that screen shows - looked up by name on a tick the panel is up,
    never kept across frames. */
@@ -4925,7 +5078,7 @@ static void PanelGo()
         ::InterlockedIncrement64(&g_panelArmRefused);
         static const char kSwitchRefused[] = "This game already opened world \"";   /* config.cpp ConfigRearmFromFile's whole sentence */
         if (armErr.compare(0, sizeof(kSwitchRefused) - 1, kSwitchRefused) == 0) { PanelSetStatus(armErr); return; }   /* words1b (owner 2026-09-27): said as it is */
-        ErrorLog("[UI] T-201 N1 fold: the " + std::string(f.role == coopcfg::kCfgHost ? "HOST" : "JOIN") + " press could not arm: " + armErr);   /* the internal reason is the log's */
+        ErrorLog("[UI] the " + std::string(f.role == coopcfg::kCfgHost ? "HOST" : "JOIN") + " press could not arm: " + armErr);   /* the internal reason is the log's */
         PanelSetStatus(f.role == coopcfg::kCfgHost ? coopui::PanelNotebookText(coopui::kNbSpawnFailed, 0, 0) : std::string(coopui::kPressJoinLateText));   /* the approved box words for the mode */
         return;
     }
@@ -4966,7 +5119,7 @@ static void PanelGo()
         const bool ownerPw = !older && StoreWriteWorldPassword(StoreTopDir() + "\\" + g_keepPickFolder, g_fWorld, false, std::vector<std::pair<std::string, std::string> >(), false);   /* a running world: never a first start */
         DebugLog("[UI] HOST joins '" + g_fWorld + "', running now on this computer at port " + coopui::PanelNum((long long)f.storePort)
                  + " (the secret from its " + keeprun::kKeyFile + ") - no world server started; "
-                 + (older ? std::string("its world server answered an earlier HOST with the version refusal (an older version runs it): no password line written into its rules.txt (T-1254)")
+                 + (older ? std::string("its world server answered an earlier HOST with the version refusal (an older version runs it): no password line written into its rules.txt")
                     : ownerPw ? std::string("this game logs in as its owner with the owner password in its rules.txt") : std::string("its rules.txt's owner password could not be taken (the [AUTH] line above says why), so this game is not logged in as its owner")));
     }
     else if (f.role == coopcfg::kCfgHost && g_panelNotebookMine != 0)
@@ -5034,7 +5187,7 @@ static bool PanelWorldFolderFresh(const std::string& folder)
     const bool rec = h != INVALID_HANDLE_VALUE;
     if (rec) ::FindClose(h);
     const bool fresh = spimport::WorldFolderFresh(rows, uq, rl, rec);
-    DebugLog("[UI] T-1383: CHANGE - world folder '" + folder + "' " + (fresh ? "has no profile and no history: an import there makes the world's creator"
+    DebugLog("[UI] CHANGE - world folder '" + folder + "' " + (fresh ? "has no profile and no history: an import there makes the world's creator"
              : "has a profile or history: an import there is not the world's creator") + " (profile rows " + coopui::PanelNum((long long)rows) + ")");
     return fresh;
 }
@@ -5121,14 +5274,47 @@ static void PanelProfSelectOpen()
     g_profSel = c.isNew != 0 ? 0u : c.num;
     g_profMode = 1;
     PanelProfOpen();
-    DebugLog("[UI] T-201 PP6': CHANGE - PROFILES (SELECT) for world '" + g_hostProfWorld + "': " + coopui::PanelNum((long long)g_profList.size())
+    DebugLog("[UI] CHANGE - PROFILES (SELECT) for world '" + g_hostProfWorld + "': " + coopui::PanelNum((long long)g_profList.size())
              + " profile(s) of this player; now '" + c.name + "'" + (c.isNew ? " (new)" : ""));
 }
 
 /* mp3 - HOST on the Host a game screen: the picked world and always this computer's own helper.  T-201 PP5: no slot= is
    written - every multiplayer save goes to the profile's own folder, decided when the profile is picked (store.cpp). */
+/* THE COPY'S PROGRESS PANEL, each title frame: the loading screen's panel (UiLoadPanel) over the title screen while a backup's copy runs
+   and the MULTIPLAYER panel is up, changed only when its words change; down when the copy has ended or the panel was left. */
+static void UpdateBackupPanel(int running)
+{
+    std::string words; int percent = 0;
+    if (running != 0 && ::InterlockedCompareExchange(&g_panelWanted, 0, 0) != 0 && StoreUpdateBackupProgress(&words, &percent) != 0)
+    {
+        const DWORD now = ::GetTickCount();
+        if (g_ubPanelOn != 0 && words == g_ubPanelWords) return;
+        if (g_ubPanelOn == 0 && g_ubPanelTriedAt != 0 && (DWORD)(now - g_ubPanelTriedAt) < 1000) return;
+        const int r = UiLoadPanel(words.c_str(), percent, 1);
+        if (r == 1) { g_ubPanelOn = 1; g_ubPanelTriedAt = 0; g_ubPanelWords = words; }
+        else g_ubPanelTriedAt = now != 0 ? now : 1;
+        return;
+    }
+    if (g_ubPanelOn == 0) return;
+    g_ubPanelOn = 0; g_ubPanelTriedAt = 0; g_ubPanelWords.clear();
+    (void)UiLoadPanel("", 0, 0);
+}
+/* T-1584: the world a HOST press hosts once its one-time update backup has ended (UiTitleTickInner polls StoreUpdateBackupPoll) */
+static void PanelHostGo(const std::string& name)
+{
+    g_fWorld = name;
+    g_fSlot.clear();
+    g_panelNotebookMine = 1;
+    g_panelMode = 0;
+    PanelGo();
+}
 static void PanelHostPress()
 {
+    if (!g_ubHostName.empty()) { PanelSetStatus(upbackup::StartLine(upbackup::kSideHost)); return; }   /* T-1584: a press while the backup runs */
+    {   /* T-1584: HOST never rides on another backup (a joiner's): refused with that backup's own line until it ends */
+        int ubRunSide = 0;
+        if (StoreUpdateBackupBusy(&ubRunSide) != 0) { PanelSetStatus(upbackup::StartLine(ubRunSide)); DebugLog("[UI] HOST refused: a backup runs - press HOST again when it ends"); return; }
+    }
     const coopworld::WorldRow* r = PanelPickedRow();
     if (r == 0)
     {
@@ -5136,6 +5322,8 @@ static void PanelHostPress()
         PanelSetStatus("No world is selected.");
         return;
     }
+    bool ubDue = false;   /* the world's format number is below this build's - the one-time backup runs before the world is updated */
+    unsigned int ubFound = 0;
     {   /* owner 429: a world folder a newer build wrote is not hosted - nothing is started and nothing in it is written (M4) */
         const std::string fp = StoreTopDir() + "\\" + r->folder + "\\" + swnames::kFormatFile;
         const bool exists = U8GetFileAttributes(fp.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -5144,19 +5332,31 @@ static void PanelHostPress()
         const int v = swformat::FormatDecide(swformat::FormatParse(exists, t, swformat::kKindWorld, &found, &why), found, swformat::kWorldFolderFormat);
         if (swformat::FormatRefuses(v))
         {
-            if (v == swformat::kFormatRefuseUnreadable) ErrorLog("[UI] owner 429: format.txt unreadable: " + why + " (" + fp + ")");
+            if (v == swformat::kFormatRefuseUnreadable) ErrorLog("[UI] format.txt unreadable: " + why + " (" + fp + ")");
             ::InterlockedIncrement64(&g_panelArmRefused);
             ErrorLog("[UI] HOST '" + r->name + "' refused: " + fp + " says format " + coopui::PanelNum((long long)found) + " (" + swformat::FormatVerdictName(v)
                      + "); this build writes " + coopui::PanelNum((long long)swformat::kWorldFolderFormat) + " - nothing started");
             UiRaiseNoticeTitled(swformat::FormatHostRefusedText(), coopui::PressBoxTitle(0));
             return;
         }
+        ubFound = found;
+        ubDue = upbackup::HostDue(upcopy::HoldsWorld(StoreTopDir() + "\\" + r->folder, found), found);
     }
-    g_fWorld = r->name;
-    g_fSlot.clear();
-    g_panelNotebookMine = 1;
-    g_panelMode = 0;
-    PanelGo();
+    /* T-1584: not while a reset runs or while any world server holds the world's lock (PanelGo says why then) - no attempt, no mark */
+    const int ubNotNow = ubDue ? upbackup::HostNotNow(g_resetProc != 0, PanelWorldLockHeld(r->folder) != 0) : -1;
+    if (ubNotNow >= 0)
+        DebugLog("[UPDATEBACKUP] HOST '" + r->name + "': no backup now (" + upbackup::OutcomeName(ubNotNow) + ") - nothing is marked; the world stays at format " + coopui::PanelNum((long long)ubFound) + " and is backed up at the next HOST");
+    const int ubStart = ubDue && ubNotNow < 0 ? StoreUpdateBackupStartHost(r->folder, r->name, ubFound) : 0;
+    if (ubStart < 0) { DebugLog("[UI] HOST refused: the last backup has ended but is not collected yet - press HOST again"); return; }   /* its end line shows at the next title frame */
+    if (ubStart > 0)
+    {
+        g_ubHostName = r->name;
+        g_ubLineShown = 1;
+        PanelSetStatus(upbackup::StartLine(upbackup::kSideHost));
+        DebugLog("[UI] HOST '" + r->name + "': the one-time backup before the update runs first - the world is hosted when it ends");
+        return;
+    }
+    PanelHostGo(r->name);
 }
 
 /* mp5 (design-mpmenu1 section 5) - [C] GAME OPTIONS for the picked world.  The screen opens on what the world already
@@ -5383,12 +5583,12 @@ static void PanelOptAction(int act)
         {
             if (st != coopmods::kMoTabButton) { DebugLog("[UI] MODS tab: PUT MY MODS IN THE WORLD'S ORDER refused - " + std::string(g_optInWorld == 0 ? "not in a world" : "only the order does not differ now (or the new order already waits for a restart)")); g_optModsAsking = 0; return; }
             g_optModsAsking = kOptModsAskOrder;
-            DebugLog("[UI] T-1375: MODS tab: PUT MY MODS IN THE WORLD'S ORDER pressed - the MOD ORDER box asks first (YES / NO)");
+            DebugLog("[UI] MODS tab: PUT MY MODS IN THE WORLD'S ORDER pressed - the MOD ORDER box asks first (YES / NO)");
             return;
         }
         if (OptModsAfterYes() || act == kActModsNo)
         {
-            DebugLog(OptModsAfterYes() ? "[UI] T-1375: MODS tab: the after-YES MOD ORDER box closed (OK)" : "[UI] T-1375: MODS tab: MOD ORDER - NO, nothing written");
+            DebugLog(OptModsAfterYes() ? "[UI] MODS tab: the after-YES MOD ORDER box closed (OK)" : "[UI] MODS tab: MOD ORDER - NO, nothing written");
             g_optModsAsking = 0;
             return;
         }
@@ -5396,7 +5596,7 @@ static void PanelOptAction(int act)
         {
             g_modsOrderWrittenFor = wl.active;
             g_optModsAsking = kOptModsAskOrderDone;
-            DebugLog("[UI] T-1375: MODS tab: YES on the MOD ORDER box - this game's mod order now matches the world's; the after-YES sentence is shown and the tab's line says the new order waits for a restart");
+            DebugLog("[UI] MODS tab: YES on the MOD ORDER box - this game's mod order now matches the world's; the after-YES sentence is shown and the tab's line says the new order waits for a restart");
             return;
         }
         g_optModsAsking = st == coopmods::kMoTabButton ? kOptModsAskOrderFailed : 0;
@@ -5636,6 +5836,16 @@ static void PanelFriendTick(MyGUI::Gui* gui, int havePanel)
    are gone and book a dozen panelMissing for something that is not a defect. */
 static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
 {
+    if (StoreUpdateBackupBusy(0) != 0)   /* T-1584: a backup runs */
+    {
+        const int ubWait = upbackup::PanelActWhileBackup(act == kActBack, act == kActClose || act == kActToggle, g_panelScreen == 7, act == kActProfDelete);
+        if (ubWait == upbackup::kActWaits) { ::InterlockedIncrement64(&g_pressIgnored); return; }   /* JOIN, DELETE WORLD, RESET, a profile's DELETE: greyed or refused */
+        if (ubWait == upbackup::kActAbandons)   /* CANCEL: the copy is abandoned (failed, marked); a waiting HOST is dropped, a joiner's CANCEL / BACK goes on below */
+        {
+            StoreUpdateBackupAbandon("CANCEL");
+            if (!g_ubHostName.empty()) { DebugLog("[UI] CANCEL - the backup is abandoned and the HOST that waited for it is dropped"); g_ubHostName.clear(); if (havePanel) PanelPush(gui); return; }
+        }
+    }
     if (g_pressBusy != 0)   /* T-201 N1: a press in progress - CANCEL (BACK's place) and Escape stop it; everything else is greyed */
     {
         if (act == kActBack) { PressCancel("CANCEL"); if (havePanel) PanelPush(gui); return; }
@@ -5674,7 +5884,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
                 g_panelScreen = 0;   /* mp1: MULTIPLAYER opens on the Multiplayer screen (design-mpmenu1 section 2) ... */
                 if (PanelHostingNow())   /* T-201 N1 fold (finding 1a): ... or, while this game hosts, on HOSTING - nothing is left or restarted */
                 {
-                    DebugLog("[UI] T-201 N1 fold: MULTIPLAYER while hosting - the HOSTING screen, hosting untouched");
+                    DebugLog("[UI] MULTIPLAYER while hosting - the HOSTING screen, hosting untouched");
                     PanelHostingOpen();
                 }
                 ::InterlockedExchange(&g_panelWanted, 1);
@@ -5712,10 +5922,10 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             if (g_panelScreen == 7)   /* prof3: LEAVE - the Join screen's own way back (there is no disconnect yet): to the Multiplayer screen */
             {
                 if (g_profDlg != 0) g_profDlg = 0;
-                else if (g_profMode == 1) { DebugLog("[UI] T-201 PP6': BACK on PROFILES (CHANGE) - HOST GAME, nothing chosen"); g_profMode = 0; g_panelScreen = 1; }
+                else if (g_profMode == 1) { DebugLog("[UI] BACK on PROFILES (CHANGE) - HOST GAME, nothing chosen"); g_profMode = 0; g_panelScreen = 1; }
                 else if (g_panelMode == 1)   /* T-201 PP6' (owner 159): BACK disconnects and returns to JOIN GAME */
                 {
-                    DebugLog("[UI] T-201 PP6': BACK on PROFILES - this game leaves the world; JOIN GAME");
+                    DebugLog("[UI] BACK on PROFILES - this game leaves the world; JOIN GAME");
                     ConfigLeave("BACK on PROFILES");
                     g_panelScreen = 2;
                     PanelIntro();
@@ -5727,7 +5937,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             /* mp3: a dialog's Back is its Cancel.  T-201 N1 fold (finding 6, manager decision): the Hosting screen's Back keeps
                hosting and goes to the Multiplayer screen, like Escape / MULTIPLAYER / X; leaving is the in-game EXIT GAME. A port
                that could not be opened never reaches HOSTING now (it is a CAN'T HOST box), so its branch is gone. */
-            if (g_panelScreen == 5) DebugLog("[UI] T-201 N1 fold: BACK on HOSTING - still hosting; the Multiplayer screen");
+            if (g_panelScreen == 5) DebugLog("[UI] BACK on HOSTING - still hosting; the Multiplayer screen");
             g_panelScreen = (g_panelScreen == 3 || g_panelScreen == 4 || g_panelScreen == 6) ? 1 : 0;   /* mp5: Game options' Back is Host a game, nothing kept */
             if (havePanel) PanelPush(gui);
             return;
@@ -5765,7 +5975,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             if ((g_panelScreen == 1 || g_panelScreen == 2) && PanelNameCommit(&nameErr) == 0) { if (havePanel) PanelNameCheck(gui); return; }
             if (g_panelScreen == 1 && PanelHostingSame())   /* T-201 N1 fold (finding 1b): HOST on the world already hosted, same port */
             {
-                DebugLog("[UI] T-201 N1 fold: HOST on '" + g_worldSel + "', which this game already hosts on port "
+                DebugLog("[UI] HOST on '" + g_worldSel + "', which this game already hosts on port "
                          + coopui::PanelNum((long long)ConfigHostPort()) + " - HOSTING shown; nothing left or restarted");
                 DebugLog("[UI] HOST on the world already hosted: the PASSWORD box is not applied - the world keeps the password it was"
                          " started with until it is hosted again");   /* T-290 */
@@ -5861,7 +6071,6 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             g_fNewWorld = "World 1";   /* words1 (owner 2026-09-27: "World 1"); owner decision 249/250 (2026-09-30): world names may hold single spaces */
             g_dlgText.clear();
             g_worldDlg = 0;            /* T-1505: screen 3 as NEW WORLD, not RENAME WORLD */
-            g_layShown = -1;           /* its buttons placed again: CANCEL before CREATE */
             g_panelScreen = 3;
             if (havePanel) PanelPush(gui);
             return;
@@ -5877,7 +6086,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             {
                 int& v = act == kActImpDead ? g_impDeadTicked : g_impRelTicked;
                 v = v != 0 ? 0 : 1;
-                DebugLog(std::string("[UI] T-1383: IMPORT FROM SINGLE PLAYER - ") + (act == kActImpDead ? spimport::kTickDead : spimport::kTickRelations) + (v != 0 ? " ticked" : " unticked"));
+                DebugLog(std::string("[UI] IMPORT FROM SINGLE PLAYER - ") + (act == kActImpDead ? spimport::kTickDead : spimport::kTickRelations) + (v != 0 ? " ticked" : " unticked"));
             }
             if (havePanel) PanelPushStart(gui);
             return;
@@ -5892,7 +6101,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             if (g_panelScreen == 7 && g_profDlg == 1 && spimport::StartArrowsLit(g_startState.allowed))
             {
                 g_profStartImport = spimport::StartStep(g_profStartImport != 0, g_startState.allowed) ? 1 : 0;
-                DebugLog(std::string("[UI] T-1096: START WITH - ") + spimport::StartValue(g_profStartImport != 0, g_startState.allowed));
+                DebugLog(std::string("[UI] START WITH - ") + spimport::StartValue(g_profStartImport != 0, g_startState.allowed));
             }
             if (havePanel) PanelPush(gui);
             return;
@@ -5925,7 +6134,7 @@ static void PanelApply(MyGUI::Gui* gui, int act, int havePanel)
             if (g_panelScreen == 8) PanelPwCancel();   /* T-290: PASSWORD REQUIRED's CANCEL - JOIN GAME */
             if (g_panelScreen == 3 || g_panelScreen == 4) g_panelScreen = 1;
             if (g_panelScreen == 7 && g_profDlg == coopui::kProfDlgImport)   /* T-1096 part 3: IMPORT FROM SINGLE PLAYER's CANCEL - back to NEW PROFILE, the name kept */
-            { DebugLog("[UI] T-1096: CANCEL on IMPORT FROM SINGLE PLAYER - NEW PROFILE again"); g_profDlg = 1; g_dlgText.clear(); }
+            { DebugLog("[UI] CANCEL on IMPORT FROM SINGLE PLAYER - NEW PROFILE again"); g_profDlg = 1; g_dlgText.clear(); }
             else if (g_panelScreen == 7 && g_profDlg != 0) { DebugLog("[UI] prof3: Cancel pressed"); g_profDlg = 0; }   /* prof3 */
             if (havePanel) PanelPush(gui);
             return;
@@ -6044,18 +6253,15 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     const int parentH = parent->getHeight();
     if (parentW <= 0 || parentH <= 0) { ::InterlockedIncrement64(&g_panelNoRoom); return; }
 
-    /* design-ui-panel 1.3's rectangle, computed in INTEGERS from the LIVE parent, never from a layout
-       file and never through createWidgetReal.  A different resolution, a language pack or another UI mod
-       moving the column changes nothing.
-       U2-b: the arithmetic moved into coopui::PanelRectIn so the offline suite sweeps it.  It is still
-       the middle 40% x 70% whenever that is big enough to read, and it is now CENTRED by construction
-       rather than by a left of 30% that only happens to be the middle while the width is exactly 40%. */
-    const coopui::PanelRect pr = coopui::PanelRectIn(parentW, parentH);
+    /* The largest window, computed in INTEGERS from the LIVE parent, never from a layout file and never through
+       createWidgetReal.  T-1631 (the tight-menus page): its size follows the game font's line height, not the screen
+       (coopui::PanelGeomIn) - here the fallback estimate for the parent, since nothing is on screen yet to measure; the
+       line height is measured on the window just made (below) and every screen is laid out from that (PanelLayout). */
+    const coopui::PanelRect pr = coopui::PanelGeomIn(parentW, parentH).maxRect;
     const int pxLeft = pr.left;
     const int pyTop  = pr.top;
     const int pW     = pr.w;
     const int pH     = pr.h;
-    if (coopui::PanelRectWasGrown(parentW, parentH)) ::InterlockedIncrement64(&g_panelGrown);
     /* P8i-c / F751 - ONE GUARD, TAKEN BEFORE ANYTHING IS CREATED, AND IT IS THE ONLY ONE ON THIS INPUT.
        There used to be two here.  The first was `if (pW < 260 || pH < 240) { ++panelNoRoomTicks; return; }`
        - a bare early return with no streak, no cap and no message, leaving g_panelWanted at 1 - and it
@@ -6066,10 +6272,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     if (!coopui::PanelWindowAllowed(pW, pH))
     {
         ::InterlockedIncrement64(&g_panelTooSmall);
-        /* U2-b made this sentence stale and it is corrected here rather than left to mislead: the
-           rectangle is no longer always the middle 40% x 70% - PanelRectIn grows it towards a readable
-           row height when the parent is small - so a refusal that named that box would be describing
-           arithmetic the code had stopped doing. It now says what was actually refused. */
+        /* The sentence names what was refused (the largest window, coopui::PanelGeomIn), not a fixed share of the screen. */
         PanelBuildFailed(gui, 0, "the largest panel this screen allows is still smaller than the panel's"
                                  " minimum, or too small for thirteen rows of text");
         return;
@@ -6129,18 +6332,28 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     }
     /* ui3 (ui3-title-panel-look item 2) - ONE INNER MARGIN FOR EVERY ROW.  The client is only 3 px inside the window's frame
        art and Kenshi_WordWrapEmpty has no text padding, so text built at x=0 put its first letter on the frame.  Every row
-       is now built inside CoopPanelInner, about 3% of the client in from each side (Kenshi's message box insets 2.9%);
-       coopui::PanelInnerPadOf never lets the margin take the client below the thirteen-row minimum, so the fit test
-       below - now run on the INNER size - agrees with the pre-create prediction. */
-    const coopui::PanelInnerPad ip = coopui::PanelInnerPadOf(cl->getWidth(), cl->getHeight());
-    MyGUI::Widget* c = Mk(cl, n.typeWidget, n.skinPanel, ip.x, ip.y, cl->getWidth() - 2 * ip.x, cl->getHeight() - 2 * ip.y,
+       is built inside CoopPanelInner, inset by the margin (T-1631: half a row at the sides, a quarter row above and below -
+       coopui::PanelPadXOf / PanelPadYOf). */
+    /* T-1631 rule 1 - THE ROW HEIGHT FROM THE GAME FONT.  A hidden body-text box (the status area's skin) is made first and its
+       font's line height read (UiFontLineH - getFontHeight, the reading ui7's [UI] measured lines make); a row is 2.25 of those
+       lines (coopui::PanelRowHOfLine).  MyGUI reporting none falls back to coopui::PanelLineHGuess, counted in
+       g_uiTextMeasureFallback.  The margin, the largest window and every screen's width follow from it (coopui::PanelGeomIn). */
+    int lineH = 0;
+    {
+        MyGUI::Widget* pw = Mk(cl, n.typeEdit, n.skinWrap, 0, 0, 8, 8, std::string("CoopPanelLineProbe"));
+        if (pw != 0) pw->setVisible(false);
+        lineH = UiFontLineH(pw != 0 ? pw->castType<MyGUI::EditBox>(false) : 0);
+        if (lineH <= 0) { lineH = 0; ::InterlockedIncrement64(&g_uiTextMeasureFallback); }
+    }
+    const coopui::PanelGeom geo = coopui::PanelGeomIn(parentW, parentH, lineH);
+    const int chromeH = pH - cl->getHeight();   /* the REAL frame, measured on the window just made */
+    MyGUI::Widget* c = Mk(cl, n.typeWidget, n.skinPanel, geo.padX, geo.padY, geo.innerW, coopui::PanelMaxInnerH(geo, chromeH),
                           std::string("CoopPanelInner"));
     if (c == 0) { PanelBuildFailed(gui, raw, "the panel's inner area could not be created"); return; }
 
-    const int W = c->getWidth();
+    const int W = c->getWidth();    /* the widest screen's; each group below is built at its own screen's width */
     const int H = c->getHeight();
-    const int rows = coopui::kPanelRows;
-    const int rowH = H / rows;
+    const int rowH = geo.rowH;
     /* P8i-b: the same pure test again, now on the REAL client rectangle.  The pre-create test above
        predicts this one from the template; if a skin ever makes the prediction wrong, this is what
        catches it - and unlike the code it replaces it goes through PanelBuildFailed, so it books the
@@ -6159,17 +6372,18 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
        as tall as its box and its text is centred in it (VCenter below), so the two are level whatever the font.  BACK /
        CANCEL sit bottom-left, the screen's action bottom-right.  The widgets several screens share (status, BACK, the
        action button, the dialog's rows) are placed by PanelLayout. */
-    g_layGeom.maxRect = pr;
-    g_layGeom.padX    = ip.x;
-    g_layGeom.padY    = ip.y;
+    g_layGeom         = geo;
     g_layGeom.innerW  = W;
-    g_layGeom.rowH    = rowH;
     g_layParentH      = parentH;
-    g_layChromeH      = pH - cl->getHeight();   /* the REAL frame, measured on the window just made at the largest size */
+    g_layChromeH      = chromeH;
     g_layShown        = -1;
-    const int btnW   = coopui::PanelBottomBtnW(W);
-    const int sideW  = coopui::PanelSideBtnW(W);
-    const int thirdW = (W - 2 * gap) / 3;
+    /* T-1631: each screen's group is built at that screen's own width (coopui::PanelLayoutInnerWIn) - the widgets only PanelBuild
+       places (GAME OPTIONS' rows, the lists' columns) are then right from the start; PanelLayout places the rest per screen. */
+    const int wHost = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayHost), wJoin = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayJoin);
+    const int wHosting = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayHosting), wInvite = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayInvite);
+    const int wOpt = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayOptions), wProf = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayProfiles);
+    const int wLand = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLayLanding), wImp = coopui::PanelLayoutInnerWIn(g_layGeom, coopui::kLaySpImport);
+    const int labelCol0 = coopui::PanelLabelColOf(4 * rowH, rowH, wHost);   /* until PanelLayout measures the labels */
 
     MyGUI::Widget* hg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.hostGroup);
     MyGUI::Widget* jg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.joinGroup);
@@ -6182,6 +6396,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         const coopui::PanelBand hb   = coopui::PanelSlotBand(coopui::kLayLanding, coopui::kSlotHostBtn, rowH);
         const coopui::PanelBand jb   = coopui::PanelSlotBand(coopui::kLayLanding, coopui::kSlotJoinBtn, rowH);
         const coopui::PanelBand bb   = coopui::PanelSlotBand(coopui::kLayLanding, coopui::kSlotButtons, rowH);
+        const int W = wLand, btnW = coopui::PanelBottomBtnW(wLand);
         Mk(lg, n.typeButton, n.skinBtn1,    W / 5,     hb.top,         W - 2 * (W / 5), hb.h,             n.modeHost);
         Mk(lg, n.typeButton, n.skinBtn1,    W / 5,     jb.top,         W - 2 * (W / 5), jb.h,             n.modeJoin);
         Mk(lg, n.typeButton, n.skinBtn1,    0,         bb.top,         btnW,             bb.h,             n.landBackBtn);
@@ -6190,32 +6405,33 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     /* [3] HOST GAME: the worlds list (its WORLD column head names it - the WORLDS label is gone), NEW WORLD / GAME OPTIONS /
        DELETE WORLD, PASSWORD (masked, SHOW / HIDE, its line under the box), PORT and PROFILE, each label level with its box. */
     {
+        const int W = wHost, sideW = coopui::PanelSideBtnW(wHost);
         const coopui::PanelBand lb = coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotList, rowH);
         const coopui::PanelBand kb = coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotListBtns, rowH);
-        const coopui::PanelPairRect pp = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotPortRow, rowH),
+        const coopui::PanelPairRect pp = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotPortRow, rowH),
                                                                  coopui::PanelPortBoxW(W), 0);
         /* ui2: Kenshi's Load Game list - Kenshi_LoadGamePanel.layout's GamesList (Kenshi_MultiListBox, heads
            Kenshi_MultiListButton, rows Kenshi_ListBoxItem 21 px, Kenshi_ScrollBarV, mouse wheel). */
         Mk(hg, n.typeMulti,  n.skinMulti,   0,                  lb.top,      W,         lb.h, n.worldList);
         /* ...and the empty-list line over the list's first rows (created after it), shown only with no worlds. */
         Mk(hg, n.typeEdit,   n.skinWrap,    12,                 lb.top + 40, W - 44,    rowH, n.worldEmpty);
-        const int fifthW = coopui::PanelFifthBtnW(W, gap);   /* NEW WORLD, GAME OPTIONS, RENAME WORLD, RESET WORLD, DELETE WORLD (T-1505) */
-        Mk(hg, n.typeButton, n.skinBtn1,    0,                  kb.top,    fifthW,    kb.h, n.newWorldBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    fifthW + gap,       kb.top,    fifthW,    kb.h, n.optionsBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    2 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.renameBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    3 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.resetBtn);
-        Mk(hg, n.typeButton, n.skinBtn1,    4 * (fifthW + gap), kb.top,    fifthW,    kb.h, n.deleteBtn);
+        const std::string* const wb[5] = { &n.newWorldBtn, &n.optionsBtn, &n.renameBtn, &n.resetBtn, &n.deleteBtn };   /* T-1505 */
+        for (int k = 0; k < 5; ++k)
+        {
+            const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, 5, k);
+            Mk(hg, n.typeButton, n.skinBtn1, sp.x, kb.top, sp.w, kb.h, *wb[k]);
+        }
         Mk(hg, n.typeText,   n.skinCaption, pp.labelX,          pp.top,      pp.labelW, pp.h, n.portLabel);
         Mk(hg, n.typeEdit,   n.skinEdit,    pp.boxX,            pp.top,      pp.boxW,   pp.h, n.portEdit);
         /* T-201 PP6' (owner 141/143): PROFILE   <name>   [ CHANGE ] under PORT.  T568: PanelLayout placed and PanelPush filled
            these three but nothing ever made them, so the row never showed. */
-        const coopui::PanelPairRect pr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotProfRow, rowH),
+        const coopui::PanelPairRect pr = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotProfRow, rowH),
                                                                  0, sideW + gap);
         Mk(hg, n.typeText,   n.skinCaption, pr.labelX,          pr.top,      pr.labelW, pr.h, n.hostProfLabel);
         Mk(hg, n.typeText,   std::string("Kenshi_TextboxStandardText"), pr.boxX, pr.top, pr.boxW, pr.h, n.hostProfValue);
         Mk(hg, n.typeButton, n.skinBtn1,    W - sideW,          pr.top,      sideW,     pr.h, n.hostProfChangeBtn);
         /* T-290: PASSWORD   [box]   [ SHOW ] (PanelLayout places them at the screen's own rows) */
-        const coopui::PanelPairRect hpw = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotPwRow, rowH),
+        const coopui::PanelPairRect hpw = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotPwRow, rowH),
                                                                   0, sideW + gap);
         Mk(hg, n.typeText,   n.skinCaption, hpw.labelX,         hpw.top,     hpw.labelW,   hpw.h,  n.hostPwLabel);
         Mk(hg, n.typeEdit,   n.skinEdit,    hpw.boxX,           hpw.top,     hpw.boxW,     hpw.h,  n.hostPwEdit);
@@ -6233,12 +6449,13 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     {
         MyGUI::Widget* sg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.hostingGroup);
         if (sg == 0) { PanelBuildFailed(gui, raw, "the Hosting screen's group could not be created"); return; }
-        const coopui::PanelPairRect ar = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotHomeAddr, rowH),
+        const int W = wHosting, btnW = coopui::PanelBottomBtnW(wHosting);
+        const coopui::PanelPairRect ar = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotHomeAddr, rowH),
                                                                  0, coopui::PanelAddrBtnW(W) + gap);
         const coopui::PanelBand pb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotPlayers, rowH);
         const coopui::PanelBand bb = coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotButtons, rowH);
         const int addrBtnW = coopui::PanelAddrBtnW(W);   /* T-510: one width for the address rows' buttons */
-        const coopui::PanelPairRect nr2 = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotNetAddr, rowH),
+        const coopui::PanelPairRect nr2 = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotNetAddr, rowH),
                                                                   0, 2 * (addrBtnW + gap));
         Mk(sg, n.typeText,   std::string("Kenshi_TextboxStandardText"), ar.labelX, ar.top, ar.labelW, ar.h, n.homeAddrLabel);   /* ui5b: fits at 1280x720 */
         Mk(sg, n.typeText,   std::string("Kenshi_TextboxStandardText"), ar.boxX, ar.top, ar.boxW, ar.h, n.homeAddr);   /* ui3b: the address must fit */
@@ -6252,7 +6469,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
                them, PanelSteamLineDy down; PanelLayout places all three again */
             const int invW = coopui::PanelInviteBtnW(W);
             const int lineDy = coopui::PanelSteamLineDy(rowH);
-            const coopui::PanelPairRect sr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotSteamRow, rowH),
+            const coopui::PanelPairRect sr = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHosting, coopui::kSlotSteamRow, rowH),
                                                                      0, invW + gap);
             Mk(sg, n.typeText,   std::string("Kenshi_TextboxStandardText"), sr.labelX, sr.top, sr.labelW, rowH, n.steamLabel);
             Mk(sg, n.typeEdit,   n.skinWrap,    sr.boxX,  sr.top + lineDy, sr.boxW, sr.h - lineDy, n.steamLine);
@@ -6261,7 +6478,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         {
             /* T-631 (owner 570): RADMIN / HAMACHI ADDRESS - LOCAL ADDRESS's row exactly, made hidden; PanelLayout shows it
                while a game VPN was found */
-            const coopui::PanelPairRect vr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHostingVpn, coopui::kSlotVpnAddr, rowH),
+            const coopui::PanelPairRect vr = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayHostingVpn, coopui::kSlotVpnAddr, rowH),
                                                                      0, addrBtnW + gap);
             MyGUI::Widget* vw[3];
             vw[0] = Mk(sg, n.typeText,   std::string("Kenshi_TextboxStandardText"), vr.labelX, vr.top, vr.labelW, vr.h, n.vpnAddrLabel);
@@ -6278,6 +6495,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     {
         MyGUI::Widget* ig = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.inviteGroup);
         if (ig == 0) { PanelBuildFailed(gui, raw, "the INVITE FRIENDS screen's group could not be created"); return; }
+        const int W = wInvite, btnW = coopui::PanelBottomBtnW(wInvite);
         const coopui::PanelBand il = coopui::PanelSlotBand(coopui::kLayInvite, coopui::kSlotList, rowH);
         const coopui::PanelBand ibb = coopui::PanelSlotBand(coopui::kLayInvite, coopui::kSlotButtons, rowH);
         Mk(ig, n.typeMulti,  n.skinMulti,   0,        il.top,            W,      il.h,            n.inviteList);
@@ -6293,13 +6511,16 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     {
         MyGUI::Widget* og = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.optGroup);
         if (og == 0) { PanelBuildFailed(gui, raw, "the Game options screen's group could not be created"); return; }
+        const int W = wOpt, btnW = coopui::PanelBottomBtnW(wOpt);
         const int optLay = g_optInWorld != 0 ? coopui::kLayOptionsWorld : coopui::kLayOptions;   /* in a running world: a row for the admin line */
         const coopui::PanelBand tb = coopui::PanelSlotBand(optLay, coopui::kSlotTabs, rowH);
         const coopui::PanelBand rb = coopui::PanelSlotBand(optLay, coopui::kSlotOptRows, rowH);
         const coopui::PanelBand bb = coopui::PanelSlotBand(optLay, coopui::kSlotButtons, rowH);
-        const int tabW = coopui::PanelQuarterBtnW(W, gap);   /* T-247: four tabs (MODS the fourth) */
-        for (int t = 0; t < coopui::kOptTabCount; ++t)
-            Mk(og, n.typeButton, n.skinBtn1, t * (tabW + gap), tb.top, tabW, tb.h, n.optTab[t]);
+        for (int t = 0; t < coopui::kOptTabCount; ++t)   /* T-247: four tabs (MODS the fourth) across the whole row */
+        {
+            const coopui::PanelSpan sp = coopui::PanelRowBtnAt(W, gap, coopui::kOptTabCount, t);
+            Mk(og, n.typeButton, n.skinBtn1, sp.x, tb.top, sp.w, tb.h, n.optTab[t]);
+        }
         const int stepW = (W * 8) / 100;
         const int decX  = (W * 51) / 100;
         const int incX  = W - stepW;
@@ -6338,7 +6559,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
                 const int rh = rb.top + (rb.h * (at[k] + 1)) / kModsSlots - y;
                 MyGUI::Widget* lw = Mk(og, n.typeText, std::string("Kenshi_TextboxStandardText"), 0, y, W, rh, std::string(lines[k]));
                 MyGUI::TextBox* lt = lw != 0 ? lw->castType<MyGUI::TextBox>(false) : 0;
-                if (lt != 0) { lt->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter); lt->setVisible(false); }
+                if (lt != 0) { lt->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter); UiTextOnDark(lt); lt->setVisible(false); }
             }
             const int uy = rb.top + (rb.h * 3) / kModsSlots, uh = rb.top + (rb.h * 4) / kModsSlots - uy;
             const int useW = (W * 60) / 100;
@@ -6358,9 +6579,13 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
             {
                 awin->setMovable(false);
                 awin->setCaption(MyGUI::UString(coopmods::kModsAskTitle));
+                /* T-1631: the boxes' layout (NoticeLayoutFor) - a panel row's buttons, a quarter of the box wide, the small gap
+                   around the sentence and the buttons */
                 const int cw = ac->getWidth(), ch = ac->getHeight();
-                const int bh = rowH, bw = cw / 3 < 120 ? 120 : cw / 3, by = ch - bh - 6;
-                MyGUI::Widget* tw = Mk(ac, n.typeEdit, n.skinWrap, 8, 4, cw - 16, by - 8, std::string(kOptModsAskTextName));
+                const coopui::NoticeLayout al = coopui::NoticeLayoutFor(ch, g_layGeom.lineH);
+                const int ag = coopui::NoticeGapOf(g_layGeom.lineH);
+                const int bh = al.btnH, by = al.btnY, bwQ = coopui::PanelBottomBtnW(cw), bw = bwQ < bh ? bh : bwQ;
+                MyGUI::Widget* tw = Mk(ac, n.typeEdit, n.skinWrap, ag, al.textY, cw - 2 * ag, al.textH, std::string(kOptModsAskTextName));
                 MyGUI::EditBox* te = (tw != 0) ? tw->castType<MyGUI::EditBox>(false) : 0;
                 if (te != 0)
                 {
@@ -6369,8 +6594,8 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
                     te->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
                     te->setCaption(MyGUI::UString(coopmods::kModsAskText));
                 }
-                MyGUI::Widget* yb = Mk(ac, n.typeButton, std::string("Kenshi_Button2"), 8, by, bw, bh, std::string(kOptModsYesName));
-                MyGUI::Widget* nb2 = Mk(ac, n.typeButton, std::string("Kenshi_Button2"), cw - bw - 8, by, bw, bh, std::string(kOptModsNoName));
+                MyGUI::Widget* yb = Mk(ac, n.typeButton, std::string("Kenshi_Button2"), ag, by, bw, bh, std::string(kOptModsYesName));
+                MyGUI::Widget* nb2 = Mk(ac, n.typeButton, std::string("Kenshi_Button2"), cw - bw - ag, by, bw, bh, std::string(kOptModsNoName));
                 MyGUI::Button* yb2 = (yb != 0) ? yb->castType<MyGUI::Button>(false) : 0;
                 MyGUI::Button* nb3 = (nb2 != 0) ? nb2->castType<MyGUI::Button>(false) : 0;
                 if (yb2 != 0) yb2->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
@@ -6385,7 +6610,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
             const coopui::PanelBand nb = coopui::PanelSlotBand(optLay, coopui::kSlotOptNote, rowH);
             MyGUI::Widget* aw = Mk(og, n.typeText, std::string("Kenshi_TextboxStandardText"), 0, nb.h > 0 ? nb.top : rb.top + rb.h, W, nb.h > 0 ? nb.h : bb.top - rb.top - rb.h, std::string(kOptAdminLineName));
             MyGUI::TextBox* at = aw != 0 ? aw->castType<MyGUI::TextBox>(false) : 0;
-            if (at != 0) { at->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter); at->setVisible(false); }
+            if (at != 0) { at->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter); UiTextOnDark(at); at->setVisible(false); }
         }
     }
 
@@ -6395,18 +6620,20 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     {
         MyGUI::Widget* fg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.profGroup);
         if (fg == 0) { PanelBuildFailed(gui, raw, "the Your profiles screen's group could not be created"); return; }
+        const int W = wProf, btnW = coopui::PanelBottomBtnW(wProf);
         const coopui::PanelBand lb = coopui::PanelSlotBand(coopui::kLayProfiles, coopui::kSlotList, rowH);
         const coopui::PanelBand kb = coopui::PanelSlotBand(coopui::kLayProfiles, coopui::kSlotListBtns, rowH);
         const coopui::PanelBand bb = coopui::PanelSlotBand(coopui::kLayProfiles, coopui::kSlotButtons, rowH);
         Mk(fg, n.typeMulti,  n.skinMulti, 0,            lb.top, W,      lb.h, n.profList);
-        Mk(fg, n.typeButton, n.skinBtn1,  0,            kb.top, thirdW, kb.h, n.profNew);
-        Mk(fg, n.typeButton, n.skinBtn1,  thirdW + gap, kb.top, thirdW, kb.h, n.profDelete);
+        Mk(fg, n.typeButton, n.skinBtn1,  0,            kb.top, btnW,   kb.h, n.profNew);
+        Mk(fg, n.typeButton, n.skinBtn1,  btnW + gap,   kb.top, btnW,   kb.h, n.profDelete);
         Mk(fg, n.typeButton, n.skinBtn1,  W - btnW,     bb.top, btnW,   bb.h, n.profPlay);
     }
 
     /* [7] JOIN GAME: the friends list (FRIEND / WORLD / PLAYERS / PASSWORD - or the line in its place), REFRESH under it at the right,
        JOIN BY ADDRESS, then IP ADDRESS level with its box, PASTE on the right. */
     {
+        const int W = wJoin, btnW = coopui::PanelBottomBtnW(wJoin), sideW = coopui::PanelSideBtnW(wJoin);
         const coopui::PanelBand fl = coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotList, rowH);
         const coopui::PanelBand fk = coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotListBtns, rowH);
         const coopui::PanelBand fa = coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotJoinByAddr, rowH);
@@ -6414,11 +6641,11 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         Mk(jg, n.typeEdit,   n.skinWrap,    12,        fl.top + rowH / 2, W - 24, fl.h - rowH / 2, n.friendEmpty);   /* where the rows would be */
         Mk(jg, n.typeButton, n.skinBtn1,    W - btnW,  fk.top, btnW,      fk.h, n.friendRefreshBtn);
         Mk(jg, n.typeText,   n.skinCaption, 0,         fa.top, W,         fa.h, n.joinByAddrLabel);
-        const coopui::PanelPairRect jr = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotAddrRow, rowH), 0, sideW + gap);
+        const coopui::PanelPairRect jr = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotAddrRow, rowH), 0, sideW + gap);
         Mk(jg, n.typeText,   n.skinCaption, jr.labelX, jr.top, jr.labelW, jr.h, n.joinLabel);
         Mk(jg, n.typeEdit,   n.skinEdit,    jr.boxX,   jr.top, jr.boxW,   jr.h, n.joinEdit);
         Mk(jg, n.typeButton, n.skinBtn1,    W - sideW, jr.top, sideW,     jr.h, n.pasteBtn);
-        const coopui::PanelPairRect jp = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotPortRow, rowH),
+        const coopui::PanelPairRect jp = coopui::PanelLabelBoxAt(W, labelCol0, coopui::PanelSlotBand(coopui::kLayJoin, coopui::kSlotPortRow, rowH),
                                                                  coopui::PanelPortBoxW(W), 0);   /* T-793: PORT under ADDRESS */
         Mk(jg, n.typeText,   n.skinCaption, jp.labelX, jp.top, jp.labelW, jp.h, n.joinPortLabel);
         Mk(jg, n.typeEdit,   n.skinEdit,    jp.boxX,   jp.top, jp.boxW,   jp.h, n.joinPortEdit);
@@ -6427,7 +6654,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     /* T-201 N1b (owner 166): PLAYER NAME - ONE box, its label and its hint - the top row of HOST GAME and JOIN GAME.  Made on the
        inner area after both groups (so over them), shown on those two screens only (PanelPush) and placed by PanelLayout. */
     {
-        const coopui::PanelPairRect nm = coopui::PanelLabelBoxIn(W, gap, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotNameRow, rowH), 0, 0);
+        const coopui::PanelPairRect nm = coopui::PanelLabelBoxAt(wHost, labelCol0, coopui::PanelSlotBand(coopui::kLayHost, coopui::kSlotNameRow, rowH), 0, 0);
         const coopui::PanelBand hint = coopui::PanelSlotBand(coopui::kLayHostHint, coopui::kSlotNameHint, rowH);
         Mk(c, n.typeText, n.skinCaption, nm.labelX, nm.top,   nm.labelW, nm.h,   n.nameLabel);
         Mk(c, n.typeEdit, n.skinEdit,    nm.boxX,   nm.top,   nm.boxW,   nm.h,   n.nameEdit);
@@ -6438,6 +6665,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
        those screens only; the text, the name row (the NEW ones), CANCEL left and the action right - placed by PanelLayout. */
     MyGUI::Widget* dg = Mk(c, n.typeWidget, n.skinPanel, 0, 0, W, H, n.dlgGroup);
     if (dg == 0) { PanelBuildFailed(gui, raw, "the dialog group could not be created"); return; }
+    const int btnW = coopui::PanelBottomBtnW(W);   /* the dialogs' and the shared bottom row's - PanelLayout sets each screen's */
     Mk(dg, n.typeEdit,   n.skinWrap,    0, 0, W,    rowH, n.dlgText);
     Mk(dg, n.typeText,   n.skinCaption, 0, 0, W,    rowH, n.dlgNameLabel);
     Mk(dg, n.typeEdit,   n.skinEdit,    0, 0, W,    rowH, n.dlgNameEdit);
@@ -6479,6 +6707,8 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     Mk(c, n.typeButton, n.skinBtn1, 0, 0, btnW, rowH, n.goBtn);
     Mk(c, n.typeButton, n.skinBtn1, 0, 0, btnW, rowH, n.closeBtn);
 
+    g_layListSkin = UiListSkinRead(UiMulti(gui, n.worldList), Mk(cl, std::string("ListBox"), std::string("Kenshi_MultiSubListBox"), 0, 0, 8 * rowH, 8 * rowH,
+                                                                 std::string("CoopPanelListProbe")));
     /* Now the properties and the delegates.  Every one of these lookups is by name and non-throwing. */
     MyGUI::EditBox* e;
     e = UiEdit(gui, n.portEdit);   if (e) { e->setEditMultiLine(false); e->setMaxTextLength(coopcfg::kCfgPortFieldMax); }
@@ -6535,7 +6765,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         { w = UiFind(gui, *nm[li]); if (w) { t = w->castType<MyGUI::TextBox>(false); if (t) t->setCaption(MyGUI::UString(cap[li])); else ::InterlockedIncrement64(&g_panelCastNull); } }
     }
     w = UiFind(gui, n.keepLabel);   if (w) { t = w->castType<MyGUI::TextBox>(false); if (t) t->setCaption(MyGUI::UString(keeprun::kKeepLabel)); else ::InterlockedIncrement64(&g_panelCastNull); }
-    /* ui5 - EVERY LABEL LEVEL WITH ITS BOX: the label is as tall as the box (coopui::PanelLabelBoxIn) and its text is centred
+    /* ui5 - EVERY LABEL LEVEL WITH ITS BOX: the label is as tall as the box (coopui::PanelLabelBoxAt) and its text is centred
        in it here - Kenshi_TextboxPaintedText / StandardText carry no vertical align of their own.  TextBox::setTextAlign is
        the call ui3's title row already made (no new import). */
     {
@@ -6551,11 +6781,14 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         { w = UiFind(gui, n.optLabel[li]); t = w ? w->castType<MyGUI::TextBox>(false) : 0; if (t) t->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter); }
         /* Kenshi_TextboxStandardText's own text colour is near-black, unreadable on the dark window: these labels take the
            light body-text colour the status area's sentences use (above). */
-        const std::string* const plain[] = { &n.hostProfValue, &n.resetKeepLabel, &n.keepLabel, &n.resetDeadLabel, &n.resetRelLabel, &n.impDeadLabel, &n.impRelLabel };
+        /* T-1631 (owner 2156): HOSTING's STEAM, LOCAL ADDRESS, INTERNET ADDRESS (and the RADMIN / HAMACHI row beside them) and their
+           addresses too - they were near-black on the dark window; now the PLAYERS tab's light colour. */
+        const std::string* const plain[] = { &n.hostProfValue, &n.resetKeepLabel, &n.keepLabel, &n.resetDeadLabel, &n.resetRelLabel, &n.impDeadLabel, &n.impRelLabel,
+                                             &n.steamLabel, &n.homeAddrLabel, &n.homeAddr, &n.netAddrLabel, &n.netAddr, &n.vpnAddrLabel, &n.vpnAddr };
         for (size_t li = 0; li < sizeof(plain) / sizeof(plain[0]); ++li)
-        { w = UiFind(gui, *plain[li]); t = w ? w->castType<MyGUI::TextBox>(false) : 0; if (t) t->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f)); }
+        { w = UiFind(gui, *plain[li]); UiTextOnDark(w ? w->castType<MyGUI::TextBox>(false) : 0); }
         for (int li = 0; li < coopui::kOptRowsShown; ++li)
-        { w = UiFind(gui, n.optLabel[li]); t = w ? w->castType<MyGUI::TextBox>(false) : 0; if (t) t->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f)); }
+        { w = UiFind(gui, n.optLabel[li]); UiTextOnDark(w ? w->castType<MyGUI::TextBox>(false) : 0); }
     }
 
     MyGUI::Button* b;
@@ -6569,14 +6802,14 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     {
         /* ui2: the worlds list's two columns and its pick.  Widths split the list's inner width (less the skin's frame and the
            scroll bar, kenshi_templates.xml Kenshi_MultiListBox / Kenshi_MultiSubListBox) 60 / 40. */
-        const int inner = W - 32;
+        const int inner = wHost - 32;
         MyGUI::MultiListBox* ml = UiMulti(gui, n.worldList);
         if (ml) { ml->addColumn(MyGUI::UString("WORLD"), (inner * 60) / 100); ml->addColumn(MyGUI::UString("LAST PLAYED"), inner - (inner * 60) / 100);
                   ml->eventListChangePosition += MyGUI::newDelegate(OnCoopWorldListPicked);
                   ml->requestOperatorLess = MyGUI::newDelegate(OnCoopWorldListLess); }   /* ui2b: the heads sort by time / case ignored */
         e = UiEdit(gui, n.worldEmpty);
         if (e) { e->setEditStatic(true); e->setEditReadOnly(true); e->setEditMultiLine(true); e->setEditWordWrap(true);
-                 e->setCaption(MyGUI::UString("No worlds yet. Press NEW WORLD to make one.")); e->setVisible(false); }
+                 e->setCaption(MyGUI::UString("No worlds yet.")); e->setVisible(false); }
     }
     b = UiBtn(gui, n.newWorldBtn); if (b) { b->setCaption(MyGUI::UString("NEW WORLD")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopNewWorldClicked); }
     b = UiBtn(gui, n.optionsBtn);  if (b) { b->setCaption(MyGUI::UString("GAME OPTIONS")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopGameOptionsClicked); }
@@ -6625,7 +6858,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         }
         e = UiEdit(gui, n.impEmpty);   if (e) e->setCaption(MyGUI::UString(spimport::kPickNone));
         e = UiEdit(gui, n.impArrival); if (e) e->setCaption(MyGUI::UString(spimport::kArrival));
-        const int inner = W - 32;   /* as the worlds list: its frame and scroll bar */
+        const int inner = wImp - 32;   /* as the worlds list: its frame and scroll bar */
         MyGUI::MultiListBox* im = UiMulti(gui, n.impList);
         if (im) { im->addColumn(MyGUI::UString(spimport::kPickColSave), (inner * 60) / 100); im->addColumn(MyGUI::UString(spimport::kPickColPlayed), inner - (inner * 60) / 100);
                   im->eventListChangePosition += MyGUI::newDelegate(OnImpListPicked);
@@ -6635,7 +6868,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     b = UiBtn(gui, n.pasteBtn);   if (b) { b->setCaption(MyGUI::UString("PASTE")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopPasteClicked); }
     {   /* JOIN GAME's friends list: four columns (24 / 40 / 16 / 20 of the inner width, as the worlds list's frame and scroll bar), its
            pick, REFRESH, the line in its place and JOIN BY ADDRESS; the rows are read on the next push */
-        const int inner = W - 32;
+        const int inner = wJoin - 32;
         const int c0 = (inner * 24) / 100, c1 = (inner * 40) / 100, c2 = (inner * 16) / 100;
         MyGUI::MultiListBox* fm = UiMulti(gui, n.friendList);
         if (fm) { fm->addColumn(MyGUI::UString("HOST"), c0); fm->addColumn(MyGUI::UString("WORLD"), c1);
@@ -6655,7 +6888,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
         MyGUI::TextBox* tt = tw ? tw->castType<MyGUI::TextBox>(false) : 0;
         if (tt) tt->setCaption(MyGUI::UString("STEAM")); else ::InterlockedIncrement64(&g_panelCastNull);
         b = UiBtn(gui, n.inviteOpenBtn); if (b) { b->setCaption(MyGUI::UString("INVITE FRIENDS")); b->eventMouseButtonClick += MyGUI::newDelegate(OnInviteOpenClicked); }
-        const int inner = W - 32;
+        const int inner = wInvite - 32;
         MyGUI::MultiListBox* im = UiMulti(gui, n.inviteList);
         if (im) { im->addColumn(MyGUI::UString("FRIEND"), inner / 2); im->addColumn(MyGUI::UString("STATUS"), inner - inner / 2);
                   im->eventListChangePosition += MyGUI::newDelegate(OnInviteListPicked); }
@@ -6680,7 +6913,7 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
     b = UiBtn(gui, n.profDelete); if (b) { b->setCaption(MyGUI::UString("DELETE PROFILE")); b->eventMouseButtonClick += MyGUI::newDelegate(OnCoopProfDeleteClicked); }
     {
         /* ui2: the profiles list's three columns (34 / 36 / 30 of the inner width) and its pick. */
-        const int inner = W - 32;
+        const int inner = wProf - 32;
         const int c0 = (inner * 34) / 100, c1 = (inner * 36) / 100;
         MyGUI::MultiListBox* ml = UiMulti(gui, n.profList);
         if (ml) { ml->addColumn(MyGUI::UString("NAME"), c0); ml->addColumn(MyGUI::UString("FACTION"), c1);
@@ -6728,11 +6961,12 @@ static void PanelBuild(MyGUI::Gui* gui, MyGUI::Widget* parent)
            << " parent=(" << parentW << "," << parentH << ")"
            << " panel=(" << pxLeft << "," << pyTop << "," << pW << "," << pH << ")"
            << " client=(" << W << "," << H << ")"
-           << " rowH=" << rowH << " rows=" << rows
+           << " rowH=" << rowH << " lineH=" << g_layGeom.lineH << (lineH <= 0 ? "(fallback)" : "")
+           << " list[frame,row]=" << g_layListSkin.framePx << "," << g_layListSkin.rowPx
            << " mode=" << (g_panelMode == 0 ? "HOST" : "JOIN")
            << " screen=" << (long long)g_panelScreen
            << " threadId=" << (long long)::GetCurrentThreadId()
-           << " - U2: the button WRITES shared_wastelands.cfg and then asks config.cpp to re-read it and arm on"
+           << " - the button WRITES shared_wastelands.cfg and then asks config.cpp to re-read it and arm on"
               " the next title tick. This file opens no socket itself.";
         RateLogOut(sw_qd, ss.str());
     }
@@ -6928,7 +7162,7 @@ static void IdBoxFailed(const char* why)
     g_idBoxFailStreak = r.streak;
     if (r.giveUp == 0) return;
     ::InterlockedExchange(&g_idBoxWanted, 0);
-    ErrorLog(std::string("[UI] PP3d: the identity box could not be created after ") + coopui::PanelNum((long long)kPanelFailStreakCap)
+    ErrorLog(std::string("[UI] the identity box could not be created after ") + coopui::PanelNum((long long)kPanelFailStreakCap)
              + " tries - " + (why ? why : "?") + ". It has stopped trying; HOST and JOIN stay refused.");
 }
 static void IdBoxBuild(MyGUI::Gui* gui, MyGUI::Widget* parent, int kind)
@@ -6984,7 +7218,7 @@ static void IdBoxBuild(MyGUI::Gui* gui, MyGUI::Widget* parent, int kind)
     BoxFitToText(gui, raw, ph, "CoopIdentityBody", "CoopIdentityDismiss", nb == 2 ? "CoopIdentityContinue" : 0, 5, "identitybox");   /* ui7 */
     g_idBoxRefit = 3;
     g_idBoxShownKind = kind;
-    DebugLog(std::string("[UI] PP3d: the ") + coopui::IdBoxTitle(kind) + " box is on the title screen");
+    DebugLog(std::string("[UI] the ") + coopui::IdBoxTitle(kind) + " box is on the title screen");
 }
 static void IdBoxDestroy(MyGUI::Gui* gui, MyGUI::Widget* w)
 {
@@ -7127,11 +7361,11 @@ static void IdBoxPressed(int button)
         DebugLog("[UI] uipreview: an identity box button was pressed - the preview closes, nothing replaced");
     else if (shown == coopdata::kIdKindDamaged && coopdata::IdentityMayReplace(IdentitySessionOnlyKind(), button))
     {
-        if (IdentityReplaceByChoice() != 0) DebugLog("[UI] PP3d: CONTINUE AS NEW PLAYER - a new identity is in place; press HOST or JOIN again");
-        else ErrorLog("[UI] PP3d: CONTINUE AS NEW PLAYER did not replace the identity (the [CFG] line says why); HOST and JOIN stay refused");
+        if (IdentityReplaceByChoice() != 0) DebugLog("[UI] CONTINUE AS NEW PLAYER - a new identity is in place; press HOST or JOIN again");
+        else ErrorLog("[UI] CONTINUE AS NEW PLAYER did not replace the identity (the [CFG] line says why); HOST and JOIN stay refused");
     }
     else
-        DebugLog(std::string("[UI] PP3d: the identity box closed (") + coopui::IdBoxDismissCaption(shown) + ") - nothing changed; HOST and JOIN stay refused");
+        DebugLog(std::string("[UI] the identity box closed (") + coopui::IdBoxDismissCaption(shown) + ") - nothing changed; HOST and JOIN stay refused");
     IdBoxClear();
 }
 
@@ -7987,11 +8221,11 @@ static void UiDlgTipTick(MyGUI::Gui* gui, MyGUI::Widget* panel)
         tip = UiHoverTipBuild(gui, panel, kDlgTipName, kDlgTipTextName, text);
         if (tip == 0)
         {
-            if (++g_dlgTipFails == 3) ErrorLog("[UI] T-1383: the tick boxes' hover note could not be built 3 times in a row - given up for this run");
+            if (++g_dlgTipFails == 3) ErrorLog("[UI] the tick boxes' hover note could not be built 3 times in a row - given up for this run");
             return;
         }
         g_dlgTipFails = 0; g_dlgTipUp = 1; g_dlgTipText = text;
-        DebugLog(std::string("[UI] T-1383: hover note up: '") + text + "'");
+        DebugLog(std::string("[UI] hover note up: '") + text + "'");
     }
     UiHoverTipPlace(tip, m);
 }
@@ -8293,7 +8527,7 @@ static void UiCreateButton(MyGUI::Widget* parent, MyGUI::Widget* exitBtn)
             cs.imbue(std::locale::classic());
             cs << "[UI] REBUILD CHURN: the refusal caption has now been created " << (long long)made
                << " times and a refused game should create it once - the title tick is destroying and"
-                  " rebuilding it (review-p8h H-1). Read created= and refusedCaption= in the ui[] readout.";
+                  " rebuilding it. Read created= and refusedCaption= in the ui[] readout.";
             DebugLog(cs.str());
         }
         return;
@@ -8340,6 +8574,19 @@ static __declspec(noinline) void UiTitleTickInner()
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui == 0) { ::InterlockedIncrement64(&g_uiNoGui); UiMenuForget("the title screen is gone"); UiBoxBlockForget(); return; }   /* ui5c: no GUI, no title - touch nothing; ui6: no box is live */
     const UiNames& n = NM();
+    {   /* T-1584: the one-time update backup - its start line once, its end line (also a log line), and the HOST press it held goes on at once */
+        int ubSide = 0; std::string ubLine;
+        const int ub = StoreUpdateBackupPoll(&ubSide, &ubLine);
+        UpdateBackupPanel(ub == 1 ? 1 : 0);
+        if (ub != 0 && (ub == 2 || g_ubLineShown == 0))   /* the start line once, the end line: the host's on HOST GAME's status line, a joiner's on PROFILES' */
+        {
+            g_ubLineShown = ub == 1 ? 1 : 0;
+            if (ubSide == upbackup::kSideJoiner) { g_ubSay = ubLine; ++g_panelStatusSeq; } else PanelSetStatus(ubLine);
+        }
+        if (!g_ubHostName.empty() && ::InterlockedCompareExchange(&g_panelWanted, 0, 0) == 0)
+        { DebugLog("[UI] the panel was left - the HOST that waited for the backup is dropped"); g_ubHostName.clear(); }
+        if (ub == 2 && !g_ubHostName.empty()) { const std::string hostName = g_ubHostName; g_ubHostName.clear(); PanelHostGo(hostName); }   /* owner 2075: HOST goes on the moment the backup ends */
+    }
 
     /* P8i-b: the ESC gate's evidence line is printed HERE, on the title pump and inside the fault
        guard, and not in the hook - the engine may dispatch keys from a thread we have not identified,
@@ -8880,7 +9127,8 @@ const char* UiHostLeftLayer() { return g_hlLayerUsed; }   /* ui1 */
    from the world's was let in. The host-left window's recipe above (one ROOT Kenshi_WindowC on "Info", made again on "Popup"
    when Info is unknown; no close X; not movable; the body centred in the message box's colour) laid out like the title's error
    box (NoticeBoxH / NoticeLayoutIn, OK bottom-right, lit by hand). Titled by coopui::NoticeTitle (MODS DON'T MATCH). It does not
-   pause and blocks nothing: play continues behind it. OK only records the click; store.cpp's ModsWarnTick closes it. */
+   pause and blocks nothing: play continues behind it. OK only records the click; store.cpp's ModsWarnTick closes it. An admin or the
+   host is asked instead (UiModsAskShow below, T-1634). */
 static const char* const kMwWinName  = "CoopModsWarnWindow";   /* no '_' in any of our names (RE_Kenshi's suffix match) */
 static const char* const kMwLineName = "CoopModsWarnLine";
 static const char* const kMwBtnName  = "CoopModsWarnOk";
@@ -8984,6 +9232,264 @@ static int UiModsWarnCloseGuarded()
     __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
 }
 int UiModsWarnClose() { return UiModsWarnCloseGuarded(); }
+/* T-1634 (owner 2171 / 2173 / 2178; the approved page build/pages/mods-ask) - THE MODS QUESTION, in the notice's place for an admin or the
+   host: the same window name (so Close and Hide above serve both), layers and place in the top third, but Kenshi_WindowCX (a title bar
+   with an X), two lines at the left, RESET WORLD?'s tick box with its words, NO at the left and YES at the right. Sized to its text
+   (coopui::ModsAskLayoutOf) at the build and on the next three polls, when MyGUI has settled its wrapped size. It takes no key focus, so
+   Escape is the game's own, as with the notice; it does not pause and blocks nothing. The clicks are only recorded: store.cpp's
+   ModsAskTick polls them and closes it. */
+static const char* const kMqLine1Name = "SWModsAskLine1";
+static const char* const kMqLine2Name = "SWModsAskLine2";
+static const char* const kMqTickName  = "SWModsAskTick";
+static const char* const kMqLabelName = "SWModsAskTickLabel";
+static const char* const kMqNoName    = "SWModsAskNo";
+static const char* const kMqYesName   = "SWModsAskYes";
+static volatile LONG g_mqAnswer = 0;   /* coopmods::ModsAskAnswer, the first press since the last poll */
+static volatile LONG g_mqToggle = 0;
+static int g_mqTicked = 0, g_mqRefit = 0;
+static std::string g_mqTitle, g_mqLine1, g_mqLine2, g_mqPlaced;
+static void OnModsAskNo(MyGUI::Widget* /*sender*/)   { ::InterlockedCompareExchange(&g_mqAnswer, coopmods::kMaNo, coopmods::kMaNone); }
+static void OnModsAskYes(MyGUI::Widget* /*sender*/)  { ::InterlockedCompareExchange(&g_mqAnswer, coopmods::kMaYes, coopmods::kMaNone); }
+static void OnModsAskTick(MyGUI::Widget* /*sender*/) { ::InterlockedExchange(&g_mqToggle, 1); }
+static void OnModsAskWindowButton(MyGUI::Window* /*sender*/, const std::string& button) { if (button == "close") ::InterlockedCompareExchange(&g_mqAnswer, coopmods::kMaClose, coopmods::kMaNone); }
+static void UiModsAskViewSize(int* vw, int* vh)
+{
+    *vw = 1280; *vh = 720;
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (rm != 0) { const MyGUI::IntSize& vs = rm->getViewSize(); if (vs.width > 0 && vs.height > 0) { *vw = vs.width; *vh = vs.height; } }
+}
+static void UiModsAskCoord(MyGUI::Widget* w, const coopui::PanelRect& r)
+{
+    const MyGUI::IntCoord c = w->getCoord();
+    if (c.left != r.left || c.top != r.top || c.width != r.w || c.height != r.h) w->setCoord(MyGUI::IntCoord(r.left, r.top, r.w, r.h));
+}
+/* one text's height at the width it has now: MyGUI's wrapped size and the skin's own margins, else a count of its words (counted) */
+static int UiModsAskTextH(MyGUI::EditBox* e, const std::string& text, int innerW, int lineH)
+{
+    UiTextMeasure m;
+    if (UiMeasureText(e, &m)) return m.textH + m.insetH;
+    return coopui::NoticeLinesFor(text, innerW * 2 / (lineH < 1 ? 1 : lineH)) * lineH + 4;
+}
+/* the whole box laid out from its texts as MyGUI measures them now; false = a part of it is missing */
+static bool UiModsAskPlace(MyGUI::Gui* gui, MyGUI::Widget* raw)
+{
+    MyGUI::Window* win = raw->castType<MyGUI::Window>(false);
+    MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
+    MyGUI::Widget* w1 = gui->findWidgetT(std::string(kMqLine1Name), false);
+    MyGUI::Widget* w2 = gui->findWidgetT(std::string(kMqLine2Name), false);
+    MyGUI::Widget* tk = gui->findWidgetT(std::string(kMqTickName), false);
+    MyGUI::Widget* lw = gui->findWidgetT(std::string(kMqLabelName), false);
+    MyGUI::Widget* no = gui->findWidgetT(std::string(kMqNoName), false);
+    MyGUI::Widget* ye = gui->findWidgetT(std::string(kMqYesName), false);
+    MyGUI::EditBox* e1 = w1 != 0 ? w1->castType<MyGUI::EditBox>(false) : 0;
+    MyGUI::EditBox* e2 = w2 != 0 ? w2->castType<MyGUI::EditBox>(false) : 0;
+    MyGUI::TextBox* lb = lw != 0 ? lw->castType<MyGUI::TextBox>(false) : 0;
+    if (cl == 0 || e1 == 0 || e2 == 0 || tk == 0 || lb == 0 || no == 0 || ye == 0) return false;
+    int vw = 0, vh = 0;
+    UiModsAskViewSize(&vw, &vh);
+    const int frameW = raw->getWidth() - cl->getWidth(), frameH = raw->getHeight() - cl->getHeight();
+    int lineH = UiFontLineH(e1);
+    if (lineH <= 0) { lineH = coopui::PanelLineHGuess(vh); ::InterlockedIncrement64(&g_uiTextMeasureFallback); }
+    const int rowH = coopui::PanelRowHOfLine(lineH);
+    const int maxW = vw - 20 - frameW - 2 * coopui::PanelPadXOf(rowH), maxH = vh - 20 - frameH - 2 * coopui::PanelPadYOf(rowH);
+    const int labelPx = lb->getTextSize().width;
+    const int innerW = coopui::ModsAskInnerW(lineH, labelPx, maxW);
+    if (innerW < 200 || maxH < 5 * rowH) return false;
+    /* the wrap follows the width: each text is given it before it is measured */
+    const MyGUI::IntCoord c1 = e1->getCoord(), c2 = e2->getCoord();
+    if (c1.width != innerW) e1->setCoord(MyGUI::IntCoord(c1.left, c1.top, innerW, c1.height));
+    if (c2.width != innerW) e2->setCoord(MyGUI::IntCoord(c2.left, c2.top, innerW, c2.height));
+    const int h1 = UiModsAskTextH(e1, g_mqLine1, innerW, lineH), h2 = UiModsAskTextH(e2, g_mqLine2, innerW, lineH);
+    const coopui::ModsAskLayout l = coopui::ModsAskLayoutOf(lineH, h1, h2, labelPx, maxW, maxH);
+    coopui::PanelRect wr;
+    wr.w = l.innerW + 2 * l.padX + frameW; wr.h = l.innerH + 2 * l.padY + frameH;
+    wr.left = (vw - wr.w) / 2; wr.top = (vh * 14) / 100;   /* the notice's place: the top third */
+    if (wr.top > vh - wr.h) wr.top = vh - wr.h;
+    if (wr.top < 0) wr.top = 0;
+    UiModsAskCoord(raw, wr);
+    UiModsAskCoord(e1, l.line1); UiModsAskCoord(e2, l.line2); UiModsAskCoord(tk, l.tick); UiModsAskCoord(lb, l.label);
+    UiModsAskCoord(no, l.no); UiModsAskCoord(ye, l.yes);
+    const std::string placed = "screen " + coopui::PanelNum((long long)vw) + "x" + coopui::PanelNum((long long)vh) + " window x=" + coopui::PanelNum((long long)wr.left) + " y=" + coopui::PanelNum((long long)wr.top)
+        + " w=" + coopui::PanelNum((long long)wr.w) + " h=" + coopui::PanelNum((long long)wr.h) + " lineH=" + coopui::PanelNum((long long)lineH) + " line1H=" + coopui::PanelNum((long long)h1)
+        + " line2H=" + coopui::PanelNum((long long)h2) + (l.cut ? " - the first text is taller than the screen leaves and is cut" : "");
+    if (placed != g_mqPlaced) { g_mqPlaced = placed; DebugLog("[UI] the mods question laid out: " + placed); }
+    return true;
+}
+/* 1 built, 0 refused, 2 the layer is unknown; whatever was made is handed back to be dropped. */
+static int UiModsAskMake(MyGUI::Gui* gui, const char* layer, MyGUI::Widget** winOut)
+{
+    const UiNames& n = NM();
+    int vw = 0, vh = 0;
+    UiModsAskViewSize(&vw, &vh);
+    if (vw < 480 || vh < 320) return 0;
+    int w0 = coopui::PanelLineHGuess(vh) * 43; if (w0 > vw - 20) w0 = vw - 20;   /* the size it is made at; UiModsAskPlace sets its own */
+    MyGUI::Widget* raw = gui->createWidgetT(n.typeWindow, std::string("Kenshi_WindowCX"), MyGUI::IntCoord((vw - w0) / 2, vh * 14 / 100, w0, 260),
+                                            MyGUI::Align::Default, std::string(layer), std::string(kMwWinName));
+    *winOut = raw;
+    if (raw == 0) { ::InterlockedIncrement64(&g_uiCreateNull); return 0; }
+    if (raw->getLayer() == 0) return 2;
+    MyGUI::Window* win = raw->castType<MyGUI::Window>(false);
+    MyGUI::Widget* c = win != 0 ? win->getClientWidget() : 0;
+    if (c == 0) return 0;
+    win->setMovable(false);
+    win->setCaption(MyGUI::UString(g_mqTitle.c_str()));
+    win->eventWindowButtonPressed += MyGUI::newDelegate(OnModsAskWindowButton);
+    const std::string* lines[2] = { &g_mqLine1, &g_mqLine2 };
+    const char* const names[2] = { kMqLine1Name, kMqLine2Name };
+    for (int i = 0; i < 2; ++i)
+    {
+        MyGUI::Widget* lw = Mk(c, n.typeEdit, n.skinWrap, 0, i * 40, w0 - 40, 36, names[i]);
+        MyGUI::EditBox* le = lw != 0 ? lw->castType<MyGUI::EditBox>(false) : 0;
+        if (le == 0) return 0;
+        le->setEditStatic(true); le->setEditReadOnly(true); le->setEditMultiLine(true); le->setEditWordWrap(true);
+        le->setTextAlign(MyGUI::Align::Left | MyGUI::Align::Top);
+        le->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
+        le->setCaption(MyGUI::UString(playerstab::EscapeHash(*lines[i]).c_str()));   /* a mod's name may hold a '#' */
+    }
+    MyGUI::Widget* tw = Mk(c, n.typeButton, n.skinTick, 0, 90, 24, 24, kMqTickName);
+    MyGUI::Widget* lw = Mk(c, n.typeText, std::string("Kenshi_TextboxStandardText"), 40, 90, w0 - 80, 24, kMqLabelName);
+    MyGUI::Widget* nw = Mk(c, n.typeButton, n.skinBtn1, 0, 130, 100, 30, kMqNoName);
+    MyGUI::Widget* yw = Mk(c, n.typeButton, n.skinBtn1, 110, 130, 100, 30, kMqYesName);
+    MyGUI::Button* tick = tw != 0 ? tw->castType<MyGUI::Button>(false) : 0;
+    MyGUI::TextBox* label = lw != 0 ? lw->castType<MyGUI::TextBox>(false) : 0;
+    MyGUI::Button* no = nw != 0 ? nw->castType<MyGUI::Button>(false) : 0;
+    MyGUI::Button* yes = yw != 0 ? yw->castType<MyGUI::Button>(false) : 0;
+    if (tick == 0 || label == 0 || no == 0 || yes == 0) return 0;
+    tick->setStateSelected(false);
+    tick->eventMouseButtonClick += MyGUI::newDelegate(OnModsAskTick);
+    label->setCaption(MyGUI::UString(coopmods::kModsAskTickText));
+    UiTextOnDark(label);
+    label->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
+    label->setNeedMouseFocus(true);                        /* a click on the words ticks the box, as in the MULTIPLAYER window */
+    label->eventMouseButtonClick += MyGUI::newDelegate(OnModsAskTick);
+    no->setCaption(MyGUI::UString(coopmods::kModsAskNoText));
+    no->eventMouseButtonClick += MyGUI::newDelegate(OnModsAskNo);
+    yes->setCaption(MyGUI::UString(coopmods::kModsAskYesText));
+    yes->eventMouseButtonClick += MyGUI::newDelegate(OnModsAskYes);
+    return UiModsAskPlace(gui, raw) ? 1 : 0;
+}
+static int UiModsAskBody(const char* title, const char* line1, const char* line2)
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return 0;
+    {   /* a window of this name still there is stale, as in UiModsWarnBody */
+        MyGUI::Widget* old = gui->findWidgetT(std::string(kMwWinName), false);
+        if (old != 0) UiHostLeftDrop(gui, 0, old);
+    }
+    g_mqTitle = title; g_mqLine1 = line1; g_mqLine2 = line2; g_mqPlaced.clear();
+    const char* layers[2] = { kHlLayer, kHlLayerAlt };
+    for (int k = 0; k < 2; ++k)
+    {
+        MyGUI::Widget* raw = 0;
+        const int rc = UiModsAskMake(gui, layers[k], &raw);
+        if (rc == 1)
+        {
+            ::InterlockedExchange(&g_mqAnswer, coopmods::kMaNone); ::InterlockedExchange(&g_mqToggle, 0);
+            g_mqTicked = 0; g_mqRefit = 3;
+            raw->setVisible(true);
+            return 1;
+        }
+        UiHostLeftDrop(gui, 0, raw);
+        if (rc != 2) return 0;
+    }
+    return 0;
+}
+static int UiModsAskCatching(const char* title, const char* line1, const char* line2)
+{
+    try { return UiModsAskBody(title, line1, line2); }
+    catch (...) { return -1; }
+}
+// The SEH frame. No local object with a destructor may appear here, and none does.
+static int UiModsAskGuarded(const char* title, const char* line1, const char* line2)
+{
+    __try { return UiModsAskCatching(title, line1, line2); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+int UiModsAskShow(const char* title, const char* line1, const char* line2) { return UiModsAskGuarded(title != 0 ? title : "", line1 != 0 ? line1 : "", line2 != 0 ? line2 : ""); }
+static void UiModsAskPollBody()
+{
+    const bool toggle = ::InterlockedExchange(&g_mqToggle, 0) != 0;
+    if (!toggle && g_mqRefit <= 0) return;
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return;
+    if (toggle)
+    {
+        MyGUI::Widget* tw = gui->findWidgetT(std::string(kMqTickName), false);
+        MyGUI::Button* b = tw != 0 ? tw->castType<MyGUI::Button>(false) : 0;
+        g_mqTicked = g_mqTicked != 0 ? 0 : 1;
+        if (b != 0) b->setStateSelected(g_mqTicked != 0);
+        DebugLog(std::string("[UI] the mods question's tick box is ") + (g_mqTicked != 0 ? "on" : "off"));
+    }
+    if (g_mqRefit > 0)
+    {
+        --g_mqRefit;
+        MyGUI::Widget* raw = gui->findWidgetT(std::string(kMwWinName), false);
+        if (raw != 0) UiModsAskPlace(gui, raw);
+    }
+}
+static int UiModsAskPollCatching()
+{
+    try { UiModsAskPollBody(); return 1; }
+    catch (...) { return -1; }
+}
+// The SEH frame. No local object with a destructor may appear here, and none does.
+static int UiModsAskPollGuarded()
+{
+    __try { return UiModsAskPollCatching(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+int UiModsAskPoll(int* ticked)
+{
+    if (UiModsAskPollGuarded() < 0) g_mqRefit = 0;   /* never a throw a tick: the box stays as it is laid out, its buttons still answer */
+    if (ticked != 0) *ticked = g_mqTicked;
+    return (int)::InterlockedExchange(&g_mqAnswer, coopmods::kMaNone);
+}
+/* mods-ask.cfg, in the data folder beside tags.cfg. Read when the question is about to be shown and again before it is written, never
+   kept in memory. 1 read, 0 there is none, -1 it is there but could not be read (nothing is written over it then). */
+static bool UiMpCfgWrite(const std::string& path, const std::string& body);   /* below: the whole file through a rename */
+static std::string UiModsAskPath()
+{
+    std::string d = ConfigDataDir();
+    if (d.empty()) return std::string();
+    const char c = d[d.size() - 1];
+    if (c != '\\' && c != '/') d += '\\';
+    return d + modsask::kFileName;
+}
+static int UiModsAskRead(const std::string& path, std::vector<std::string>* worlds)
+{
+    worlds->clear();
+    if (path.empty()) return -1;
+    if (U8GetFileAttributes(path.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+    FILE* f = U8fopen(path.c_str(), "rb");
+    if (f == 0) return -1;
+    std::string text;
+    char buf[1024];
+    size_t got = 0;
+    while (text.size() <= modsask::kMaxFileBytes && (got = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, got);
+    const bool bad = std::ferror(f) != 0 || text.size() > modsask::kMaxFileBytes;
+    std::fclose(f);
+    if (bad) return -1;
+    *worlds = modsask::Parse(text);
+    return 1;
+}
+int UiModsAskTicked(const std::string& worldId)
+{
+    std::vector<std::string> worlds;
+    const int r = UiModsAskRead(UiModsAskPath(), &worlds);
+    if (r < 0) ErrorLog("[UI] mods-ask.cfg could not be read - the mods question is asked as if nothing were ticked");
+    return (r > 0 && modsask::Has(worlds, worldId)) ? 1 : 0;
+}
+int UiModsAskTickStore(const std::string& worldId)
+{
+    const std::string path = UiModsAskPath();
+    std::vector<std::string> worlds;
+    if (UiModsAskRead(path, &worlds) < 0) { ErrorLog("[UI] mods-ask.cfg could not be read (or there is no data folder) - the tick is NOT kept and nothing is written over the file"); return 0; }
+    if (modsask::Has(worlds, worldId)) return 1;
+    if (!modsask::Add(&worlds, worldId)) { ErrorLog("[UI] the mods question's tick is NOT kept: '" + worldId + "' is not a world's id"); return 0; }
+    if (!UiMpCfgWrite(path, modsask::Format(worlds))) { ErrorLog("[UI] mods-ask.cfg could not be written - the tick is NOT kept"); return 0; }
+    DebugLog("[UI] mods-ask.cfg written: noask=" + worldId + " (" + coopui::PanelNum((long long)worlds.size()) + " world(s))");
+    return 1;
+}
 /* T-36 - THE RESET BOX, drawn INSIDE THE RESET WORLD once per player per reset world (store.cpp ResetBoxTick): the MODS DON'T MATCH
    notice's recipe (one root Kenshi_WindowC on "Info", made again on "Popup" when Info is unknown; not movable; the words centred in the
    message box's colour; one OK bottom-right, lit by hand). It does not pause and blocks nothing. OK only records the click; ResetBoxTick
@@ -9189,7 +9695,7 @@ static int UiEditorToolShowBody()
             raw->setVisible(true);
             g_etUp = 1;
             ++g_etCount[0];
-            UiEtLine(std::string("[EDITOR] T-1462 Level Editor window opened (multiplayer world) on layer ") + layers[k]
+            UiEtLine(std::string("[EDITOR] Level Editor window opened (multiplayer world) on layer ") + layers[k]
                      + ": '" + coopprof::kEditorToolTitle + "' - '" + coopprof::kEditorToolText + "' with '" + coopprof::kEditorToolRegenCaption
                      + "' and '" + coopprof::kEditorToolCloseCaption + "' (opened=" + coopui::PanelNum(g_etCount[0]) + ")");
             return 1;
@@ -9231,7 +9737,7 @@ static void UiEditorToolTickBody()
     if (::InterlockedExchange(&g_etRegenClicked, 0) != 0)
     {
         ++g_etCount[1];
-        UiEtLine("[EDITOR] T-1462 'Regenerate sector' pressed (presses=" + coopui::PanelNum(g_etCount[1]) + ") - the area in view, on this game only");
+        UiEtLine("[EDITOR] 'Regenerate sector' pressed (presses=" + coopui::PanelNum(g_etCount[1]) + ") - the area in view, on this game only");
         BdRegenSectorPress();
     }
     if (::InterlockedExchange(&g_etCloseClicked, 0) != 0)
@@ -9242,7 +9748,7 @@ static void UiEditorToolTickBody()
         if (im != 0) im->resetKeyFocusWidget();
         UiHostLeftDrop(gui, 0, win);
         g_etUp = 0;
-        UiEtLine("[EDITOR] T-1462 Level Editor window closed by its 'Close' (closes=" + coopui::PanelNum(g_etCount[2]) + ")");
+        UiEtLine("[EDITOR] Level Editor window closed by its 'Close' (closes=" + coopui::PanelNum(g_etCount[2]) + ")");
         return;
     }
     MyGUI::Widget* btn = gui->findWidgetT(std::string(kEtRegenName), false);
@@ -9258,7 +9764,7 @@ static void UiEditorToolTickBody()
         tip = UiEtTipBuild(gui, vw);
         if (tip == 0)
         {
-            if (++g_etTipFails == 3) ErrorLog("[EDITOR] T-1462 the 'Regenerate sector' hover note could not be built 3 times in a row - given up for this run");
+            if (++g_etTipFails == 3) ErrorLog("[EDITOR] the 'Regenerate sector' hover note could not be built 3 times in a row - given up for this run");
             return;
         }
         g_etTipFails = 0;
@@ -9573,6 +10079,7 @@ static const char* const kLpName      = "CoopLoadPanel";
 static const char* const kLpTextName  = "CoopLoadPanelText";
 static const char* const kLpTrackName = "CoopLoadPanelTrack";
 static const char* const kLpFillName  = "CoopLoadPanelFill";
+static const char* const kLpBelowName = "SwLoadPanelBelow";   /* the line below the bar: made when the words have a second line, hidden when they have none */
 static int g_rectLoadPanel[4] = { -1, -1, -1, -1 };
 /* the panel's parts, kept from its build to its take-down: the per-frame slide moves the piece through them (no widget search each
    frame); re-checked by name twice a second (UiLoadPanelTickBody), so a panel the game removed is forgotten */
@@ -9652,7 +10159,11 @@ static int UiLoadPanelBody(const char* text, int fill, int on)
     int vw = 1280, vh = 720;
     MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
     if (rm != 0) { const MyGUI::IntSize& vs = rm->getViewSize(); if (vs.width > 0 && vs.height > 0) { vw = vs.width; vh = vs.height; } }
-    tb->setCaption(MyGUI::UString(text));
+    const std::string all(text);
+    const size_t lineEnd = all.find('\n');   /* what follows it goes below the bar */
+    const bool twoLines = lineEnd != std::string::npos;
+    const std::string below = twoLines ? all.substr(lineEnd + 1) : std::string();
+    tb->setCaption(MyGUI::UString(all.substr(0, lineEnd)));
     /* T-1390 (T2477 look): Kenshi_FloaterFont_Large (Exo2-SemiBold - the page's 600 weight) drawn at TWICE its own line height (the page's
        ~22 px words at 960 wide; T2477 measured the font's own line at 14 px, about the old strip's), less only if the words would not fit
        on one line in the widest panel (coopui::LoadPanelWordsHeight). The height is set on the text sub-widget (ISubWidgetText::
@@ -9668,12 +10179,35 @@ static int UiLoadPanelBody(const char* text, int fill, int on)
     if (st != 0 && wantH > 0) { st->setFontHeight(wantH); ts = tb->getTextSize(); }
     const std::string font = std::string(fontName) + "@" + coopui::PanelNum((long long)(st != 0 ? st->getFontHeight() : 0)) + "px(own "
                              + coopui::PanelNum((long long)g_lpFontDefH) + ")";
-    const coopui::LoadPanelBox b = coopui::LoadPanelLayout(vw, vh, ts.width, ts.height > 0 ? ts.height + 4 : 0);
+    MyGUI::Widget* bw = gui->findWidgetT(std::string(kLpBelowName), false);
+    if (bw == 0 && twoLines)
+    {
+        bw = Mk(raw, n.typeText, "Kenshi_TextBoxEmptySkin", coopui::kLoadPanelPadX, 76, 368, 32, kLpBelowName);
+        MyGUI::TextBox* nb = (bw != 0) ? bw->castType<MyGUI::TextBox>(false) : 0;
+        if (nb == 0) bw = 0;   /* the words above the bar and the bar still show */
+        else
+        {
+            bw->setNeedMouseFocus(false);
+            nb->setTextAlign(MyGUI::Align::Center);
+            nb->setTextColour(MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f));
+            nb->setFontName(std::string(fontName));
+        }
+    }
+    if (bw != 0 && twoLines)   /* at the first line's height (it is the shorter one) */
+    {
+        MyGUI::TextBox* nb = bw->castType<MyGUI::TextBox>(false);
+        if (nb != 0) nb->setCaption(MyGUI::UString(below));
+        MyGUI::ISubWidgetText* bt = bw->getSubWidgetText();
+        if (bt != 0 && wantH > 0) bt->setFontHeight(wantH);
+    }
+    coopui::LoadPanelBox b = coopui::LoadPanelLayout(vw, vh, ts.width, ts.height > 0 ? ts.height + 4 : 0);
+    if (twoLines) { const int by = coopui::LoadPanelAddLine(&b, b.th); if (bw != 0) bw->setCoord(MyGUI::IntCoord(b.tx, by, b.tw, b.th)); }
+    if (bw != 0) bw->setVisible(twoLines);
     raw->setCoord(MyGUI::IntCoord(b.x, b.y, b.w, b.h));
     tw->setCoord(MyGUI::IntCoord(b.tx, b.ty, b.tw, b.th));
     track->setCoord(MyGUI::IntCoord(b.bx, b.by, b.bw, b.bh));
     g_lpFillNow = fill;
-    g_lpWords = text;
+    g_lpWords = twoLines ? all.substr(0, lineEnd) + (below.empty() ? std::string() : " | " + below) : all;   /* one line in the log and in uistate */
     UiLoadPanelBar(track, fw);
     raw->setVisible(true);
     g_lpRoot = raw; g_lpTrack = track; g_lpFill = fw; g_lpCheckedAt = ::GetTickCount();
@@ -10236,6 +10770,67 @@ static bool UiDrivePointFire(const std::string& name)
              + (mv ? "1" : "0") + "/" + (pr ? "1" : "0") + "/" + (rl ? "1" : "0") + ")");
     return true;
 }
+/* T-1401 2c (F1287 review) for a screen point: the name of the bug report's SEND / TRY AGAIN the point is on (or inside), else "". */
+static std::string UiDrivePointOnSend(int x, int y)
+{
+    MyGUI::LayerManager* lm = MyGUI::LayerManager::getInstancePtr();
+    for (MyGUI::Widget* p = lm != 0 ? lm->getWidgetFromPoint(x, y) : 0; p != 0; p = p->getParent())
+        if (p->getName() == coopui::UiDriveFind("bugsend", coopui::kDriveButton)->w1 || p->getName() == coopui::UiDriveFind("bugretry", coopui::kDriveButton)->w1)
+            return p->getName();
+    return std::string();
+}
+/* T-1622 (owner 2150) - TEST-ONLY `uiclick drag:<x1>,<y1>,<x2>,<y2>`: a REAL mouse drag, delivered as `point:` delivers a click - into
+   MyGUI's InputManager: a move to x1,y1 (the wheel's z unchanged), the left button pressed there, coopui::kDriveDragMoves moves in even
+   steps to x2,y2 with the button held (MyGUI keeps the mouse on the pressed widget and raises its eventMouseDrag on each), then the
+   release at x2,y2. Queued like `point:` and fired at the tail of the pump (UiDriveEngineClickFlush, MAIN THREAD), all in one frame,
+   so a widget that sizes itself in its own tick (the REPORT A BUG grip's GripTick) sees the press, the last place and the release.
+   The log line names what the mouse hit at the press, the widget holding the mouse before the release, and what lies under the
+   release point. MyGUI's in-process input, not OS input (F010). */
+static bool UiDriveDragFire(const std::string& name)
+{
+    int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    if (coopui::UiDriveDragName(name, &x1, &y1, &x2, &y2) == 0) return UiDriveRefuse("uiclick", name, "not a drag:<x1>,<y1>,<x2>,<y2>");
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    MyGUI::LayerManager* lm = MyGUI::LayerManager::getInstancePtr();
+    if (MyGUI::Gui::getInstancePtr() == 0 || im == 0 || lm == 0)
+        return UiDriveRefuse("uiclick", name, "no GUI at the end of the frame (Gui / InputManager / LayerManager)");
+    std::string why;
+    if (!UiDrivePointOnScreen(x1, y1, &why) || !UiDrivePointOnScreen(x2, y2, &why)) return UiDriveRefuse("uiclick", name, why + " (at the end of the frame)");
+    if (ConfigBugRelay() == 0)
+    {
+        const std::string s1 = UiDrivePointOnSend(x1, y1), s2 = UiDrivePointOnSend(x2, y2);
+        if (!s1.empty() || !s2.empty())
+            return UiDriveRefuse("uiclick", name, "a point is on the bug report's " + (s1.empty() ? s2 : s1) + ", which would send to the REAL report service (it posts to Discord): this game's cfg has no TEST-ONLY bugrelay=test / test503 / test404 (at the end of the frame)");
+    }
+    MyGUI::Widget* top = lm->getWidgetFromPoint(x1, y1);
+    std::string pressHit = "'" + (top != 0 ? top->getName() : std::string("nothing that takes the mouse")) + "'" + UiDriveHitDesc(top);
+    if (im->isModalAny())
+    {
+        MyGUI::Widget* root = UiTopModalRoot(im);
+        pressHit += " - a modal window is up ('" + (root != 0 ? root->getName() : std::string("unnamed")) + "'): MyGUI gives the mouse only to it";
+    }
+    const std::string screen = UiDriveScreen();
+    const int z = im->*UiModalRootsGet(UiOldAbsZTag());
+    const bool mv = im->injectMouseMove(x1, y1, z);
+    const bool pr = im->injectMousePress(x1, y1, MyGUI::MouseButton::Left);
+    int took = 0;
+    for (int k = 1; k <= coopui::kDriveDragMoves; ++k)
+    {
+        int x = x2, y = y2;
+        coopui::UiDriveDragStep(x1, y1, x2, y2, k, coopui::kDriveDragMoves, &x, &y);
+        if (im->injectMouseMove(x, y, z)) ++took;
+    }
+    MyGUI::Widget* held = im->getMouseFocusWidget();
+    MyGUI::Widget* under = lm->getWidgetFromPoint(x2, y2);
+    const std::string heldName = held != 0 ? "'" + held->getName() + "'" : std::string("none");
+    const std::string underName = "'" + (under != 0 ? under->getName() : std::string("nothing that takes the mouse")) + "'" + UiDriveHitDesc(under);
+    const bool rl = im->injectMouseRelease(x2, y2, MyGUI::MouseButton::Left);
+    DebugLog("[UI] uiclick " + name + " FIRED - pressed on " + pressHit + "; at the release the mouse was held by " + heldName + ", over " + underName
+             + " (" + coopui::PanelNum((long long)coopui::kDriveDragMoves) + " moves with the button held; at the end of the frame, screen " + screen
+             + "; MyGUI took the move / press / held moves / release: " + (mv ? "1" : "0") + "/" + (pr ? "1" : "0") + "/"
+             + coopui::PanelNum((long long)took) + " of " + coopui::PanelNum((long long)coopui::kDriveDragMoves) + "/" + (rl ? "1" : "0") + ")");
+    return true;
+}
 /* T-906 (T1348 / T1349) - TEST-ONLY `uiclick closewindow:<LayoutSuffix>`: Kenshi's management window (opened by the map button for
    the PLAYERS tab) stays over the in-game menu's EXIT GAME, and a second map-button press only switches its tab; a player closes it
    with its X. This finds the engine widget whose name ends in _<LayoutSuffix> (UiDriveEngine, the engine: match - the reachable
@@ -10363,6 +10958,23 @@ static bool UiDriveClick(MyGUI::Gui* gui, const std::string& name)
         DebugLog("[UI] uiclick " + name + " QUEUED (screen " + UiDriveScreen() + ") - the mouse click fires at the end of this frame");
         return true;
     }
+    if (coopui::UiDriveDragLike(name) != 0)   /* T-1622: checked now (shape, on screen, not on SEND), fired at the tail of the pump */
+    {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        std::string dwhy;
+        if (coopui::UiDriveDragName(name, &x1, &y1, &x2, &y2) == 0) return UiDriveRefuse("uiclick", name, "not a drag:<x1>,<y1>,<x2>,<y2>");
+        if (!UiDrivePointOnScreen(x1, y1, &dwhy) || !UiDrivePointOnScreen(x2, y2, &dwhy)) return UiDriveRefuse("uiclick", name, dwhy);
+        if (ConfigBugRelay() == 0)   /* T-1401 2c (F1287 review): a drag that starts or ends on SEND / TRY AGAIN, as `uiclick bugsend` */
+        {
+            const std::string s1 = UiDrivePointOnSend(x1, y1), s2 = UiDrivePointOnSend(x2, y2);
+            if (!s1.empty() || !s2.empty())
+                return UiDriveRefuse("uiclick", name, "a point is on the bug report's " + (s1.empty() ? s2 : s1) + ", which would send to the REAL report service (it posts to Discord): this game's cfg has no TEST-ONLY bugrelay=test / test503 / test404");
+        }
+        if (!g_driveEngineQueued.empty()) return UiDriveRefuse("uiclick", name, "an engine click is already queued (" + g_driveEngineQueued + ")");
+        g_driveEngineQueued = name;
+        DebugLog("[UI] uiclick " + name + " QUEUED (screen " + UiDriveScreen() + ") - the mouse drag fires at the end of this frame");
+        return true;
+    }
     std::string why, suffix;
     const int engine = coopui::UiDriveEngineName(name, &suffix);
     MyGUI::Widget* w = (engine != 0)
@@ -10389,6 +11001,7 @@ static bool UiDriveClick(MyGUI::Gui* gui, const std::string& name)
 static bool UiDriveEngineClickFire(const std::string& name)
 {
     if (coopui::UiDrivePointLike(name) != 0) return UiDrivePointFire(name);   /* T-903: the queued screen-point click */
+    if (coopui::UiDriveDragLike(name) != 0) return UiDriveDragFire(name);     /* T-1622: the queued screen drag */
     if (coopui::UiDriveCloseWindowLike(name) != 0) return UiDriveCloseWindowFire(name);   /* T-906: the queued window close */
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     if (gui == 0) return UiDriveRefuse("uiclick", name, "no GUI at the end of the frame");
@@ -10435,6 +11048,42 @@ static bool UiDrivePick(MyGUI::Gui* gui, const std::string& list, const std::str
     DebugLog("[UI] uipick " + what + " FIRED (screen " + screen + ", row " + coopui::PanelNum((long long)row) + " of " + coopui::PanelNum((long long)count) + ")");
     return true;
 }
+/* T-1622 (owner 2149) - TEST-ONLY `uitype bugtext fill:<n>`: the box emptied (its text set to nothing and its text-change raised, as
+   a player clearing it), given the key focus (as a player's click on it), its caret put at the start, then coopui::UiDriveFillText(n)
+   KEYED in one character at a time through MyGUI's InputManager - injectKeyPress with the character (Return for a line break, which a
+   multi-line box takes as a new line) and injectKeyRelease, so no key is left held to repeat - as a player's keystrokes reach the
+   box: MyGUI's own key handler puts each character in, under the box's own length limit (setMaxTextLength), and raises the box's
+   events. Then the box's length is READ and logged, with its limit. MyGUI's in-process input, not OS input (F010). */
+static bool UiDriveFillKeys(MyGUI::EditBox* e, const std::string& field, int n)
+{
+    MyGUI::InputManager* im = MyGUI::InputManager::getInstancePtr();
+    if (im == 0) return UiDriveRefuse("uitype", field + " fill:" + coopui::PanelNum((long long)n), "no InputManager");
+    const std::string screen = UiDriveScreen();
+    e->setCaption(MyGUI::UString(""));
+    e->eventEditTextChange(e);
+    im->setKeyFocusWidget(e);
+    if (im->getKeyFocusWidget() != e)
+        return UiDriveRefuse("uitype", field + " fill:" + coopui::PanelNum((long long)n), "the box did not take the key focus (the box was emptied)");
+    e->setTextCursor(0);
+    const std::string s = coopui::UiDriveFillText(n);
+    const DWORD t0 = ::GetTickCount();
+    size_t took = 0, breaks = 0;
+    for (size_t i = 0; i < s.size(); ++i)
+    {
+        const bool nl = (s[i] == '\n');
+        const MyGUI::KeyCode key = nl ? MyGUI::KeyCode::Return : MyGUI::KeyCode::None;
+        if (im->injectKeyPress(key, nl ? 0 : (MyGUI::Char)(unsigned char)s[i])) ++took;
+        im->injectKeyRelease(key);
+        if (nl) ++breaks;
+    }
+    const DWORD ms = ::GetTickCount() - t0;
+    DebugLog("[UI] uitype " + field + " fill:" + coopui::PanelNum((long long)n) + " FIRED (screen " + screen + ", the box emptied, then "
+             + coopui::PanelNum((long long)s.size()) + " characters of numbered lines (" + coopui::PanelNum((long long)breaks)
+             + " line breaks) keyed into it as a player's keystrokes, " + coopui::PanelNum((long long)took) + " key presses taken, in "
+             + coopui::PanelNum((long long)ms) + " ms) - the box now holds " + coopui::PanelNum((long long)e->getTextLength())
+             + " characters (its limit " + coopui::PanelNum((long long)e->getMaxTextLength()) + ")");
+    return true;
+}
 static bool UiDriveType(MyGUI::Gui* gui, const std::string& field, const std::string& text)
 {
     std::string why, suffix;
@@ -10444,6 +11093,8 @@ static bool UiDriveType(MyGUI::Gui* gui, const std::string& field, const std::st
     if (w == 0) return UiDriveRefuse("uitype", field, why);
     MyGUI::EditBox* e = w->castType<MyGUI::EditBox>(false);
     if (e == 0) return UiDriveRefuse("uitype", field, "the widget is not a text box");
+    int fillN = 0;
+    if (coopui::UiDriveFillCount(field, text, &fillN) != 0) return UiDriveFillKeys(e, field, fillN);   /* T-1622 */
     const std::string screen = UiDriveScreen();
     e->setCaption(MyGUI::UString(text.c_str()));
     e->eventEditTextChange(e);
@@ -10776,7 +11427,7 @@ std::string UiWalkSlowLever(const std::string& args)
     std::string a = args;
     while (!a.empty() && a[0] == ' ') a.erase(0, 1);
     while (!a.empty() && a[a.size() - 1] == ' ') a.erase(a.size() - 1);
-    if (a == "off") { g_walkSlowSec = 0; g_walkHoldAt = 0; DebugLog("[UI] T-1403 TEST-ONLY walkslow off"); return "ok walkslow off"; }
+    if (a == "off") { g_walkSlowSec = 0; g_walkHoldAt = 0; DebugLog("[UI] TEST-ONLY walkslow off"); return "ok walkslow off"; }
     const bool hold = a.compare(0, 5, "hold ") == 0;
     const std::string num = hold ? a.substr(5) : a;
     char* end = 0;
@@ -10784,7 +11435,7 @@ std::string UiWalkSlowLever(const std::string& args)
     if (num.empty() || end == num.c_str() || *end != 0 || v < 1 || v > (hold ? 1000000L : 600L))
         return "error walkslow usage: walkslow <seconds 1-600> | walkslow hold <entry 1-1000000> | walkslow off";
     if (hold) { g_walkHoldAt = v; g_walkSlowSec = 0; } else { g_walkSlowSec = v; g_walkHoldAt = 0; }
-    DebugLog("[UI] T-1403 TEST-ONLY walkslow ARMED: the next world server this game starts gets " + std::string(hold ? "--walk-hold-at " : "--walk-slow-sec ")
+    DebugLog("[UI] TEST-ONLY walkslow ARMED: the next world server this game starts gets " + std::string(hold ? "--walk-hold-at " : "--walk-slow-sec ")
              + coopui::PanelNum((long long)v) + " (once)");
     return std::string("ok walkslow ") + (hold ? "hold " : "") + coopui::PanelNum((long long)v);
 }   /* MAIN THREAD: see ui.h */
@@ -11049,16 +11700,16 @@ int InstallUiPauseMenuReportOnly()
     const uintptr_t target = (uintptr_t)AddrAbs(kT228MenuShow);
     if (target == 0)
     {
-        ErrorLog("[UI] T-1457 pause menu REPORT A BUG=not-installed on the switched-off game: MainMenuPopup_show has no address");
+        ErrorLog("[UI] pause menu REPORT A BUG=not-installed on the switched-off game: MainMenuPopup_show has no address");
         return 0;
     }
     g_pmReportOnly = 1;
     const coop::HookStatus st = coop::AddHook((void*)target, (void*)&detour_pauseMenuShowReportOnly, (void**)&orig_pauseMenuShow);
     g_pauseMenuShowHooked = (st == coop::SUCCESS && orig_pauseMenuShow != 0) ? 1 : 0;
     if (g_pauseMenuShowHooked)
-        DebugLog("[UI] T-1457 report-only hook installed: MainMenuPopup_show - the switched-off game's pause menu gets REPORT A BUG on its own row");
+        DebugLog("[UI] report-only hook installed: MainMenuPopup_show - the switched-off game's pause menu gets REPORT A BUG on its own row");
     else
-        ErrorLog("[UI] T-1457 pause menu REPORT A BUG=not-installed on the switched-off game: AddHook on MainMenuPopup_show FAILED");
+        ErrorLog("[UI] pause menu REPORT A BUG=not-installed on the switched-off game: AddHook on MainMenuPopup_show FAILED");
     return g_pauseMenuShowHooked;
 }
 long long UiHandSaveHiddenOpens() { return g_hiddenOpens; }
@@ -11067,16 +11718,16 @@ void InstallUiPauseMenuArrange()
     const uintptr_t target = (uintptr_t)AddrAbs(kT228MenuShow);
     if (target == 0)
     {
-        ErrorLog("[UI] T-514 pause menu arranging=not-installed: MainMenuPopup_show has no address in this build's table - SAVE GAME /"
+        ErrorLog("[UI] pause menu arranging=not-installed: MainMenuPopup_show has no address in this build's table - SAVE GAME /"
                  " LOAD GAME / NEW GAME stay shown and clickable in a multiplayer world (the save / load / new-game refusals still stand)");
         return;
     }
     const coop::HookStatus st = coop::AddHook((void*)target, (void*)&detour_pauseMenuShow, (void**)&orig_pauseMenuShow);
     g_pauseMenuShowHooked = (st == coop::SUCCESS && orig_pauseMenuShow != 0) ? 1 : 0;
     if (g_pauseMenuShowHooked)
-        DebugLog("[UI] T-514 hook installed: MainMenuPopup_show 0x913250 - the pause menu's NEW GAME / SAVE GAME / LOAD GAME are hidden in a multiplayer world");
+        DebugLog("[UI] hook installed: MainMenuPopup_show 0x913250 - the pause menu's NEW GAME / SAVE GAME / LOAD GAME are hidden in a multiplayer world");
     else
-        ErrorLog("[UI] T-514 pause menu arranging=not-installed: AddHook on MainMenuPopup_show 0x913250 FAILED - SAVE GAME / LOAD GAME /"
+        ErrorLog("[UI] pause menu arranging=not-installed: AddHook on MainMenuPopup_show 0x913250 FAILED - SAVE GAME / LOAD GAME /"
                  " NEW GAME stay shown and clickable in a multiplayer world (the save / load / new-game refusals still stand)");
 }
 /* 1 visible, 0 hidden, -2 the panel holds no widget, -1 a fault reading it. */
@@ -11148,7 +11799,7 @@ static int UiHostingServerWatch()
     const int before = g_nbState;
     PanelPollNotebook();
     if (before == coopui::kNbStoppedEarly || g_nbState != coopui::kNbStoppedEarly) return 0;
-    DebugLog("[UI] T-524: this computer's world server stopped while this game is in its world (exit code " + coopui::PanelNum((long long)g_nbExitCode)
+    DebugLog("[UI] this computer's world server stopped while this game is in its world (exit code " + coopui::PanelNum((long long)g_nbExitCode)
              + ") - HOSTING leaves the pause menu" + std::string(g_panelWorld != 0 ? " and the HOSTING window closes onto it (no approved words for this in a world)" : ""));
     return 1;
 }
@@ -11191,14 +11842,14 @@ static void UiHostingWorldClose(MyGUI::Gui* gui, MyGUI::Widget* panel, MyGUI::Wi
     g_hwSettleMs = 0;
     UiRectForget(g_rectHosting);
     ::InterlockedIncrement64(&g_hostingWorldClosed);
-    DebugLog(std::string(opts != 0 ? "[UI] GAME OPTIONS closed in the world (" : "[UI] T-524: the HOSTING window closed (") + how
+    DebugLog(std::string(opts != 0 ? "[UI] GAME OPTIONS closed in the world (" : "[UI] the HOSTING window closed (") + how
              + (g_hwAtTitle != 0 ? ") - this game is at the title" : ") - the pause menu is under it"));
 }
 static void UiHostingWorldOpen()
 {
     if (!HandSaveBlocked() || !PanelHostingNow() || UiPauseMenuVisible() != 1)
     {
-        DebugLog("[UI] T-524: HOSTING pressed, but this game does not host a multiplayer world now or the pause menu is closed - nothing opened");
+        DebugLog("[UI] HOSTING pressed, but this game does not host a multiplayer world now or the pause menu is closed - nothing opened");
         return;
     }
     PanelDefaults();
@@ -11210,7 +11861,7 @@ static void UiHostingWorldOpen()
     g_panelWorld = 1;
     UiRectForget(g_rectHosting);
     ::InterlockedIncrement64(&g_hostingWorldOpened);
-    DebugLog("[UI] T-524: HOSTING pressed on the pause menu - the HOSTING window opens over it (the game stays paused)");
+    DebugLog("[UI] HOSTING pressed on the pause menu - the HOSTING window opens over it (the game stays paused)");
 }
 /* GAME OPTIONS from the MULTIPLAYER window (mockups-t1158.md screens 3 and 6): screen 6 on the running world's rules, built over the pause
    menu as the HOSTING window is (the same layer, the same close by DONE, the X or ESC). Every player's game opens it; only an admin's
@@ -11256,7 +11907,7 @@ static void UiHostingWorldBody()
         g_hwSettleMs = 0;
         UiRectForget(g_rectHosting);
         ::InterlockedIncrement64(&g_hostingWorldClosed);
-        DebugLog("[UI] T-524: the HOSTING window's layer closed at the title (this game left the multiplayer world; the panel was already gone)");
+        DebugLog("[UI] the HOSTING window's layer closed at the title (this game left the multiplayer world; the panel was already gone)");
         return;
     }
     if (::InterlockedExchange(&g_hostingAsk, 0) != 0 && g_panelWorld == 0) UiHostingWorldOpen();
@@ -11282,7 +11933,7 @@ static void UiHostingWorldBody()
     {
         UiHostingWorldClose(gui, panel, root, "ESC");
         const int rr = UiPauseMenuReshow();
-        if (rr != 1) ErrorLog("[UI] T-524: the pause menu could not be opened again after ESC over the HOSTING window (" + coopui::PanelNum((long long)rr) + ")");
+        if (rr != 1) ErrorLog("[UI] the pause menu could not be opened again after ESC over the HOSTING window (" + coopui::PanelNum((long long)rr) + ")");
         return;
     }
     if ((act == kActBack && g_panelScreen != 9) || act == kActClose) { UiHostingWorldClose(gui, panel, root, act == kActBack ? "BACK" : "the window's X or ESC"); return; }   /* INVITE FRIENDS' BACK returns to HOSTING */
@@ -11319,7 +11970,7 @@ static void UiHostingWorldBody()
         root = UiHostingRootMake(gui, vw, vh);
         if (root == 0)
         {
-            if (g_hwRootFailLogged++ == 0) ErrorLog("[UI] T-524: the HOSTING window's layer could not be made (neither Info nor Popup) - the window is not shown");
+            if (g_hwRootFailLogged++ == 0) ErrorLog("[UI] the HOSTING window's layer could not be made (neither Info nor Popup) - the window is not shown");
             if (panel != 0) PanelDestroy(gui, panel);
             UiHostingWorldClose(gui, 0, 0, "its layer could not be made");
             return;
@@ -11390,7 +12041,7 @@ static void UiHostingWorldTick(int atTitle)
     }
     if (g_hwOff != 0)
     {
-        if (::InterlockedExchange(&g_hostingAsk, 0) != 0) DebugLog("[UI] T-524: HOSTING pressed, but the HOSTING window is off after a fault this game - nothing opened");
+        if (::InterlockedExchange(&g_hostingAsk, 0) != 0) DebugLog("[UI] HOSTING pressed, but the HOSTING window is off after a fault this game - nothing opened");
         if (::InterlockedExchange(&g_optWorldAsk, 0) != 0) DebugLog("[UI] GAME OPTIONS pressed, but the panel's window over the pause menu is off after a fault this game - nothing opened");
         return;
     }
@@ -11408,7 +12059,7 @@ static void UiHostingWorldTick(int atTitle)
     (void)UiHostingWorldDropGuarded();
     if (g_hwFaults >= 3) g_hwOff = 1;
     char b[240];
-    _snprintf(b, 239, "[UI] T-524: the HOSTING window faulted (%s, code 0x%08lX) - it is closed%s", r == 1 ? "a C++ throw" : "an SEH fault", code,
+    _snprintf(b, 239, "[UI] the HOSTING window faulted (%s, code 0x%08lX) - it is closed%s", r == 1 ? "a C++ throw" : "an SEH fault", code,
               g_hwOff != 0 ? " and off for the rest of this game" : "; HOSTING opens it again");
     b[239] = 0;
     ErrorLog(b);
@@ -11492,18 +12143,18 @@ static void UiMpPartsLoad()
     const bool read = !path.empty() && PanelReadSmall(path, &text);
     g_mpParts = tagcfg::Parse(read ? text : std::string());
     UiMpPartsApply();
-    DebugLog("[UI] T-1153: name tag parts " + tagcfg::Words(g_mpParts) + (read ? " (read from tags.cfg)" : " (no tags.cfg: every part on)"));
+    DebugLog("[UI] name tag parts " + tagcfg::Words(g_mpParts) + (read ? " (read from tags.cfg)" : " (no tags.cfg: every part on)"));
 }
 static void UiMpPartsSave()
 {
     const std::string path = UiMpCfgPath();
     if (path.empty() || !UiMpCfgWrite(path, tagcfg::Format(g_mpParts)))
     {
-        ErrorLog("[UI] T-1153: name tag parts " + tagcfg::Words(g_mpParts) + " shown now but NOT saved (tags.cfg could not be written"
+        ErrorLog("[UI] name tag parts " + tagcfg::Words(g_mpParts) + " shown now but NOT saved (tags.cfg could not be written"
                  + std::string(path.empty() ? ": no data folder)" : ")"));
         return;
     }
-    DebugLog("[UI] T-1153: name tag parts " + tagcfg::Words(g_mpParts) + " saved to tags.cfg");
+    DebugLog("[UI] name tag parts " + tagcfg::Words(g_mpParts) + " saved to tags.cfg");
 }
 /* the ADMIN PASSWORD box's text as typed, into *out, and the box emptied: MyGUI holds a typed '#' as "##", made one '#' in place */
 static void UiMpPwTake(MyGUI::EditBox* e, std::string* out)
@@ -11548,7 +12199,7 @@ static void UiMpWindowClose(MyGUI::Gui* gui, const char* how)
     ::InterlockedExchange(&g_mpOpts, 0);
     g_mpPwPart = 0; g_mpPwShown = 0;
     for (int i = 0; i < 3; ++i) ::InterlockedExchange(&g_mpToggle[i], 0);
-    DebugLog(std::string("[UI] T-1153: the MULTIPLAYER window closed (") + how + (HandSaveBlocked() ? ") - the pause menu is under it" : ") - not in a multiplayer world now"));
+    DebugLog(std::string("[UI] the MULTIPLAYER window closed (") + how + (HandSaveBlocked() ? ") - the pause menu is under it" : ") - not in a multiplayer world now"));
 }
 typedef void (*UiMpClickFn)(MyGUI::Widget*);
 /* Built at a row height read from the window size (Kenshi's own text scales with it), the window exactly as tall as its rows,
@@ -11559,13 +12210,12 @@ static bool UiMpWindowBuild(MyGUI::Gui* gui)
     MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
     if (rm != 0) { const MyGUI::IntSize& vs = rm->getViewSize(); if (vs.width > 0 && vs.height > 0) { vw = vs.width; vh = vs.height; } }
     if (vw < 560 || vh < 400) return false;
-    const int rowH = UiMpClamp(vh / 27, 26, 44);
-    const int W = UiMpClamp(vw * 34 / 100, 520, vw - 20);
+    const int W0 = UiMpClamp(vw * 34 / 100, 520, vw - 20);   /* the size it is made at; T-1631 sets its own below */
     MyGUI::Widget* raw = 0;
     const char* layers[2] = { kHlLayer, kHlLayerAlt };
     for (int k = 0; k < 2 && raw == 0; ++k)
     {
-        MyGUI::Widget* x = gui->createWidgetT(std::string("Window"), std::string("Kenshi_WindowC"), MyGUI::IntCoord((vw - W) / 2, vh / 4, W, 400),
+        MyGUI::Widget* x = gui->createWidgetT(std::string("Window"), std::string("Kenshi_WindowC"), MyGUI::IntCoord((vw - W0) / 2, vh / 4, W0, 400),
                                               MyGUI::Align::Default, std::string(layers[k]), std::string(kMpWinName));
         if (x == 0) break;
         if (x->getLayer() != 0) raw = x;
@@ -11578,32 +12228,58 @@ static bool UiMpWindowBuild(MyGUI::Gui* gui)
     win->setCaption(MyGUI::UString("MULTIPLAYER"));
     win->eventKeyButtonPressed += MyGUI::newDelegate(OnMpKey);
     win->setNeedKeyFocus(true);
-    /* the rows: the heading, the three tick boxes with their labels, then DONE on the right */
+    /* the rows: the heading, the three tick boxes with their labels, then DONE on the right.
+       T-1631 (the tight-menus page): sized by the game font, not the screen.  A hidden copy of the heading (its skin, its words)
+       gives the font's line height (getFontHeight) and the heading's drawn width (TextBox::getTextSize) - the widest row.  A box or
+       button is a panel row (2.25 lines, coopui::PanelRowHOfLine); a heading or tick-box line three quarters of one; the small gap
+       between the rows of a group, half a row between groups and at the sides, a quarter row above and below; DONE a quarter of
+       the width.  MyGUI reporting no line height: coopui::PanelLineHGuess (counted in g_uiTextMeasureFallback). */
     const int frameH = raw->getHeight() - cl->getHeight();
-    const int pad = UiMpClamp(W * 3 / 100, 10, 24);
-    const int innerW = cl->getWidth() - 2 * pad;
-    const int tick = rowH * 4 / 5;
-    int y = pad;
-    const int headY = y;   y += rowH + rowH / 4;
+    const int frameW = raw->getWidth() - cl->getWidth();
+    int lineH = 0, headPx = 0;
+    {
+        MyGUI::Widget* pw = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", 0, 0, 8, 8, "SWMpLineProbe");
+        MyGUI::TextBox* pt = pw != 0 ? pw->castType<MyGUI::TextBox>(false) : 0;
+        if (pt != 0)
+        {
+            pt->setVisible(false);
+            pt->setCaption(MyGUI::UString("NAME TAGS ON OTHER PLAYERS' CHARACTERS"));
+            headPx = pt->getTextSize().width;
+            MyGUI::ISubWidgetText* st = pt->getSubWidgetText();
+            lineH = st != 0 ? st->getFontHeight() : 0;
+        }
+        if (lineH <= 0) { lineH = coopui::PanelLineHGuess(vh); ::InterlockedIncrement64(&g_uiTextMeasureFallback); }
+    }
+    const int rowH = coopui::PanelRowHOfLine(lineH);
+    const int lineRowH = rowH * 3 / 4;   /* the heading's and each tick box's line */
+    const int gapS = coopui::PanelGapOf(rowH);
+    const int pad = coopui::PanelPadXOf(rowH), padY = coopui::PanelPadYOf(rowH);
+    int innerW = (68 * lineH) / 4;   /* the page's 280 px window at a 14 px line, less its frame and sides */
+    if (headPx + gapS > innerW) innerW = headPx + gapS;
+    if (innerW > vw - 20 - 2 * pad - frameW) innerW = vw - 20 - 2 * pad - frameW;
+    const int W = innerW + 2 * pad + frameW;
+    const int tick = lineRowH * 4 / 5;
+    int y = padY;
+    const int headY = y;   y += lineRowH + gapS;
     int rowY[3];
-    for (int i = 0; i < 3; ++i) { rowY[i] = y; y += rowH + rowH / 4; }
+    for (int i = 0; i < 3; ++i) { rowY[i] = y; y += lineRowH + (i < 2 ? gapS : 0); }
     /* ADMIN PASSWORD under the tick boxes, on the owner's own game only: its heading, the box with SHOW, the line under the box */
     const bool pwPart = AdminOwnerNow();
     int pwHeadY = 0, pwBoxY = 0, pwNoteY = 0;
     if (pwPart)
     {
-        y += rowH / 4;
-        pwHeadY = y; y += rowH + rowH / 4;
-        pwBoxY = y;  y += rowH + rowH / 4;
-        pwNoteY = y; y += rowH + rowH / 4;
+        y += rowH / 2;
+        pwHeadY = y; y += lineRowH + gapS;
+        pwBoxY = y;  y += rowH + gapS;
+        pwNoteY = y; y += lineRowH;
     }
-    y += rowH / 4;
-    const int btnY = y;    const int btnH = rowH * 6 / 5;   y += btnH + pad;
+    y += rowH / 2;
+    const int btnY = y;    const int btnH = rowH;   y += btnH + padY;
     const int H = y + frameH;
     raw->setCoord(MyGUI::IntCoord((vw - W) / 2, (vh - H) / 2, W, H));
-    const int btnW = UiMpClamp(innerW / 4, 120, innerW / 2 - 8);
+    const int btnW = coopui::PanelBottomBtnW(innerW);
     bool ok = true;
-    MyGUI::Widget* hw = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", pad, headY, innerW, rowH, kMpHeadName);
+    MyGUI::Widget* hw = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", pad, headY, innerW, lineRowH, kMpHeadName);
     MyGUI::TextBox* head = hw != 0 ? hw->castType<MyGUI::TextBox>(false) : 0;
     if (head != 0)
     {
@@ -11614,15 +12290,16 @@ static bool UiMpWindowBuild(MyGUI::Gui* gui)
     const UiMpClickFn fns[3] = { &OnMpTickPlayer, &OnMpTickCharacter, &OnMpTickFaction };
     for (int i = 0; i < 3; ++i)
     {
-        MyGUI::Widget* bw = Mk(cl, "Button", "Kenshi_TickBoxSkin", pad, rowY[i] + (rowH - tick) / 2, tick, tick, kMpTickName[i]);
+        MyGUI::Widget* bw = Mk(cl, "Button", "Kenshi_TickBoxSkin", pad, rowY[i] + (lineRowH - tick) / 2, tick, tick, kMpTickName[i]);
         MyGUI::Button* b = bw != 0 ? bw->castType<MyGUI::Button>(false) : 0;
-        MyGUI::Widget* lw = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", pad + tick + pad / 2, rowY[i], innerW - tick - pad / 2, rowH, kMpLabelName[i]);
+        MyGUI::Widget* lw = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", pad + tick + pad / 2, rowY[i], innerW - tick - pad / 2, lineRowH, kMpLabelName[i]);
         MyGUI::TextBox* l = lw != 0 ? lw->castType<MyGUI::TextBox>(false) : 0;
         if (b == 0 || l == 0) { ok = false; continue; }
         b->setStateSelected(UiMpPart(g_mpParts, i));
         b->eventMouseButtonClick += MyGUI::newDelegate(fns[i]);
         b->eventKeyButtonPressed += MyGUI::newDelegate(OnMpKey);
         l->setCaption(MyGUI::UString(kMpLabelText[i]));
+        UiTextOnDark(l);
         l->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
         l->setNeedMouseFocus(true);                        /* a click on the words ticks the box, as a click on the box does */
         l->eventMouseButtonClick += MyGUI::newDelegate(fns[i]);
@@ -11631,10 +12308,10 @@ static bool UiMpWindowBuild(MyGUI::Gui* gui)
     if (pwPart)
     {
         const int showW = UiMpClamp(innerW / 5, 90, innerW / 3);
-        MyGUI::Widget* phw = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", pad, pwHeadY, innerW, rowH, kMpPwHeadName);
+        MyGUI::Widget* phw = Mk(cl, "TextBox", "Kenshi_TextboxPaintedText", pad, pwHeadY, innerW, lineRowH, kMpPwHeadName);
         MyGUI::Widget* pew = Mk(cl, "EditBox", "Kenshi_EditBox", pad, pwBoxY, innerW - showW - pad / 2, rowH, kMpPwEditName);
         MyGUI::Widget* psw = Mk(cl, "Button", "Kenshi_Button1", pad + innerW - showW, pwBoxY, showW, rowH, kMpPwShowName);
-        MyGUI::Widget* pnw = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", pad, pwNoteY, innerW, rowH, kMpPwNoteName);
+        MyGUI::Widget* pnw = Mk(cl, "TextBox", "Kenshi_TextboxStandardText", pad, pwNoteY, innerW, lineRowH, kMpPwNoteName);
         MyGUI::TextBox* ph = phw != 0 ? phw->castType<MyGUI::TextBox>(false) : 0;
         MyGUI::EditBox* pe = pew != 0 ? pew->castType<MyGUI::EditBox>(false) : 0;
         MyGUI::Button* ps = psw != 0 ? psw->castType<MyGUI::Button>(false) : 0;
@@ -11654,6 +12331,7 @@ static bool UiMpWindowBuild(MyGUI::Gui* gui)
             ps->eventMouseButtonClick += MyGUI::newDelegate(OnMpPwShow);
             ps->eventKeyButtonPressed += MyGUI::newDelegate(OnMpKey);
             pn->setCaption(MyGUI::UString(adminwords::PasswordHint()));
+            UiTextOnDark(pn);
             pn->setTextAlign(MyGUI::Align::Left | MyGUI::Align::VCenter);
             g_mpPwPart = 1;
         }
@@ -11696,7 +12374,7 @@ static void UiMpWindowBody()
     {
         if (!inMp || UiPauseMenuVisible() != 1)
         {
-            DebugLog("[UI] T-1153: MULTIPLAYER pressed, but this game is not in a multiplayer world now or the pause menu is closed - nothing opened");
+            DebugLog("[UI] MULTIPLAYER pressed, but this game is not in a multiplayer world now or the pause menu is closed - nothing opened");
             return;
         }
         ::InterlockedExchange(&g_mpClose, 0);
@@ -11706,11 +12384,11 @@ static void UiMpWindowBody()
         for (int i = 0; i < 3; ++i) ::InterlockedExchange(&g_mpToggle[i], 0);
         if (!UiMpWindowBuild(gui))
         {
-            ErrorLog("[UI] T-1153: MULTIPLAYER pressed, but the MULTIPLAYER window could not be built (the screen under 560x400, or a widget not made) - nothing shown");
+            ErrorLog("[UI] MULTIPLAYER pressed, but the MULTIPLAYER window could not be built (the screen under 560x400, or a widget not made) - nothing shown");
             return;
         }
         g_mpOpen = 1;
-        DebugLog("[UI] T-1153: MULTIPLAYER pressed on the pause menu - the MULTIPLAYER window opens over it (name tag parts " + tagcfg::Words(g_mpParts) + ")"
+        DebugLog("[UI] MULTIPLAYER pressed on the pause menu - the MULTIPLAYER window opens over it (name tag parts " + tagcfg::Words(g_mpParts) + ")"
                  + (g_mpPwPart != 0 ? " with ADMIN PASSWORD (the owner's own game)" : ""));
         return;
     }
@@ -11721,7 +12399,7 @@ static void UiMpWindowBody()
     {
         UiMpWindowClose(gui, "ESC");
         const int rr = UiPauseMenuReshow();
-        if (rr != 1) ErrorLog("[UI] T-1153: the pause menu could not be opened again after ESC over the MULTIPLAYER window (" + coopui::PanelNum((long long)rr) + ")");
+        if (rr != 1) ErrorLog("[UI] the pause menu could not be opened again after ESC over the MULTIPLAYER window (" + coopui::PanelNum((long long)rr) + ")");
         return;
     }
     if (::InterlockedExchange(&g_mpClose, 0) != 0) { UiMpWindowClose(gui, "ESC"); return; }
@@ -11806,15 +12484,15 @@ static bool UiMpEscBody()
 {
     MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
     MyGUI::Widget* w = gui != 0 ? gui->findWidgetT(std::string(kMpWinName), false) : 0;
-    if (w == 0) { DebugLog("[UI] T-1154: mpesc REFUSED - the MULTIPLAYER window is not open"); return false; }
+    if (w == 0) { DebugLog("[UI] mpesc REFUSED - the MULTIPLAYER window is not open"); return false; }
     w->eventKeyButtonPressed(w, MyGUI::KeyCode::Escape, 0);
-    DebugLog("[UI] T-1154: mpesc FIRED - the MULTIPLAYER window's own ESC handler ran (it closes at the next in-world tick)");
+    DebugLog("[UI] mpesc FIRED - the MULTIPLAYER window's own ESC handler ran (it closes at the next in-world tick)");
     return true;
 }
 bool UiMpEscCommand()
 {
     try { return UiMpEscBody(); }
-    catch (...) { ErrorLog("[UI] T-1154: mpesc threw"); return false; }
+    catch (...) { ErrorLog("[UI] mpesc threw"); return false; }
 }
 /* After a fault the window is closed (tags.cfg is not read again); a memory fault, or a third fault of any kind, turns the
    window off for the process (MULTIPLAYER then opens nothing, and says so in the log). */
@@ -11822,7 +12500,7 @@ static void UiMpWindowTick()
 {
     if (g_mpOff != 0)
     {
-        if (::InterlockedExchange(&g_mpAsk, 0) != 0) DebugLog("[UI] T-1153: MULTIPLAYER pressed, but the MULTIPLAYER window is off after a fault this game - nothing opened");
+        if (::InterlockedExchange(&g_mpAsk, 0) != 0) DebugLog("[UI] MULTIPLAYER pressed, but the MULTIPLAYER window is off after a fault this game - nothing opened");
         return;
     }
     if (g_mpOpen == 0 && ::InterlockedCompareExchange(&g_mpAsk, 0, 0) == 0 && (g_mpCfgRead != 0 || !HandSaveBlocked())) return;
@@ -11836,7 +12514,7 @@ static void UiMpWindowTick()
     (void)UiMpWindowDropGuarded();
     if (g_mpFaults >= 3) g_mpOff = 1;
     char b[240];
-    _snprintf(b, 239, "[UI] T-1153: the MULTIPLAYER window faulted (%s, code 0x%08lX) - it is closed%s", r == 1 ? "a C++ throw" : "an SEH fault", code,
+    _snprintf(b, 239, "[UI] the MULTIPLAYER window faulted (%s, code 0x%08lX) - it is closed%s", r == 1 ? "a C++ throw" : "an SEH fault", code,
               g_mpOff != 0 ? " and off for the rest of this game" : "; MULTIPLAYER opens it again");
     b[239] = 0;
     ErrorLog(b);
@@ -12036,7 +12714,7 @@ std::string UiWorldStartFacts(int newGame)
 /* atTitle: 1 = after the title's own update (coop.cpp's title hook), 0 = the in-world tail - which never posts: the title that decided is gone. */
 static void LoadTailAct(int atTitle)
 {
-    if (atTitle != 0 && StoreNewGameReshowTake() != 0 && UiEngineNewGameClick("the refused NEW GAME (PP5 gate, F1)")) PrepWindowOpened();
+    if (atTitle != 0 && StoreNewGameReshowTake() != 0 && UiEngineNewGameClick("the refused NEW GAME (gate)")) PrepWindowOpened();
     if (g_loadStage != 3) return;
     if (atTitle == 0)   /* T-220: reachable - between the panel closing (stage 3) and this tail the title menu is live, so the engine's own
                            LOAD / CONTINUE can take the game in-world first. The press ends as any other failed press: box D, the world left. */
@@ -12074,7 +12752,7 @@ static void LoadTailAct(int atTitle)
     { LoadFail(coopui::kLoadLinkLostText, "CAN'T LOAD", "the world's link or the pick changed before the load"); return; }   /* owner 176 D */
     if (g_loadVerdict == coopprof::kAutoLoadLoad)
     {
-        if (quick == 0) { LoadFail(coopui::kSaveNotHereText, "CAN'T LOAD", "quick.save of '" + folder + "' is gone at the moment of the load (T243 pre-check)"); return; }
+        if (quick == 0) { LoadFail(coopui::kSaveNotHereText, "CAN'T LOAD", "quick.save of '" + folder + "' is gone at the moment of the load (pre-check)"); return; }
         const int posted = StoreResetCarryPost(folder);   /* Kenshi's IMPORT GAME in place of the load when this profile's save is carried into the reset world */
         if (posted == 1)
         {
@@ -12130,7 +12808,7 @@ static void UiModsRefusalPoll()
     const std::string text = StoreModsRefusal(&seq);
     if (seq == g_modsRefusalShown) return;
     g_modsRefusalShown = seq;
-    if (!text.empty() && g_pressBusy != 0) { DebugLog("[MODS] T-201 N1 fold: a refusal during a press - PressTick's box says it, no second notice"); return; }
+    if (!text.empty() && g_pressBusy != 0) { DebugLog("[MODS] a refusal during a press - PressTick's box says it, no second notice"); return; }
     if (!text.empty()) { /* mp1: the panel's status says it through PanelLiveBlock's refusal line */ UiRaiseNotice(text); g_modsNoticeText = text; g_modsNoticeRaised = 1; DebugLog("[MODS] the refusal is on the title screen"); }
     else if (g_modsNoticeRaised != 0) { if (g_noticeText == g_modsNoticeText) UiClearNotice(); g_modsNoticeRaised = 0; }
 }
@@ -12205,7 +12883,7 @@ static void UiProfilesPoll()
             g_dlgText.clear();
             g_profStartImport = 0;   /* T-1096 part 3: START WITH opens on "A new character" */
             g_profDlg = 1;
-            DebugLog("[UI] T-201 PP6': no profile of this player in the world - the NEW PROFILE box, filled with '" + g_fNewWorld + "'");
+            DebugLog("[UI] no profile of this player in the world - the NEW PROFILE box, filled with '" + g_fNewWorld + "'");
         }
     }
     g_profPushWanted = 1;
@@ -12317,7 +12995,6 @@ std::string UiReportToken()
        << ",panelBackdropReused=" << (long long)g_panelBackdropReused
        << ",panelResizeSettling=" << (long long)g_panelResizeSettling
        << ",panelArmBusy=" << (long long)g_panelArmBusy
-       << ",panelGrown=" << (long long)g_panelGrown
        << ",panelResized=" << (long long)g_panelResized
        << ",menuHidden=" << (long long)g_uiMenuHidden   /* ui5c: EVENTS, except menuRehidden (BUTTONS) */
        << ",menuRestored=" << (long long)g_uiMenuRestored

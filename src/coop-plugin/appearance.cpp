@@ -25,7 +25,7 @@
 // T-293 (2026-09-30): the scan never matched either - human=0 on every character and genderSlot=-1 in every REPORT of
 // T625/T628 (1.0.65) and T633/T634 (1.0.68). The vtable WAS AppearanceHuman's and setGender WAS in it, at slot 5 (+0x28,
 // the header's own offset): the game is incrementally linked, so every slot holds a 5-byte jump stub (E9 rel32; the
-// [P020] dump shows slot RVAs 0xA051-0x50911) and never a function's own address. The test is now the vtable pointer
+// [LOOKDATA] dump shows slot RVAs 0xA051-0x50911) and never a function's own address. The test is now the vtable pointer
 // against the address-table row AppearanceHumanVt - see IsHumanAppearance.
 //
 // Everything the apply path calls is reached through an address-table row, so no vtable offset and no RVA is
@@ -43,6 +43,7 @@
 #include "../common/firsthold.h"  /* T-1449 attempt 2: the first-build hold's book */
 #include "../common/humantest.h"  /* T-293: the human class rule */
 #include "../common/kolook.h"     /* a copy met while its owner says knocked out is dressed before it goes down */
+#include "../common/lookchange.h" /* T-1556: an owner's look that changes after its first send is sent again; the copy's re-attach */
 #include "playerfaction.h"          /* IsStandInFaction: a copy of another player's character (lookKoArrival split) */
 #include "net/session.h"
 
@@ -56,7 +57,9 @@ static swlogbudget::Gate s_rlAppearanceL3315;   /* [FIRSTBUILD] look after build
 static swlogbudget::Gate s_rlCopyBodyLines;   /* [COPY] body rebuild of */
 static swlogbudget::Gate s_rlCopyBodyOwnedLines;   /* [COPY] body rebuild of */
 static swlogbudget::Gate s_rlCopyBodyOwnedRanLines;   /* [COPY] body rebuild of */
-static swlogbudget::Gate s_rlKitDownLines;   /* [P022] CLOTHING uid */
+static swlogbudget::Gate s_rlKitDownLines;   /* [DEADLOOK] CLOTHING uid */
+static swlogbudget::Gate s_rlLookChange;   /* [LOOKRES] look change */
+static swlogbudget::Gate s_rlLookReattach;   /* [LOOKRES] look change re-attach */
 /* These hook targets are our own address-table rows (coop::AddrAbs gives image base + RVA, or 0 when the
    row is unbound, which each call site below guards). */
 static unsigned long long kMig3HumanIsFlayed = 0; static coop::AddrReg kMig3HumanIsFlayed_reg("AppearanceHuman_skinRemoved", &kMig3HumanIsFlayed);   /* Steam_1.0.65 0x544620 */
@@ -176,10 +179,10 @@ std::map<unsigned int, bool>           g_pendingLocal;    // uid -> still waitin
 
 // R1-a / R1-a-b (review-r1a LOW-3): remote APPEARANCE / CLOTHING entries that ENTERED a wait
 // because the character had settled but CharacterBuilt said no - once per uid per wait, not once
-// per frame. Cumulative; printed on the [M1] REPORT line.
+// per frame. Cumulative; printed on the [LIFE] REPORT line.
 long long g_appearanceWaitNotBuilt = 0;
 // R1-a-b (review-r1a M3): remote CLOTHING entries that entered a wait because the same uid still
-// had a remote APPEARANCE entry pending - once per uid per wait. Cumulative; [M1] REPORT line.
+// had a remote APPEARANCE entry pending - once per uid per wait. Cumulative; [LIFE] REPORT line.
 long long g_clothingWaitAppearance = 0;
 // uid -> in that wait now. A uid leaves when it gets past the test, so a later wait counts again.
 std::map<unsigned int, bool> g_waitNotBuiltAppearance;
@@ -187,7 +190,7 @@ std::map<unsigned int, bool> g_waitNotBuiltClothing;
 std::map<unsigned int, bool> g_waitClothingForAppearance;
 
 // crash1 (T293 / F912): remote APPEARANCE / CLOTHING entries that entered a wait because the copy was lying down or
-// limp - once per uid per wait. Cumulative; the [P019] REPORT line, beside the uids waiting now.
+// limp - once per uid per wait. Cumulative; the [LOOKRES] REPORT line, beside the uids waiting now.
 long long g_appearanceWaitDowned = 0;
 long long g_clothingWaitDowned = 0;
 std::map<unsigned int, bool> g_waitDownedAppearance;
@@ -221,6 +224,12 @@ long long g_lookKoClothLate = 0;
 // kitDownReattachDropped[noAppearance]: re-attaches given up because the copy had no appearance object to ask (fold 1).
 // g_kitDownReattach: uid -> false = its kit went on past a held look, true = that look has now been applied (re-attach due).
 std::map<unsigned int, bool> g_kitDownReattach;
+// T-1556: uid -> when armed (P10Now) = a copy whose look changed its sex or race after its body was built - its items are
+// re-attached once (LookChangeReattachTick). Erased when done, when it has waited cooplookchg::kLookWaitGiveUpMs (given up), or
+// when the copy is gone, dead, this game's, forgotten or the world goes.
+static std::map<unsigned int, DWORD> g_lookChangeReattach;
+static long long g_lookChangeReattachArmed = 0, g_lookChangeReattached = 0, g_lookChangeReattachGaveUp = 0;
+static long long g_lookLaterApplies = 0;   // a look applied to a copy that had already taken one (an owner's later change)
 std::map<unsigned int, bool> g_waitKitDownGuard;
 long long g_kitDownApplied = 0, g_kitDownPastLook = 0, g_kitDownReattached = 0, g_kitDownGuardHeld = 0;
 long long g_kitDownLines = 0;   // the capped log line (20 at most)
@@ -341,11 +350,11 @@ GetParentSceneNodeFn GetParentSceneNode()
     HMODULE h = ::GetModuleHandleA(kOgreModule);
     if (h != 0) s_fn = (GetParentSceneNodeFn)::GetProcAddress(h, kGetParentSceneNodeSym);
     if (s_fn == 0)
-        DebugLog(std::string("[M3] C1-b: Ogre::MovableObject::getParentSceneNode did NOT resolve (")
+        DebugLog(std::string("[ATTACK] Ogre::MovableObject::getParentSceneNode did NOT resolve (")
                  + (h == 0 ? "OgreMain_x64.dll is not loaded" : "the export is not in OgreMain_x64.dll")
                  + ") - every gated body now counts as skippedDetached and no such hit is played");
     else
-        DebugLog("[M3] C1-b: resolved Ogre::MovableObject::getParentSceneNode = "
+        DebugLog("[ATTACK] resolved Ogre::MovableObject::getParentSceneNode = "
                  + Hex((unsigned long long)(uintptr_t)s_fn));
     return s_fn;
 }
@@ -412,7 +421,7 @@ void ResolveOnce()
     g_setGender  = ResolveHumanSetGender();
     g_updateApp  = ResolveHumanUpdateAppearance();
     g_updateProp = ResolveHumanUpdateProportions();
-    SW_DEVLOG("[P019] resolved AppearanceHuman: isFlayed=" + Hex(g_isFlayed)
+    SW_DEVLOG("[LOOKRES] resolved AppearanceHuman: isFlayed=" + Hex(g_isFlayed)
              + " setGender=" + Hex(g_setGender)
              + " updateAppearance=" + Hex(g_updateApp)
              + " updateProportions=" + Hex(g_updateProp));
@@ -427,7 +436,7 @@ void ResolveOnce()
 //
 // WHY THE OLD TEST NEVER MATCHED (F159 / F161 / T-293). It looked for AppearanceHuman::setGender's ADDRESS in the vtable.
 // This game is incrementally linked: every vtable slot holds a 5-byte jump stub (E9 rel32) at the front of .text, never
-// the function itself. T625 [P020] (1.0.65, uid 4194305, a Greenlander): the vtable at image base + 0x16E5208 (RTTI
+// the function itself. T625 [LOOKDATA] (1.0.65, uid 4194305, a Greenlander): the vtable at image base + 0x16E5208 (RTTI
 // .?AVAppearanceHuman@@) has 14 slots, RVAs 0xA051-0x50911; slot 5 (+0x28) = 0x4A3CC, which jumps to 0x52D530 =
 // setGender (row AppearanceHuman_chooseSex); slot 8 (+0x40) = 0x3208D -> 0x544620 = isFlayed; slot 11 (+0x58) = 0xA051
 // -> 0x539440 = createBody. T633 (1.0.68) the same with 0x4A408 -> 0x52DFC0. So the header's offsets were right after
@@ -497,7 +506,7 @@ static void NoteFirstHuman(uintptr_t vt, uintptr_t base)
     uintptr_t raw5 = 0, raw11 = 0;
     const uintptr_t t5 = SlotTargetPod(vt, 5, &raw5);
     const uintptr_t t11 = SlotTargetPod(vt, 11, &raw11);
-    SW_DEVLOG("[P019] human test: first AppearanceHuman recognised - vtable " + Hex((unsigned long long)vt)
+    SW_DEVLOG("[LOOKRES] human test: first AppearanceHuman recognised - vtable " + Hex((unsigned long long)vt)
              + " = image base + " + Hex(kHumanVtRva) + " (row AppearanceHumanVt), RTTI class '" + std::string(cls) + "'"
              + "; slot 5 (+0x28) holds rva " + HumanRva(raw5, base) + " -> " + HumanRva(t5, base)
              + (t5 != 0 && t5 == g_setGender ? std::string(" = setGender (row AppearanceHuman_chooseSex)")
@@ -524,7 +533,7 @@ int HumanClassOf(void* app)
     {
         ::InterlockedIncrement(&g_humanUnreadable);
         if (kHumanVtRva == 0 && ::InterlockedCompareExchange(&g_humanNoRowNoted, 1, 0) == 0)
-            DebugLog("[P019] human test: no address-table row AppearanceHumanVt - every character reads 'not human'"
+            DebugLog("[LOOKRES] human test: no address-table row AppearanceHumanVt - every character reads 'not human'"
                      " (counted as unreadable)");
     }
     return v;
@@ -803,7 +812,7 @@ static void P091CreateBodyNote(void* app)
 #ifdef SW_DEV_BUILD   /* T-879 G: P091 is a DEV probe - the line's text and its building are the test build's only; the counters and cap above stay in both */
             char buf[384];
             _snprintf(buf, sizeof(buf) - 1,
-                      "[P091] createBody copy uid=%u thread=%s isRagdoll=%d prone=%d limp=%d app[141,142,143,E8]=%d,%d,%d,%d"
+                      "[MAKEBODY] createBody copy uid=%u thread=%s isRagdoll=%d prone=%d limp=%d app[141,142,143,E8]=%d,%d,%d,%d"
                       " msSinceAppearance=%lld msSinceKnockdown=%lld appIsCurrent=%d n=%ld ragdollN=%ld",
                       uid, onMain ? "main" : "off", sn.ragdoll, sn.prone, sn.limp, sn.b141, sn.b142, sn.b143, sn.bE8,
                       msApp, msKnock, appIsCurrent, (long)g_p091CreateBodyCopy, (long)g_p091CreateBodyCopyRagdoll);
@@ -836,7 +845,7 @@ void P091NoteKnock(unsigned int uid, ::Character* c, int branch)
     if (::InterlockedCompareExchange(&g_p091Lines, 0, 0) >= kP091LineCap) return;
 #ifdef SW_DEV_BUILD   /* T-879 G: P091 is a DEV probe - the line's text and its building are the test build's only; the cap count stays in both */
     const char* name = (branch == -1) ? "limpEarly" : (branch == 0) ? "none" : (branch == 1) ? "wait1" : (branch == 2) ? "wait2" : "?";
-    const std::string line = "[P091] knock uid=" + S((long long)uid) + " branch=" + name + (fresh ? " (new knockdown)" : " (changed)")
+    const std::string line = "[MAKEBODY] knock uid=" + S((long long)uid) + " branch=" + name + (fresh ? " (new knockdown)" : " (changed)")
         + " isRagdoll=" + S((long long)sn.ragdoll) + " prone=" + S((long long)sn.prone) + " limp=" + S((long long)sn.limp)
         + " app[141,142,143,E8]=" + S((long long)sn.b141) + "," + S((long long)sn.b142) + "," + S((long long)sn.b143)
         + "," + S((long long)sn.bE8) + " msSinceAppearance=" + S(P091MsSince(r->appAt))
@@ -852,7 +861,7 @@ void P091NoteKnock(unsigned int uid, ::Character* c, int branch)
 
 static void P091ReportLine()
 {
-    SW_DEVLOG("[P091] REPORT createBodyCopy=" + S((long long)g_p091CreateBodyCopy)
+    SW_DEVLOG("[MAKEBODY] REPORT createBodyCopy=" + S((long long)g_p091CreateBodyCopy)
              + " createBodyCopyRagdoll=" + S((long long)g_p091CreateBodyCopyRagdoll)
              + " knockLimpWithRebuildPending=" + S((long long)g_p091KnockLimpRebuild)
              + " lines=" + S((long long)g_p091Lines) + " hook=" + S((long long)g_animalBodyHook));
@@ -2031,11 +2040,11 @@ bool ReportAppearance(unsigned int uid)
     ::Character* c = FindSpawned(uid);
     if (c == 0)
     {
-        ErrorLog("[P019] look: no spawned character for uid " + S(uid));
+        ErrorLog("[LOOKRES] look: no spawned character for uid " + S(uid));
         return false;
     }
-    SW_DEVLOG("[P019] uid=" + S(uid) + " " + AppearanceString(c));
-    SW_DEVLOG("[P021] uid=" + S(uid) + " " + GearString(c));
+    SW_DEVLOG("[LOOKRES] uid=" + S(uid) + " " + AppearanceString(c));
+    SW_DEVLOG("[GEARLIST] uid=" + S(uid) + " " + GearString(c));
     return true;
 }
 
@@ -2233,7 +2242,7 @@ static void DeadNoteSeen(unsigned int uid, ::Character* c)
     if (g_deadFirstSeen.find(uid) != g_deadFirstSeen.end()) return;
     if (DeadPod(c) != 1) return;
     g_deadFirstSeen[uid] = ::GetTickCount();
-    SW_DEVLOG("[P022] deadlook: uid=" + S(uid) + " first seen dead"
+    SW_DEVLOG("[DEADLOOK] deadlook: uid=" + S(uid) + " first seen dead"
              + (g_deadTouched.find(uid) != g_deadTouched.end() ? " (its items were already moved by the item sync)" : ""));
 }
 
@@ -2272,7 +2281,7 @@ static void NoteDeadHeld(unsigned int uid, int why)
     else if (why == kDeadLooted)
     {
         ++g_deadLooted;
-        SW_DEVLOG("[P022] deadlook: uid=" + S(uid) + " LOOTED (the item sync moved items on this copy) - never re-dressed");
+        SW_DEVLOG("[DEADLOOK] deadlook: uid=" + S(uid) + " LOOTED (the item sync moved items on this copy) - never re-dressed");
     }
 }
 
@@ -2313,9 +2322,9 @@ void GarmentsNoteOwnerMove(unsigned int uid, const std::string& section, int op)
     ++g_kitStaleDropped;
     FirstHoldNoKit(uid, firsthold::kWhyKitDropped);   // T-1449 attempt 2: this kit will not go on - a held first build is not kept for it
     if (++g_kitStaleLines <= 50)
-        SW_DEVLOG("[P022] CLOTHING uid=" + S(uid) + " DROPPED before it was applied - the owner moved an item in its '" + section
+        SW_DEVLOG("[DEADLOOK] CLOTHING uid=" + S(uid) + " DROPPED before it was applied - the owner moved an item in its '" + section
                  + "' section (op " + S((long long)op) + ") since the list was sent; the copy keeps its gear plus the owner's"
-                 " moves (T-293 fold 1, kitStale[droppedOnOwnerMove]; 50 lines at most)");
+                 " moves (kitStale[droppedOnOwnerMove]; 50 lines at most)");
 }
 
 // MAIN THREAD (spawn.cpp RemoveLocalCopy): the copy is gone - its dead-copy marks describe that copy only (review D3a).
@@ -2327,6 +2336,7 @@ void DeadlookForgetCopy(unsigned int uid)
     g_copyLookApplied.erase(uid);   // a re-spawned copy's first look is its own
     g_lookKoThrough.erase(uid);
     g_kitDownReattach.erase(uid);   // T-1244: a re-spawned copy's kit and look are its own
+    g_lookChangeReattach.erase(uid);   // T-1556
     g_waitKitDownGuard.erase(uid);
     CopyBodyForgetUid(uid);   // T-293 fold 2 (F3-b): the createBody guard's marks describe this copy only
 }
@@ -2337,6 +2347,7 @@ void AppearanceForgetCopyBody(unsigned int uid)
 {
     g_appearanceDone.erase(uid);
     g_kitDownReattach.erase(uid);   // T-1244: the new body's kit and look are its own
+    g_lookChangeReattach.erase(uid);   // T-1556
 }
 
 // MAIN THREAD (off it: counted, never marked). The mod has just made an apply that may queue a body rebuild on
@@ -2359,6 +2370,7 @@ void DeadlookForgetAllCopies()
     g_copyLookApplied.clear();   // a copy met in the next world with the same uid: its first look is its own
     g_lookKoThrough.clear();
     g_kitDownReattach.clear();   // T-1244
+    g_lookChangeReattach.clear();   // T-1556
     g_waitKitDownGuard.clear();
     CopyBodyForgetAll();
 }
@@ -2509,7 +2521,7 @@ static void P10NoteClass(int animal, uintptr_t vt)
         if (!g_p10NoRowNoted)
         {
             g_p10NoRowNoted = true;
-            DebugLog("[P10] no AppearanceAnimalVt row for this game build - no character is taken as an animal");
+            DebugLog("[ANIMAL] no AppearanceAnimalVt row for this game build - no character is taken as an animal");
         }
         return;
     }
@@ -2518,7 +2530,7 @@ static void P10NoteClass(int animal, uintptr_t vt)
         if (!g_p10UnreadNoted)
         {
             g_p10UnreadNoted = true;
-            DebugLog("[P10] an appearance vtable could not be read (or no appearance object) - not taken as an animal"
+            DebugLog("[ANIMAL] an appearance vtable could not be read (or no appearance object) - not taken as an animal"
                      " (logged once)");
         }
         return;
@@ -2526,7 +2538,7 @@ static void P10NoteClass(int animal, uintptr_t vt)
     if (animal != 1 || g_p10ClassNoted) return;
     g_p10ClassNoted = true;
     const unsigned long long cb = P10SlotTargetRva(vt, 11);
-    DebugLog("[P10] first animal recognised by class: vtable " + Hex((unsigned long long)vt) + " = image base + "
+    DebugLog("[ANIMAL] first animal recognised by class: vtable " + Hex((unsigned long long)vt) + " = image base + "
              + Hex(kAnimalVtRva) + " (row AppearanceAnimalVt, AppearanceAnimal); slot 11 (+0x58) jumps to "
              + Hex(cb) + (cb != 0 && cb == kAnimalCreateBodyRva
                           ? std::string(" = AppearanceAnimalCreateBody, the guard's function")
@@ -2594,7 +2606,7 @@ std::string BodyDownLever(unsigned int anchorUid, float radiusM)
         + S((long long)players) + "," + S((long long)downOrDead) + "," + S((long long)noPos)
         + " animalTest[yes,no,unreadable]=" + S((long long)g_p10ClassAns[0]) + "," + S((long long)g_p10ClassAns[1]) + ","
         + S((long long)g_p10ClassAns[2]) + " animalVtRow=" + Hex(kAnimalVtRva) + " copyWatchS=" + S((long long)(kP10WindowMs / 1000));
-    DebugLog("[P10] lever bodydown armed (TEST) " + line);
+    DebugLog("[ANIMAL] lever bodydown armed (TEST) " + line);
     if (ko >= 0) return "ok bodydown knocked " + line;
     if (ko == -2) return "ok bodydown copy-watch-only (no owned animal within radius) " + line;
     return "error bodydown knockout failed " + line;
@@ -2643,7 +2655,7 @@ static void P10KnockCheck(DWORD now)
     P10DownPod(c, &d);
     const bool took = d.unc == 1 || (d.prone >= 2 && d.prone <= 4) || d.ragdoll == 1;
     if (took && !g_p10KoTook) { g_p10KoTook = true; ::InterlockedIncrement(&g_p10Knocks); }
-    DebugLog("[P10] lever bodydown knockout check owned uid=" + S((long long)g_p10KoUid) + " afterMs="
+    DebugLog("[ANIMAL] lever bodydown knockout check owned uid=" + S((long long)g_p10KoUid) + " afterMs="
              + S((long long)(DWORD)(now - g_p10KoAt)) + (c == 0 ? std::string(" gone") : P10DownLine(c, d))
              + " took=" + S((long long)(took ? 1 : 0)));
     if (++g_p10KoChecks >= 2) g_p10KoUid = 0;
@@ -2667,7 +2679,7 @@ std::string KoSelfLever(unsigned int uid, float seconds)
     if (uid == 0) return "error koself usage: koself <uid> [seconds]";
     if (!net::IsUidMine(uid))
     {
-        DebugLog("[P11] koself (TEST) uid=" + S((long long)uid) + " refused: this game does not drive it (run it on the owner)");
+        DebugLog("[KOTEST] koself (TEST) uid=" + S((long long)uid) + " refused: this game does not drive it (run it on the owner)");
         return "error koself: uid " + S((long long)uid) + " is not driven by this game";
     }
     ::Character* c = FindSpawned(uid);
@@ -2684,7 +2696,7 @@ std::string KoSelfLever(unsigned int uid, float seconds)
     const std::string line = "uid=" + S((long long)uid) + " knockout=" + S((long long)ko) + " holdS=" + P10F(seconds)
         + " clockAfterHold=" + P10F(clock) + " before[" + beforeLine + " ]"
         + " calls,knocks=" + S((long long)g_koSelfCalls) + "," + S((long long)g_koSelfKnocks);
-    DebugLog("[P11] koself (TEST) " + line);
+    DebugLog("[KOTEST] koself (TEST) " + line);
     return std::string(ko >= 0 ? "ok koself " : "error koself ") + line;
 }
 
@@ -2722,7 +2734,7 @@ std::string KoSelfShortLever(unsigned int uid)
 // every kKoHoldTickMs, while the character is this game's, alive and still unconscious, a clock below kKoHoldBelowS is set to
 // the hold's seconds left (at least kKoHoldMinS - "at least that long" may run up to a minute over). The hold ends at its end
 // time, or when the character is gone / not this game's / dead / awake (one line). Only uids `koself` named with seconds > 0:
-// no other character is touched. [P11] koself hold renewed / ended lines, at most kKoHoldLinesMax a launch. MAIN THREAD.
+// no other character is touched. [KOTEST] koself hold renewed / ended lines, at most kKoHoldLinesMax a launch. MAIN THREAD.
 static const int   kKoHoldMax = 8;
 static const DWORD kKoHoldTickMs = 250;
 static const float kKoHoldBelowS = 30.0f, kKoHoldMinS = 60.0f;
@@ -2743,12 +2755,12 @@ static void KoHoldArm(unsigned int uid, float seconds)
     if (at < 0) for (int i = 0; i < kKoHoldMax; ++i) if (g_koHold[i].uid == 0) { at = i; break; }
     if (at < 0)
     {
-        KoHoldLog("[P11] koself hold (TEST) uid=" + S((long long)uid) + " NOT kept: " + S((long long)kKoHoldMax)
+        KoHoldLog("[KOTEST] koself hold (TEST) uid=" + S((long long)uid) + " NOT kept: " + S((long long)kKoHoldMax)
                   + " holds already run (the one-write hold above still stands)");
         return;
     }
     g_koHold[at].uid = uid; g_koHold[at].armed = P10Now(); g_koHold[at].until = P10Now() + (DWORD)(seconds * 1000.0f); g_koHold[at].renewals = 0;
-    KoHoldLog("[P11] koself hold kept (TEST) uid=" + S((long long)uid) + " forS=" + P10F(seconds)
+    KoHoldLog("[KOTEST] koself hold kept (TEST) uid=" + S((long long)uid) + " forS=" + P10F(seconds)
               + " - a wake-up clock below " + P10F(kKoHoldBelowS) + " is set to the hold's seconds left while it lasts");
 }
 static void KoSelfHoldTick()
@@ -2763,7 +2775,7 @@ static void KoSelfHoldTick()
         const long left = (long)(h.until - now);
         if (left <= 0)
         {
-            KoHoldLog("[P11] koself hold ended (TEST) uid=" + S((long long)h.uid) + " why=time renewals=" + S((long long)h.renewals));
+            KoHoldLog("[KOTEST] koself hold ended (TEST) uid=" + S((long long)h.uid) + " why=time renewals=" + S((long long)h.renewals));
             h.uid = 0; continue;
         }
         float leftS = (float)left / 1000.0f;
@@ -2774,14 +2786,14 @@ static void KoSelfHoldTick()
         if (after < 0.0f)
         {
             const char* why = after <= -3.0f ? "awake" : (after <= -2.0f ? "dead" : "gone or not this game's");
-            KoHoldLog("[P11] koself hold ended (TEST) uid=" + S((long long)h.uid) + " why=" + why + " koTimer=" + P10F(before)
+            KoHoldLog("[KOTEST] koself hold ended (TEST) uid=" + S((long long)h.uid) + " why=" + why + " koTimer=" + P10F(before)
                       + " holdLeftS=" + P10F((float)left / 1000.0f) + " renewals=" + S((long long)h.renewals));
             h.uid = 0; continue;
         }
         if (after != before)
         {
             ++h.renewals;
-            KoHoldLog("[P11] koself hold renewed (TEST) uid=" + S((long long)h.uid) + " koTimer " + P10F(before) + " -> "
+            KoHoldLog("[KOTEST] koself hold renewed (TEST) uid=" + S((long long)h.uid) + " koTimer " + P10F(before) + " -> "
                       + P10F(after) + " holdLeftS=" + P10F((float)left / 1000.0f) + " renewals=" + S((long long)h.renewals));
         }
     }
@@ -2800,11 +2812,77 @@ static void KoSelfTick()
     P10DownPod(c, &d);
     const bool took = d.unc == 1 || (d.prone >= 2 && d.prone <= 4) || d.ragdoll == 1;
     if (took && !g_koSelfTook) { g_koSelfTook = true; ::InterlockedIncrement(&g_koSelfKnocks); }
-    DebugLog("[P11] koself check (TEST) uid=" + S((long long)g_koSelfUid) + " afterMs="
+    DebugLog("[KOTEST] koself check (TEST) uid=" + S((long long)g_koSelfUid) + " afterMs="
              + S((long long)(DWORD)(now - g_koSelfAt)) + (c == 0 ? std::string(" gone") : P10DownLine(c, d))
              + " took=" + S((long long)(took ? 1 : 0)) + " calls,knocks=" + S((long long)g_koSelfCalls) + ","
              + S((long long)g_koSelfKnocks));
     if (++g_koSelfChecks >= 2) g_koSelfUid = 0;
+}
+
+// T-1556: THE LOOK'S SEND BOOK (src/common/lookchange.h). Every send of an owned character's look goes through SendOwnLook, which
+// keeps the fingerprint of the record it sent, per uid. A look change check (LookChangeNote: the character editor closed, or the mod
+// applied a record to a character this game drives) reads the look once it has settled and sends it, with its kit, only when its
+// fingerprint differs from the last one sent - so a look changed after its first send reaches every other game, once per change.
+// Bounded: one print per player character this game drives that has had a look sent (a check for any other character finds no print
+// and sends; pruned at each editor close, and when a change check finds its character gone or no longer this game's) and one
+// waiting check per character asked (given up after cooplookchg::kLookWaitGiveUpMs); both emptied at world teardown
+// (OwnLookWorldTeardown). MAIN THREAD.
+static std::map<unsigned int, unsigned long long> g_lookSentPrint;
+struct LookChangeWait { int why; DWORD at; };   // why (cooplookchg::kWhy*) and when asked (P10Now)
+static std::map<unsigned int, LookChangeWait> g_lookChangeWait;   // uid -> a change check waiting for its look to settle
+static long long g_lookSendBy[cooplookchg::kCauseCount] = { 0, 0, 0, 0 };
+static long long g_lookCheckBy[cooplookchg::kWhyCount] = { 0, 0 };
+static long long g_lookSkipSame = 0, g_lookChangeFailed = 0, g_lookChangeToFirst = 0, g_lookEditorCloses = 0, g_lookChangeGaveUp = 0;
+
+static unsigned long long LookPrintOf(const RecordCopy& rec)
+{
+    std::vector<char> b;
+    SerialiseRecord(rec, &b);
+    return cooplookchg::LookPrint(b.empty() ? "" : &b[0], (unsigned long)b.size());
+}
+
+static bool SendOwnLook(unsigned int uid, const RecordCopy& rec, int cause)
+{
+    if (!net::SendAppearance(uid, rec)) return false;
+    ::Character* c = FindSpawned(uid);
+    if (c != 0 && P10PlayerPod(c) == 1) g_lookSentPrint[uid] = LookPrintOf(rec);   // the book holds player characters only
+    else g_lookSentPrint.erase(uid);
+    if (cause >= 0 && cause < cooplookchg::kCauseCount) ++g_lookSendBy[cause];
+    return true;
+}
+
+static void LookChangeNote(unsigned int uid, int why)
+{
+    if (uid == 0 || !net::IsUidMine(uid)) return;
+    if (why >= 0 && why < cooplookchg::kWhyCount) ++g_lookCheckBy[why];
+    LookChangeWait& w = g_lookChangeWait[uid];   // a second ask while one waits starts its wait again
+    w.why = why;
+    w.at = P10Now();
+}
+
+void AppearanceEditorClosed(bool newGame)
+{
+    ++g_lookEditorCloses;
+    std::map<unsigned int, unsigned long long>::iterator b = g_lookSentPrint.begin();
+    while (b != g_lookSentPrint.end())
+    {
+        const int found = (FindSpawned(b->first) != 0) ? 1 : 0;
+        if (cooplookchg::EditorCloseKeeps(found, net::IsUidMine(b->first) ? 1 : 0)) ++b;
+        else g_lookSentPrint.erase(b++);
+    }
+    int checks = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || c == 0) continue;
+        if (!cooplookchg::EditorCloseChecks(net::IsUidMine(u) ? 1 : 0, P10PlayerPod(c))) continue;
+        LookChangeNote(u, cooplookchg::kWhyEditorClose);
+        ++checks;
+    }
+    DebugLog("[LOOKRES] the " + std::string(newGame ? "new-game" : "in-game") + " character editor closed - " + S((long long)checks)
+             + " of this game's own player characters get a look change check (sent when the look differs from the last one sent)"
+             " editorCloses=" + S(g_lookEditorCloses));
 }
 
 // looktest <uid> - TEST-ONLY lever, run on the game that DRIVES <uid>: its look changes - one value of its appearance record
@@ -2814,6 +2892,9 @@ static void KoSelfTick()
 // applies the record to its own character only when the character stands and its body is not in ragdoll (LookTestTick, each
 // tick, outside the engine's ragdoll pass), so a run can send a new look while the character is knocked out and the other games
 // apply it while their copy gets up. The own apply also waits while the character's get-up blend runs. [LOOK] lines. MAIN THREAD.
+// looktest quiet <uid> (T-1556, TEST-ONLY): the same change with NO APPEARANCE and NO CLOTHING sent by the lever - the owner's look
+// changes on its own game; its own apply then asks the look change check (LookChangeNote), which sends the changed look as it sends
+// any look changed after its first send. After a plain looktest that check finds the look already sent (skipped-same).
 struct LookTestOrig { std::string key; float value; bool raised; };
 static std::map<unsigned int, LookTestOrig> g_lookTestOrig;   // uid -> the value before the first looktest, and which side is sent
 static unsigned int g_lookTestUid    = 0;   // the own character whose own apply waits (0 = none)
@@ -2851,10 +2932,27 @@ static int LookTestKey(const RecordCopy& rec, const std::string& want)
     return first;
 }
 
-std::string LookTestLever(unsigned int uid, bool restore)
+// The record values the lever can change, as this game holds them: every float key whose name holds "height" (the lever changes the
+// first of them), else the first float key. `looktest show` prints them, so a run reads the lever's own value on every game.
+static std::string LookTestKeysLine(const RecordCopy& rec)
 {
-    const char* verb = restore ? "looktest restore" : "looktest";
-    if (uid == 0) return "error looktest usage: looktest <uid> | looktest restore <uid> | looktest show <uid>";
+    std::string out;
+    int n = 0;
+    for (size_t i = 0; i < rec.floatKeys.size(); ++i)
+    {
+        std::string k = rec.floatKeys[i];
+        for (size_t j = 0; j < k.size(); ++j) if (k[j] >= 'A' && k[j] <= 'Z') k[j] = (char)(k[j] - 'A' + 'a');
+        if (k.find("height") == std::string::npos) continue;
+        out += std::string(n++ == 0 ? "" : ",") + "'" + rec.floatKeys[i] + "'=" + P10F(rec.floatVals[i]);
+    }
+    if (n == 0 && !rec.floatKeys.empty()) out = "'" + rec.floatKeys[0] + "'=" + P10F(rec.floatVals[0]);
+    return " leverKeys[" + out + "]";
+}
+
+std::string LookTestLever(unsigned int uid, bool restore, bool quiet)
+{
+    const char* verb = restore ? "looktest restore" : (quiet ? "looktest quiet" : "looktest");
+    if (uid == 0) return "error looktest usage: looktest <uid> | looktest restore <uid> | looktest quiet <uid> | looktest show <uid>";
     if (!net::IsUidMine(uid))
     {
         DebugLog("[LOOK] " + std::string(verb) + " (TEST) uid=" + S((long long)uid) + " refused: this game does not drive it (run it on the owner)");
@@ -2882,7 +2980,7 @@ std::string LookTestLever(unsigned int uid, bool restore)
     rec.floatVals[k] = want;
     o->second.raised = (want != orig);
     ::InterlockedIncrement(&g_lookTestCalls);
-    const bool sent = net::SendAppearance(uid, rec);
+    const bool sent = !quiet && SendOwnLook(uid, rec, cooplookchg::kCauseLever);   // quiet: the lever sends nothing
     bool clothes = false;
     if (sent)
     {
@@ -2893,11 +2991,12 @@ std::string LookTestLever(unsigned int uid, bool restore)
     g_lookTestUid = uid; g_lookTestRec = rec; g_lookTestAt = P10Now();
     const std::string line = "uid=" + S((long long)uid) + " key='" + rec.floatKeys[k] + "' original=" + P10F(orig) + " "
         + P10F(before) + "->" + P10F(want) + " appearanceSent=" + S((long long)(sent ? 1 : 0)) + " clothingSent="
-        + S((long long)(clothes ? 1 : 0)) + " ownApply=waits for a standing body not in ragdoll calls,sent,selfApplied="
+        + S((long long)(clothes ? 1 : 0)) + (quiet ? " quiet=1 (the lever sends nothing; its own apply asks the look change check)" : "")
+        + " ownApply=waits for a standing body not in ragdoll calls,sent,selfApplied="
         + S((long long)g_lookTestCalls) + "," + S((long long)g_lookTestSent) + "," + S((long long)g_lookTestSelfApplied);
     if (restore) g_lookTestOrig.erase(o);
     DebugLog("[LOOK] " + std::string(verb) + " (TEST) " + line);
-    return std::string(sent ? "ok " : "error ") + verb + " " + line;
+    return std::string((sent || quiet) ? "ok " : "error ") + verb + " " + line;
 }
 
 // looktest show <uid> - the same lever's read half, on any game: the character's look as this game shows it, read now.
@@ -2905,8 +3004,10 @@ std::string LookTestShow(unsigned int uid)
 {
     ::Character* c = FindSpawned(uid);
     if (c == 0) return "error looktest show: no character with uid " + S((long long)uid) + " on this game";
+    RecordCopy rec;
+    const std::string keys = CaptureAppearanceRecord(c, &rec) ? LookTestKeysLine(rec) : std::string(" leverKeys=UNREADABLE");
     const std::string line = "uid=" + S((long long)uid) + " mine=" + S((long long)(net::IsUidMine(uid) ? 1 : 0)) + " "
-        + AppearanceString(c) + " down=" + S((long long)CopyDownedPod(c));
+        + AppearanceString(c) + keys + " down=" + S((long long)CopyDownedPod(c));
     DebugLog("[LOOK] looktest show " + line);
     return "ok looktest show " + line;
 }
@@ -2937,6 +3038,7 @@ static void LookTestTick()
     const bool ok = ApplyAppearanceRecord(c, g_lookTestRec);
     CopyBodyNoteModApply(g_lookTestUid, c);   // a rebuild this apply queued is held as the mod's own
     if (ok) ::InterlockedIncrement(&g_lookTestSelfApplied);
+    if (ok) LookChangeNote(g_lookTestUid, cooplookchg::kWhyOwnApply);   // T-1556: sent if it differs from the look last sent
     DebugLog("[LOOK] looktest own apply (TEST) uid=" + S((long long)g_lookTestUid) + " waitedMs="
              + S((long long)(DWORD)(now - g_lookTestAt)) + (ok ? " applied" : " FAILED") + " calls,sent,selfApplied="
              + S((long long)g_lookTestCalls) + "," + S((long long)g_lookTestSent) + "," + S((long long)g_lookTestSelfApplied));
@@ -2958,7 +3060,7 @@ static void P10LeverTick()
         if (pending == 0)
         {
             ::InterlockedIncrement(&g_p10Rebuilt);
-            DebugLog("[P10] lever bodydown copy uid=" + S((long long)g_p10FiredUid) + " body rebuilt (createBody ran) ms="
+            DebugLog("[ANIMAL] lever bodydown copy uid=" + S((long long)g_p10FiredUid) + " body rebuilt (createBody ran) ms="
                      + S((long long)(DWORD)(now - g_p10FiredAt)) + " down=" + S((long long)CopyDownedPod(c)) + P10GuardCounts());
             g_p10ArmedAt = 0;
             return;
@@ -2966,7 +3068,7 @@ static void P10LeverTick()
         if (c == 0 || now - g_p10FiredAt > kP10WatchMs)
         {
             ::InterlockedIncrement(&g_p10Timeouts);
-            DebugLog("[P10] lever bodydown copy uid=" + S((long long)g_p10FiredUid)
+            DebugLog("[ANIMAL] lever bodydown copy uid=" + S((long long)g_p10FiredUid)
                      + (c == 0 ? std::string(" gone before its rebuild") : std::string(" not rebuilt after 180 s"))
                      + " pending=" + S((long long)pending) + " down=" + S((long long)(c != 0 ? CopyDownedPod(c) : -1))
                      + P10GuardCounts());
@@ -2977,7 +3079,7 @@ static void P10LeverTick()
     if (now - g_p10ArmedAt > kP10WindowMs)
     {
         ::InterlockedIncrement(&g_p10Timeouts);
-        DebugLog("[P10] lever bodydown window closed: no living animal copy in ragdoll within " + P10F(g_p10RadiusM)
+        DebugLog("[ANIMAL] lever bodydown window closed: no living animal copy in ragdoll within " + P10F(g_p10RadiusM)
                  + " m of anchor uid=" + S((long long)g_p10Anchor) + " in 120 s - nothing requested; nearest animal copy uid="
                  + S((long long)g_p10CopyNearestUid) + " atM=" + P10M(g_p10CopyNearestSq) + " (its closest; 0 / -1 = none seen)");
         g_p10ArmedAt = 0;
@@ -3005,7 +3107,7 @@ static void P10LeverTick()
         CopyBodyNoteModApply(u, c);   // the lever queued this rebuild (TEST)
         const int pending = CreateBodyPendingPod(c);
         ::InterlockedIncrement(&g_p10Requests);
-        DebugLog("[P10] lever bodydown createBody requested on animal copy uid=" + S((long long)u) + " atM=" + P10M(d)
+        DebugLog("[ANIMAL] lever bodydown createBody requested on animal copy uid=" + S((long long)u) + " atM=" + P10M(d)
                  + " animalVt=" + Hex((unsigned long long)avt) + P10DownLine(c, dn)
                  + " guardRead[copy,entity,ragdoll,fault]=" + S((long long)((r.replicated != 0 && r.owned == 0) ? 1 : 0)) + "," + S((long long)r.entity) + ","
                  + S((long long)r.ragdoll) + "," + S((long long)r.fault)
@@ -3029,11 +3131,78 @@ bool AppearanceResendOwned(unsigned int uid)
     if (c == 0) { SendNoLookOwned(uid, coopbody::kNoLookNone, "catch-up: no character to read"); return false; }
     if (!AppearanceSettled(c)) { WatchLocalRoll(uid); return false; }   // fold 1 (review 3): its settle send sends the look and kit, or says no
     RecordCopy rec;
-    if (!CaptureAppearanceRecord(c, &rec) || !net::SendAppearance(uid, rec))
+    if (!CaptureAppearanceRecord(c, &rec) || !SendOwnLook(uid, rec, cooplookchg::kCauseCatchup))
     { SendNoLookOwned(uid, coopbody::kNoLookNone, "catch-up: its look could not be read or sent"); return false; }
     GarmentSet worn;
     if (!(CaptureGarments(c, &worn) && net::SendClothing(uid, worn))) SendNoLookOwned(uid, coopbody::kNoLookNoKit, "catch-up: its kit could not be read or sent");
     return true;
+}
+
+// T-1556: THE LOOK CHANGE CHECKS (LookChangeNote) - each waits until its character's look has settled, then reads the record now
+// and sends it, then the kit, when it differs from the last look sent (lookchange.h LookSendDecide); an unchanged look is not sent
+// (skipped-same). A character whose first send still waits is left to it (it reads the look then); a character gone or no longer
+// this game's is dropped, and its print leaves the send book; a look that has not settled within cooplookchg::kLookWaitGiveUpMs
+// is given up (not sent; counted, a capped line). MAIN THREAD.
+static void LookChangeTick()
+{
+    std::map<unsigned int, LookChangeWait>::iterator it = g_lookChangeWait.begin();
+    while (it != g_lookChangeWait.end())
+    {
+        const unsigned int uid = it->first;
+        const int why = it->second.why;
+        ::Character* c = FindSpawned(uid);
+        if (c == 0 || !net::IsUidMine(uid)) { g_lookSentPrint.erase(uid); g_lookChangeWait.erase(it++); continue; }
+        if (g_pendingLocal.find(uid) != g_pendingLocal.end()) { ++g_lookChangeToFirst; g_lookChangeWait.erase(it++); continue; }
+        const char* whyText = (why == cooplookchg::kWhyEditorClose) ? "the character editor closed" : "the mod applied a record to it";
+        if (!AppearanceSettled(c))
+        {
+            if (!cooplookchg::LookWaitGivesUp(it->second.at, P10Now())) { ++it; continue; }
+            ++g_lookChangeGaveUp;
+            if (QuietLogPass(&s_rlLookChange, "[LOOKRES] look change", (unsigned long long)uid, SW_UIDKEY))
+                DebugLog("[LOOKRES] look change check uid=" + S(uid) + " (" + whyText + "): its look did not settle within "
+                         + S((long long)(cooplookchg::kLookWaitGiveUpMs / 1000)) + " s - given up, not sent (lookCheck gaveUp="
+                         + S(g_lookChangeGaveUp) + ")");
+            g_lookChangeWait.erase(it++);
+            continue;
+        }
+        RecordCopy rec;
+        if (!CaptureAppearanceRecord(c, &rec))
+        {
+            ++g_lookChangeFailed;
+            if (QuietLogPass(&s_rlLookChange, "[LOOKRES] look change", (unsigned long long)uid, SW_UIDKEY))
+                ErrorLog("[LOOKRES] look change check uid=" + S(uid) + " (" + whyText + "): its look could not be read - not sent (lookCheck failed="
+                         + S(g_lookChangeFailed) + ")");
+            g_lookChangeWait.erase(it++);
+            continue;
+        }
+        const unsigned long long now = LookPrintOf(rec);
+        std::map<unsigned int, unsigned long long>::iterator last = g_lookSentPrint.find(uid);
+        const bool haveLast = last != g_lookSentPrint.end();
+        if (cooplookchg::LookSendDecide(cooplookchg::kCauseChange, haveLast ? 1 : 0, haveLast ? last->second : 0ULL, now) == cooplookchg::kLookSkipSame)
+        {
+            ++g_lookSkipSame;
+            g_lookChangeWait.erase(it++);
+            continue;
+        }
+        if (!SendOwnLook(uid, rec, cooplookchg::kCauseChange))
+        {
+            ++g_lookChangeFailed;
+            if (QuietLogPass(&s_rlLookChange, "[LOOKRES] look change", (unsigned long long)uid, SW_UIDKEY))
+                ErrorLog("[LOOKRES] look change check uid=" + S(uid) + " (" + whyText + "): its changed look could not be sent (lookCheck failed="
+                         + S(g_lookChangeFailed) + ")");
+            g_lookChangeWait.erase(it++);
+            continue;
+        }
+        GarmentSet worn;
+        const bool kit = CaptureGarments(c, &worn) && net::SendClothing(uid, worn);
+        if (kit) InvNetNoteAnnounced((void*)c, uid);
+        if (QuietLogPass(&s_rlLookChange, "[LOOKRES] look change", (unsigned long long)uid, SW_UIDKEY))
+            DebugLog("[LOOKRES] -> APPEARANCE uid=" + S(uid) + " (its look changed since its last send - " + whyText + ") "
+                     + RecordSummary(rec) + " now: " + AppearanceString(c)
+                     + (kit ? " + CLOTHING " + GarmentSummary(worn) : std::string(" - its kit could not be read or sent"))
+                     + " lookSend[change]=" + S(g_lookSendBy[cooplookchg::kCauseChange]));
+        g_lookChangeWait.erase(it++);
+    }
 }
 
 // T-556 (resurrect.cpp): a record this game applies to a character it DRIVES once its body can take it - the same gates as the
@@ -3065,6 +3234,8 @@ void OwnLookWorldTeardown()
 {
     g_ownLook.clear();
     g_ownLookResult.clear();
+    g_lookSentPrint.clear();   // T-1556: the look send book belongs to the world being destroyed
+    g_lookChangeWait.clear();
 }
 
 int OwnLookResult(unsigned int uid)
@@ -3087,7 +3258,7 @@ static void OwnLookTick()
         if (c == 0) { if (!late) g_ownLookResult[uid] = -1; g_ownLook.erase(it++); continue; }
         if (!late && (DWORD)(::GetTickCount() - it->second.at) >= kOwnLookWaitMs)
         {
-            DebugLog("[P019] own record for uid=" + S(uid) + " NOT applied in " + S((long long)(kOwnLookWaitMs / 1000))
+            DebugLog("[LOOKRES] own record for uid=" + S(uid) + " NOT applied in " + S((long long)(kOwnLookWaitMs / 1000))
                      + " s - its own look and kit go out by the settle send now; the record stays queued for when the body passes the gates");
             WatchLocalRoll(uid);
             g_ownLookResult[uid] = 3;
@@ -3114,15 +3285,15 @@ static void OwnLookTick()
         CopyBodyNoteModApply(uid, c);   // a rebuild this apply queued is held as the mod's own
         if (applied)
         {
-            r = net::SendAppearance(uid, it->second.rec) ? 1 : 2;
+            r = SendOwnLook(uid, it->second.rec, cooplookchg::kCauseFirst) ? 1 : 2;
             GarmentSet worn;
             if (r == 1 && !(CaptureGarments(c, &worn) && net::SendClothing(uid, worn))) r = 2;
             if (r == 1) InvNetNoteAnnounced((void*)c, uid);
-            SW_DEVLOG_OR_FAIL(r != 1, "[P019] -> APPEARANCE uid=" + S(uid) + (late ? " (own record applied LATE, after the deadline) " : " (own record applied first) ")
+            SW_DEVLOG_OR_FAIL(r != 1, "[LOOKRES] -> APPEARANCE uid=" + S(uid) + (late ? " (own record applied LATE, after the deadline) " : " (own record applied first) ")
                      + RecordSummary(it->second.rec)
                      + (r == 1 ? " + CLOTHING " + GarmentSummary(worn) : std::string(" - a send FAILED: handed to the settle send")));
         }
-        else DebugLog("[P019] own record for uid=" + S(uid) + " FAILED to apply - its own look and kit go out by the settle send");
+        else DebugLog("[LOOKRES] own record for uid=" + S(uid) + " FAILED to apply - its own look and kit go out by the settle send");
         if (r != 1) WatchLocalRoll(uid);
         if (!late) g_ownLookResult[uid] = r;   // a late record's result (3) was given at the deadline
         g_ownLook.erase(it++);
@@ -3137,7 +3308,7 @@ void AppearanceTick()
     {
         if (::InterlockedIncrement(&g_ragdollPassDepthResets) == 1)
             DebugLog("[COPY] the ragdoll pass depth read " + S((long long)g_ragdollPassDepth) + " outside the pass - reset to 0"
-                     " (ragdollPassDepthResets on the [P019] REPORT)");
+                     " (ragdollPassDepthResets on the [LOOKRES] REPORT)");
         ::InterlockedExchange(&g_ragdollPassDepth, 0);
     }
     P10LeverTick();   // P10 TEST-ONLY lever: returns at once unless `bodydown` armed it
@@ -3162,17 +3333,17 @@ void AppearanceTick()
             g_settleToldNoLook.erase(uid);
 
             RecordCopy rec;
-            if (CaptureAppearanceRecord(c, &rec) && net::SendAppearance(uid, rec))
+            if (CaptureAppearanceRecord(c, &rec) && SendOwnLook(uid, rec, cooplookchg::kCauseFirst))
             {
                 ++g_c.sent;
-                SW_DEVLOG("[P019] -> APPEARANCE uid=" + S(uid) + " " + RecordSummary(rec));
+                SW_DEVLOG("[LOOKRES] -> APPEARANCE uid=" + S(uid) + " " + RecordSummary(rec));
 
                 // Clothing rides the same settle event but a SEPARATE message, sent second.
                 // The order matters on the receiving side, not here (see AppearanceTick).
                 GarmentSet worn;
                 if (CaptureGarments(c, &worn) && net::SendClothing(uid, worn))
                 {
-                    SW_DEVLOG("[P022] -> CLOTHING uid=" + S(uid) + " " + GarmentSummary(worn));
+                    SW_DEVLOG("[DEADLOOK] -> CLOTHING uid=" + S(uid) + " " + GarmentSummary(worn));
                     InvNetNoteAnnounced((void*)c, uid);   /* inv2a: the safety net's baseline for this character is what was just sent */
                 }
                 else SendNoLookOwned(uid, coopbody::kNoLookNoKit, "settle send: its kit could not be read or sent");   // T-1449 attempt 2
@@ -3181,12 +3352,14 @@ void AppearanceTick()
             {
                 ++g_c.captureFailed;
                 SendNoLookOwned(uid, coopbody::kNoLookNone, "settle send: its look could not be read or sent");   // T-1449 attempt 2
-                ErrorLog("[P019] capture FAILED for owned uid " + S(uid)
+                ErrorLog("[LOOKRES] capture FAILED for owned uid " + S(uid)
                          + " - the peer will keep its own roll");
             }
             g_pendingLocal.erase(it++);
         }
     }
+
+    if (!g_lookChangeWait.empty()) LookChangeTick();   // T-1556: a look change check sends a look changed since its last send
 
     ApplyPendingGarments();
 
@@ -3253,7 +3426,7 @@ void AppearanceTick()
                     int why = 0; unsigned long ms = 0;
                     if (firsthold::LookPre(&g_fh, uid, okPre, ::GetTickCount(), &why, &ms)) FhReleasedLine(uid, why, ms);
                 }
-                SW_DEVLOG_OR_FAIL(!okPre, "[P019] <- APPEARANCE uid=" + S(uid) + (okPre ? " applied BEFORE its first body build (record + setAppearanceData; T-1449)"
+                SW_DEVLOG_OR_FAIL(!okPre, "[LOOKRES] <- APPEARANCE uid=" + S(uid) + (okPre ? " applied BEFORE its first body build (record + setAppearanceData)"
                                                                                   : " FAILED before its first body build - its first build is released"));
                 g_pendingRemote.erase(it++);
                 continue;
@@ -3298,6 +3471,7 @@ void AppearanceTick()
 
             std::string before = AppearanceString(c);
             const int pre143 = CreateBodyPendingPod(c);   // T-1449 attempt 2: does this apply set the rebuild byte?
+            int lookSexFlip = 0, lookRaceFlip = 0;   // T-1556: the re-attach after a sex / race change (below)
             {
                 // T-1449 attempt 3 (fold 1): an apply on a body that changes the copy's sex or race - the sex step drops every item model
                 // the body wears (0x5314B0) and a look still loading stays black; a race change marks a full rebuild. Counted, with a
@@ -3306,6 +3480,7 @@ void AppearanceTick()
                 const int pf0 = RecFemale(it->second), paf = AppFemalePod(c);
                 const int sexFlip = (paf >= 0 && (pf0 < 0 ? 0 : pf0) != paf) ? 1 : 0;
                 const int raceFlip = LookChangesRace(c, it->second) ? 1 : 0;
+                lookSexFlip = sexFlip; lookRaceFlip = raceFlip;
                 if (sexFlip != 0 || raceFlip != 0)
                 {
                     ++g_lookSexAfterBuild;
@@ -3342,6 +3517,10 @@ void AppearanceTick()
             CopyBodyNoteModApply(uid, c);   // held as a copy's even if the uid becomes this game's own first
             if (ok) { ++g_c.applied; g_appearanceDone[uid] = true; g_copyLookApplied[uid] = true; }
             else    ++g_c.applyFailed;
+            // T-1556: a later look for a copy that already took one (its owner changed it after its first send) goes on here, in
+            // place; one that changes the copy's sex or race re-attaches its items once its rebuild has run (LookChangeReattachTick)
+            if (ok && !lookFirst) ++g_lookLaterApplies;
+            if (cooplookchg::ReattachAfterApply(ok ? 1 : 0, lookSexFlip, lookRaceFlip)) { g_lookChangeReattach[uid] = P10Now(); ++g_lookChangeReattachArmed; }
             // T-1244: this copy's kit went on while this look was held - re-attach its items once this look has gone on
             // (KitDownReattachTick), in case the body rebuild the look queued left the old attachments behind.
             if (ok)
@@ -3359,10 +3538,10 @@ void AppearanceTick()
             // PROBE-START: P091 - the APPEARANCE apply clock
             if (ok) P091NoteAppearanceApplied(uid);
             // PROBE-END: P091
-            SW_DEVLOG_OR_FAIL(!ok, "[P019] <- APPEARANCE uid=" + S(uid) + (ok ? " applied" : " FAILED")
+            SW_DEVLOG_OR_FAIL(!ok, "[LOOKRES] <- APPEARANCE uid=" + S(uid) + (ok ? " applied" : " FAILED")
                      + (lookKoThrough ? " (owner says knocked out; standing, knockdown held - lookKoArrival)" : ""));
-            SW_DEVLOG_OR_FAIL(!ok, "[P019]   before " + before);
-            SW_DEVLOG_OR_FAIL(!ok, "[P019]   after  " + AppearanceString(c));
+            SW_DEVLOG_OR_FAIL(!ok, "[LOOKRES]   before " + before);
+            SW_DEVLOG_OR_FAIL(!ok, "[LOOKRES]   after  " + AppearanceString(c));
             g_pendingRemote.erase(it++);
         }
     }
@@ -3409,9 +3588,9 @@ static void KitDownReattachTick()
         if (cbPending < 0)
         {
             ++g_kitDownReattachNoApp;
-            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
-                RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit, but it has no appearance object - the"
-                         " re-attach is given up (T-1244 kitDownReattachDropped[noAppearance]=" + S(g_kitDownReattachNoApp)
+            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[DEADLOOK] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
+                RateLogOut(sw_qd, "[DEADLOOK] CLOTHING uid=" + S(uid) + " its look went on after its kit, but it has no appearance object - the"
+                         " re-attach is given up (kitDownReattachDropped[noAppearance]=" + S(g_kitDownReattachNoApp)
                          + "; 20 lines at most)");
             g_kitDownReattach.erase(it++);
             continue;
@@ -3422,17 +3601,61 @@ static void KitDownReattachTick()
         }
         const int r = KitReattachPod(c);
         if (r == 1) ++g_kitDownReattached;
-        if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
-            RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " its look went on after its kit (put on while it was held) - items re-attached"
+        if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[DEADLOOK] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))
+            RateLogOut(sw_qd, "[DEADLOOK] CLOTHING uid=" + S(uid) + " its look went on after its kit (put on while it was held) - items re-attached"
                      " once " + (r == 1 ? std::string("(+0x141 set)") : std::string("FAILED (no appearance object)"))
-                     + " (T-1244 kitDown[reattached]=" + S(g_kitDownReattached) + "; 20 lines at most)");
+                     + " (kitDown[reattached]=" + S(g_kitDownReattached) + "; 20 lines at most)");
         g_kitDownReattach.erase(it++);
+    }
+}
+
+// T-1556: a copy whose look changed its sex or race after its body was built (the sex step frees every worn item's model, F1864)
+// re-attaches its items once (+0x141 -> buildAttachments on its next update), after any look or kit still queued for it has gone on
+// and the rebuild the look queued has run: settled, built, no createBody pending or held. Erased when done, when it has waited
+// cooplookchg::kLookWaitGiveUpMs since it was armed (given up: counted, a capped line), or when the copy is gone, dead, this game's,
+// or has no appearance object. MAIN THREAD.
+static void LookChangeReattachTick()
+{
+    std::map<unsigned int, DWORD>::iterator it = g_lookChangeReattach.begin();
+    while (it != g_lookChangeReattach.end())
+    {
+        const unsigned int uid = it->first;
+        ::Character* c = FindSpawned(uid);
+        if (c == 0 || net::IsUidMine(uid) || DeadPod(c) != 0) { g_lookChangeReattach.erase(it++); continue; }
+        bool waits = g_pendingRemote.find(uid) != g_pendingRemote.end() || g_pendingGarments.find(uid) != g_pendingGarments.end();
+        if (!waits)
+        {
+            const int cbPending = CreateBodyPendingPod(c);
+            if (cbPending < 0) { g_lookChangeReattach.erase(it++); continue; }
+            waits = !AppearanceSettled(c) || !CharacterBuilt(c, 0) || cbPending != 0 || CopyBodyHeldNowPod(c, 0, 1) != 0;
+        }
+        if (waits)
+        {
+            if (!cooplookchg::LookWaitGivesUp(it->second, P10Now())) { ++it; continue; }
+            ++g_lookChangeReattachGaveUp;
+            if (QuietLogPass(&s_rlLookReattach, "[LOOKRES] look change re-attach", (unsigned long long)uid, SW_UIDKEY))
+                DebugLog("[LOOKRES] uid=" + S(uid) + " its owner's look changed its sex / race after its body was built - its items were NOT"
+                         " re-attached: its look or rebuild had not finished within " + S((long long)(cooplookchg::kLookWaitGiveUpMs / 1000))
+                         + " s - given up lookChangeReattach[armed,done,gaveUp]=" + S(g_lookChangeReattachArmed) + ","
+                         + S(g_lookChangeReattached) + "," + S(g_lookChangeReattachGaveUp));
+            g_lookChangeReattach.erase(it++);
+            continue;
+        }
+        const int r = KitReattachPod(c);
+        if (r == 1) ++g_lookChangeReattached;
+        if (QuietLogPass(&s_rlLookReattach, "[LOOKRES] look change re-attach", (unsigned long long)uid, SW_UIDKEY))
+            DebugLog("[LOOKRES] uid=" + S(uid) + " its owner's look changed its sex / race after its body was built - its items re-attached once "
+                     + (r == 1 ? std::string("(+0x141 set)") : std::string("FAILED (no appearance object)"))
+                     + " lookChangeReattach[armed,done,gaveUp]=" + S(g_lookChangeReattachArmed) + "," + S(g_lookChangeReattached) + ","
+                     + S(g_lookChangeReattachGaveUp));
+        g_lookChangeReattach.erase(it++);
     }
 }
 
 void ApplyPendingGarments()
 {
     if (!g_kitDownReattach.empty()) KitDownReattachTick();
+    if (!g_lookChangeReattach.empty()) LookChangeReattachTick();   // T-1556
     if (g_pendingGarments.empty()) return;
     std::map<unsigned int, GarmentSet>::iterator it = g_pendingGarments.begin();
     while (it != g_pendingGarments.end())
@@ -3443,7 +3666,7 @@ void ApplyPendingGarments()
         if (net::IsUidMine(uid))
         {
             if (++g_kitOwnedSkipped == 1)
-                SW_DEVLOG("[P022] CLOTHING uid=" + S(uid) + " NOT applied - this game owns the character now (a kit queued before it"
+                SW_DEVLOG("[DEADLOOK] CLOTHING uid=" + S(uid) + " NOT applied - this game owns the character now (a kit queued before it"
                          " was taken; said once, counted as kit3[kitOwnedSkipped])");
             g_waitClothingForAppearance.erase(uid);
             g_waitNotBuiltClothing.erase(uid);
@@ -3466,7 +3689,7 @@ void ApplyPendingGarments()
                 if (KitApplyBusy((void*)pc, uid) != 0) { FirstHoldRelease(uid, firsthold::kWhyKitBusy); ++it; continue; }
                 const bool okKit = ApplyGarments(pc, it->second);
                 CopyBodyNoteModApply(uid, pc);
-                SW_DEVLOG_OR_FAIL(!okKit, "[P022] <- CLOTHING uid=" + S(uid) + (okKit ? " applied BEFORE its first body build (inventory only; T-1449) "
+                SW_DEVLOG_OR_FAIL(!okKit, "[DEADLOOK] <- CLOTHING uid=" + S(uid) + (okKit ? " applied BEFORE its first body build (inventory only) "
                                                                                  : " FAILED before its first body build - its first build is released ")
                                           + GarmentSummary(it->second));
                 {
@@ -3540,7 +3763,7 @@ void ApplyPendingGarments()
             {
                 late->second = false;
                 ++g_lookKoClothLate;
-                SW_DEVLOG("[P022] CLOTHING uid=" + S(uid) + " its first look went through on the held knockdown, but the hold is"
+                SW_DEVLOG("[DEADLOOK] CLOTHING uid=" + S(uid) + " its first look went through on the held knockdown, but the hold is"
                          " gone or the copy is down now - the worn items go by the down-copy road (a live human: kitDown, behind"
                          " the body-rebuild guard; else they wait for it to stand) (lookKoArrival clothLate="
                          + S(g_lookKoClothLate) + ")");
@@ -3582,9 +3805,9 @@ void ApplyPendingGarments()
                     ? "a human lying in ragdoll whose animation has-body byte (+0x88) reads 0, so set-body could not end the ragdoll"
                     : "an animal lying in ragdoll";
                 if (++g_kitStaleLines <= 50)
-                    SW_DEVLOG("[P022] CLOTHING uid=" + S(uid) + " DROPPED before it was applied - a dead copy whose body rebuild the"
+                    SW_DEVLOG("[DEADLOOK] CLOTHING uid=" + S(uid) + " DROPPED before it was applied - a dead copy whose body rebuild the"
                              " createBody guard holds now (+0x143 set; " + heldWhy + "); clothes are never applied to a held"
-                             " corpse (T-293 fold 2, kitStale[heldCorpse]; 50 lines at most)");
+                             " corpse (kitStale[heldCorpse]; 50 lines at most)");
                 g_pendingGarments.erase(it++);
                 continue;
             }
@@ -3630,7 +3853,7 @@ void ApplyPendingGarments()
             if (CreateBodyPendingPod(c) == 1)
             {
                 ++g_deadRebuildQueued;
-                SW_DEVLOG("[P022] deadlook: uid=" + S(uid) + " createBody PENDING (+0x143) after the dead-copy clothing apply"
+                SW_DEVLOG("[DEADLOOK] deadlook: uid=" + S(uid) + " createBody PENDING (+0x143) after the dead-copy clothing apply"
                          " - not expected");
             }
         }
@@ -3641,19 +3864,19 @@ void ApplyPendingGarments()
         if (ok && clothDownKit)
         {
             ++g_kitDownApplied;
-            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[P022] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))   // in release builds too: the report this fixes came from one
-                RateLogOut(sw_qd, "[P022] CLOTHING uid=" + S(uid) + " put on while the copy is "
+            if (const int sw_qd = (++g_kitDownLines, QuietLogDecide(&s_rlKitDownLines, "[DEADLOOK] CLOTHING uid", (unsigned long long)(uid), SW_UIDKEY)))   // in release builds too: the report this fixes came from one
+                RateLogOut(sw_qd, "[DEADLOOK] CLOTHING uid=" + S(uid) + " put on while the copy is "
                          + (clothDowned != 0 ? std::string("down") : std::string("standing"))
                          + (clothOwnerKo ? " and its owner says knocked out" : "")
                          + (kitPastLook ? " - its look is still held and goes on when it stands" : "")
-                         + " (T-1244 kitDown[applied]=" + S(g_kitDownApplied) + "; createBody pending after: "
+                         + " (kitDown[applied]=" + S(g_kitDownApplied) + "; createBody pending after: "
                          + S((long long)CreateBodyPendingPod(c)) + "; 20 lines at most)");
         }
-        SW_DEVLOG_OR_FAIL(!ok, "[P022] <- CLOTHING uid=" + S(uid) + (ok ? " applied" : " FAILED") + (deadApply ? " (dead copy)" : "")
+        SW_DEVLOG_OR_FAIL(!ok, "[DEADLOOK] <- CLOTHING uid=" + S(uid) + (ok ? " applied" : " FAILED") + (deadApply ? " (dead copy)" : "")
                  + (clothDownKit ? " (live copy down / owner says knocked out - kitDown)" : "")
                  + (clothKoThrough ? " (owner says knocked out; standing, knockdown held - lookKoArrival)" : ""));
-        SW_DEVLOG_OR_FAIL(!ok, "[P022]   before " + before);
-        SW_DEVLOG_OR_FAIL(!ok, "[P022]   after  " + GearString(c));
+        SW_DEVLOG_OR_FAIL(!ok, "[DEADLOOK]   before " + before);
+        SW_DEVLOG_OR_FAIL(!ok, "[DEADLOOK]   after  " + GearString(c));
         g_pendingGarments.erase(it++);
     }
 }
@@ -3665,7 +3888,7 @@ void NoteKnockLooksGaveUp(unsigned int uid)
     if (g_copyLookApplied.find(uid) != g_copyLookApplied.end()) return;      // not its first look
     ++g_lookKoGaveUp;
     if (CopyPlayerSidePod(FindSpawned(uid)) == 1) ++g_lookKoGaveUpPlayer;
-    SW_DEVLOG("[P019] APPEARANCE uid=" + S(uid) + " the knockdown held for its first look gave up after "
+    SW_DEVLOG("[LOOKRES] APPEARANCE uid=" + S(uid) + " the knockdown held for its first look gave up after "
              + S((long long)coopkolook::kFirstLookWaitMs) + " ms - the copy goes down and the look waits until it stands"
              " (lookKoArrival gaveUp=" + S(g_lookKoGaveUp) + ")");
 }
@@ -3717,7 +3940,7 @@ static long long DownedWaitOwnerKoNow(const std::map<unsigned int, bool>& waitin
 
 void ReportAppearanceCounters()
 {
-    SW_DEVLOG("[P019] REPORT watched=" + S(g_c.watched)
+    SW_DEVLOG("[LOOKRES] REPORT watched=" + S(g_c.watched)
              + " sent=" + S(g_c.sent)
              + " queued=" + S(g_c.queued)
              + " applied=" + S(g_c.applied)
@@ -3725,6 +3948,19 @@ void ReportAppearanceCounters()
              + " captureFailed=" + S(g_c.captureFailed)
              + " pendingLocal=" + S((long long)g_pendingLocal.size())
              + " pendingRemote=" + S((long long)g_pendingRemote.size())
+             // T-1556: looks sent by cause (the first send / a change after it / the catch-up / the TEST-ONLY lever); change checks
+             // asked (an editor close / the mod's own apply to a character this game drives), found unchanged, failed, left to a first
+             // send still waiting, given up (not settled in time); editor closes seen; later looks applied in place to a copy that had
+             // one; re-attaches after a sex / race change (armed, done, given up); the send book's prints and the checks waiting now
+             + " lookSend[first,change,catchup,lever]=" + S(g_lookSendBy[cooplookchg::kCauseFirst]) + "," + S(g_lookSendBy[cooplookchg::kCauseChange])
+             + "," + S(g_lookSendBy[cooplookchg::kCauseCatchup]) + "," + S(g_lookSendBy[cooplookchg::kCauseLever])
+             + " lookCheck[editorClose,ownApply,skippedSame,failed,toFirstSend,gaveUp]=" + S(g_lookCheckBy[cooplookchg::kWhyEditorClose]) + ","
+             + S(g_lookCheckBy[cooplookchg::kWhyOwnApply]) + "," + S(g_lookSkipSame) + "," + S(g_lookChangeFailed) + "," + S(g_lookChangeToFirst)
+             + "," + S(g_lookChangeGaveUp)
+             + " editorCloses=" + S(g_lookEditorCloses) + " lookLaterApplied=" + S(g_lookLaterApplies)
+             + " lookChangeReattach[armed,done,gaveUp]=" + S(g_lookChangeReattachArmed) + "," + S(g_lookChangeReattached) + ","
+             + S(g_lookChangeReattachGaveUp)
+             + " lookBook[prints,waiting]=" + S((long long)g_lookSentPrint.size()) + "," + S((long long)g_lookChangeWait.size())
              // T-293: the human test's answers per call (vtable == AppearanceHumanVt / another class / no row or unreadable);
              // yes=0 while no > 0 in a run with human characters = the test is broken again.
              + " humanTest[yes,no,unreadable]=" + S((long long)g_humanYes) + "," + S((long long)g_humanNo) + ","
@@ -3820,7 +4056,7 @@ void ReportAppearanceCounters()
     P091ReportLine();
     // PROBE-END: P091
     // P10 TEST-ONLY lever counters (all 0 unless `bodydown` was sent)
-    DebugLog("[P10] REPORT bodydown[arms,knocks,requests,rebuilt,timeouts]=" + S((long long)g_p10Arms) + ","
+    DebugLog("[ANIMAL] REPORT bodydown[arms,knocks,requests,rebuilt,timeouts]=" + S((long long)g_p10Arms) + ","
              + S((long long)g_p10Knocks) + "," + S((long long)g_p10Requests) + "," + S((long long)g_p10Rebuilt) + ","
              + S((long long)g_p10Timeouts) + BodyTestCounts());
 }
@@ -3835,7 +4071,7 @@ int GroundAnimalAppPod(::Character* c)
     return P10AnimalPod(c, &vt);
 }
 
-// ground5 fold 3: the race record the [P019] lines print (appearance +kRaceOff), 0 = none / unreadable. No C++ object (C2712).
+// ground5 fold 3: the race record the [LOOKRES] lines print (appearance +kRaceOff), 0 = none / unreadable. No C++ object (C2712).
 // T-1157 review fold: GetAppearance's two hops (Character + kCharAnimationOff, then + kAnimAppearanceOff) are read inside the
 // same SEH guard as the race pointer - kapi.cpp asks this from the engine's worker threads, where a character can go mid-read.
 static ::GameData* GroundRacePod(::Character* c)
@@ -3883,5 +4119,22 @@ int KapiRaceSidOf(::Character* c, char* out, int cap)
     if (gd == 0) return 0;
     return KapiSidCopyPod(&gd->stringID, out, cap);
 }
+
+#ifdef SW_DEV_BUILD
+// TEST-ONLY (appearance.h). The record's yes / no fields are WALKED, nothing is inserted. No C++ object here (C2712).
+int RaceBoolOf(::Character* c, const char* field)
+{
+    const ::GameData* gd = (c != 0) ? GroundRacePod(c) : 0;
+    if (gd == 0) return -1;
+    const size_t len = std::strlen(field);
+    __try
+    {
+        for (GameHashMap<std::string, bool>::type::const_iterator it = gd->boolFields.begin(); it != gd->boolFields.end(); ++it)
+            if (it->first.size() == len && std::memcmp(it->first.c_str(), field, len) == 0) return it->second ? 1 : 0;
+        return -1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+#endif
 
 } // namespace coop

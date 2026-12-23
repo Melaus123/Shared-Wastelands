@@ -40,11 +40,11 @@ void DlgLockSafePoint();
    the key its squad's stored record lists beside its handle (listedSerial / listedType, 0 = none), else its own handle, is the
    character's key (dlglk::WorldBodyKey). net/session.cpp OnContext: the key the owner's CONTEXT carried for `uid` (serial 0 = the
    owner has none). spawn.cpp SendContextFor: the key this game holds for `uid`, sent in its CONTEXT (false = none, sent as 0 / 0). */
-void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, unsigned int listedType);
-void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int type);
+void DlgLockNoteWorldBody(unsigned int uid, void* c, unsigned int listedSerial, unsigned int listedType, unsigned int listedIndex);   /* T-1575 F2495: listedIndex the listed key's index (dlglk::kNoKeyIndex: an old key) */
+void DlgLockNoteContextKey(unsigned int uid, unsigned int serial, unsigned int type, unsigned int index);
 /* spawn.cpp MirrorReclaimDestroyed (MAIN THREAD): the uid's character is destroyed and the uid finished - its key and snapshot go */
 void DlgLockForgetUid(unsigned int uid);
-bool DlgLockKeyForContext(unsigned int uid, unsigned int* serial, unsigned int* type);
+bool DlgLockKeyForContext(unsigned int uid, unsigned int* serial, unsigned int* type, unsigned int* index);   /* T-1575 F2495: *index the key's index (dlglk::kNoKeyIndex: an old key) */
 #ifdef SW_DEV_BUILD
 /* command_channel.cpp TEST-ONLY `dlglocktest <uid> <dialog id>` (MAIN THREAD): arms the lock of that conversation on that character
    for the next K2 safe point */

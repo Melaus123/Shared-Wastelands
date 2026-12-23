@@ -110,13 +110,6 @@ inline bool EarlierNameOnly(const std::string& stem, const std::string& id)
     const std::string now = FileName(id), before = FileNameBefore(id);
     return !FileNameSame(now, before) && FileNameSame(stem, before) && !FileNameSame(stem, now);
 }
-/* True when `stem` can be an earlier name of an id that has two names: it holds '_' (every byte from 0x80 up was '_' under the
-   earlier rule, so an id with ONE such byte, 'caf' + 0xE9 -> 'caf_', has an earlier name with no "__") and no '~' (never in an
-   earlier name). The cheap name test only - EarlierStemNamed reads the stem's index lines and decides. */
-inline bool EarlierNameMaybe(const std::string& stem)
-{
-    return stem.find('_') != std::string::npos && stem.find('~') == std::string::npos;
-}
 /* ONE PAIR OF A RECORD'S FILES LEFT UNDER AN EARLIER NAME (<stem>.meta + <stem>.platoon, or their two .prev copies): what a
    start does with it. wantId = the record the pair would be moved to; lineRead = the pair's index line was read and parsed;
    lineId = the id that line names; newThere = wantId already has that file under the name FileName gives.
@@ -141,8 +134,8 @@ inline std::string GateKey(const std::string& id)
     return k;
 }
 /* ============ RECORD FILES LEFT UNDER AN EARLIER NAME: WHAT MOVES WHERE, over any folder ============
-   The world server runs this at its start over its world folder (store_main.cpp CarryEarlierNames); the offline suite runs it
-   over a folder held in memory. Each index file is decided by THE ID ITS OWN LINE NAMES, never by the line beside it:
+   The world server runs this at its start over the stems its read of every index line met (store_main.cpp LoadIndex,
+   CarryEarlierNames); the offline suite runs it over a folder held in memory. Each index file is decided by THE ID ITS OWN LINE NAMES, never by the line beside it:
      <stem>.meta names A          -> A's current pair goes to FileName(A).meta / .platoon.
      <stem>.meta.prev names A too -> it goes behind it to FileName(A).meta.prev / .platoon.prev, only after A's current pair moved.
      <stem>.meta.prev names B     -> B wrote under the shared earlier name and A after it, and the writer's rotation left B's last
@@ -191,6 +184,7 @@ struct EarlierFolder
     virtual EarlierLineFacts Line(const std::string& name) = 0;                         /* an index file's state and first line */
     virtual bool Move(const std::string& from, const std::string& to, std::string* why) = 0;   /* never over a taken name */
     virtual void Said(const std::string& stem, const EarlierStep& s, bool moved, const std::string& why) = 0;
+    virtual void Next() {}   /* one stem's turn begins (EarlierCarryStems): the world server moves its start-up progress and hears a close there */
 };
 /* The file `name` holds the data the line `l` describes. */
 inline bool EarlierDataIs(EarlierFolder* f, const std::string& name, const EarlierLineFacts& l)
@@ -293,6 +287,7 @@ inline std::vector<EarlierStep> EarlierPlan(const std::string& stem, EarlierFold
 struct EarlierTotals
 {
     long long carried, left;   /* pairs moved / pairs looked at and left where they are */
+    std::vector<std::string> landed;   /* the index files (.meta / .meta.prev) the moves put under the names FileName gives, in order */
     EarlierTotals() : carried(0), left(0) {}
 };
 /* One stem's plan, done in order and said. Every name a pair would take is checked before its first move, and when a later
@@ -328,37 +323,125 @@ inline void EarlierCarryStem(const std::string& stem, EarlierFolder* f, EarlierT
             why += back ? std::string("; the files this pair had moved were put back under the earlier name")
                         : std::string("; NOT every file this pair had moved could be put back");
         }
-        if (moved) ++t->carried; else ++t->left;
+        if (moved)
+        {
+            ++t->carried;
+            for (size_t k = 0; k < s.moves.size(); ++k)
+            {
+                const std::string& to = s.moves[k].to;
+                if ((to.size() > 10 && FileNameSame(to.substr(to.size() - 10), ".meta.prev")) || (to.size() > 5 && FileNameSame(to.substr(to.size() - 5), ".meta")))
+                    t->landed.push_back(to);
+            }
+        }
+        else ++t->left;
         f->Said(stem, s, moved, why);
         lastMoved = moved;
     }
 }
-/* True when an index line of the stem (<stem>.meta or <stem>.meta.prev) names an id whose earlier name the stem is and whose new
-   name it is not. The ONE test: the carry-over looks at a stem by it, and the server's two index walks and the game's LoadIndex
-   pass a file over by the same EarlierNameOnly on that file's own line - so every file a walk passes over is in a stem the
-   carry-over moved or said. A stem with no such line (English, empty, garbled or unreadable) is not looked at and not said. */
-inline bool EarlierStemNamed(const std::string& stem, EarlierFolder* f)
+/* THE STEMS TO CARRY, met by the start's one read of every index line. Met(name, lineId): `name` is an index file (<stem>.meta or
+   <stem>.meta.prev, suffix case ignored) and `lineId` the id its own first line names. True when the file is under the earlier
+   name of that id and not under its new name (EarlierNameOnly, the one test the server's index and the game's LoadIndex pass a
+   file over by): the file is passed over, and its stem is noted once (case ignored, as Windows does) to be carried. A name
+   holding '_' is not enough - an id with '#' or a space has '_' in the only name it ever had - so the line read decides, and no
+   file is read for this test alone. A stem with no such line (English, empty, garbled or unreadable) is never noted. */
+struct EarlierStems
 {
-    const EarlierLineFacts cur = f->Line(stem + ".meta"), prev = f->Line(stem + ".meta.prev");
-    return (cur.parsed && EarlierNameOnly(stem, cur.id)) || (prev.parsed && EarlierNameOnly(stem, prev.id));
+    std::vector<std::string> stems;   /* in the order met */
+    std::set<std::string> seen;       /* GateKey of each noted stem */
+    bool Met(const std::string& name, const std::string& lineId)
+    {
+        std::string stem;
+        if (name.size() > 10 && FileNameSame(name.substr(name.size() - 10), ".meta.prev")) stem = name.substr(0, name.size() - 10);
+        else if (name.size() > 5 && FileNameSame(name.substr(name.size() - 5), ".meta")) stem = name.substr(0, name.size() - 5);
+        else return false;
+        if (!EarlierNameOnly(stem, lineId)) return false;
+        if (seen.insert(GateKey(stem)).second) stems.push_back(stem);
+        return true;
+    }
+};
+/* THE START'S READ OF EVERY INDEX LINE, over one listing of index file names. Each entry first moves the start-up progress
+   (src->Count(): the count goes up by one, and a close is heard there, between two entries), then its own first line is read once
+   (src->Line: false = no index line - unreadable, gone, empty or garbled, each said by the source). A line naming an id whose
+   earlier name the file is under goes to `earlier` and is passed over; every other is kept (src->Keep) for the index to be built
+   from once the carry is done. Returns the entries passed over. The world server runs it over its .meta and .meta.prev listings
+   (store_main.cpp LoadIndex); the offline suite over a folder held in memory. */
+template <class Source>
+inline long long IndexLinesRead(const std::vector<std::string>& names, Source* src, EarlierStems* earlier)
+{
+    long long passed = 0;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        src->Count();
+        std::string id;
+        if (!src->Line(names[i], &id)) continue;
+        if (earlier->Met(names[i], id)) { ++passed; continue; }
+        src->Keep(names[i]);
+    }
+    return passed;
 }
-/* names = the folder's file names. Each stem of a <stem>.meta or <stem>.meta.prev that EarlierNameMaybe passes is read once (case
-   ignored, as Windows does) and looked at only when EarlierStemNamed holds. */
-inline EarlierTotals EarlierCarryAll(const std::vector<std::string>& names, EarlierFolder* f)
+/* Each noted stem's plan, done in the order met; f->Next() before each, so the progress moves once per stem and a close is heard
+   only between two stems (a stem's pair moves whole or is put back before the next begins). */
+inline EarlierTotals EarlierCarryStems(const EarlierStems& s, EarlierFolder* f)
 {
     EarlierTotals t;
-    std::vector<std::string> stems; std::set<std::string> seen;
+    for (size_t i = 0; i < s.stems.size(); ++i) { f->Next(); EarlierCarryStem(s.stems[i], f, &t); }
+    return t;
+}
+/* THE RECORD WALK'S ORDER, over the lines the start's line read kept: every .meta line (current = true), then every .meta.prev line.
+   Each entry first moves the progress (w->Count(): a close is heard there, between two entries). A .meta line whose id an entry
+   before it already built (w->Indexed) may be stale - building a record can write its files again - so its file is read again
+   (w->Reread replaces the kept line; false = gone or no index line now, and the entry is passed over) before it is built. A
+   .meta.prev line is built only for an id no entry built: its file is read again first (pass 1 may have moved or written it), and
+   the id the line holds now is asked again. w->Build(current, i) builds the record from the kept line; returns the records built.
+   The world server runs it (store_main.cpp LoadIndex); the offline suite over lines held in memory. */
+template <class Walk>
+inline long long RecordWalk(size_t currentCount, size_t prevCount, Walk* w)
+{
+    long long built = 0;
+    for (size_t i = 0; i < currentCount; ++i)
+    {
+        w->Count();
+        if (w->Indexed(true, i) && !w->Reread(true, i)) continue;
+        if (w->Build(true, i)) ++built;
+    }
+    for (size_t i = 0; i < prevCount; ++i)
+    {
+        w->Count();
+        if (w->Indexed(false, i)) continue;
+        if (!w->Reread(false, i) || w->Indexed(false, i)) continue;
+        if (w->Build(false, i)) ++built;
+    }
+    return built;
+}
+/* A folder's index lines read as the start reads them (its .meta names, then its .meta.prev names), then the stems met carried -
+   for a folder held in memory, with no progress. */
+struct EarlierLineSource
+{
+    EarlierFolder* f;
+    explicit EarlierLineSource(EarlierFolder* folder) : f(folder) {}
+    void Count() {}
+    bool Line(const std::string& name, std::string* id)
+    {
+        const EarlierLineFacts l = f->Line(name);
+        if (!l.parsed) return false;
+        *id = l.id;
+        return true;
+    }
+    void Keep(const std::string&) {}
+};
+inline EarlierTotals EarlierCarryAll(const std::vector<std::string>& names, EarlierFolder* f)
+{
+    std::vector<std::string> metas, prevs;
     for (size_t i = 0; i < names.size(); ++i)
     {
         const std::string& n = names[i];
-        std::string stem;
-        if (n.size() > 10 && FileNameSame(n.substr(n.size() - 10), ".meta.prev")) stem = n.substr(0, n.size() - 10);
-        else if (n.size() > 5 && FileNameSame(n.substr(n.size() - 5), ".meta")) stem = n.substr(0, n.size() - 5);
-        else continue;
-        if (EarlierNameMaybe(stem) && seen.insert(GateKey(stem)).second && EarlierStemNamed(stem, f)) stems.push_back(stem);
+        if (n.size() > 10 && FileNameSame(n.substr(n.size() - 10), ".meta.prev")) prevs.push_back(n);
+        else if (n.size() > 5 && FileNameSame(n.substr(n.size() - 5), ".meta")) metas.push_back(n);
     }
-    for (size_t i = 0; i < stems.size(); ++i) EarlierCarryStem(stems[i], f, &t);
-    return t;
+    EarlierStems s; EarlierLineSource src(f);
+    IndexLinesRead(metas, &src, &s);
+    IndexLinesRead(prevs, &src, &s);
+    return EarlierCarryStems(s, f);
 }
 
 /* M14 fold (review finding 3): WHAT A HELD MESSAGE IS, for the one merge the gate makes. A POSITION-ONLY update
@@ -412,6 +495,14 @@ public:
         ++m_held; m_bytes += tag.bytes;
         if (m_held > m_heldMax) m_heldMax = m_held;
         return false;
+    }
+    /* T-965: a message taken from the front that cannot be handled yet goes back to the front: the key's order stays. */
+    void HoldFront(const std::string& key, const Item& item, const HeldTag& tag)
+    {
+        Entry e; e.item = item; e.tag = tag;
+        m_wait[key].push_front(e);
+        ++m_held; m_bytes += tag.bytes;
+        if (m_held > m_heldMax) m_heldMax = m_held;
     }
     /* The OLDEST held item for a key, and only while that key has no job out. */
     bool TakeHeld(const std::string& key, Item* out)
